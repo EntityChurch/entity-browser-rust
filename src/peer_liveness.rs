@@ -398,8 +398,8 @@ mod tests {
         assert_eq!(peer_status_prefix("PID"), "/PID/system/peer/status/");
     }
 
-    #[test]
-    fn reads_liveness_from_seeded_tree() {
+    #[tokio::test(flavor = "current_thread")]
+    async fn reads_liveness_from_seeded_tree() {
         let peers = Peers::new_direct();
         let pid = peers.primary_peer_id().to_string();
         let ctx = peers.test_seed_ctx(&pid);
@@ -407,13 +407,14 @@ mod tests {
 
         // Seed two kernel status entities directly (L0), as the kernel would.
         ctx.store()
-            .put(
+            .put_async(
                 &format!("{prefix}aa01"),
                 status_entity("REMOTE_A", PEER_STATUS_CONNECTED, None),
             )
-            .unwrap();
+            .await
+            .expect("seed write");
         ctx.store()
-            .put(
+            .put_async(
                 &format!("{prefix}bb02"),
                 status_entity(
                     "REMOTE_B",
@@ -421,7 +422,8 @@ mod tests {
                     Some(PEER_STATUS_REASON_KEEPALIVE_MISS),
                 ),
             )
-            .unwrap();
+            .await
+            .expect("seed write");
 
         let rows = read_peer_liveness(&peers, &pid);
         assert_eq!(rows.len(), 2, "both status entities read back");
@@ -458,18 +460,19 @@ mod tests {
 
         // First: connected.
         ctx.store()
-            .put(
+            .put_async(
                 &format!("{prefix}bb02"),
                 status_entity("REMOTE_B", PEER_STATUS_CONNECTED, None),
             )
-            .unwrap();
+            .await
+            .expect("seed write");
         tokio::time::sleep(std::time::Duration::from_millis(20)).await;
         assert!(watch.take_dirty(), "connect wakes the subscribed window");
         assert_eq!(liveness_of(&peers, "REMOTE_B"), LiveStatus::Connected);
 
         // Then: the kernel demotes the peer on a keepalive miss.
         ctx.store()
-            .put(
+            .put_async(
                 &format!("{prefix}bb02"),
                 status_entity(
                     "REMOTE_B",
@@ -477,7 +480,8 @@ mod tests {
                     Some(PEER_STATUS_REASON_KEEPALIVE_MISS),
                 ),
             )
-            .unwrap();
+            .await
+            .expect("seed write");
         tokio::time::sleep(std::time::Duration::from_millis(20)).await;
         assert!(
             watch.take_dirty(),

@@ -127,7 +127,7 @@ pub fn blob_closure(
     store: &Arc<dyn ContentStore>,
     blob_hash: &Hash,
 ) -> Result<Vec<Entity>, String> {
-    blob_closure_via(blob_hash, |h| store.get(h))
+    blob_closure_via(blob_hash, |h| crate::writer_handle::held_now(store.as_ref(), h))
 }
 
 /// [`blob_closure`] against an arbitrary lookup — the same walk where the
@@ -338,7 +338,10 @@ where
             .put(e)
             .map_err(|e| ResolveError::Malformed(format!("stage chunk: {e}")))?;
     }
-    entity_content::reassemble(&scratch, &blob_hash)
+    // The scratch store is memory, so the awaited reassembly answers at once
+    // (K-57: the synchronous `reassemble` goes in step 5).
+    crate::writer_handle::poll_now(entity_content::reassemble_async(&scratch, &blob_hash))
+        .ok_or_else(|| ResolveError::Malformed("reassembly over a scratch store would wait".into()))?
         .map_err(|e| ResolveError::Malformed(e.to_string()))
 }
 
@@ -346,7 +349,7 @@ where
 /// browser shape.
 #[cfg_attr(not(test), allow(dead_code))] // only tests and test fixtures resolve against a store today
 pub fn resolve_in(asset: &SiteAsset, store: &Arc<dyn ContentStore>) -> Result<Vec<u8>, ResolveError> {
-    resolve(asset, |h| store.get(h))
+    resolve(asset, |h| crate::writer_handle::held_now(store.as_ref(), h))
 }
 
 #[cfg(test)]

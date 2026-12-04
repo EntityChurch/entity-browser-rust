@@ -1917,7 +1917,7 @@ mod tests {
     // ===================================================================
 
     /// Seed a deep `docs` site into the primary peer's tree (Direct L0).
-    fn seed_deep_docs_site(peers: &Peers) -> String {
+    async fn seed_deep_docs_site(peers: &Peers) -> String {
         use crate::content_site::paths;
         use crate::content_site::{NavItem, SiteManifest, SitePage};
         let pid = peers.primary_peer_id().to_string();
@@ -1934,7 +1934,10 @@ mod tests {
                 NavItem::new("Reference", "/reference/api"),
             ],
         );
-        ctx.store().put(&paths::manifest_path(&pid, "docs"), manifest.to_entity()).ok();
+        ctx.store()
+            .put_async(&paths::manifest_path(&pid, "docs"), manifest.to_entity())
+            .await
+            .expect("seed write");
 
         let pages: &[(&str, &str, &str)] = &[
             ("index", "Home", "# Docs\n\nStart with the [Guide](./guide/intro)."),
@@ -1947,11 +1950,12 @@ mod tests {
         ];
         for (slug, title, body) in pages {
             ctx.store()
-                .put(
+                .put_async(
                     &paths::page_path(&pid, "docs", slug),
                     SitePage::markdown(*title, *body).to_entity(),
                 )
-                .ok();
+                .await
+                .expect("seed write");
         }
         pid
     }
@@ -2128,11 +2132,11 @@ mod tests {
         assert!(!in_section("", "guide/intro"));
     }
 
-    #[test]
-    fn probe_deep_site_resolution_and_nav() {
+    #[tokio::test(flavor = "current_thread")]
+    async fn probe_deep_site_resolution_and_nav() {
         let peers = pm();
         let m = model(&peers); // seeds + sits on demo/index
-        seed_deep_docs_site(&peers);
+        seed_deep_docs_site(&peers).await;
 
         // -- WORKS: cross-site jump into the deep docs site --
         m.navigate("site:docs/index", &peers);
@@ -2189,11 +2193,11 @@ mod tests {
         eprintln!("FINDING GAP3: sub-nav — nav is flat (3 top-level items); no section children");
     }
 
-    #[test]
-    fn probe_deep_site_back_history() {
+    #[tokio::test(flavor = "current_thread")]
+    async fn probe_deep_site_back_history() {
         let peers = pm();
         let m = model(&peers);
-        seed_deep_docs_site(&peers);
+        seed_deep_docs_site(&peers).await;
 
         m.navigate("site:docs/index", &peers);
         m.navigate("./guide/intro", &peers);
@@ -2235,8 +2239,8 @@ mod tests {
         assert_eq!(m.state_snapshot().page, "", "returned to the root location");
     }
 
-    #[test]
-    fn pending_foreign_page_renders_cached_shell_not_blank_spinner() {
+    #[tokio::test(flavor = "current_thread")]
+    async fn pending_foreign_page_renders_cached_shell_not_blank_spinner() {
         // BUG-2: a cached foreign site whose page is still resolving (origin
         // registered → HTTP arm Pending on native; no fetch executor) must
         // render the CACHED OUTLINE (title + nav) instead of a full-pane blank
@@ -2256,7 +2260,7 @@ mod tests {
         // routes to the HTTP arm → Pending on native (no fetch lands).
         let ctx = peers.test_seed_ctx(&me);
         ctx.store()
-            .put(
+            .put_async(
                 &paths::manifest_path(&foreign, "labs"),
                 SiteManifest::new(
                     "labs",
@@ -2266,7 +2270,8 @@ mod tests {
                 )
                 .to_entity(),
             )
-            .ok();
+            .await
+            .expect("seed write");
         crate::content_site::origins::set_origin(&peers, &me, &foreign, "http://labs.example");
 
         let mut m = ContentSiteModel::new_overlay(me.clone());
@@ -2285,11 +2290,11 @@ mod tests {
         );
     }
 
-    #[test]
-    fn breadcrumbs_trail_deep_page() {
+    #[tokio::test(flavor = "current_thread")]
+    async fn breadcrumbs_trail_deep_page() {
         let peers = pm();
         let m = model(&peers);
-        seed_deep_docs_site(&peers);
+        seed_deep_docs_site(&peers).await;
 
         // Root page → no breadcrumbs.
         m.navigate("site:docs/index", &peers);
@@ -2337,11 +2342,11 @@ mod tests {
         assert!(breadcrumbs("S", "index", "index", "Home").is_empty());
     }
 
-    #[test]
-    fn sidebar_lists_tree_and_expands_active_section() {
+    #[tokio::test(flavor = "current_thread")]
+    async fn sidebar_lists_tree_and_expands_active_section() {
         let peers = pm();
         let m = model(&peers);
-        seed_deep_docs_site(&peers);
+        seed_deep_docs_site(&peers).await;
         m.navigate("site:docs/guide/intro", &peers);
         let out = m.render_output(&peers);
 
@@ -2799,11 +2804,11 @@ mod tests {
         );
     }
 
-    #[test]
-    fn section_path_renders_generated_index() {
+    #[tokio::test(flavor = "current_thread")]
+    async fn section_path_renders_generated_index() {
         let peers = pm();
         let m = model(&peers);
-        seed_deep_docs_site(&peers);
+        seed_deep_docs_site(&peers).await;
         // `reference` is a section path with no page entity of its own.
         m.navigate("site:docs/reference", &peers);
         let out = m.render_output(&peers);

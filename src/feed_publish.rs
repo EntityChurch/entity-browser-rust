@@ -1308,7 +1308,7 @@ pub(crate) mod tests {
         }
         let held: Arc<dyn ContentStore> = Arc::new(held);
         assert_eq!(
-            entity_content::reassemble(&held, &pointer).expect("the closure reassembles"),
+            block_on(entity_content::reassemble_async(&held, &pointer)).expect("the closure reassembles"),
             long_post,
             "the post's own bytes came back out of the published origin"
         );

@@ -1,4 +1,4 @@
-src-root-modules 137
+src-root-modules 138
 src/action.rs dead=1 unused=0
 src/action_event.rs dead=1 unused=0
 src/app.rs dead=5 unused=0
@@ -9,6 +9,7 @@ src/backend_auth.rs dead=1 unused=0
 src/boot.rs dead=1 unused=0
 src/build_update.rs dead=1 unused=0
 src/chain_trace_cache.rs dead=1 unused=0
+src/commit_probe.rs dead=1 unused=0
 src/connect_attempt.rs dead=1 unused=0
 src/connections.rs dead=2 unused=0
 src/content_site/asset_store.rs dead=4 unused=0

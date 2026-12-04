@@ -35460,3 +35460,717 @@ async fn a_share_authors_a_policy_entry_in_a_browser_worker_arm(
 ) -> Result<(), Box<dyn std::error::Error>> {
     share_probe_scenario("share[worker]", "&worker=1").await
 }
+
+/// ⛔⛔⛔ **K-47 on the wire: a remote subscriber hears nothing of a write whose
+/// commit failed** (core-rust `-17-g` §1: *"your falsifier … is still the one
+/// that measures the wire"*).
+///
+/// **The probe is `src/commit_probe.rs`** (`?commit_probe`), and its module doc
+/// says why this has to be a browser: only IndexedDB defers its commit, so only
+/// here can a write be applied inside its scope, announced, and then fail to land.
+///
+/// | step | who |
+/// |---|---|
+/// | a native peer listens on `ws://127.0.0.1:0` **in this process**; it is the subscriber | this test |
+/// | the tab shares its probe prefix with it, then dials it | the probe |
+/// | `connect:renew`, then `subscribe_at(tab, prefix*)` | this test |
+/// | **control:** a write that commits must arrive | probe writes, this test hears |
+/// | **the failure:** `indexedDB.deleteDatabase` on the tab's own database. The store's `versionchange` guard closes the connection, so the next commit fails for real; nothing in the product is told it is a test | this test |
+/// | a second write must answer a failure, and **must not arrive** | probe writes, this test listens |
+///
+/// ⚠ Grep `commit_probe.rs` and this test together; no compiler checks the pair.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_remote_subscriber_hears_nothing_of_a_write_whose_commit_failed(
+) -> Result<(), Box<dyn std::error::Error>> {
+    use entity_peer::transport::WebSocketListener;
+    use entity_peer::PeerConfig;
+
+    // ── The subscriber. `debug_open_grants` governs what IT confers, so the
+    // tab may deliver to it; what the tab confers on it is the probe's share.
+    let sub = entity_sdk::PeerContextBuilder::new()
+        .generate_keypair()
+        .config(PeerConfig { debug_open_grants: true, ..PeerConfig::default() })
+        .build()?;
+    let pid_n = sub.peer_id().to_string();
+    let shared_n = sub.peer_shared();
+    let listener = WebSocketListener::bind("127.0.0.1:0").await?;
+    let address = format!("ws://{}", listener.socket_addr());
+    let serve = shared_n.clone();
+    tokio::spawn(async move {
+        let _ = entity_peer::server::run(listener, serve).await;
+    });
+    println!("  [k47] subscriber {pid_n} at {address}");
+
+    let (client, _server) = setup().await?;
+    let encoded: String = address
+        .bytes()
+        .map(|b| match b {
+            b':' => "%3A".to_string(),
+            b'/' => "%2F".to_string(),
+            _ => (b as char).to_string(),
+        })
+        .collect();
+    let url = format!(
+        "http://localhost:{}/?log=info&commit_probe={encoded}&commit_probe_peer={pid_n}",
+        http_server_port()
+    );
+    client.goto(&url).await?;
+    wait_for_boot(&client, BOOT_BUDGET_MS).await?;
+
+    let report = |want: &'static [&'static str]| {
+        let client = client.clone();
+        async move {
+            let raw = poll_json(
+                &client,
+                "return window.__ENTITY_COMMIT_PROBE__ || null;",
+                ASYNC_ROUND_TRIP_BUDGET,
+                |v| {
+                    v.as_str()
+                        .and_then(|s| serde_json::from_str::<serde_json::Value>(s).ok())
+                        .map(|r| {
+                            let stage = r["stage"].as_str().unwrap_or("");
+                            want.contains(&stage) || stage.contains("fail") || stage.starts_with("no signal")
+                        })
+                        .unwrap_or(false)
+                },
+            )
+            .await?;
+            let text = raw.as_str().unwrap_or_default().to_string();
+            println!("  [k47] __ENTITY_COMMIT_PROBE__ = {text}");
+            Ok::<serde_json::Value, Box<dyn std::error::Error>>(serde_json::from_str(&text)?)
+        }
+    };
+
+    let r = report(&["connected"]).await?;
+    assert_eq!(
+        r["stage"], "connected",
+        "the probe never connected to the subscriber, so nothing below can be measured: {r}"
+    );
+    let pid_a = r["peer_id"].as_str().unwrap_or_default().to_string();
+    let prefix = format!("/{pid_a}/app/entity-browser/commit-probe/");
+
+    // ── The subscriber asks for the share's grant, then subscribes back.
+    entity_peer::remote::renew_held_grant(&shared_n, &pid_a).await?;
+    let heard: Arc<Mutex<Vec<(String, Instant)>>> = Arc::default();
+    let sink = heard.clone();
+    let _handle = sub
+        .subscribe_at(pid_a.clone(), format!("{prefix}*"), move |ev| {
+            sink.lock().unwrap().push((ev.path, Instant::now()));
+        })
+        .await?;
+    let saw = |leaf: &str| {
+        let want = format!("{prefix}{leaf}");
+        heard.lock().unwrap().iter().find(|(p, _)| *p == want).map(|(_, t)| *t)
+    };
+
+    // ── Control: a write that commits reaches the subscriber.
+    let sent = Instant::now();
+    client.execute("window.__ENTITY_COMMIT_PROBE_GO__ = 1;", vec![]).await?;
+    let r = report(&["ok written"]).await?;
+    assert_eq!(r["ok_status"], "200", "the control write did not commit: {r}");
+    let deadline = Instant::now() + ASYNC_ROUND_TRIP_BUDGET;
+    while saw("ok").is_none() && Instant::now() < deadline {
+        sleep(Duration::from_millis(50)).await;
+    }
+    let control = saw("ok").map(|t| t.duration_since(sent)).ok_or_else(|| {
+        format!(
+            "CONTROL RED: a write that committed never reached the subscriber \
+             (heard {:?}). The wire is down, so the failure leg cannot be read.",
+            heard.lock().unwrap()
+        )
+    })?;
+    println!("  [k47] control: the committed write arrived in {control:?}");
+
+    // ── The failure: delete the tab's database out from under its store.
+    let deleted = client
+        .execute_async(
+            r#"
+            const [pid, cb] = arguments;
+            (async () => {
+                const name = (await indexedDB.databases()).map(d => d.name)
+                    .find(n => n === `entity-peer-${pid}`);
+                if (!name) { cb('no database for ' + pid); return; }
+                const req = indexedDB.deleteDatabase(name);
+                req.onsuccess = () => cb('deleted ' + name);
+                req.onerror = () => cb('error ' + req.error);
+                req.onblocked = () => cb('blocked ' + name);
+            })();
+            "#,
+            vec![serde_json::Value::String(pid_a.clone())],
+        )
+        .await?;
+    println!("  [k47] injected: {deleted}");
+    assert!(
+        deleted.as_str().is_some_and(|s| s.starts_with("deleted ")),
+        "the failure could not be injected ({deleted}); a write after it would prove nothing"
+    );
+
+    client.execute("window.__ENTITY_COMMIT_PROBE_GO__ = 2;", vec![]).await?;
+    let r = report(&["done"]).await?;
+    let fail_status = r["fail_status"].as_str().unwrap_or_default().to_string();
+    assert!(
+        r["stage"] == "done" && fail_status != "200",
+        "the write after the database went answered {fail_status:?}: the failure was not \
+         a failure, so this run measures nothing. {r}"
+    );
+    println!("  [k47] the write after the failure answered: {fail_status}");
+
+    // Listen for far longer than the control took to arrive.
+    let window = std::cmp::max(Duration::from_secs(3), control * 20);
+    sleep(window).await;
+    let all = heard.lock().unwrap().clone();
+    println!("  [k47] heard in total: {:?}", all.iter().map(|(p, _)| p).collect::<Vec<_>>());
+    assert!(
+        saw("fail").is_none(),
+        "⛔ K-47: the subscriber HEARD of {prefix}fail, a write whose commit failed \
+         ({fail_status}). A notification left before its write was kept."
+    );
+    println!("  [k47] ✓ nothing of the failed write reached the subscriber in {window:?}");
+
+    client.close().await.ok();
+    Ok(())
+}
+
+/// One raw WebDriver `POST`, for the few commands fantoccini does not carry
+/// (`/moz/context`). Same `std::net` shape as `set_blackhole`.
+fn webdriver_post(path: &str, body: &str) -> Result<String, Box<dyn std::error::Error>> {
+    use std::io::{Read, Write};
+    let url = webdriver_url();
+    let host = url.trim_start_matches("http://").trim_end_matches('/').to_string();
+    let mut sock = std::net::TcpStream::connect(host.as_str())?;
+    sock.set_read_timeout(Some(Duration::from_secs(60)))?;
+    let req = format!(
+        "POST {path} HTTP/1.1\r\nHost: {host}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    );
+    sock.write_all(req.as_bytes())?;
+    let mut out = String::new();
+    sock.read_to_string(&mut out)?;
+    Ok(out)
+}
+
+/// A session with extra Firefox `args`, configured as [`setup`]'s is.
+async fn connect_with_args(args: &[&str]) -> Result<Client, Box<dyn std::error::Error>> {
+    let mut caps = serde_json::Map::new();
+    caps.insert("moz:firefoxOptions".to_string(), serde_json::json!({ "args": args }));
+    let client = ClientBuilder::native().capabilities(caps).connect(&webdriver_url()).await?;
+    client
+        .update_timeouts(fantoccini::wd::TimeoutConfiguration::new(
+            Some(Duration::from_secs(30)),
+            Some(Duration::from_secs(60)),
+            Some(Duration::from_secs(0)),
+        ))
+        .await?;
+    Ok(client)
+}
+
+/// Run `script` (an async-callback body) in Firefox's **chrome** context, where
+/// `IOUtils` can create and remove a directory in the browser's filesystem. The
+/// session must have been started with `-remote-allow-system-access`.
+async fn in_chrome_context(client: &Client, script: &str) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
+    let sid = client.session_id().await?.ok_or("no session id")?;
+    webdriver_post(&format!("/session/{sid}/moz/context"), r#"{"context":"chrome"}"#)?;
+    let out = client.execute_async(script, vec![]).await;
+    webdriver_post(&format!("/session/{sid}/moz/context"), r#"{"context":"content"}"#)?;
+    Ok(out?)
+}
+
+/// ⛔⛔⛔ **R-10: a write and a revocation that answered survive a browser KILL**
+/// (`BACKLOG.md` B-153; core-rust `-17-f` §3: *"the kill-and-reload e2e is yours"*).
+///
+/// Under *a write is kept before it answers*, an acknowledged write and an
+/// acknowledged revocation marker must both be on disk when the answer comes. So
+/// killing the whole browser right after must lose neither. That is K5's first
+/// branch: *every marker survives*. ⚠ It kills **after** the answer, which is
+/// what the contract promises; a kill timed mid-commit is not something a gate
+/// can hit deterministically.
+///
+/// **The kill harness is WebDriver alone** (proven by hand first; see the
+/// handoff): a chrome-context session makes a fresh profile directory
+/// (Firefox will not create one), session 1 runs on it with `-profile` and is
+/// killed by `about:crashparent` (the parent process, not a tab), and session 2
+/// reopens the same profile. geckodriver's own temp profile cannot be used: it
+/// is deleted when Firefox dies.
+///
+/// | leg | before the kill | after it |
+/// |---|---|---|
+/// | durability | `write ok` answers `200` | a dispatched `get` of it answers `200` |
+/// | revocation | the subscriber's renewed token reads `200`; the owner revokes it (`200`); it reads `403` | the marker reads back by dispatch (`200`). A fresh renew reads `200`, the control that the tab is reachable and grants at all |
+///
+/// The probe is `src/commit_probe.rs` in command mode; grep both together.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_answered_write_and_revocation_survive_a_browser_kill(
+) -> Result<(), Box<dyn std::error::Error>> {
+    use entity_peer::transport::WebSocketListener;
+    use entity_peer::PeerConfig;
+
+    let sub = entity_sdk::PeerContextBuilder::new()
+        .generate_keypair()
+        .config(PeerConfig { debug_open_grants: true, ..PeerConfig::default() })
+        .build()?;
+    let pid_n = sub.peer_id().to_string();
+    let shared_n = sub.peer_shared();
+    let listener = WebSocketListener::bind("127.0.0.1:0").await?;
+    let address = format!("ws://{}", listener.socket_addr());
+    let serve = shared_n.clone();
+    tokio::spawn(async move {
+        let _ = entity_peer::server::run(listener, serve).await;
+    });
+
+    // `setup` reaps the grid and starts the dist server; its own session is
+    // not the one this gate needs, so it goes at once.
+    let (first, _server) = setup().await?;
+    first.close().await.ok();
+
+    let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_nanos();
+    let profile = format!("/tmp/e2e-kept-profile-{stamp}");
+    let sys = connect_with_args(&["-headless", "-remote-allow-system-access"]).await?;
+    let made = in_chrome_context(
+        &sys,
+        &format!(
+            "const cb = arguments[arguments.length - 1]; \
+             IOUtils.makeDirectory({profile:?}).then(() => cb('made'), e => cb('err ' + e));"
+        ),
+    )
+    .await?;
+    sys.close().await.ok();
+    assert_eq!(made, "made", "could not make the profile directory {profile}: {made}");
+
+    let encoded: String = address
+        .bytes()
+        .map(|b| match b {
+            b':' => "%3A".to_string(),
+            b'/' => "%2F".to_string(),
+            _ => (b as char).to_string(),
+        })
+        .collect();
+    let url = format!(
+        "http://localhost:{}/?log=info&commit_probe={encoded}&commit_probe_peer={pid_n}&commit_probe_cmd=1",
+        http_server_port()
+    );
+
+    // ── Helpers over one session.
+    async fn connected(client: &Client) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
+        let raw = poll_json(
+            client,
+            "return window.__ENTITY_COMMIT_PROBE__ || null;",
+            ASYNC_ROUND_TRIP_BUDGET,
+            |v| {
+                v.as_str()
+                    .and_then(|s| serde_json::from_str::<serde_json::Value>(s).ok())
+                    .is_some_and(|r| r["stage"] != "started")
+            },
+        )
+        .await?;
+        let r: serde_json::Value = serde_json::from_str(raw.as_str().unwrap_or("{}"))?;
+        println!("  [r10] probe: {r}");
+        if r["stage"] != "connected" {
+            return Err(format!("the probe did not connect: {r}").into());
+        }
+        Ok(r)
+    }
+    async fn command(
+        client: &Client,
+        seq: u64,
+        mut cmd: serde_json::Value,
+    ) -> Result<String, Box<dyn std::error::Error>> {
+        cmd["seq"] = seq.into();
+        client
+            .execute(
+                "window.__ENTITY_COMMIT_PROBE_CMD__ = arguments[0];",
+                vec![serde_json::Value::String(cmd.to_string())],
+            )
+            .await?;
+        let key = seq.to_string();
+        let raw = poll_json(
+            client,
+            "return window.__ENTITY_COMMIT_PROBE__ || null;",
+            ASYNC_ROUND_TRIP_BUDGET,
+            |v| {
+                v.as_str()
+                    .and_then(|s| serde_json::from_str::<serde_json::Value>(s).ok())
+                    .is_some_and(|r| r["results"].get(&key).is_some())
+            },
+        )
+        .await?;
+        let r: serde_json::Value = serde_json::from_str(raw.as_str().unwrap_or("{}"))?;
+        let answer = r["results"][&key].as_str().unwrap_or_default().to_string();
+        println!("  [r10] {cmd} → {answer}");
+        Ok(answer)
+    }
+    async fn renew(
+        shared: &Arc<entity_peer::PeerShared>,
+        pid: &str,
+    ) -> Result<entity_hash::Hash, Box<dyn std::error::Error>> {
+        // After the kill the old connection may still be pooled until its
+        // socket is seen dead, so a renew is retried briefly.
+        let mut last = String::new();
+        for _ in 0..20 {
+            match entity_peer::remote::renew_held_grant(shared, pid).await {
+                Ok(h) => return Ok(h),
+                Err(e) => last = e.to_string(),
+            }
+            sleep(Duration::from_millis(250)).await;
+        }
+        Err(format!("connect:renew never answered: {last}").into())
+    }
+
+    let prefix_of = |pid: &str| format!("/{pid}/app/entity-browser/commit-probe/");
+    // `presented`: the token to carry EXPLICITLY. `None` reads on the held
+    // grant. After the kill the held grant belonged to a dead connection and
+    // the client refuses to send at all (`no originating authority`, a local
+    // 500), so a bare read there never reaches the tab: the revoked token is
+    // presented instead, and only the tab can answer it.
+    let read_with = |pid: String, presented: Option<entity_entity::Entity>| {
+        let fut = sub.execute(
+            format!("entity://{pid}/system/tree"),
+            "get",
+            entity_entity::Entity::new("system/empty", entity_ecf::to_ecf(&ciborium::Value::Null)).unwrap(),
+            entity_handler::ExecuteOptions {
+                resource: Some(entity_capability::ResourceTarget {
+                    targets: vec![format!("{}ok", prefix_of(&pid))],
+                    exclude: vec![],
+                }),
+                capability: presented,
+                ..Default::default()
+            },
+        );
+        async move {
+            match fut.await {
+                Ok(r) => r.status,
+                Err(e) => {
+                    // Say WHAT refused: a transport error on a connection to a
+                    // killed tab and the tab's own `403` are different facts,
+                    // and a bare status cannot tell them apart.
+                    println!("  [r10] read → {} ({e})", e.status_code());
+                    e.status_code()
+                }
+            }
+        }
+    };
+    let read = |pid: String| read_with(pid, None);
+
+    // ── Session 0: boot once and quit GRACEFULLY. ⛔ The tab's identity is a
+    // seed in `localStorage` (`persistence::system_seed`), which Firefox writes
+    // to disk lazily: a kill soon after a FIRST boot brings the tab back as a
+    // new peer and orphans its database (measured by this gate's first run;
+    // its own gate is `a_tab_killed_after_its_first_boot_comes_back_as_the_same_peer`,
+    // fixed 2026-11-18). It is a different defect from R-10's, so R-10 still
+    // starts from a warm profile and measures one thing.
+    let s0 = connect_with_args(&["-headless", "-profile", &profile]).await?;
+    s0.goto(&url).await?;
+    wait_for_boot(&s0, BOOT_BUDGET_MS).await?;
+    let warm = connected(&s0).await?;
+    s0.close().await?;
+
+    // ── Session 1: write, grant, revoke, and kill.
+    let s1 = connect_with_args(&["-headless", "-profile", &profile]).await?;
+    s1.goto(&url).await?;
+    wait_for_boot(&s1, BOOT_BUDGET_MS).await?;
+    let r = connected(&s1).await?;
+    let pid_a = r["peer_id"].as_str().unwrap_or_default().to_string();
+    assert_eq!(warm["peer_id"], r["peer_id"], "a graceful quit did not keep the identity either: {warm} / {r}");
+
+    let wrote = command(&s1, 1, serde_json::json!({ "op": "write", "leaf": "ok", "n": 1 })).await?;
+    assert_eq!(wrote, "200", "the write before the kill did not answer 200: {wrote}");
+    let token = renew(&shared_n, &pid_a).await?;
+    let token_entity = shared_n
+        .content_store
+        .load(&token)
+        .await
+        .map_err(|e| format!("the renewed token's entity could not be read: {e}"))?
+        .ok_or("the renewed token's entity is not in the subscriber's store")?;
+    assert_eq!(read(pid_a.clone()).await, 200, "control: the renewed grant must read before the revoke");
+    let revoked = command(&s1, 2, serde_json::json!({ "op": "revoke", "token": token.to_hex() })).await?;
+    assert_eq!(revoked, "200", "the revoke did not answer 200: {revoked}");
+    assert_eq!(read(pid_a.clone()).await, 403, "the revoked token still reads BEFORE the kill");
+
+    let killed = s1.goto("about:crashparent").await;
+    println!("  [r10] about:crashparent → {killed:?}");
+    // `close` sends the DELETE that frees the grid's slot; it may report an
+    // error for a session whose browser is gone, which is expected.
+    let _ = s1.close().await;
+
+    // ── Session 2: the same profile, after the kill.
+    let s2 = connect_with_args(&["-headless", "-profile", &profile]).await?;
+    s2.goto(&url).await?;
+    wait_for_boot(&s2, BOOT_BUDGET_MS).await?;
+    let r = connected(&s2).await?;
+    let found = s2
+        .execute_async(
+            "const cb = arguments[arguments.length - 1]; \
+             indexedDB.databases().then(d => cb({ dbs: d.map(x => x.name), ls: Object.keys(localStorage) }));",
+            vec![],
+        )
+        .await?;
+    println!("  [r10] session 2 found: {found}");
+    assert_eq!(
+        r["peer_id"].as_str().unwrap_or_default(),
+        pid_a,
+        "the tab came back as a different peer, so the profile did not survive the kill and \
+         nothing below is a measurement of it"
+    );
+
+    let kept = command(&s2, 1, serde_json::json!({ "op": "get", "path": format!("{}ok", prefix_of(&pid_a)) })).await?;
+    let marker_path = format!("/{pid_a}/system/capability/revocations/{}", token.to_hex());
+    let marker = command(&s2, 2, serde_json::json!({ "op": "get", "path": marker_path })).await?;
+    let held = read_with(pid_a.clone(), Some(token_entity.clone())).await;
+    println!("  [r10] after the kill: write {kept}, marker {marker}, the revoked token presented reads {held}");
+    assert_eq!(kept, "200", "⛔ a write that answered 200 was LOST by a browser kill");
+    assert_eq!(marker, "200", "⛔ a revocation that answered 200 lost its MARKER to a browser kill (K5)");
+    // ⛔ 403, not merely "not 200": until 2026-11-18 this read went on the
+    // dead connection's held grant and answered a LOCAL 500 (`no originating
+    // authority`) without reaching the tab, so it passed whatever the tab
+    // would have said. -K DRAFT 2: a revoked root whose record survived is
+    // `403 capability_revoked`; one taken by K5's second branch is `403
+    // capability_denied`. Never 200, and never a refusal the tab did not give.
+    assert_eq!(held, 403, "⛔ the revoked token, presented after the kill, did not answer the tab's 403");
+
+    let fresh = renew(&shared_n, &pid_a).await?;
+    assert_ne!(fresh, token);
+    assert_eq!(read(pid_a.clone()).await, 200, "control: a fresh renew must read after the kill");
+    println!("  [r10] ✓ the write and the revocation survived the kill");
+
+    s2.close().await.ok();
+    let sys = connect_with_args(&["-headless", "-remote-allow-system-access"]).await?;
+    let _ = in_chrome_context(
+        &sys,
+        &format!(
+            "const cb = arguments[arguments.length - 1]; \
+             IOUtils.remove({profile:?}, {{ recursive: true }}).then(() => cb('removed'), e => cb('err ' + e));"
+        ),
+    )
+    .await;
+    sys.close().await.ok();
+    Ok(())
+}
+
+/// ⛔⛔ **B-160: a tab crashed right after its FIRST boot comes back as the same
+/// peer.** The identity is a seed the tab mints on first boot, and its IndexedDB
+/// database is named from it. Firefox writes `localStorage` to disk lazily, so a
+/// seed kept only there can be lost by a crash while the database it names
+/// survives, and the next boot then mints a new identity and orphans the old one.
+///
+/// It crashes **at once** after the first boot, which is the worst case for a
+/// lazy write. Same harness as R-10 (`about:crashparent` on a kept profile); it
+/// crashes only the Firefox this test launched.
+///
+/// | | session 1 (fresh profile) | session 2 (after the crash) |
+/// |---|---|---|
+/// | identity | one `entity-peer-*` database, the seed in `localStorage` | the SAME one database, and no second |
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_tab_killed_after_its_first_boot_comes_back_as_the_same_peer(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let (first, _server) = setup().await?;
+    first.close().await.ok();
+
+    let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_nanos();
+    let profile = format!("/tmp/e2e-first-boot-profile-{stamp}");
+    let sys = connect_with_args(&["-headless", "-remote-allow-system-access"]).await?;
+    let made = in_chrome_context(
+        &sys,
+        &format!(
+            "const cb = arguments[arguments.length - 1]; \
+             IOUtils.makeDirectory({profile:?}).then(() => cb('made'), e => cb('err ' + e));"
+        ),
+    )
+    .await?;
+    sys.close().await.ok();
+    assert_eq!(made, "made", "could not make the profile directory {profile}: {made}");
+
+    let url = format!("http://localhost:{}/?log=info", http_server_port());
+    // The identity databases on this profile: `entity-peer-{id}`, not the
+    // `-index` companions and not the seed's own keep.
+    async fn identities(client: &Client) -> Result<Vec<String>, Box<dyn std::error::Error>> {
+        let found = client
+            .execute_async(
+                "const cb = arguments[arguments.length - 1]; \
+                 indexedDB.databases().then(d => cb(d.map(x => x.name) \
+                   .filter(n => n.startsWith('entity-peer-') && !n.endsWith('-index')).sort()));",
+                vec![],
+            )
+            .await?;
+        Ok(serde_json::from_value(found)?)
+    }
+
+    // ── Session 1: a first boot on a fresh profile, crashed at once.
+    let s1 = connect_with_args(&["-headless", "-profile", &profile]).await?;
+    s1.goto(&url).await?;
+    wait_for_boot(&s1, BOOT_BUDGET_MS).await?;
+    let before = identities(&s1).await?;
+    println!("  [b160] session 1: {before:?}");
+    assert_eq!(before.len(), 1, "a first boot should make exactly one identity database: {before:?}");
+    let killed = s1.goto("about:crashparent").await;
+    println!("  [b160] about:crashparent → {killed:?}");
+    let _ = s1.close().await;
+
+    // ── Session 2: the same profile.
+    let s2 = connect_with_args(&["-headless", "-profile", &profile]).await?;
+    s2.goto(&url).await?;
+    wait_for_boot(&s2, BOOT_BUDGET_MS).await?;
+    let after = identities(&s2).await?;
+    println!("  [b160] session 2: {after:?}");
+    s2.close().await.ok();
+
+    let sys = connect_with_args(&["-headless", "-remote-allow-system-access"]).await?;
+    let _ = in_chrome_context(
+        &sys,
+        &format!(
+            "const cb = arguments[arguments.length - 1]; \
+             IOUtils.remove({profile:?}, {{ recursive: true }}).then(() => cb('removed'), e => cb('err ' + e));"
+        ),
+    )
+    .await;
+    sys.close().await.ok();
+
+    assert_eq!(
+        after, before,
+        "⛔ B-160: the tab came back as a DIFFERENT peer after a crash right after its first boot; \
+         the database {before:?} is orphaned"
+    );
+    println!("  [b160] ✓ the same peer after the crash");
+    Ok(())
+}
+
+/// ⛔ **B-162: a peer created in the Peers window survives a crash right after.**
+/// B-160's shape, one drawer over: a created peer's key is kept in the vault
+/// (`entity_peers`, `localStorage`, written lazily by Firefox), while its roster
+/// entry and its `entity-peer-{id}` database are kept by strict IndexedDB
+/// commits. A crash can keep the roster and the data and lose the key, and boot
+/// then shows the peer as **stopped** (the roster/vault join in `app.rs`), with
+/// its data unreachable.
+///
+/// The profile is warmed by a graceful first session, so the only thing the crash
+/// can lose is what session 1 created. Same harness as B-160.
+///
+/// | | session 1 (warm profile) | session 2 (after the crash) |
+/// |---|---|---|
+/// | the created peer | one more user row, running, one more `entity-peer-*` database | the same rows, none stopped |
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_peer_created_just_before_a_crash_comes_back_running(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let (first, _server) = setup().await?;
+    first.close().await.ok();
+
+    let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_nanos();
+    let profile = format!("/tmp/e2e-created-peer-profile-{stamp}");
+    let sys = connect_with_args(&["-headless", "-remote-allow-system-access"]).await?;
+    let made = in_chrome_context(
+        &sys,
+        &format!(
+            "const cb = arguments[arguments.length - 1]; \
+             IOUtils.makeDirectory({profile:?}).then(() => cb('made'), e => cb('err ' + e));"
+        ),
+    )
+    .await?;
+    sys.close().await.ok();
+    assert_eq!(made, "made", "could not make the profile directory {profile}: {made}");
+
+    let url = format!("http://localhost:{}/?log=info", http_server_port());
+    async fn databases(client: &Client) -> Result<Vec<String>, Box<dyn std::error::Error>> {
+        let found = client
+            .execute_async(
+                "const cb = arguments[arguments.length - 1]; \
+                 indexedDB.databases().then(d => cb(d.map(x => x.name) \
+                   .filter(n => n.startsWith('entity-peer-') && !n.endsWith('-index')).sort()));",
+                vec![],
+            )
+            .await?;
+        Ok(serde_json::from_value(found)?)
+    }
+    // The Peers window's rows: how many, and how many are stopped. Opens the
+    // window from the palette if the session did not restore it.
+    const PEERS_ROWS: &str = r#"
+        const layer = document.getElementById('dom-layer');
+        if (!layer) return null;
+        const root = layer.shadowRoot || layer;
+        for (const sec of root.querySelectorAll('section.window')) {
+            const h2 = sec.querySelector('h2');
+            if (!h2 || h2.textContent.trim() !== 'Peers') continue;
+            const rows = sec.querySelectorAll('tbody tr:not(.peer-group)');
+            return { rows: rows.length, stopped: sec.querySelectorAll('td.addr-stopped').length };
+        }
+        return null;
+    "#;
+    async fn peers_rows(client: &Client) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
+        if client.execute(PEERS_ROWS, vec![]).await?.is_null() {
+            spawn_window_labeled(client, "+ Peers").await?;
+        }
+        poll_json(client, PEERS_ROWS, ASYNC_ROUND_TRIP_BUDGET, |v| v["rows"].as_i64().unwrap_or(0) >= 1).await
+    }
+
+    // ── Session 0: warm the profile, and quit gracefully.
+    let s0 = connect_with_args(&["-headless", "-profile", &profile]).await?;
+    s0.goto(&url).await?;
+    wait_for_boot(&s0, BOOT_BUDGET_MS).await?;
+    s0.close().await?;
+
+    // ── Session 1: create a saved peer, and crash once it is shown running.
+    let s1 = connect_with_args(&["-headless", "-profile", &profile]).await?;
+    s1.goto(&url).await?;
+    wait_for_boot(&s1, BOOT_BUDGET_MS).await?;
+    let dbs_before = databases(&s1).await?;
+    let rows_before = peers_rows(&s1).await?;
+    let clicked = s1.execute(&create_peer_form_js("frontend-idb"), vec![]).await?;
+    assert_eq!(clicked.as_str(), Some("clicked"), "could not create a saved peer from the Peers window: {clicked}");
+    let want = rows_before["rows"].as_i64().unwrap_or(0) + 1;
+    let rows_made = poll_json(&s1, PEERS_ROWS, ASYNC_ROUND_TRIP_BUDGET, |v| v["rows"].as_i64() == Some(want)).await?;
+    let deadline = Instant::now() + ASYNC_ROUND_TRIP_BUDGET;
+    let mut dbs_made = databases(&s1).await?;
+    while dbs_made.len() <= dbs_before.len() && Instant::now() < deadline {
+        sleep(Duration::from_millis(100)).await;
+        dbs_made = databases(&s1).await?;
+    }
+    println!("  [b162] session 1: rows {rows_before} → {rows_made}, databases {dbs_before:?} → {dbs_made:?}");
+    assert_eq!(rows_made["rows"].as_i64(), Some(want), "the created peer never showed in the Peers window");
+    assert_eq!(rows_made["stopped"].as_i64(), Some(0), "the created peer is stopped before any crash: {rows_made}");
+    assert_eq!(dbs_made.len(), dbs_before.len() + 1, "the created peer has no database of its own: {dbs_made:?}");
+
+    let killed = s1.goto("about:crashparent").await;
+    println!("  [b162] about:crashparent → {killed:?}");
+    let _ = s1.close().await;
+
+    // ── Session 2: the same profile.
+    let s2 = connect_with_args(&["-headless", "-profile", &profile]).await?;
+    s2.goto(&url).await?;
+    wait_for_boot(&s2, BOOT_BUDGET_MS).await?;
+    let dbs_after = databases(&s2).await?;
+    peers_rows(&s2).await?;
+    // A spawned peer can join the table a frame after boot; the last value read is the answer.
+    let rows_after = poll_json(&s2, PEERS_ROWS, ASYNC_ROUND_TRIP_BUDGET, |v| {
+        v["rows"].as_i64() == Some(want) && v["stopped"].as_i64() == Some(0)
+    })
+    .await?;
+    let vault = s2.execute("return localStorage.getItem('entity_peers') || '';", vec![]).await?;
+    println!(
+        "  [b162] session 2: rows {rows_after}, databases {dbs_after:?}, vault lines {}",
+        vault.as_str().unwrap_or("").lines().filter(|l| !l.trim().is_empty()).count()
+    );
+    s2.close().await.ok();
+
+    let sys = connect_with_args(&["-headless", "-remote-allow-system-access"]).await?;
+    let _ = in_chrome_context(
+        &sys,
+        &format!(
+            "const cb = arguments[arguments.length - 1]; \
+             IOUtils.remove({profile:?}, {{ recursive: true }}).then(() => cb('removed'), e => cb('err ' + e));"
+        ),
+    )
+    .await;
+    sys.close().await.ok();
+
+    assert_eq!(dbs_after, dbs_made, "the crash changed which identity databases exist: {dbs_made:?} → {dbs_after:?}");
+    assert_eq!(
+        rows_after["rows"].as_i64(),
+        Some(want),
+        "⛔ B-162: the created peer is GONE from the Peers window after the crash: {rows_after}"
+    );
+    assert_eq!(
+        rows_after["stopped"].as_i64(),
+        Some(0),
+        "⛔ B-162: the created peer came back STOPPED after the crash — its roster entry and database \
+         were kept and its key was not: {rows_after}"
+    );
+    println!("  [b162] ✓ the created peer came back running");
+    Ok(())
+}

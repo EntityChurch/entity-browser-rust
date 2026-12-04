@@ -62,6 +62,7 @@ frees, when, which heap, what's the failure mode?*
 | Subscription handle (`WindowWatch`) | Rust-owned, wraps L0 `subscribe` | dropped on window close → callback cancelled | not dropped → callback fires into a dead window (AP5) |
 | Tree entity (persisted) | OPFS / IndexedDB / in-memory per arm | **only when we delete it** — store does not auto-GC | orphaned entity accumulates (D9-persistence); offline-wipe loses it (AP8) |
 | Keypair / seed | localStorage | explicit clear only | survives reload — **identity durability** (axis A); distinct from tree-**data** durability (axis B, the store row above) |
+| Keypair / seed — durable copy (B-160, B-162) | IndexedDB `entity-identity` (`seeds`: `system`, `vault` = `"{generation}\n{vault}"`), strict commit | explicit clear only | settled at boot **before** anything derives from the seed or reads the vault (`persistence::settle_system_seed`, `settle_peer_vault`); the newer generation wins (`entity_peers_generation` in localStorage); a this-tab peer's key is kept before its database is built. **Fallback:** past a 3 s budget or on any IDB error, boot runs on localStorage alone |
 
 **Our own allocations, bucketed:** every object this app creates falls into one
 of these rows. ⏳ **EMPIRICAL PASS PENDING (B1):** an exhaustive per-`new`/`put`

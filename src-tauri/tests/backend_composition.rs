@@ -222,8 +222,9 @@ fn the_desktop_backend_carries_the_extensions_the_browser_does() {
 ///
 /// # Why this runs ENFORCED
 ///
-/// The desktop default is `debug_open_grants` (`ENTITY_BROWSER_ENFORCE` unset),
-/// which authorizes everything — so this test would pass with the default grant
+/// The desktop's opt-in open posture (`debug_open_grants`, via
+/// `ENTITY_BROWSER_OPEN_GRANTS=1`; the default enforces since `B-107`)
+/// authorizes everything — so this test would pass with the default grant
 /// **deleted** and prove nothing about what a stranger may read. Same reasoning
 /// as `tests/signaling_node.rs`'s header, and the same mutation check: the
 /// reader here holds no authored grant of any kind.

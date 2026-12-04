@@ -503,19 +503,24 @@ pub fn chunk_estimate(size: u64) -> u64 {
 /// bytes, and routing it through the peer would need a `ContentStore` the
 /// Worker arm cannot hand out.
 pub fn chunk_bytes(raw: &[u8]) -> Result<(Entity, Vec<Entity>), String> {
-    let store: Arc<dyn ContentStore> = Arc::new(MemoryContentStore::new());
+    let scratch = Arc::new(MemoryContentStore::new());
+    let store: Arc<dyn ContentStore> = scratch.clone();
     let blob_hash =
         create_blob_fastcdc(&store, raw, CHUNK_TARGET).map_err(|e| format!("chunking failed: {e}"))?;
-    let blob = store
+    // The scratch store is memory: read its entries directly, not through the
+    // trait's synchronous `get` (K-57; step 5 deletes it).
+    let held: std::collections::HashMap<Hash, Entity> = scratch.entries().into_iter().collect();
+    let blob = held
         .get(&blob_hash)
+        .cloned()
         .ok_or_else(|| "chunker did not store its own blob".to_string())?;
     let (_total, chunk_hashes) =
         blob_chunk_hashes(&store, &blob_hash).map_err(|e| format!("blob decode: {e}"))?;
     let chunks = chunk_hashes
         .into_iter()
         .map(|h| {
-            store
-                .get(&h)
+            held.get(&h)
+                .cloned()
                 .ok_or_else(|| format!("chunker did not store chunk {}", h.to_hex()))
         })
         .collect::<Result<Vec<_>, String>>()?;
@@ -586,10 +591,6 @@ pub async fn ingest_into(dispatch: &DispatchHandle, namespace: &str, raw: &[u8])
 /// chunker holds at most ~3 MiB of it.
 pub const READ_PIECE_BYTES: u64 = 1 << 20;
 
-/// More bytes than this waiting to be saved, and [`ingest_stream`] waits for
-/// them before it ingests the next chunk.
-pub const SETTLE_ABOVE_BYTES: u64 = 4 << 20;
-
 /// ⭐ **Ingest a file of `size` bytes a chunk at a time**, reading it through
 /// `read(start, end)` (`end` exclusive, never past `size`). Returns the blob
 /// manifest, as [`ingest_into`] does.
@@ -601,10 +602,9 @@ pub const SETTLE_ABOVE_BYTES: u64 = 4 << 20;
 /// larger than it) and the manifest goes in the last batch, so a small file is still one `ingest` and the
 /// file is never named before all its chunks are held. The cut is
 /// [`entity_content::FastCdcChunker`]'s, byte-identical to [`chunk_bytes`]'s, so
-/// the same file has the same id however it was read. Between batches the store
-/// is let catch up ([`DispatchHandle::settle_writes`]): on the main-thread store
-/// writes queue in memory, and an upload faster than the disk would hold the
-/// whole file there again.
+/// the same file has the same id however it was read. Each batch's `ingest` is
+/// committed before it answers, so an upload faster than the disk waits on the
+/// disk instead of holding the whole file in memory.
 pub async fn ingest_stream<F, R>(dispatch: &DispatchHandle, namespace: &str, size: u64, mut read: F) -> Result<Entity, String>
 where
     F: FnMut(u64, u64) -> R,
@@ -638,7 +638,6 @@ where
                 if !batch.is_empty() && batch_bytes + chunk.data.len() > CHUNK_TARGET {
                     ingest_batch(dispatch, &resource, None, std::mem::take(&mut batch)).await?;
                     batch_bytes = 0;
-                    dispatch.settle_writes(SETTLE_ABOVE_BYTES).await?;
                 }
                 batch_bytes += chunk.data.len();
                 batch.push(chunk);
@@ -648,13 +647,8 @@ where
         }
     }
     let blob = chunker.blob().map_err(|e| format!("chunking failed: {e}"))?;
+    // ⛔ `B-153` H5: a failed commit is this file's `Err`, never an *added*.
     ingest_batch(dispatch, &resource, Some(&blob), batch).await?;
-    // ⛔ `B-153` H5: **and after the last batch, so after every file.** A file of
-    // one batch (every file up to ~1–2 MiB) never reached the settle above, so
-    // ten thousand small files queued in memory on a full disk and were all
-    // reported added. Below the threshold this returns at once; a failed save
-    // is this file's `Err`, never an *added*.
-    dispatch.settle_writes(SETTLE_ABOVE_BYTES).await?;
     Ok(blob)
 }
 
@@ -937,7 +931,11 @@ pub async fn read_range_in(
             }
         }
         for h in batch {
-            let chunk = store.get(h).ok_or_else(|| format!("chunk {} left the scratch store", h.to_hex()))?;
+            let chunk = store
+                .load(h)
+                .await
+                .map_err(|e| format!("chunk {} could not be read: {e}", h.to_hex()))?
+                .ok_or_else(|| format!("chunk {} left the scratch store", h.to_hex()))?;
             let payload = chunk_payload(&chunk)?;
             let n = payload.len() as u64;
             if i == known.lens.len() {
@@ -988,7 +986,7 @@ pub async fn get_own_entity(dispatch: &DispatchHandle, namespace: &str, hash: &H
     let store: Arc<dyn ContentStore> = Arc::new(MemoryContentStore::new());
     let ns = namespace_resource_for(&dispatch.local_peer_id(), namespace);
     fetch_into(dispatch, Holder::Local, &ns, &store, &[*hash]).await?;
-    Ok(store.get(hash))
+    store.load(hash).await.map_err(|e| format!("{} could not be read: {e}", hash.to_hex()))
 }
 
 /// What [`hold_from`] had to move: `fetched` of the blob's `total` chunks came
@@ -1038,7 +1036,11 @@ pub async fn hold_from(
     // ⛔ `B-153` H6: **before any chunk is read or fetched.** A kept file over the
     // limit lands in a folder whose whole-file readers die on it later.
     admit_received(size)?;
-    let blob_entity = head.get(blob).ok_or("the blob left the scratch store")?;
+    let blob_entity = head
+        .load(blob)
+        .await
+        .map_err(|e| format!("the blob could not be read: {e}"))?
+        .ok_or("the blob left the scratch store")?;
     let total = chunk_hashes.len();
 
     // ⭐ `B-153` P3b: **a batch at a time, never the file.** Each batch is read
@@ -1064,10 +1066,16 @@ pub async fn hold_from(
                 ));
             }
         }
-        let chunks = batch
-            .iter()
-            .map(|h| store.get(h).ok_or_else(|| format!("chunk {} left the scratch store", h.to_hex())))
-            .collect::<Result<Vec<_>, String>>()?;
+        let mut chunks = Vec::with_capacity(batch.len());
+        for h in batch.iter() {
+            chunks.push(
+                store
+                    .load(h)
+                    .await
+                    .map_err(|e| format!("chunk {} could not be read: {e}", h.to_hex()))?
+                    .ok_or_else(|| format!("chunk {} left the scratch store", h.to_hex()))?,
+            );
+        }
         for chunk in &chunks {
             bytes += chunk_payload_len(chunk)?;
             // A manifest that declares less than its chunks carry is refused at
@@ -1083,7 +1091,6 @@ pub async fn hold_from(
         }
         fetched += from_peer;
         ingest_batch(dispatch, &local_ns, None, chunks).await?;
-        dispatch.settle_writes(SETTLE_ABOVE_BYTES).await?;
     }
     // What the whole-file reassembly checked, without the whole file: every
     // chunk is a chunk, and together they are the size the manifest says.
@@ -1095,9 +1102,6 @@ pub async fn hold_from(
     }
     if !blob_was_held || fetched > 0 {
         ingest_batch(dispatch, &local_ns, Some(&blob_entity), Vec::new()).await?;
-        // `B-153` H5: the last write waits for the store too, or a folder of
-        // small files is all queued in memory and reported held.
-        dispatch.settle_writes(SETTLE_ABOVE_BYTES).await?;
     }
     Ok(Held { fetched, total })
 }
@@ -1238,7 +1242,11 @@ async fn walk_closure_bounded<P: Fn(usize, usize), S: FnMut(&[u8])>(
             }
         }
         for h in batch {
-            let chunk = store.get(h).ok_or_else(|| format!("chunk {} left the scratch store", h.to_hex()))?;
+            let chunk = store
+                .load(h)
+                .await
+                .map_err(|e| format!("chunk {} could not be read: {e}", h.to_hex()))?
+                .ok_or_else(|| format!("chunk {} left the scratch store", h.to_hex()))?;
             if chunk.entity_type != entity_types::TYPE_CONTENT_CHUNK {
                 return Err(format!("{} is a {}, not a chunk", h.to_hex(), chunk.entity_type));
             }
@@ -1562,26 +1570,6 @@ mod tests {
         assert_eq!(asked, 2, "a range in the last chunk asked for {asked} hashes of a {}-chunk file", chunks.len());
     }
 
-    /// ⛔ `B-153` H5: **a small file waits for the store too, and a failed save
-    /// is that file's error.** One batch never reached the between-batches
-    /// settle, so on a full disk it was queued in memory and reported added.
-    #[tokio::test]
-    async fn a_small_file_waits_for_the_store_and_a_failed_save_is_its_error() {
-        let peers = crate::peers::Peers::new_direct();
-        let pid = peers.primary_peer_id().to_string();
-        let dispatch = peers.dispatch_handle(&pid).expect("routed");
-        let before = crate::dispatch_handle::settle_test::calls();
-        ingest_into(&dispatch, NAMESPACE, b"one small file").await.expect("a small file");
-        assert!(crate::dispatch_handle::settle_test::calls() > before, "a one-batch file asked the store to settle");
-
-        let _full = crate::dispatch_handle::settle_test::fail_with("the disk is full");
-        let err = ingest_into(&dispatch, NAMESPACE, b"another small file").await.expect_err("its save failed");
-        assert!(err.contains("the disk is full"), "{err}");
-        let err = offer_file(&dispatch, "notes.txt", b"a third").await.expect_err("an offer of it too");
-        assert!(err.contains("the disk is full"), "{err}");
-        assert!(read_own_offers(&peers, &pid).is_empty(), "a file whose save failed is never listed");
-    }
-
     /// ⭐ `B-153` P3: **a file ingested a piece at a time is the same file** — the
     /// id [`chunk_bytes`] gives it, every chunk held, the bytes back exact — and
     /// it was read in order, never more than [`READ_PIECE_BYTES`] at once, and
@@ -1840,8 +1828,8 @@ mod tests {
             .collect()
     }
 
-    #[test]
-    fn chunking_is_content_addressed_and_complete() {
+    #[tokio::test(flavor = "current_thread")]
+    async fn chunking_is_content_addressed_and_complete() {
         // ~5 targets of bytes, so the blob really lists several chunks.
         let raw = noise(CHUNK_TARGET * 5 + 7, 0x5eed);
         let (blob, chunks) = chunk_bytes(&raw).unwrap();
@@ -1860,7 +1848,7 @@ mod tests {
             listed,
             chunks.iter().map(|c| c.content_hash).collect::<Vec<_>>()
         );
-        assert_eq!(entity_content::reassemble(&store, &blob.content_hash).unwrap(), raw);
+        assert_eq!(entity_content::reassemble_async(&store, &blob.content_hash).await.unwrap(), raw);
 
         // Identical bytes chunk to an identical blob — this is what makes the
         // blob hash usable as the offer id (re-offering overwrites one row).
@@ -1936,8 +1924,8 @@ mod tests {
     /// A user can pick a 0-byte file, so the chunker has to have an answer for
     /// one. Whatever it is, it must be an answer and not a panic — and the
     /// count we *state* before the work starts has to agree with it.
-    #[test]
-    fn an_empty_file_chunks_without_panicking() {
+    #[tokio::test(flavor = "current_thread")]
+    async fn an_empty_file_chunks_without_panicking() {
         match chunk_bytes(b"") {
             Ok((blob, chunks)) => {
                 // Round-trips to nothing, which is the honest result.
@@ -1946,7 +1934,10 @@ mod tests {
                 for c in &chunks {
                     store.put(c.clone()).unwrap();
                 }
-                assert_eq!(entity_content::reassemble(&store, &blob.content_hash).unwrap(), Vec::<u8>::new());
+                assert_eq!(
+                    entity_content::reassemble_async(&store, &blob.content_hash).await.unwrap(),
+                    Vec::<u8>::new()
+                );
                 assert!(
                     chunks.len() as u64 <= chunk_estimate(0),
                     "an empty file must not claim more chunks than the count the \

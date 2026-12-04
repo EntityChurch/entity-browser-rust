@@ -89,7 +89,7 @@ async fn build_backend(
     peer_b.start_engines(&shared_b);
     peer_b
         .local_files_handler()
-        .add_root(
+        .add_root_async(
             "shared",
             RootConfigData {
                 prefix: "local/files/shared/".to_string(),
@@ -98,6 +98,7 @@ async fn build_backend(
                 ..Default::default()
             },
         )
+        .await
         .expect("add root");
 
     // Seed the share (direct FS write is picked up by `list` — see the
@@ -317,10 +318,11 @@ async fn file_transfer_reads_work_under_authored_grant() {
     let a_hex = shared_a.identity_hash.to_hex();
     shared_b
         .tree
-        .put(
+        .put_async(
             &format!("/{}/system/capability/policy/{}", pid_b, a_hex),
             file_transfer_policy(&pid_b, &a_hex),
         )
+        .await
         .expect("author policy grant");
 
     dial(&shared_a, &addr).await;

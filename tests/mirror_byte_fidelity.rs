@@ -100,7 +100,7 @@ fn canonical_data() -> Vec<u8> {
     )]))
 }
 
-fn store_and_read_back(entity: Entity) -> Entity {
+async fn store_and_read_back(entity: Entity) -> Entity {
     let peer = PeerBuilder::new()
         .keypair(Keypair::from_seed([7u8; 32]))
         .content_store(Arc::new(MemoryContentStore::new()))
@@ -108,7 +108,11 @@ fn store_and_read_back(entity: Entity) -> Entity {
         .build()
         .expect("peer builds");
     let hash = peer.content_store().put(entity).expect("store accepts the foreign entity");
-    peer.content_store().get(&hash).expect("the stored entity reads back")
+    peer.content_store()
+        .load(&hash)
+        .await
+        .expect("the read answers")
+        .expect("the stored entity reads back")
 }
 
 /// **The anti-vacuity guard.** If this fails, the fixture is canonical after all
@@ -136,8 +140,8 @@ fn a_normalizing_path_would_destroy_this_entity() {
 
 /// **Arch's question, answered.** Foreign bytes in, through a real content
 /// store, out through the exact call the publisher emits with.
-#[test]
-fn a_real_store_re_serves_a_foreign_encoding_byte_for_byte() {
+#[tokio::test(flavor = "current_thread")]
+async fn a_real_store_re_serves_a_foreign_encoding_byte_for_byte() {
     let foreign = foreign_data();
     let authored = Entity::new(FOREIGN_TYPE, foreign.clone()).expect("foreign entity");
     let authored_hash = authored.content_hash;
@@ -152,7 +156,7 @@ fn a_real_store_re_serves_a_foreign_encoding_byte_for_byte() {
     );
 
     // The durable hop: a real store, put and get.
-    let read_back = store_and_read_back(received);
+    let read_back = store_and_read_back(received).await;
     assert_eq!(
         read_back.data, foreign,
         "a real content store must hold the foreign payload verbatim"

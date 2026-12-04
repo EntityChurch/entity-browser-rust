@@ -560,13 +560,11 @@ impl FilesWindow {
         crate::monitor::save_ack::acknowledge(written, done, self.notice_slot());
     }
 
-    /// ⭐ For a flow that writes **later, in a spawned task, through a
-    /// [`holding`](crate::dispatch_handle::DispatchHandle::holding) handle**: a
-    /// mark taken now, before any of its writes, and the notice line — so its
-    /// outcome is said once the disk has it ([`Saying::say`]). Without the
-    /// mark a holding handle would say *done* about a write that is not on disk;
-    /// without the holding handle a struggling disk stops the flow half-done at
-    /// its first write and reads as *could not* (audit (h) item 4).
+    /// ⭐ For a flow that writes **later, in a spawned task**: a mark taken now,
+    /// before any of its writes, and the notice line — so its outcome is said
+    /// once the disk has it ([`Saying::say`]). A dispatched write is kept before
+    /// it answers; the mark is for any L0 write the flow makes beside it, which
+    /// the store still queues.
     #[cfg(target_arch = "wasm32")]
     fn saying(&self, peers: &Peers) -> Saying {
         Saying { written: peers.written_so_far(&self.peer_id), slot: self.notice_slot() }
@@ -731,9 +729,8 @@ impl FilesWindow {
         };
         #[cfg(target_arch = "wasm32")]
         {
-            // Holding: a held write is the rule set (the toggle redraws from the
-            // tree); the status bar and its banner say whether it is on disk.
-            let (notice, flag, id, dispatch) = (self.notice.clone(), self.watch.flag(), folder_id.to_string(), _dispatch.holding());
+            // A refused write is the notice; the toggle redraws from the tree.
+            let (notice, flag, id, dispatch) = (self.notice.clone(), self.watch.flag(), folder_id.to_string(), _dispatch.clone());
             wasm_bindgen_futures::spawn_local(async move {
                 if let Err(why) = crate::person_files::set_merge_rule(&dispatch, &id, rule).await {
                     *notice.borrow_mut() = Some(FilesNotice::Error(why));
@@ -762,7 +759,7 @@ impl FilesWindow {
         *self.compare.borrow_mut() = None;
         #[cfg(target_arch = "wasm32")]
         {
-            let (saying, id, copy, dispatch) = (self.saying(peers), folder_id.to_string(), copy.to_string(), _dispatch.holding());
+            let (saying, id, copy, dispatch) = (self.saying(peers), folder_id.to_string(), copy.to_string(), _dispatch.clone());
             wasm_bindgen_futures::spawn_local(async move {
                 let said = match crate::folder_sync::keep_one_copy(&dispatch, &id, &original, &copy, keep_copy).await {
                     Ok(()) => FilesNotice::Info(crate::i18n::t("files.keep_both_settled", &[("name", &original)])),
@@ -1243,7 +1240,7 @@ impl FilesWindow {
                 };
                 #[cfg(target_arch = "wasm32")]
                 {
-                    let (id, saying, dispatch) = (id.clone(), self.saying(peers), _dispatch.holding());
+                    let (id, saying, dispatch) = (id.clone(), self.saying(peers), _dispatch.clone());
                     wasm_bindgen_futures::spawn_local(async move {
                         let said = match crate::person_files::relabel(&dispatch, &id, &new_name).await {
                             Ok(()) => FilesNotice::Info(crate::i18n::t("files.renamed", &[("name", &new_name)])),
@@ -1662,7 +1659,7 @@ impl FilesWindow {
         };
         #[cfg(target_arch = "wasm32")]
         {
-            let (saying, dispatch) = (self.saying(peers), _dispatch.holding());
+            let (saying, dispatch) = (self.saying(peers), _dispatch.clone());
             wasm_bindgen_futures::spawn_local(async move {
                 let said = match crate::person_files::create_folder(&dispatch, &label).await {
                     // ⛔⛔ **Two success surfaces, because there are two success
@@ -1858,10 +1855,9 @@ impl FilesWindow {
         {
             let batch = self.upload.clone();
             let root_label = crate::i18n::t("files.place_hub", &[]);
-            // Holding, and said against a mark taken before the first file: a
-            // file the disk has not taken yet is placed (held and retried), not
-            // *could not be added*, and *Uploaded N files* waits for the disk.
-            let (saying, dispatch) = (self.saying(peers), dispatch.holding());
+            // Said against a mark taken before the first file, so *Uploaded N
+            // files* waits for the disk.
+            let (saying, dispatch) = (self.saying(peers), dispatch.clone());
             let flag = self.watch.flag();
             let tick_flag = flag.clone();
             let gate = self.upload_gate.clone();
@@ -1998,7 +1994,7 @@ impl FilesWindow {
         self.say(FilesNotice::Info(crate::i18n::t("files.keeping", &[("name", &folder.label)])));
         #[cfg(target_arch = "wasm32")]
         {
-            let (saying, dispatch) = (self.saying(peers), _dispatch.holding());
+            let (saying, dispatch) = (self.saying(peers), _dispatch.clone());
             wasm_bindgen_futures::spawn_local(async move {
                 use crate::folder_sync::KeepRefused;
                 let said = match crate::folder_sync::keep(&dispatch, &folder).await {
@@ -2086,7 +2082,7 @@ impl FilesWindow {
         *self.compare.borrow_mut() = None;
         #[cfg(target_arch = "wasm32")]
         {
-            let (saying, id, dispatch) = (self.saying(peers), folder_id.to_string(), _dispatch.holding());
+            let (saying, id, dispatch) = (self.saying(peers), folder_id.to_string(), _dispatch.clone());
             let label = crate::i18n::t("files.conflict_copy_label", &[]);
             wasm_bindgen_futures::spawn_local(async move {
                 let name = conflict.path.clone();

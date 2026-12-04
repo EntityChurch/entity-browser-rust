@@ -2070,12 +2070,12 @@ impl EntityApp {
                         },
                     );
                 }
-                // Flush before marking done: on the IDB arm the puts are
-                // write-behind, so a crash before the debounce would lose the
+                // Keep before marking done: the roster puts are L0 writes the
+                // IDB store queues, so a crash before they land would lose the
                 // backfill while the flag wrongly suppresses a retry. Worker/OPFS
-                // is flush-on-write (checkpoint None → treat as flushed).
-                let flushed = match self.peer_manager.idb_checkpoint() {
-                    Some(cp) => cp.checkpoint().await.is_ok(),
+                // is flush-on-write (None → treat as kept).
+                let flushed = match self.peer_manager.keep_unscoped() {
+                    Some(keep) => keep.await.is_ok(),
                     None => true,
                 };
                 if flushed {
@@ -2160,8 +2160,8 @@ impl EntityApp {
                     for id in &report.extra_in_roster {
                         crate::roster::remove_entry(&handle, &system_pid, id);
                     }
-                    if let Some(cp) = self.peer_manager.idb_checkpoint() {
-                        let _ = cp.checkpoint().await;
+                    if let Some(keep) = self.peer_manager.keep_unscoped() {
+                        let _ = keep.await;
                     }
                     tracing::info!(
                         shadowed = report.missing_from_roster.len(),
@@ -4008,7 +4008,7 @@ impl EntityApp {
         // step is a local dispatch — and it is behind a query flag, so no
         // ordinary boot pays for it. A probe of the storage layer has to run
         // where the storage layer is up and nothing else is competing for it.
-        #[cfg(target_arch = "wasm32")]
+        #[cfg(all(target_arch = "wasm32", feature = "probes"))]
         if crate::revision_probe::requested() {
             let reports = crate::revision_probe::run(&self.peer_manager, &primary_pid).await;
             crate::revision_probe::publish(&reports);
@@ -4027,10 +4027,27 @@ impl EntityApp {
         // here because the thing it measures is the reconcile's convergence as
         // the Worker arm's cache mirror seeds, which only exists while the
         // storage layer is coming up.
-        #[cfg(target_arch = "wasm32")]
+        #[cfg(all(target_arch = "wasm32", feature = "probes"))]
         if crate::share_probe::requested() {
             let report = crate::share_probe::run(&self.peer_manager, &primary_pid).await;
             crate::share_probe::publish(&report);
+        }
+
+        // (2d) `?commit_probe` — core-rust `K-47`'s wire falsifier. ⛔ **Spawned,
+        // unlike the two above** (`D23`): it dials a network peer and then waits
+        // on the gate's signals, so awaiting it here would hold the boot path on
+        // the network. See `commit_probe`'s module doc.
+        #[cfg(all(target_arch = "wasm32", feature = "probes"))]
+        if let Some((address, subscriber)) = crate::commit_probe::requested() {
+            if let Some(handle) = self.peer_manager.dispatch_handle(&primary_pid) {
+                let connect = self.peer_manager.connect_peer(&primary_pid, address);
+                wasm_bindgen_futures::spawn_local(crate::commit_probe::run(
+                    handle,
+                    primary_pid.clone(),
+                    connect,
+                    subscriber,
+                ));
+            }
         }
 
         // (3) Cache-awareness: pre-cache the MANIFESTS of every site each
@@ -5298,10 +5315,10 @@ impl EntityApp {
                                     self.peer_manager.system_peer_id(),
                                     peer_id,
                                 );
-                                if let Some(cp) = self.peer_manager.idb_checkpoint() {
+                                if let Some(keep) = self.peer_manager.keep_unscoped() {
                                     wasm_bindgen_futures::spawn_local(async move {
-                                        if let Err(e) = cp.checkpoint().await {
-                                            tracing::warn!(error = %e, "roster delete checkpoint failed");
+                                        if let Err(e) = keep.await {
+                                            tracing::warn!(error = %e, "roster delete keep failed");
                                         }
                                     });
                                 }
@@ -6720,14 +6737,14 @@ impl EntityApp {
         let xworker_broker = self.xworker_broker.clone();
         let boot_port = self.boot_control_port.clone();
         // Roster dual-write (Brick 3): capture the system-peer writer handle +
-        // id + IDB checkpoint BEFORE the spawn (the future can't borrow self).
+        // id + the keep BEFORE the spawn (the future can't borrow self).
         // The roster lives on the SYSTEM peer, so writer_handle() (system-bound)
-        // is correct here — NOT the per-peer writer_handle_for. The checkpoint
-        // is Some only on the Direct/IDB arm; awaiting it makes the create
-        // durable across an immediate reload.
+        // is correct here — NOT the per-peer writer_handle_for. The keep is
+        // Some only on the Direct arm; awaiting it makes the create durable
+        // across an immediate reload.
         let roster_handle = self.peer_manager.writer_handle();
         let roster_sys = self.peer_manager.system_peer_id().to_string();
-        let roster_checkpoint = self.peer_manager.idb_checkpoint();
+        let roster_keep = self.peer_manager.keep_unscoped();
         wasm_bindgen_futures::spawn_local(async move {
             match create_future.await {
                 Ok((new_pid, seed, _metadata)) => {
@@ -6751,9 +6768,9 @@ impl EntityApp {
                                 label: label_for_persist.clone(),
                             },
                         );
-                        if let Some(cp) = roster_checkpoint.as_ref() {
-                            if let Err(e) = cp.checkpoint().await {
-                                tracing::warn!(error = %e, "roster create checkpoint failed (frontend)");
+                        if let Some(keep) = roster_keep {
+                            if let Err(e) = keep.await {
+                                tracing::warn!(error = %e, "roster create keep failed (frontend)");
                             }
                         }
                     }
@@ -6794,15 +6811,31 @@ impl EntityApp {
         }
         let keypair = entity_crypto::Keypair::generate();
         let seed = keypair.secret_key_bytes();
+        let new_pid = keypair.peer_id().to_string();
         let queue = self.pending_idb_peers.clone();
         let event_log = self.event_log_writer.clone();
+        // ⛔ B-162: the key is in the vault, and the vault is KEPT (a strict
+        // commit), before the build creates `entity-peer-{id}`. Otherwise a
+        // crash can keep the database and lose the only key that opens it.
+        // The drain saves it again with the same values; a failed build takes
+        // it back out.
+        crate::persistence::save_peer_with_mode(
+            &new_pid,
+            &keypair,
+            label.as_deref(),
+            crate::peer_mode::PeerMode::FrontendIdb,
+        );
         wasm_bindgen_futures::spawn_local(async move {
+            if let Err(e) = crate::persistence::keep_peer_vault().await {
+                tracing::warn!(error = %e, "durable this-tab peer: the key could not be kept before the build");
+            }
             match crate::peers::Peers::build_idb_ctx(keypair).await {
                 Ok(ctx) => {
                     queue.borrow_mut().push(PendingIdbPeer { ctx, seed, label });
                 }
                 Err(e) => {
                     tracing::warn!(error = %e, "durable this-tab peer build failed");
+                    crate::persistence::delete_peer(&new_pid);
                     event_log.log(format!("Create peer failed: {e}"));
                 }
             }
@@ -7183,20 +7216,14 @@ impl EntityApp {
                         label: label.clone(),
                     },
                 );
-                if let Some(cp) = self.peer_manager.idb_checkpoint() {
-                    wasm_bindgen_futures::spawn_local(async move {
-                        if let Err(e) = cp.checkpoint().await {
-                            tracing::warn!(error = %e, "roster create checkpoint failed (frontend-idb)");
-                        }
-                    });
-                }
             }
-            // Checkpoint the NEW peer's own store so its initial state is durable
-            // across an immediate reload (the create-path flush, step 2 intent).
-            if let Some(cp) = self.peer_manager.idb_checkpoint_for(&new_pid) {
+            // Keep the roster write and the NEW peer's own store (its build's
+            // writes), so both survive an immediate reload. One wait covers
+            // both: `keep` waits on every store this tab holds.
+            if let Some(keep) = self.peer_manager.keep_unscoped() {
                 wasm_bindgen_futures::spawn_local(async move {
-                    if let Err(e) = cp.checkpoint().await {
-                        tracing::warn!(error = %e, "durable this-tab peer: create checkpoint failed");
+                    if let Err(e) = keep.await {
+                        tracing::warn!(error = %e, "durable this-tab peer: create keep failed");
                     }
                 });
             }
@@ -7239,10 +7266,10 @@ impl EntityApp {
                     label: label.clone(),
                 },
             );
-            if let Some(cp) = self.peer_manager.idb_checkpoint() {
+            if let Some(keep) = self.peer_manager.keep_unscoped() {
                 wasm_bindgen_futures::spawn_local(async move {
-                    if let Err(e) = cp.checkpoint().await {
-                        tracing::warn!(error = %e, "roster create checkpoint failed (backend)");
+                    if let Err(e) = keep.await {
+                        tracing::warn!(error = %e, "roster create keep failed (backend)");
                     }
                 });
             }

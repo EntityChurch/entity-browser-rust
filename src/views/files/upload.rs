@@ -75,8 +75,7 @@ pub fn needs_asking(files: usize, bytes: u64) -> bool {
 pub const PEAK_COPIES: u64 = 10;
 
 /// ⭐ …and no file costs more than this, whatever its size: the ingest streams a
-/// chunk at a time and waits for the store past
-/// [`crate::file_offer::SETTLE_ABOVE_BYTES`] (`B-153` P3).
+/// batch at a time, each committed before the next (`B-153` P3).
 pub const PEAK_BYTES: u64 = 32 << 20;
 
 /// ⛔ **Refuse a file this tab cannot hold, before reading a byte of it.** Running
@@ -271,9 +270,9 @@ pub async fn run(dispatch: DispatchHandle, batch: std::rc::Rc<Batch>, root_label
             }
             if let Some(why) = no_room_for(&name, size, growable_bytes()) {
                 // ⛔ `B-153` H5: the refusal says *reload*, and a reload discards
-                // writes still queued for the disk. So they are waited on first;
+                // L0 writes the store still queues. So they are waited on first;
                 // if they cannot be saved, that is said instead of the reload.
-                if let Err(e) = dispatch.settle_writes(0).await {
+                if let Err(e) = dispatch.keep().await {
                     return Err(not_saved_message(&name, &e));
                 }
                 return Err(why);
@@ -462,24 +461,6 @@ mod tests {
         assert_eq!(done.first_failure.as_ref().map(|(n, _)| n.as_str()), Some("broken.bin"));
     }
 
-    /// ⛔ `B-153` H5: **a small file whose save fails is a failure, never
-    /// *added*.** One batch never reached the between-batches settle, so on a
-    /// full disk every small file queued in memory and was counted done.
-    #[tokio::test]
-    async fn a_small_file_whose_save_fails_is_not_counted_added() {
-        let peers = Peers::new_direct();
-        let pid = peers.primary_peer_id().to_string();
-        let dispatch = peers.dispatch_handle(&pid).expect("routed");
-        let made = person_files::create_folder(&dispatch, "Full").await.expect("folder");
-        let _full = crate::dispatch_handle::settle_test::fail_with("the disk is full");
-        let batch = Rc::new(Batch::default());
-        batch.enqueue(jobs(3, &made.id));
-        let done = run(dispatch, batch, "Files Hub".into(), || {}).await;
-        assert_eq!((done.done, done.failed), (0, 3), "{:?}", done.first_failure);
-        assert!(done.first_failure.as_ref().is_some_and(|(_, why)| why.contains("the disk is full")), "{:?}", done.first_failure);
-        assert!(person_files::read_folder(&peers, &pid, &made.id).files.is_empty(), "nothing is listed as added");
-    }
-
     /// ⛔ `B-153` H5: **out of room, the refusal says *reload* only once nothing
     /// is waiting to be saved** — a reload discards queued writes. Saved: the
     /// reload advice. Not savable: it says so, and does not advise the reload.
@@ -497,7 +478,7 @@ mod tests {
         let why = first(batch).await.first_failure.map(|(_, w)| w).unwrap_or_default();
         assert!(why.contains("Reload the page"), "everything is saved: a reload is safe advice: {why}");
 
-        let full = crate::dispatch_handle::settle_test::fail_with("the disk is full");
+        let full = crate::dispatch_handle::keep_test::fail_with("the disk is full");
         let batch = Rc::new(Batch::default());
         batch.enqueue(jobs(1, &made.id));
         let why = first(batch).await.first_failure.map(|(_, w)| w).unwrap_or_default();

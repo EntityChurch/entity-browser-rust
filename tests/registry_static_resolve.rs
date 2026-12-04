@@ -54,6 +54,21 @@ use entity_store::{ContentStore, LocationIndex, MemoryContentStore, MemoryLocati
 
 const PAGE_TYPE: &str = "app/content-site/page/v1";
 
+/// `peer_issued::resolve_one` waits and can fail since core-rust's step 3 (`74022b1`). These stores are in
+/// memory, so a read error is a broken test, never "does not resolve": it panics rather than reading as `None`.
+fn resolve_one(
+    cs: &Arc<dyn ContentStore>,
+    li: &Arc<dyn LocationIndex>,
+    entry: &ResolverChainEntry,
+    name: &str,
+) -> Option<entity_registry::ResolutionResult> {
+    tokio::runtime::Builder::new_current_thread()
+        .build()
+        .expect("a test runtime")
+        .block_on(peer_issued::resolve_one(cs, li, entry, name))
+        .expect("an in-memory store reads")
+}
+
 const NAME_A: &str = "foundation.example";
 const NAME_B: &str = "protocol.example";
 const PAGE_A: &str = "sites/foundation/pages/index";
@@ -183,7 +198,7 @@ fn resolve_and_fetch(
     page_key: &str,
 ) -> Result<(String, Vec<u8>), String> {
     let (cs, li) = warm_from(registry_origin);
-    let result = peer_issued::resolve_one(&cs, &li, &pi_entry(registry_id), name)
+    let result = resolve_one(&cs, &li, &pi_entry(registry_id), name)
         .ok_or_else(|| format!("{name}: backend refused (verify/revocation/expiry)"))?;
     if !result.is_resolved() {
         return Err(format!("{name}: {}", result.status));
@@ -367,14 +382,14 @@ fn a_static_registry_host_can_no_longer_swap_which_binding_a_name_resolves_to() 
     // was asked for, so the genuinely-signed-but-wrong binding is refused.
     let (cs, li) = warm_from(&hostile);
     assert!(
-        peer_issued::resolve_one(&cs, &li, &pi_entry(&rid), NAME_A).is_none(),
+        resolve_one(&cs, &li, &pi_entry(&rid), NAME_A).is_none(),
         "the swap must be refused: the binding is genuinely registry-signed, but \
          its own body names {NAME_B}, and D1 makes that comparison"
     );
     // The control: the UNSWAPPED name still resolves, so the refusal above is
     // the name check and not a fixture that stopped resolving anything.
     let (cs_ok, li_ok) = warm_from(&reg.full);
-    let good = peer_issued::resolve_one(&cs_ok, &li_ok, &pi_entry(&rid), NAME_A)
+    let good = resolve_one(&cs_ok, &li_ok, &pi_entry(&rid), NAME_A)
         .expect("an unswapped name still resolves");
     assert_eq!(good.peer_id.as_deref(), Some(dom_a.peer_id.as_str()));
 
@@ -465,7 +480,7 @@ fn a_binding_forged_with_the_hosts_own_key_is_rejected_the_swap_is_not() {
         .insert(signature_pointer_path(&rid, &rogue_hash), rogue_sig_hash);
 
     let (cs, li) = warm_from(&hostile);
-    let got = peer_issued::resolve_one(&cs, &li, &pi_entry(&rid), NAME_A);
+    let got = resolve_one(&cs, &li, &pi_entry(&rid), NAME_A);
     assert!(
         got.is_none(),
         "a binding signed by a NON-PINNED key must be refused outright — this \
@@ -534,7 +549,7 @@ fn a_static_host_that_withholds_a_revocation_serves_the_revoked_name() {
     // Honest host: the revocation is served, and the name is refused.
     let (cs, li) = warm_from(&reg.full);
     assert!(
-        peer_issued::resolve_one(&cs, &li, &pi_entry(&rid), NAME_A).is_none(),
+        resolve_one(&cs, &li, &pi_entry(&rid), NAME_A).is_none(),
         "an honest origin must refuse a revoked binding — if this ever passes, \
          the fixture stopped building a real revocation and the arm below proves \
          nothing"
@@ -550,7 +565,7 @@ fn a_static_host_that_withholds_a_revocation_serves_the_revoked_name() {
         .retain(|p, _| !p.starts_with(&format!("/{rid}/system/registry/revocation/")));
 
     let (cs2, li2) = warm_from(&withholding);
-    let got = peer_issued::resolve_one(&cs2, &li2, &pi_entry(&rid), NAME_A)
+    let got = resolve_one(&cs2, &li2, &pi_entry(&rid), NAME_A)
         .expect("the backend returns a result");
     assert!(
         got.is_resolved(),
@@ -589,7 +604,7 @@ fn the_signed_binding_body_already_carries_the_name_that_would_catch_the_swap() 
     // the one comparison this test was written to argue for, so the swapped name
     // no longer resolves at all.
     assert!(
-        peer_issued::resolve_one(&cs, &li, &pi_entry(&rid), NAME_A).is_none(),
+        resolve_one(&cs, &li, &pi_entry(&rid), NAME_A).is_none(),
         "the one comparison this test asked for is now made"
     );
 
@@ -597,7 +612,9 @@ fn the_signed_binding_body_already_carries_the_name_that_would_catch_the_swap() 
     // signed body carries the name, which is WHY the comparison is possible
     // without a signed root. Read it straight out of the swapped binding.
     let decoded = BindingData::from_entity(
-        &cs.get(&binding_b).expect("the swapped binding body is cached"),
+        &common::wait(cs.load(&binding_b))
+            .expect("the read answers")
+            .expect("the swapped binding body is cached"),
     )
     .expect("decodes");
     assert_eq!(

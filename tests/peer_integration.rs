@@ -5,8 +5,9 @@
 //! (tokio runtime required).
 //!
 //! Path convention: all tree paths are peer-namespaced. The low-level
-//! tree.put()/get()/has() methods take raw paths (must include peer_id
-//! prefix). The execute() path qualifies automatically.
+//! tree.put_async()/load() methods take raw paths (must include peer_id
+//! prefix). The execute() path qualifies automatically. Both wait, and a
+//! read that fails is a test failure, never an absence.
 
 use std::sync::Arc;
 
@@ -46,8 +47,8 @@ fn peer_builder_requires_keypair() {
     assert!(result.is_err());
 }
 
-#[test]
-fn peer_builder_with_custom_stores() {
+#[tokio::test(flavor = "current_thread")]
+async fn peer_builder_with_custom_stores() {
     let store = Arc::new(MemoryContentStore::new());
     let index = Arc::new(MemoryLocationIndex::new());
     let kp = test_keypair();
@@ -60,7 +61,7 @@ fn peer_builder_with_custom_stores() {
         .unwrap();
     // Bootstrap stores at qualified paths: {peer_id}/system/tree
     let qualified = format!("/{}/system/tree", pid);
-    assert!(peer.tree().has(&qualified));
+    assert!(peer.tree().load(&qualified).await.expect("tree load").is_some());
     assert!(index.has(&qualified));
 }
 
@@ -81,61 +82,78 @@ fn peer_deterministic_from_seed() {
 // Tree operations via peer.tree() — all paths peer-namespaced
 // ---------------------------------------------------------------------------
 
-#[test]
-fn tree_put_and_get() {
+#[tokio::test(flavor = "current_thread")]
+async fn tree_put_and_get() {
     let kp = test_keypair();
     let pid = kp.peer_id().to_string();
     let peer = PeerBuilder::new().keypair(kp).build().unwrap();
 
     let entity = make_entity("document/markdown", "# Hello");
     let path = format!("/{}/docs/readme", pid);
-    let hash = peer.tree().put(&path, entity.clone()).unwrap();
-    let got = peer.tree().get(&path).unwrap();
+    let (hash, _) = peer.tree().put_async(&path, entity.clone()).await.unwrap();
+    let got = peer.tree().load(&path).await.expect("tree load").unwrap();
     assert_eq!(got.content_hash, hash);
     assert_eq!(got.entity_type, "document/markdown");
 }
 
-#[test]
-fn tree_get_missing_returns_none() {
+#[tokio::test(flavor = "current_thread")]
+async fn tree_get_missing_returns_none() {
     let kp = test_keypair();
     let pid = kp.peer_id().to_string();
     let peer = PeerBuilder::new().keypair(kp).build().unwrap();
-    assert!(peer.tree().get(&format!("/{}/nonexistent/path", pid)).is_none());
+    assert!(peer.tree().load(&format!("/{}/nonexistent/path", pid)).await.expect("tree load").is_none());
 }
 
-#[test]
-fn tree_listing() {
+#[tokio::test(flavor = "current_thread")]
+async fn tree_listing() {
     let kp = test_keypair();
     let pid = kp.peer_id().to_string();
     let peer = PeerBuilder::new().keypair(kp).build().unwrap();
 
-    peer.tree().put(&format!("/{}/docs/a", pid), make_entity("test/t", "a")).unwrap();
-    peer.tree().put(&format!("/{}/docs/b", pid), make_entity("test/t", "b")).unwrap();
-    peer.tree().put(&format!("/{}/other/c", pid), make_entity("test/t", "c")).unwrap();
+    peer.tree().put_async(&format!("/{}/docs/a", pid), make_entity("test/t", "a")).await.unwrap();
+    peer.tree().put_async(&format!("/{}/docs/b", pid), make_entity("test/t", "b")).await.unwrap();
+    peer.tree().put_async(&format!("/{}/other/c", pid), make_entity("test/t", "c")).await.unwrap();
 
-    let result = peer.tree().handle_listing(&format!("/{}/docs/", pid)).unwrap();
+    // The listing through the handler's own `get` (a trailing-slash target),
+    // which reads the index through `scan_all` and waits.
+    peer.local_only();
+    let opts = ExecuteOptions {
+        resource: Some(ResourceTarget {
+            targets: vec!["docs/".into()],
+            exclude: vec![],
+        }),
+        ..Default::default()
+    };
+    let empty_params = Entity::new("system/empty", to_ecf(&Value::Null)).unwrap();
+    let result = peer
+        .execute_with_options("system/tree", "get", empty_params, opts)
+        .await
+        .unwrap();
     assert_eq!(result.status, 200);
 }
 
-#[test]
-fn tree_has_system_paths() {
+#[tokio::test(flavor = "current_thread")]
+async fn tree_has_system_paths() {
     let kp = test_keypair();
     let pid = kp.peer_id().to_string();
     let peer = PeerBuilder::new().keypair(kp).build().unwrap();
 
     // PeerBuilder bootstraps handler manifests and type definitions under {peer_id}/
-    assert!(peer.tree().has(&format!("/{}/system/tree", pid)));                   // handler manifest
-    assert!(peer.tree().has(&format!("/{}/system/handler/system/tree", pid)));    // handler interface
-    assert!(peer.tree().has(&format!("/{}/system/type/system/handler", pid)));    // type definition
+    // handler manifest
+    assert!(peer.tree().load(&format!("/{}/system/tree", pid)).await.expect("tree load").is_some());
+    // handler interface
+    assert!(peer.tree().load(&format!("/{}/system/handler/system/tree", pid)).await.expect("tree load").is_some());
+    // type definition
+    assert!(peer.tree().load(&format!("/{}/system/type/system/handler", pid)).await.expect("tree load").is_some());
 }
 
-#[test]
-fn tree_has_identity() {
+#[tokio::test(flavor = "current_thread")]
+async fn tree_has_identity() {
     let kp = test_keypair();
     let peer_id = kp.peer_id();
     let pid = peer_id.to_string();
     let peer = PeerBuilder::new().keypair(kp).build().unwrap();
-    assert!(peer.tree().has(&format!("/{}/system/identity/{}", pid, pid)));
+    assert!(peer.tree().load(&format!("/{}/system/identity/{}", pid, pid)).await.expect("tree load").is_some());
 }
 
 // ---------------------------------------------------------------------------
@@ -152,7 +170,7 @@ async fn execute_tree_get() {
 
     // Put at qualified path (raw tree API)
     let entity = make_entity("test/note", "hello world");
-    peer.tree().put(&format!("/{}/notes/first", pid), entity.clone()).unwrap();
+    peer.tree().put_async(&format!("/{}/notes/first", pid), entity.clone()).await.unwrap();
 
     // Retrieve via execute — resource target is unqualified, gets qualified internally
     let opts = ExecuteOptions {
@@ -201,8 +219,8 @@ async fn execute_tree_listing() {
     let peer = PeerBuilder::new().keypair(kp).build().unwrap();
     peer.local_only();
 
-    peer.tree().put(&format!("/{}/docs/a", pid), make_entity("test/t", "a")).unwrap();
-    peer.tree().put(&format!("/{}/docs/b", pid), make_entity("test/t", "b")).unwrap();
+    peer.tree().put_async(&format!("/{}/docs/a", pid), make_entity("test/t", "a")).await.unwrap();
+    peer.tree().put_async(&format!("/{}/docs/b", pid), make_entity("test/t", "b")).await.unwrap();
 
     // Trailing slash on resource target triggers listing
     let opts = ExecuteOptions {
@@ -225,25 +243,25 @@ async fn execute_tree_listing() {
 // Shared stores — verify peer exposes stores we can share with UI
 // ---------------------------------------------------------------------------
 
-#[test]
-fn peer_stores_accessible() {
+#[tokio::test(flavor = "current_thread")]
+async fn peer_stores_accessible() {
     let peer = PeerBuilder::new()
         .keypair(test_keypair())
         .build()
         .unwrap();
     let entity = make_entity("test/t", "data");
     let hash = peer.content_store().put(entity).unwrap();
-    assert!(peer.content_store().get(&hash).is_some());
+    assert!(peer.content_store().load(&hash).await.expect("content load").is_some());
 }
 
-#[test]
-fn peer_event_subscription() {
+#[tokio::test(flavor = "current_thread")]
+async fn peer_event_subscription() {
     let kp = test_keypair();
     let pid = kp.peer_id().to_string();
     let peer = PeerBuilder::new().keypair(kp).build().unwrap();
     // Can subscribe to tree change events (for UI refresh)
     let mut rx = peer.subscribe_events();
-    peer.tree().put(&format!("/{}/test/path", pid), make_entity("t", "v")).unwrap();
+    peer.tree().put_async(&format!("/{}/test/path", pid), make_entity("t", "v")).await.unwrap();
     // Event was sent (try_recv succeeds since put triggers notification)
     assert!(rx.try_recv().is_ok());
 }
@@ -268,7 +286,7 @@ async fn history_handler_registered() {
     // `system/handler/system/history` per bootstrap_handler call.
     let iface_path = format!("/{}/system/handler/system/history", pid);
     assert!(
-        peer.tree().has(&iface_path),
+        peer.tree().load(&iface_path).await.expect("tree load").is_some(),
         "history feature enabled but `system/handler/system/history` interface not in tree"
     );
 
@@ -315,14 +333,14 @@ async fn boot_does_not_wipe_preexisting_tree_state() {
     let p_user = format!("/{}/user/notes/important", pid);
     let p_settings = format!("/{}/app/entity-browser/settings/ui", pid);
     let seeded = make_entity("test/sentinel", "do-not-delete");
-    peer.tree().put(&p_app, seeded.clone()).unwrap();
-    peer.tree().put(&p_user, seeded.clone()).unwrap();
-    peer.tree().put(&p_settings, seeded.clone()).unwrap();
+    peer.tree().put_async(&p_app, seeded.clone()).await.unwrap();
+    peer.tree().put_async(&p_user, seeded.clone()).await.unwrap();
+    peer.tree().put_async(&p_settings, seeded.clone()).await.unwrap();
 
     // Sanity: all three present pre-boot.
-    assert!(peer.tree().has(&p_app));
-    assert!(peer.tree().has(&p_user));
-    assert!(peer.tree().has(&p_settings));
+    assert!(peer.tree().load(&p_app).await.expect("tree load").is_some());
+    assert!(peer.tree().load(&p_user).await.expect("tree load").is_some());
+    assert!(peer.tree().load(&p_settings).await.expect("tree load").is_some());
 
     // "Boot": simulate the app's load step. On native we don't have a
     // full EntityApp boot, but the SDK-level persistence load is the
@@ -348,15 +366,15 @@ async fn boot_does_not_wipe_preexisting_tree_state() {
 
     // POST-BOOT: assert all three entries still present.
     assert!(
-        peer.tree().has(&p_app),
+        peer.tree().load(&p_app).await.expect("tree load").is_some(),
         "boot should not wipe app/entity-browser state"
     );
     assert!(
-        peer.tree().has(&p_user),
+        peer.tree().load(&p_user).await.expect("tree load").is_some(),
         "boot should not wipe user-namespace entities"
     );
     assert!(
-        peer.tree().has(&p_settings),
+        peer.tree().load(&p_settings).await.expect("tree load").is_some(),
         "boot should not wipe persisted settings"
     );
 }
@@ -366,8 +384,8 @@ async fn boot_does_not_wipe_preexisting_tree_state() {
 /// `core/peer/src/lib.rs:950`. We assert via the seeded interface entity
 /// since `register` requires full handler-manifest params we don't need to
 /// exercise for a registration smoke test.
-#[test]
-fn handlers_feature_bootstraps_system_handler() {
+#[tokio::test(flavor = "current_thread")]
+async fn handlers_feature_bootstraps_system_handler() {
     let kp = test_keypair();
     let pid = kp.peer_id().to_string();
     let peer = PeerBuilder::new().keypair(kp).build().unwrap();
@@ -378,7 +396,7 @@ fn handlers_feature_bootstraps_system_handler() {
     // `/{pid}/system/handler/system/handler`.
     let iface_path = format!("/{}/system/handler/system/handler", pid);
     assert!(
-        peer.tree().has(&iface_path),
+        peer.tree().load(&iface_path).await.expect("tree load").is_some(),
         "handlers feature enabled but `{}` interface not in tree",
         iface_path
     );
@@ -387,7 +405,7 @@ fn handlers_feature_bootstraps_system_handler() {
     // self-grant is created during the bootstrap loop.
     let grant_path = format!("/{}/system/capability/grants/system/handler", pid);
     assert!(
-        peer.tree().has(&grant_path),
+        peer.tree().load(&grant_path).await.expect("tree load").is_some(),
         "handlers feature enabled but `system/capability/grants/system/handler` not in tree"
     );
 }

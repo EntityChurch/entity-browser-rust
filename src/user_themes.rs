@@ -83,11 +83,11 @@ pub fn spec_from_entity(entity: &Entity) -> Option<UserThemeSpec> {
 }
 
 /// The durable half of a theme save or delete, still under way: on wasm the
-/// dispatched write, to follow to the disk ([`crate::monitor::save_ack::track_saved`];
+/// dispatched write, kept once it answers ([`crate::monitor::save_ack::track_saved`];
 /// `None` = not routed, written fire-and-forget). ⛔ It must be polled —
 /// nothing else drives it.
 #[cfg(target_arch = "wasm32")]
-pub type ThemeWrite = Option<crate::dispatch_handle::SavedFuture>;
+pub type ThemeWrite = Option<crate::dispatch_handle::DispatchFuture<()>>;
 #[cfg(not(target_arch = "wasm32"))]
 pub type ThemeWrite = ();
 
@@ -96,8 +96,8 @@ fn theme_write(peers: &Peers, pid: &str, path: String, entity: Option<Entity>) -
     #[cfg(target_arch = "wasm32")]
     if let Some(handle) = peers.dispatch_handle(pid) {
         return Some(match entity {
-            Some(e) => handle.put_saved(path, e),
-            None => handle.remove_saved(path),
+            Some(e) => handle.put(path, e),
+            None => handle.remove(path),
         });
     }
     match entity {

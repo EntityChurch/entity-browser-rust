@@ -845,14 +845,13 @@ fn build_nav(peers: &Peers, peer_id: &str, site_id: &str, root: &str, previous: 
 /// synchronously (a large body on disk), so the caller keeps what it had.
 fn page_title(peers: &Peers, peer_id: &str, site_id: &str, slug: &str) -> Option<String> {
     let path = paths::page_path(peer_id, site_id, slug);
-    let large = peers.entity_size(peer_id, &path).is_some_and(|n| n > entity_store::LARGE_BODY_BYTES as u64);
-    // The test `entity_for_render` makes: a large body in a store that keeps it
-    // on disk is not read here (a synchronous read of it is `None` and a
-    // counted bug). The Worker arm's mirror holds the body, so it is read.
-    if large && peers.writer_handle_for(peer_id).is_some_and(|w| w.holds_content()) {
-        return None;
+    // B-161: a page still being read, or unreadable, keeps what the caller had;
+    // one that is not there is its humanized slug.
+    match peers.entity_read(peer_id, &path) {
+        entity_sdk::body_copy::HeldRead::Ready(e) => Some(title_or_slug(&e, slug)),
+        entity_sdk::body_copy::HeldRead::NotHeld => Some(humanize(slug)),
+        _ => None,
     }
-    Some(peers.get_entity(peer_id, &path).map(|e| title_or_slug(&e, slug)).unwrap_or_else(|| humanize(slug)))
 }
 
 fn title_or_slug(e: &Entity, slug: &str) -> String {
@@ -985,22 +984,23 @@ mod tests {
         (peers, me, m)
     }
 
-    /// ⛔ `B-153` M10: **the editor holds the page being edited, not every page
-    /// opened.** Each large page is warmed off the render; selecting another
-    /// releases the first, which was held until the window closed.
+    /// ⛔ `B-153` M10, under B-161: **the editor holds no page itself.** A large
+    /// page is read through the SDK's copy (the awaited load, at once on
+    /// native, never the synchronous `get`); the window's warm set holds none.
     #[test]
     fn the_editor_releases_a_large_page_once_another_is_selected() {
-        let (peers, me, m) = with_large_pages(std::sync::Arc::new(entity_store::testing::ColdBodiesStore::new()));
+        let cold = std::sync::Arc::new(entity_store::testing::ColdBodiesStore::new());
+        let (peers, me, m) = with_large_pages(cold.clone());
+        let misses = cold.cold_misses();
         for slug in ["big-a", "big-b"] {
             m.select_page(slug);
-            let first = m.render_output(&peers, &me).selected.unwrap();
-            assert!(first.page_loading, "{slug} warms first");
             for _ in 0..2 {
                 let sel = m.render_output(&peers, &me).selected.unwrap();
-                assert!(!sel.page_loading && sel.page_title == slug, "{slug} then renders");
+                assert!(!sel.page_loading && sel.page_title == slug, "{slug} renders");
             }
         }
-        assert_eq!(m.warm.held(), 1, "only the page being edited is held");
+        assert_eq!(m.warm.held(), 0, "the window holds no page");
+        assert_eq!(cold.cold_misses(), misses, "no synchronous read of a large page");
     }
 
     /// ⛔ `B-153` M9: **a large page that cannot be read is an error, never an

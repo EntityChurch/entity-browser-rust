@@ -1221,6 +1221,16 @@
                                 `</div>`));
                         }
                         for (const d of others) {
+                            // `entity-identity` is the durable copy of the root identity seed (B-160)
+                            // and of the created peers' key vault (B-162):
+                            // ours, and secret, so it is named and never opened here.
+                            if (d.name === "entity-identity") {
+                                cards.push(card(d.name,
+                                    `<div class="kv"><span>identity seeds and peer keys, kept on disk</span>` +
+                                    `<span>value <b>hidden</b></span></div>`,
+                                    '<span class="tag secret">secret</span>'));
+                                continue;
+                            }
                             cards.push(card(d.name || "(unnamed)",
                                 `<div class="kv"><span>version <b>${d.version ?? "?"}</b></span>` +
                                 `<span class="tag transient">not Entity Browser</span></div>`));

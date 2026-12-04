@@ -3132,8 +3132,8 @@ mod tests {
             entity_ecf::to_ecf(&entity_ecf::text("v")),
         )
         .unwrap();
-        peers.put_entity(&pid, &format!("/{}/docs/a", pid), entity.clone());
-        peers.put_entity(&pid, &format!("/{}/docs/b", pid), entity);
+        peers.put_entity(&pid, &format!("/{}/docs/a", pid), entity.clone()).await;
+        peers.put_entity(&pid, &format!("/{}/docs/b", pid), entity).await;
         let model = ShellModel::new(1, pid.clone());
         model.handle_submit(&format!("cd /{}/docs", pid), &peers, 1, flag());
         model.handle_submit("ls", &peers, 1, flag());
@@ -3161,7 +3161,7 @@ mod tests {
         )
         .unwrap();
         let path = format!("/{}/docs/note", pid);
-        peers.put_entity(&pid, &path, entity);
+        peers.put_entity(&pid, &path, entity).await;
         let model = ShellModel::new(1, pid);
         model.handle_submit(&format!("cat {}", path), &peers, 1, flag());
         let s = model.state_snapshot();
@@ -3235,8 +3235,8 @@ mod tests {
             entity_ecf::to_ecf(&entity_ecf::text("v")),
         )
         .unwrap();
-        peers.put_entity(&pid, &format!("/{}/docs/alpha", pid), entity.clone());
-        peers.put_entity(&pid, &format!("/{}/docs/beta", pid), entity);
+        peers.put_entity(&pid, &format!("/{}/docs/alpha", pid), entity.clone()).await;
+        peers.put_entity(&pid, &format!("/{}/docs/beta", pid), entity).await;
         let model = ShellModel::new(1, pid.clone());
         // `ls al` → only one match under wd's docs: actually wd is
         // peer root so candidates are everything under /{pid}/. Let's
@@ -3258,8 +3258,8 @@ mod tests {
             entity_ecf::to_ecf(&entity_ecf::text("v")),
         )
         .unwrap();
-        peers.put_entity(&pid, &format!("/{}/docs/alpha", pid), entity.clone());
-        peers.put_entity(&pid, &format!("/{}/docs/alpine", pid), entity);
+        peers.put_entity(&pid, &format!("/{}/docs/alpha", pid), entity.clone()).await;
+        peers.put_entity(&pid, &format!("/{}/docs/alpine", pid), entity).await;
         let model = ShellModel::new(1, pid.clone());
         model.handle_submit(&format!("cd /{}/docs", pid), &peers, 1, flag());
         let changed = model.complete("cat al", &peers);
@@ -3385,8 +3385,8 @@ mod tests {
         assert_eq!(model.state_snapshot().draft, "cd @primary/");
     }
 
-    #[test]
-    fn complete_put_path_only_targets_first_arg() {
+    #[tokio::test(flavor = "current_thread")]
+    async fn complete_put_path_only_targets_first_arg() {
         let peers = Peers::new_direct();
         let pid = peers.primary_peer_id().to_string();
         // Seed an entity so path completion has something to find.
@@ -3395,7 +3395,7 @@ mod tests {
             entity_ecf::to_ecf(&entity_ecf::text("v")),
         )
         .unwrap();
-        peers.put_entity(&pid, &format!("/{}/scratch/alpha", pid), entity);
+        peers.put_entity(&pid, &format!("/{}/scratch/alpha", pid), entity).await;
         let model = ShellModel::new(1, pid.clone());
         // Set draft to `put /{pid}/scratch/al`; tab should complete to alpha.
         model.set_draft(&format!("put /{}/scratch/al", pid));
@@ -3661,8 +3661,8 @@ mod tests {
             entity_ecf::to_ecf(&entity_ecf::text("v")),
         )
         .unwrap();
-        peers.put_entity(&pid, &format!("/{}/notes/one", pid), entity.clone());
-        peers.put_entity(&pid, &format!("/{}/notes/two", pid), entity);
+        peers.put_entity(&pid, &format!("/{}/notes/one", pid), entity.clone()).await;
+        peers.put_entity(&pid, &format!("/{}/notes/two", pid), entity).await;
         let model = ShellModel::new(1, pid);
         model.handle_submit("query test/note", &peers, 1, flag());
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
@@ -3687,8 +3687,8 @@ mod tests {
             entity_ecf::to_ecf(&entity_ecf::text("v")),
         )
         .unwrap();
-        peers.put_entity(&pid, &format!("/{}/a", pid), entity.clone());
-        peers.put_entity(&pid, &format!("/{}/b", pid), entity);
+        peers.put_entity(&pid, &format!("/{}/a", pid), entity.clone()).await;
+        peers.put_entity(&pid, &format!("/{}/b", pid), entity).await;
         let model = ShellModel::new(1, pid);
         model.handle_submit("count test/marker", &peers, 1, flag());
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
@@ -3794,7 +3794,7 @@ mod tests {
         )
         .unwrap();
         let path = format!("/{}/scratch/to-remove", pid);
-        peers.put_entity(&pid, &path, entity);
+        peers.put_entity(&pid, &path, entity).await;
         // rm via shell.
         let model = ShellModel::new(1, pid.clone());
         model.handle_submit(&format!("rm {}", path), &peers, 1, flag());

@@ -250,7 +250,11 @@ async fn demo_operator_class_check_fails_closed_on_unknown_cap() {
     // fail immediately and return false. Ruling 1: fail closed on
     // any uncertainty.
     let unknown_hash = entity_hash::Hash::new(1, [0u8; 32]);
-    let is_op = ctx.is_operator_class_for(&unknown_hash, "system/capability/grants/foo");
+    // An unknown hash is not held: `Ok(false)`, not an unreadable read (K-57).
+    let is_op = ctx
+        .is_operator_class_for(&unknown_hash, "system/capability/grants/foo")
+        .await
+        .expect("a hash this peer does not hold is an answer, not a failed read");
     eprintln!("\n=== Operator-class check — unknown cap hash ===");
     eprintln!(
         "  is_operator_class_for(unknown_hash, system/capability/grants/foo) = {}",

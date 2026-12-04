@@ -376,8 +376,8 @@ mod tests {
     /// the in-memory `written` map makes prune exact and scoped.)
     /// Prune-on-delete of registry-owned entries is exercised
     /// end-to-end by the worker e2e delete phase.
-    #[test]
-    fn sync_leaves_foreign_prefix_entities_untouched() {
+    #[tokio::test(flavor = "current_thread")]
+    async fn sync_leaves_foreign_prefix_entities_untouched() {
         let pm = Peers::new_direct();
         let mut reg = PeerRegistry::new(&pm);
         let sys = pm.primary_peer_id().to_string();
@@ -399,7 +399,7 @@ mod tests {
                 listen_addresses: vec![],
             }
             .to_entity(),
-        );
+        ).await;
 
         reg.sync(&pm);
 
@@ -415,8 +415,8 @@ mod tests {
     /// the deletion isn't broadcast to subscribers) is filtered out, while
     /// genuinely-hosted peers survive. This is the app-tier self-heal that
     /// makes a deleted peer's row vanish at once.
-    #[test]
-    fn read_registry_filters_ghost_entries_for_unhosted_peers() {
+    #[tokio::test(flavor = "current_thread")]
+    async fn read_registry_filters_ghost_entries_for_unhosted_peers() {
         let pm = Peers::new_direct();
         let mut reg = PeerRegistry::new(&pm);
         let sys = pm.primary_peer_id().to_string();
@@ -446,7 +446,7 @@ mod tests {
                 listen_addresses: vec![],
             }
             .to_entity(),
-        );
+        ).await;
 
         // The entity is physically present in the tree...
         assert!(pm.get_entity(&sys, &ghost_path).is_some(), "ghost entity written");

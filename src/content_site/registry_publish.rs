@@ -789,6 +789,21 @@ mod tests {
     use std::fs;
     use std::sync::Arc;
 
+    /// `peer_issued::resolve_one` waits and can fail since core-rust's step 3 (`74022b1`). These stores are in
+    /// memory, so a read error is a broken test, never "does not resolve": it panics rather than reading as `None`.
+    fn resolve_one(
+        cs: &Arc<dyn ContentStore>,
+        li: &Arc<dyn LocationIndex>,
+        entry: &ResolverChainEntry,
+        name: &str,
+    ) -> Option<entity_registry::ResolutionResult> {
+        tokio::runtime::Builder::new_current_thread()
+            .build()
+            .expect("a test runtime")
+            .block_on(peer_issued::resolve_one(cs, li, entry, name))
+            .expect("an in-memory store reads")
+    }
+
     /// A pinned past issue time, for the tests that only decode a body or that
     /// want expiry. **Not usable for a resolve**: `resolve_one` enforces
     /// `issued_at + ttl > now()`, so a live binding has to be issued against a
@@ -936,7 +951,7 @@ mod tests {
 
         // Hop 1 — the name.
         let (cs, li) = warm_from_dir(reg_dir.path(), &rid);
-        let result = peer_issued::resolve_one(&cs, &li, &chain_entry(&rid), NAME)
+        let result = resolve_one(&cs, &li, &chain_entry(&rid), NAME)
             .expect("the backend answers");
         assert!(result.is_resolved(), "status was {}", result.status);
         assert_eq!(
@@ -970,15 +985,15 @@ mod tests {
     /// is *permanently* unrevokable, which is why the *"bounded by ttl +
     /// revocation"* argument is void. `issued_at + ttl` is the one check on this
     /// path a byte-server cannot influence, so the emitter must always set it.
-    #[test]
-    fn every_issued_binding_carries_a_non_null_ttl() {
+    #[tokio::test(flavor = "current_thread")]
+    async fn every_issued_binding_carries_a_non_null_ttl() {
         let dir = tempfile::tempdir().unwrap();
         let report = emit_at(dir.path(), NAME, &target_pid(), DEFAULT_TTL_MS, ISSUED_AT_MS);
         let (cs, li) = warm_from_dir(dir.path(), &report.registry_peer_id);
 
         let path = entity_registry::by_name_pointer_path(&report.registry_peer_id, NAME);
         let hash = li.get(&path).expect("the by-name pointer is projected");
-        let entity = cs.get(&hash).expect("the binding body is projected");
+        let entity = cs.load(&hash).await.expect("the binding body reads").expect("the binding body is projected");
         let binding = entity_registry::data::BindingData::from_entity(&entity)
             .expect("the body decodes as a binding");
 
@@ -1025,7 +1040,7 @@ mod tests {
         )
         .expect("emits");
         let (cs, li) = warm_from_dir(dir.path(), &report.registry_peer_id);
-        let result = peer_issued::resolve_one(&cs, &li, &chain_entry(&report.registry_peer_id), NAME);
+        let result = resolve_one(&cs, &li, &chain_entry(&report.registry_peer_id), NAME);
         assert!(
             !matches!(&result, Some(r) if r.is_resolved()),
             "a binding whose issued_at+ttl has passed must not resolve: {:?}",
@@ -1139,8 +1154,8 @@ mod tests {
     /// as B14 (`Ok(None)` for an unwalkable tree) and as our own `--verify`
     /// incomplete-closure hole, which is the third time this seam has produced
     /// "absent" where it meant "withheld".
-    #[test]
-    fn withholding_a_trie_node_shortens_the_walk_silently() {
+    #[tokio::test(flavor = "current_thread")]
+    async fn withholding_a_trie_node_shortens_the_walk_silently() {
         let dir = tempfile::tempdir().unwrap();
         let kp = entity_crypto::Keypair::from_seed([0xF5; 32]);
         let pubkey = kp.public_key_bytes().to_vec();
@@ -1186,11 +1201,11 @@ mod tests {
             if h == victim {
                 continue;
             }
-            if let Some(e) = cs.get(&h) {
+            if let Some(e) = cs.load(&h).await.expect("a projected node reads") {
                 starved.put(e).expect("put");
             }
         }
-        if let Some(e) = cs.get(&root.root_hash) {
+        if let Some(e) = cs.load(&root.root_hash).await.expect("the projected root reads") {
             let _ = starved.put(e);
         }
 

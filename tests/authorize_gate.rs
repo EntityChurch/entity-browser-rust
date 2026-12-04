@@ -107,7 +107,7 @@ async fn build_backend(debug_open: bool) -> (Arc<PeerShared>, String, String, te
     peer_b.start_engines(&shared_b);
     peer_b
         .local_files_handler()
-        .add_root(
+        .add_root_async(
             "shared",
             RootConfigData {
                 prefix: "local/files/shared/".to_string(),
@@ -116,6 +116,7 @@ async fn build_backend(debug_open: bool) -> (Arc<PeerShared>, String, String, te
                 ..Default::default()
             },
         )
+        .await
         .expect("add root");
 
     let shared_b_run = shared_b.clone();
@@ -208,9 +209,12 @@ async fn session_entity_keyed_by_identity_hash_hex() {
     let shared_a = build_client(1);
     dial(&shared_a, &addr).await;
 
-    let sessions = shared_b
-        .tree
-        .list(&format!("/{}/system/peer/session/", pid_b));
+    let sessions = entity_store::scan_all(
+        shared_b.location_index.as_ref(),
+        &format!("/{}/system/peer/session/", pid_b),
+    )
+    .await
+    .expect("the session listing reads");
     assert_eq!(sessions.len(), 1, "exactly one session for the one client");
 
     let key = sessions[0].path.rsplit('/').next().unwrap();
@@ -247,10 +251,11 @@ async fn grant_before_handshake_confers(key: GranteeKey) {
     };
     shared_b
         .tree
-        .put(
+        .put_async(
             &format!("/{}/system/capability/policy/{}", pid_b, grantee),
             file_transfer_policy(&pid_b, &grantee),
         )
+        .await
         .expect("author policy grant");
 
     dial(&shared_a, &addr).await;
@@ -306,11 +311,12 @@ async fn wildcard_policy_grant_confers() {
     let policy_path = format!("/{}/system/capability/policy/{}", pid_b, a_hex);
     shared_b
         .tree
-        .put(&policy_path, wildcard_policy(&a_hex))
+        .put_async(&policy_path, wildcard_policy(&a_hex))
+        .await
         .expect("author wildcard policy");
     eprintln!(
         "POLICY present={}  handler registered={}",
-        shared_b.tree.get(&policy_path).is_some(),
+        shared_b.tree.load(&policy_path).await.expect("the policy read answers").is_some(),
         shared_b
             .handler_registry
             .get(&format!("/{}/system/capability", pid_b))
@@ -362,10 +368,11 @@ async fn authorized_peer_needs_reconnect_to_adopt_grant() {
     let d_hex = shared_d.identity_hash.to_hex();
     shared_b
         .tree
-        .put(
+        .put_async(
             &format!("/{}/system/capability/policy/{}", pid_b, d_hex),
             file_transfer_policy(&pid_b, &d_hex),
         )
+        .await
         .expect("author D's grant");
 
     // Still denied on the SAME pooled connection — the stale grantless cap is
@@ -531,10 +538,11 @@ async fn manager_authorizes_device_end_to_end() {
     let s_key = shared_s.keypair.peer_id().to_string();
     shared_b
         .tree
-        .put(
+        .put_async(
             &format!("/{}/system/capability/policy/{}", pid_b, s_key),
             manager_grant_policy(&pid_b, &s_key),
         )
+        .await
         .expect("seed manager grant");
     dial(&shared_s, &addr).await;
 

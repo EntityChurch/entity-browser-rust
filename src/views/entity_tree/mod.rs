@@ -183,13 +183,13 @@ mod tests {
         Peers::new_direct()
     }
 
-    fn make_peers_with_entity() -> (Peers, String) {
+    async fn make_peers_with_entity() -> (Peers, String) {
         let pm = Peers::new_direct();
         let pid = pm.primary_peer_id().to_string();
         let data = to_ecf(&text("hello"));
         let entity = Entity::new("test/type", data).unwrap();
         let path = format!("/{}/docs/arch/overview", pid);
-        pm.put_entity(&pid, &path, entity);
+        pm.put_entity(&pid, &path, entity).await;
         (pm, pid)
     }
 
@@ -309,7 +309,7 @@ mod tests {
 
     #[tokio::test]
     async fn navigate_to_existing_path_resolves_in_render_output() {
-        let (pm, pid) = make_peers_with_entity();
+        let (pm, pid) = make_peers_with_entity().await;
         let wt = EntityTreeWindow::window_type();
         let mut view = (wt.create)(1, pm.primary_peer_id(), &pm);
 

@@ -402,31 +402,44 @@ impl<'a> PeerBinding for PeersBinding<'a> {
         })
     }
 
-    fn bootstrap_status(&self, peer_id: &str) -> Vec<(String, String)> {
+    fn bootstrap_status(
+        &self,
+        peer_id: &str,
+    ) -> entity_shell::runtime::BoxFuture<'static, Result<Vec<(String, String)>, String>> {
         let Ok(ctx) = self.peers.direct_peer_context(peer_id) else {
-            return Vec::new();
+            return Box::pin(async { Ok(Vec::new()) });
         };
-        let s = ctx.identity().bootstrap_status();
-        let mut rows = vec![
-            ("bootstrapped".into(), s.bootstrapped.to_string()),
-            ("identity".into(), short_hash(&s.identity_hash)),
-        ];
-        if let Some(q) = s.quorum_id {
-            rows.push(("quorum".into(), short_hash(&q)));
-        }
-        if let Some(p) = s.peer_config_path {
-            rows.push(("peer config".into(), p)); // i18n-ignore — diagnostic table row key (§6)
-        }
-        rows
+        let fut = ctx.identity().bootstrap_status();
+        Box::pin(async move {
+            let s = fut.await.map_err(|e| e.to_string())?;
+            let mut rows = vec![
+                ("bootstrapped".into(), s.bootstrapped.to_string()),
+                ("identity".into(), short_hash(&s.identity_hash)),
+            ];
+            if let Some(q) = s.quorum_id {
+                rows.push(("quorum".into(), short_hash(&q)));
+            }
+            if let Some(p) = s.peer_config_path {
+                rows.push(("peer config".into(), p)); // i18n-ignore — diagnostic table row key (§6)
+            }
+            Ok(rows)
+        })
     }
 
-    fn export_identity_bundle(&self, peer_id: &str) -> Result<Vec<u8>, String> {
-        let ctx = self
-            .peers
-            .direct_peer_context(peer_id)
-            .map_err(|_| "bootstrap export: not supported on Worker-arm peer".to_string())?; // i18n-ignore — shell command error (§6)
-        let bundle = ctx.identity().export_bundle().map_err(|e| e.to_string())?;
-        bundle.to_cbor().map_err(|e| e.to_string())
+    fn export_identity_bundle(
+        &self,
+        peer_id: &str,
+    ) -> entity_shell::runtime::BoxFuture<'static, Result<Vec<u8>, String>> {
+        let Ok(ctx) = self.peers.direct_peer_context(peer_id) else {
+            return Box::pin(async {
+                Err("bootstrap export: not supported on Worker-arm peer".into()) // i18n-ignore — shell command error (§6)
+            });
+        };
+        let fut = ctx.identity().export_bundle();
+        Box::pin(async move {
+            let bundle = fut.await.map_err(|e| e.to_string())?;
+            bundle.to_cbor().map_err(|e| e.to_string())
+        })
     }
 
     fn restore_identity_bundle(

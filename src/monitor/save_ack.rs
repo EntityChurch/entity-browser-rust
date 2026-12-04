@@ -7,8 +7,9 @@
 //! then that copy; or *Not saved yet*, and the copy once the store's retry
 //! lands. **Never the copy before the commit holding the write completed.**
 //!
-//! A dispatched write (`DispatchHandle::put`) already waits in the SDK and
-//! needs none of this. Off wasm, and on the Worker arm (OPFS writes inside
+//! A dispatched write (`DispatchHandle::put`) is kept before it answers and
+//! needs none of this: the marks are for L0 writes, which the store still
+//! queues (visible first, kept later). Off wasm, and on the Worker arm (OPFS writes inside
 //! the call; its own barrier is step 6), there is nothing to wait for.
 
 use crate::peers::Peers;
@@ -95,12 +96,6 @@ impl Written {
         }
         #[cfg(not(target_arch = "wasm32"))]
         Written {}
-    }
-
-    /// The same store, at `seq`.
-    #[cfg(target_arch = "wasm32")]
-    fn through(&self, seq: u64) -> Written {
-        Written { store: self.store.clone(), seq, refused: self.refused, refused_end: self.refused_end }
     }
 
     /// Where the writes since the mark are.
@@ -339,29 +334,20 @@ pub fn track(written: Written, wake: crate::window_watch::DirtyFlag) -> Tracked 
     tracked
 }
 
-/// Follow a dispatched write ([`crate::dispatch_handle::DispatchHandle::put_saved`])
-/// to the disk. `store` is that peer's [`Written`], for the retry a
-/// *not saved yet* waits on.
+/// Follow a dispatched write ([`crate::dispatch_handle::DispatchHandle::put`])
+/// to its answer: `Ok` is kept (the store commits before the dispatch
+/// answers), an `Err` was never kept.
 #[cfg(target_arch = "wasm32")]
 pub fn track_saved(
-    put: crate::dispatch_handle::SavedFuture,
-    store: Written,
+    put: crate::dispatch_handle::DispatchFuture<()>,
     wake: crate::window_watch::DirtyFlag,
 ) -> Tracked {
-    use crate::dispatch_handle::Unsaved;
     let tracked = Tracked::at(Progress::Saving);
     let t = tracked.clone();
     wasm_bindgen_futures::spawn_local(async move {
         match put.await {
             Ok(()) => t.set(Progress::OnDisk, &wake),
-            Err(Unsaved::Failed(why)) => t.set(Progress::Failed(why), &wake),
-            Err(Unsaved::NotYet { seq }) => {
-                tracing::warn!(seq, "a save is not on disk yet; it is kept and retried");
-                t.set(Progress::NotYet, &wake);
-                if store.through(seq).eventually().await.is_ok() {
-                    t.set(Progress::OnDisk, &wake);
-                }
-            }
+            Err(why) => t.set(Progress::Failed(why), &wake),
         }
     });
     tracked

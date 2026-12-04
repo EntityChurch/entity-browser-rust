@@ -7,8 +7,9 @@
 //!
 //! # Why every test here runs ENFORCED
 //!
-//! The desktop default is `debug_open_grants` (`ENTITY_BROWSER_ENFORCE` unset),
-//! which authorizes everything — so a node mounted with **no seed policy at
+//! The desktop's opt-in open posture (`debug_open_grants`, via
+//! `ENTITY_BROWSER_OPEN_GRANTS=1`; the default enforces since `B-107`)
+//! authorizes everything — so a node mounted with **no seed policy at
 //! all** passes a naive round-trip, and would 403 the day anyone enforces. That
 //! is not hypothetical: `signaling_seed_grants`' own doc records the extension
 //! shipping exactly that bug, because *"the in-process live tests seed a

@@ -30,10 +30,11 @@
 //! deployment satisfied one half and nobody could reach the other. So
 //! [`mount`] returns both or neither, and there is no way to ask for one.
 //!
-//! Note what makes the trap invisible here: the desktop default posture is
-//! `debug_open_grants` (`ENTITY_BROWSER_ENFORCE` unset), which authorizes
+//! Note what made the trap invisible here: the desktop default posture WAS
+//! `debug_open_grants` (it enforces by default since `B-107`; the open posture
+//! is now the `ENTITY_BROWSER_OPEN_GRANTS=1` opt-in), which authorizes
 //! everything. A node mounted with no seed policy therefore **works perfectly
-//! in every default build** and 403s the moment anyone enforces — the same way
+//! under the open posture** and 403s the moment anyone enforces — the same way
 //! the extension's own in-process tests missed a real admission bug for
 //! exactly this reason (`signaling_seed_grants` doc: *"the in-process live
 //! tests missed it because they seed a wildcard, which authorizes everything

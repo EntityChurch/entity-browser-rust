@@ -1019,13 +1019,13 @@ mod tests {
         Peers::new_direct()
     }
 
-    fn pm_with_entity() -> (Peers, String, String) {
+    async fn pm_with_entity() -> (Peers, String, String) {
         let pm = Peers::new_direct();
         let pid = pm.primary_peer_id().to_string();
         let data = to_ecf(&text("hello"));
         let entity = Entity::new("test/type", data).unwrap();
         let path = format!("/{}/docs/arch/overview", pid);
-        pm.put_entity(&pid, &path, entity);
+        pm.put_entity(&pid, &path, entity).await;
         (pm, pid, path)
     }
 
@@ -1049,7 +1049,7 @@ mod tests {
     /// and this reds — there would be no loaded tree left.
     #[tokio::test]
     async fn hydrating_does_not_destroy_the_loaded_tree() {
-        let (peers, pid, path) = pm_with_entity();
+        let (peers, pid, path) = pm_with_entity().await;
         let m = EntityTreeModel::new(1, pid.clone());
         // Deliberately NO `initialize` — the surface whose sync read answered
         // nothing, which on the Worker arm is every surface.
@@ -1100,7 +1100,7 @@ mod tests {
     /// into `hydration_witness` and this reds with `Superseded`.
     #[tokio::test]
     async fn a_tree_event_during_the_read_does_not_count_as_the_user_moving() {
-        let (peers, pid, path) = pm_with_entity();
+        let (peers, pid, path) = pm_with_entity().await;
         let m = EntityTreeModel::new(2, pid.clone());
         let persisted = EntityTreeState {
             current_path: Some(path.clone()),
@@ -1131,7 +1131,7 @@ mod tests {
     /// Without this, the narrowed witness above could be narrowed to nothing.
     #[tokio::test]
     async fn a_user_change_during_the_read_still_wins() {
-        let (peers, pid, path) = pm_with_entity();
+        let (peers, pid, path) = pm_with_entity().await;
         let m = EntityTreeModel::new(3, pid.clone());
         let persisted = EntityTreeState {
             current_path: Some(path.clone()),
@@ -1164,18 +1164,14 @@ mod tests {
         let misses = cold.cold_misses();
         let model = EntityTreeModel::new(1, pid.clone());
         model.navigate(&path);
+        // B-161: native stores answer the awaited load at once, so the first
+        // render shows it; the browser's *loading* first is the copy's
+        // (`entity_sdk::body_copy`) and `read_for_render`'s own rows.
         let first = model.render_output(&peers);
         assert!(
-            matches!(&first.document, DocumentView::Loading { path: p } if *p == path),
+            matches!(&first.document, DocumentView::Entity { entity_type, .. } if entity_type == "app/app-save"),
             "a held large entity read as {:?}",
             first.document
-        );
-        assert!(matches!(first.inspector, InspectorView::Loading { .. }));
-        let second = model.render_output(&peers);
-        assert!(
-            matches!(&second.document, DocumentView::Entity { entity_type, .. } if entity_type == "app/app-save"),
-            "once it landed the next render shows it: {:?}",
-            second.document
         );
         assert_eq!(cold.cold_misses(), misses, "no synchronous read of the large body");
         let absent = format!("/{pid}/app/test/absent");
@@ -1318,8 +1314,8 @@ mod tests {
         let pid = pm.primary_peer_id().to_string();
         // Pre-populate some paths so the tree has structure.
         let entity = Entity::new("test/type", to_ecf(&text("x"))).unwrap();
-        pm.put_entity(&pid, &format!("/{}/a/b", pid), entity.clone());
-        pm.put_entity(&pid, &format!("/{}/a/c", pid), entity);
+        pm.put_entity(&pid, &format!("/{}/a/b", pid), entity.clone()).await;
+        pm.put_entity(&pid, &format!("/{}/a/c", pid), entity).await;
 
         let mut model = EntityTreeModel::new(1, pid.clone());
         model.initialize(&pm);
@@ -1359,7 +1355,7 @@ mod tests {
 
     #[tokio::test]
     async fn render_output_resolves_current_entity_for_document_and_inspector() {
-        let (pm, pid, path) = pm_with_entity();
+        let (pm, pid, path) = pm_with_entity().await;
         let mut model = EntityTreeModel::new(1, pid.clone());
         model.initialize(&pm);
         subscribe_and_seed(&model, &pm).await;
@@ -1390,7 +1386,7 @@ mod tests {
 
     #[tokio::test]
     async fn render_output_with_no_selection_is_empty_document_and_inspector() {
-        let (pm, pid, _) = pm_with_entity();
+        let (pm, pid, _) = pm_with_entity().await;
         let mut model = EntityTreeModel::new(1, pid);
         model.initialize(&pm);
         subscribe_and_seed(&model, &pm).await;
@@ -1406,8 +1402,8 @@ mod tests {
         let pm = pm();
         let pid = pm.primary_peer_id().to_string();
         let entity = Entity::new("test/type", to_ecf(&text("x"))).unwrap();
-        pm.put_entity(&pid, &format!("/{}/a/b", pid), entity.clone());
-        pm.put_entity(&pid, &format!("/{}/a/c", pid), entity);
+        pm.put_entity(&pid, &format!("/{}/a/b", pid), entity.clone()).await;
+        pm.put_entity(&pid, &format!("/{}/a/c", pid), entity).await;
 
         let mut model = EntityTreeModel::new(1, pid.clone());
         model.initialize(&pm);
@@ -1428,8 +1424,8 @@ mod tests {
         let pm = pm();
         let pid = pm.primary_peer_id().to_string();
         let entity = Entity::new("test/type", to_ecf(&text("x"))).unwrap();
-        pm.put_entity(&pid, &format!("/{}/a/b", pid), entity.clone());
-        pm.put_entity(&pid, &format!("/{}/a/c", pid), entity);
+        pm.put_entity(&pid, &format!("/{}/a/b", pid), entity.clone()).await;
+        pm.put_entity(&pid, &format!("/{}/a/c", pid), entity).await;
 
         let mut model = EntityTreeModel::new(1, pid.clone());
         model.initialize(&pm);
@@ -1451,7 +1447,7 @@ mod tests {
         let pid = pm.primary_peer_id().to_string();
         let entity = Entity::new("test/type", to_ecf(&text("x"))).unwrap();
         let deep = format!("/{}/a/b/c/d", pid);
-        pm.put_entity(&pid, &deep, entity);
+        pm.put_entity(&pid, &deep, entity).await;
 
         let mut model = EntityTreeModel::new(1, pid.clone());
         model.initialize(&pm);
@@ -1492,7 +1488,7 @@ mod tests {
         // Producer "A" (window 1) publishes to the app-aggregate slot.
         let app_path = crate::app_paths::app_selection_path(crate::app_paths::APP_ID, &pid);
         let original = Selection::entity(target.clone(), &pid);
-        pm.put_entity(&pid, &app_path, original.to_entity());
+        pm.put_entity(&pid, &app_path, original.to_entity()).await;
 
         // Consumer "B" (window 2) follows the app aggregate.
         let mut b = EntityTreeModel::new(2, pid.clone());
@@ -1542,7 +1538,7 @@ mod tests {
             peer_id: None,
             updated_at: 1_000,
         };
-        pm.put_entity(&pid, &app_path, wrong.to_entity());
+        pm.put_entity(&pid, &app_path, wrong.to_entity()).await;
         assert_eq!(
             b.render_output(&pm).current_path,
             None,
@@ -1561,7 +1557,7 @@ mod tests {
                 updated_at: 2_000,
             }
             .to_entity(),
-        );
+        ).await;
         assert_eq!(b.render_output(&pm).current_path.as_deref(), Some(p1.as_str()));
 
         // A staler selection (t=1500) must NOT clobber the newer one.
@@ -1575,7 +1571,7 @@ mod tests {
                 updated_at: 1_500,
             }
             .to_entity(),
-        );
+        ).await;
         assert_eq!(
             b.render_output(&pm).current_path.as_deref(),
             Some(p1.as_str()),
@@ -1594,8 +1590,8 @@ mod tests {
     /// paths on the other. Decoding by field name alone, the Entity Tree
     /// adopts the KB's folders as tree paths. The entity carries its own
     /// type; the decoder has to look at it.
-    #[test]
-    fn a_foreign_window_states_expanded_paths_are_not_adopted() {
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_foreign_window_states_expanded_paths_are_not_adopted() {
         let pm = pm();
         let pid = pm.primary_peer_id().to_string();
         let path = crate::app_paths::window_state_path(crate::app_paths::APP_ID, &pid, 1);
@@ -1605,7 +1601,7 @@ mod tests {
             expanded_paths: vec!["guides".into(), "guides/testing".into()],
             ..Default::default()
         };
-        pm.put_entity(&pid, &path, kb.to_entity());
+        pm.put_entity(&pid, &path, kb.to_entity()).await;
 
         // This session's window 1 is an Entity Tree.
         let mut model = EntityTreeModel::new(1, pid.clone());

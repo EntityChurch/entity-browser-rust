@@ -343,6 +343,11 @@ pub struct DomRenderer {
     /// the diagnosis store is mutated off the frame loop and carries no
     /// per-window flag, so this compare is its only path to the screen.
     last_reachability_generation: u64,
+    /// Twin of [`Self::last_locale_generation`] for the SDK's body copy
+    /// (`entity_sdk::body_copy`, B-161): a read a render could not answer at
+    /// once lands off this loop, with no tree write, so this compare is how
+    /// the window that drew *loading* draws the body.
+    last_body_copy_generation: u64,
 }
 
 impl DomRenderer {
@@ -492,6 +497,7 @@ impl DomRenderer {
             // so the first frame doesn't spuriously force-rebuild everything.
             last_locale_generation: crate::i18n::locale_generation(),
             last_reachability_generation: crate::reachability::generation(),
+            last_body_copy_generation: entity_sdk::body_copy::generation(),
         })
     }
 
@@ -2360,6 +2366,12 @@ impl DomRenderer {
         let reach_gen = crate::reachability::generation();
         let force_all = force_all || reach_gen != self.last_reachability_generation;
         self.last_reachability_generation = reach_gen;
+
+        // And once more for a body a render read as *loading*: it lands in the
+        // SDK's copy off this loop (B-161).
+        let copy_gen = entity_sdk::body_copy::generation();
+        let force_all = force_all || copy_gen != self.last_body_copy_generation;
+        self.last_body_copy_generation = copy_gen;
 
         // Determine which windows are currently open.
         let open_ids: HashSet<WindowId> = window_manager

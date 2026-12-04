@@ -106,7 +106,7 @@ async fn build_backend_with_hooks() -> (
     peer_b.start_engines(&shared_b);
     peer_b
         .local_files_handler()
-        .add_root(
+        .add_root_async(
             "shared",
             RootConfigData {
                 prefix: "local/files/shared/".to_string(),
@@ -115,6 +115,7 @@ async fn build_backend_with_hooks() -> (
                 ..Default::default()
             },
         )
+        .await
         .expect("add root");
 
     let shared_b_run = shared_b.clone();

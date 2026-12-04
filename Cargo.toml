@@ -241,6 +241,12 @@ e2e = []
 # release/serve/tauri build.
 demo-apps = []
 
+# The URL-triggered test probes (`?revision_probe`, `?share_probe`,
+# `?commit_probe`). OFF by default and never in a release: `commit_probe`
+# dials an address and authors a capability grant outside `ShareSync`, from a
+# query string (`B-163`). `make e2e-worker` turns it ON (`E2E_FEATURES`).
+probes = []
+
 # Break-glass audit lamp for the Worker-arm subscription-leak class
 # (`feedback_worker_cache_get_needs_subscription`, bitten twice). When on,
 # a Worker-arm `cache_get`/`cache_list` of a prefix with no active

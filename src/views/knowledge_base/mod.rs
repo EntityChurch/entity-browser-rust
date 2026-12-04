@@ -403,13 +403,15 @@ mod tests {
         assert_eq!(window.model.state_snapshot().view_mode, ViewMode::List);
     }
 
-    #[test]
-    fn select_loads_current_article() {
+    #[tokio::test(flavor = "current_thread")]
+    async fn select_loads_current_article() {
         let pm = pm();
         let pid = pm.primary_peer_id().to_string();
         let ctx = pm.test_seed_ctx(&pid);
-        ctx.store().put(&article_path(&pid, "preexisting"), encode_article("Pre", "existing"))
-            .ok();
+        ctx.store()
+            .put_async(&article_path(&pid, "preexisting"), encode_article("Pre", "existing"))
+            .await
+            .expect("seed write");
 
         let mut window = KnowledgeBaseWindow::new(15, pid.clone());
         window.model.initialize(&pm);

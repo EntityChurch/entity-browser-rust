@@ -179,6 +179,13 @@ pub(crate) enum Sdk {
     Worker(WorkerPeerStore),
 }
 
+/// [`Sdk::direct_put_if_absent`]'s future: `Send` on native, as the native
+/// `put_if_absent` promises; not on wasm, where the store's futures are not.
+#[cfg(not(target_arch = "wasm32"))]
+type PutIfAbsent = std::pin::Pin<Box<dyn std::future::Future<Output = Result<bool, String>> + Send>>;
+#[cfg(target_arch = "wasm32")]
+type PutIfAbsent = std::pin::Pin<Box<dyn std::future::Future<Output = Result<bool, String>>>>;
+
 impl Sdk {
     pub fn primary_peer_id(&self) -> &str {
         match self {
@@ -197,6 +204,20 @@ impl Sdk {
             Sdk::Direct(pm) => pm.get_entity(peer_id, path),
             #[cfg(target_arch = "wasm32")]
             Sdk::Worker(w) => w.cache_get(path),
+        }
+    }
+
+    /// [`Self::get_entity`], saying which of the four answers it is (B-161).
+    /// Direct: the SDK's `StoreAccess::read`. Worker: the mirror, which holds
+    /// what it holds — here, or not held.
+    pub fn entity_read(&self, peer_id: &str, path: &str) -> entity_sdk::body_copy::HeldRead {
+        use entity_sdk::body_copy::HeldRead;
+        match self {
+            Sdk::Direct(pm) => pm
+                .peer_context(peer_id)
+                .map_or(HeldRead::NotHeld, |c| c.store().read(path)),
+            #[cfg(target_arch = "wasm32")]
+            Sdk::Worker(w) => w.cache_get(path).map_or(HeldRead::NotHeld, HeldRead::Ready),
         }
     }
 
@@ -368,10 +389,9 @@ impl Sdk {
         _timeout_ms: u32,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<bool, String>> + Send>> {
         let path: String = path.into();
-        let r = match self {
-            Sdk::Direct(pm) => Self::direct_put_if_absent(pm, peer_id, &path, default),
-        };
-        Box::pin(async move { r })
+        match self {
+            Sdk::Direct(pm) => Self::direct_put_if_absent(pm, peer_id, path, default),
+        }
     }
 
     #[cfg(target_arch = "wasm32")]
@@ -386,8 +406,7 @@ impl Sdk {
         match self {
             Sdk::Direct(pm) => {
                 let _ = timeout_ms;
-                let r = Self::direct_put_if_absent(pm, peer_id, &path, default);
-                Box::pin(async move { r })
+                Self::direct_put_if_absent(pm, peer_id, path, default)
             }
             #[cfg(target_arch = "wasm32")]
             Sdk::Worker(w) => {
@@ -398,26 +417,41 @@ impl Sdk {
 
     /// Direct-arm check-and-set against the in-process store (the
     /// authoritative tree on this arm). Shared by both `cfg` forms of
-    /// [`Self::put_if_absent`]. Synchronous — the store IS the cache.
+    /// [`Self::put_if_absent`]. Owning, and awaited (K-57): the binding is
+    /// read through `probe`, which waits and fails, and the default is written
+    /// through `put_async`. ⛔ *Absent* is the binding's absence: a path bound
+    /// to a body this peer does not hold, or one it cannot read, is never
+    /// answered by writing the default over it.
     fn direct_put_if_absent(
         pm: &entity_sdk::PeerManager,
         peer_id: &str,
-        path: &str,
+        path: String,
         default: Entity,
-    ) -> Result<bool, String> {
-        let ctx = pm
-            .peer_context(peer_id)
-            .ok_or_else(|| format!("put_if_absent: no Direct context for peer {peer_id}"))?;
-        if ctx.store().has(path) {
-            return Ok(false);
-        }
-        ctx.store()
-            .put(path, default)
-            .map(|_| true)
-            .map_err(|e| e.to_string())
+    ) -> PutIfAbsent {
+        let shared = pm
+            .peer_shared(peer_id)
+            .ok_or_else(|| format!("put_if_absent: no Direct context for peer {peer_id}"));
+        Box::pin(async move {
+            let shared = shared?;
+            let bound = shared
+                .location_index
+                .probe(&path)
+                .await
+                .map_err(|e| format!("put_if_absent: {path} could not be read: {e}"))?;
+            if bound {
+                return Ok(false);
+            }
+            shared
+                .tree
+                .put_async(&path, default)
+                .await
+                .map(|_| true)
+                .map_err(|e| e.to_string())
+        })
     }
 
-    /// Fire-and-forget remove. Direct arm uses sync L0 `tree.remove`.
+    /// Fire-and-forget remove. Direct arm: the awaited L0 `tree.remove_async`
+    /// through `run_local` (K-57).
     /// Worker arm spawns an async `proxy.remove(...)`. Like
     /// `dispatch_write`, the consumer learns the outcome via the next
     /// subscription event / cache read, not from a return value.
@@ -426,7 +460,7 @@ impl Sdk {
         match self {
             Sdk::Direct(pm) => {
                 if let Some(shared) = pm.peer_shared(peer_id) {
-                    shared.tree.remove(&path);
+                    crate::writer_handle::WriterHandle::Direct(shared).remove(path);
                 }
             }
             #[cfg(target_arch = "wasm32")]
@@ -753,9 +787,9 @@ impl Sdk {
     /// `put_and_wait` (awaitable). Test-only — runtime code goes
     /// through the L1 surface.
     #[cfg(test)]
-    pub fn put_entity(&self, peer_id: &str, path: &str, entity: Entity) -> Option<entity_hash::Hash> {
+    pub async fn put_entity(&self, peer_id: &str, path: &str, entity: Entity) -> Option<entity_hash::Hash> {
         match self {
-            Sdk::Direct(pm) => pm.put_entity(peer_id, path, entity),
+            Sdk::Direct(pm) => pm.put_entity_async(peer_id, path, entity).await.ok().map(|(hash, _)| hash),
             #[cfg(target_arch = "wasm32")]
             Sdk::Worker(_) => panic!("Peers::put_entity not supported on Worker arm; use dispatch_write"),
         }
@@ -821,7 +855,7 @@ impl Sdk {
             Sdk::Direct(pm) => pm
                 .sdk()
                 .peer_arc(peer_id)
-                .map(|ctx| crate::dispatch_handle::DispatchHandle::Direct(ctx, false)),
+                .map(|ctx| crate::dispatch_handle::DispatchHandle::Direct(ctx)),
             #[cfg(target_arch = "wasm32")]
             Sdk::Worker(w) => Some(crate::dispatch_handle::DispatchHandle::Worker {
                 proxy: w.proxy_handle(),
@@ -1795,6 +1829,17 @@ impl Peers {
         self.sdk_for(peer_id).ok()?.get_entity(peer_id, path)
     }
 
+    /// [`Self::get_entity`] saying **which** answer it is: here, still being
+    /// read, held and unreadable, or not held (B-161). Ask this where a `None`
+    /// would otherwise be read as *absent* — the size line that used to decide
+    /// it is gone with step 5.
+    pub fn entity_read(&self, peer_id: &str, path: &str) -> entity_sdk::body_copy::HeldRead {
+        match self.sdk_for(peer_id) {
+            Ok(s) => s.entity_read(peer_id, path),
+            Err(_) => entity_sdk::body_copy::HeldRead::NotHeld,
+        }
+    }
+
     /// *Is anything at this path* — ask this, never `get_entity(..).is_some()`,
     /// for anything that may be large (a save, a file).
     pub fn has_entity(&self, peer_id: &str, path: &str) -> bool {
@@ -1850,7 +1895,8 @@ impl Peers {
     /// Arm-aware **seed write** — the one blessed home for the
     /// "write synchronously on Direct, route on Worker" pattern that the
     /// site-mode / content-site / origin seeds all need. On the Direct
-    /// arm it writes via L0 `store().put` so the value is readable in the
+    /// arm it writes via the awaited L0 `tree.put_async`, polled at the call
+    /// (`write_now`, K-57), so the value is readable in the
     /// **same render pass** (sync `#[test]`s + same-frame readback depend
     /// on this); on the Worker arm (or any unrouted peer) it falls back
     /// to async `dispatch_write` and lets the cache mirror catch up. The
@@ -1866,14 +1912,10 @@ impl Peers {
     /// job, not a leak.
     pub fn seed_write(&self, peer_id: &str, path: impl Into<String>, entity: Entity) {
         let path = path.into();
-        match self
-            .sdk_for(peer_id)
-            .ok()
-            .and_then(|sdk| sdk.direct_peer_context(peer_id).ok())
-        {
-            Some(ctx) => {
-                ctx.store().put(&path, entity).ok();
-            }
+        match self.sdk_for(peer_id).ok().and_then(|sdk| sdk.direct_peer_shared(peer_id)) {
+            // The awaited write, polled at the call (`write_now`): the binding
+            // is readable in this pass, as the synchronous `store().put` was.
+            Some(shared) => crate::writer_handle::WriterHandle::Direct(shared).put(path, entity),
             None => self.dispatch_write(peer_id, path, entity),
         }
     }
@@ -1889,18 +1931,13 @@ impl Peers {
     /// *"unfollow then follow"*.
     pub fn seed_remove(&self, peer_id: &str, path: impl Into<String>) {
         let path = path.into();
-        match self
-            .sdk_for(peer_id)
-            .ok()
-            .and_then(|sdk| sdk.direct_peer_context(peer_id).ok())
-        {
-            Some(ctx) => {
-                // L0 `remove` answers a bool — *was there anything there* — and
-                // it is deliberately not consulted: removing what is absent
-                // reaches the state the caller asked for. Same reason
+        match self.sdk_for(peer_id).ok().and_then(|sdk| sdk.direct_peer_shared(peer_id)) {
+            Some(shared) => {
+                // What was there is deliberately not consulted: removing what
+                // is absent reaches the state the caller asked for. Same reason
                 // `unname_withdrawn_origins` asserts the LISTING rather than
-                // what the removal returned.
-                ctx.store().remove(&path);
+                // what the removal returned. Awaited, polled at the call.
+                crate::writer_handle::WriterHandle::Direct(shared).remove(path);
             }
             None => self.dispatch_remove(peer_id, path),
         }
@@ -2441,8 +2478,8 @@ impl Peers {
     }
 
     #[cfg(test)]
-    pub fn put_entity(&self, peer_id: &str, path: &str, entity: Entity) -> Option<entity_hash::Hash> {
-        self.sdk_for(peer_id).ok()?.put_entity(peer_id, path, entity)
+    pub async fn put_entity(&self, peer_id: &str, path: &str, entity: Entity) -> Option<entity_hash::Hash> {
+        self.sdk_for(peer_id).ok()?.put_entity(peer_id, path, entity).await
     }
 
     // ---- Primary-SDK ops (no peer_id) -------------------------------
@@ -2465,30 +2502,19 @@ impl Peers {
         self.primary_sdk().sdk()
     }
 
-    /// The durable-commit handle for the system peer's IndexedDB store, when
-    /// one exists. `Some` only on the **Direct/IDB arm** (the main-thread
-    /// system peer built with `.idb()`); `None` on the Worker arm (OPFS is
-    /// flush-on-write — a write is durable the instant `put()` returns, so no
-    /// checkpoint is needed) and on the ephemeral in-memory fallback (no IDB
-    /// store). Identity/destructive ops (create/delete peer) `await
-    /// .checkpoint()` on this before acking, so a roster write survives an
-    /// immediate reload instead of riding the write-behind debounce — closing
-    /// the BUG-A loss window on the write-behind arm. Returns an OWNED handle
-    /// (`IdbCheckpoint` is `Clone`) so callers hold it across an `await`
-    /// without borrowing `self`. Routes via `primary_as_direct` (NOT
-    /// `direct_peer_context`) to avoid firing the Worker-arm break-glass warn.
-    ///
-    /// `wasm32`-only, matching `new_direct_idb`: the `entity-sdk`
-    /// `wasm-idb-persist` feature is unconditionally enabled in Cargo.toml, so
-    /// `entity_store::idb` is always present on wasm builds (there is no
-    /// crate-level feature to gate on — gating on one would silently disable
-    /// this).
+    /// ⭐ **Wait until every write taken outside a dispatch is kept** — the
+    /// roster's `writer_handle` writes, a `seed_write`, a fresh peer's own build.
+    /// A dispatched write needs none of this: it answers only once committed.
+    /// Identity and destructive ops (create/delete peer, the roster backfill)
+    /// await it before acking, so a roster write survives an immediate reload.
+    /// The SDK's `PeerContext::keep`, which waits on every store this tab holds,
+    /// so it does not matter which Direct peer asks. `None` on the Worker arm:
+    /// OPFS has written by the time a put returns. An owned future, so a
+    /// `spawn_local` can take it without borrowing `self`.
     #[cfg(target_arch = "wasm32")]
-    pub fn idb_checkpoint(&self) -> Option<entity_store::idb::IdbCheckpoint> {
-        let pm = self.primary_as_direct()?;
-        pm.peer_context(self.system_peer_id())?
-            .idb_checkpoint()
-            .cloned()
+    pub fn keep_unscoped(&self) -> Option<std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>>>>> {
+        let ctx = self.primary_as_direct()?.sdk().peer_arc(self.system_peer_id())?;
+        Some(Box::pin(async move { ctx.keep().await.map_err(|e| e.to_string()) }))
     }
 
     /// Mutable L0 SDK access on the **primary**. Panics on non-Direct.
@@ -2567,10 +2593,12 @@ impl Peers {
     ) -> Result<entity_sdk::PeerContext, String> {
         let peer_id = keypair.peer_id().to_string();
         let db_name = idb_name(&peer_id);
-        let config = entity_peer::PeerConfig {
-            debug_open_grants: true,
-            ..entity_peer::PeerConfig::default()
-        };
+        // ⛔ `B-163`: this was `debug_open_grants: true` from `8f329ef9` until
+        // 2026-11-18 — every created this-tab peer handed ANY connecting peer
+        // `handlers:* resources:/*/* ops:*`. It enforces like the primary now;
+        // a peer that needs to reach it is given a grant, never an open door.
+        // `tools/open-grants-lint.py` holds this shut.
+        let config = entity_peer::PeerConfig::default();
         let ctx = entity_sdk::PeerContextBuilder::new()
             .keypair(keypair)
             .config(config)
@@ -2602,9 +2630,9 @@ impl Peers {
     /// the system peer (the tested many-peers-in-one-Direct-SDK pattern); its
     /// store is its own isolated IDB database. Direct posture only.
     ///
-    /// Checkpoint-on-create is the caller's job (`create` path) via
-    /// [`idb_checkpoint_for`](Self::idb_checkpoint_for) — this sync method
-    /// cannot await; replay skips it (read-side rehydrate, no fresh write).
+    /// Keep-on-create is the caller's job (`create` path) via
+    /// [`keep_unscoped`](Self::keep_unscoped) — this sync method cannot await;
+    /// replay skips it (read-side rehydrate, no fresh write).
     #[cfg(target_arch = "wasm32")]
     pub fn insert_built_idb_peer(
         &mut self,
@@ -2659,11 +2687,10 @@ impl Peers {
         self.insert_built_idb_peer(ctx, label)
     }
 
-    /// The durable-commit checkpoint handle for a **specific** peer's IndexedDB
-    /// store (not just the primary's — cf. [`idb_checkpoint`](Self::idb_checkpoint)).
-    /// `Some` only for a Direct/IDB-backed peer. Owned (`IdbCheckpoint: Clone`)
-    /// so the caller can `await` it across a `spawn_local` without borrowing
-    /// `self` — used to flush a fresh `frontend-idb` create durably.
+    /// A **specific** peer's IndexedDB store handle, for its health (the memory
+    /// pane, the save banner) and the L0 save marks (`save_ack`) over the writes
+    /// it still queues. `Some` only for a Direct/IDB-backed peer. ⛔ Not the wait
+    /// before an ack: that is [`keep_unscoped`](Self::keep_unscoped).
     #[cfg(target_arch = "wasm32")]
     pub fn idb_checkpoint_for(
         &self,
@@ -6216,7 +6243,7 @@ mod connect_browse_stale_repro {
         peer_b.start_engines(&shared_b);
         peer_b
             .local_files_handler()
-            .add_root(
+            .add_root_async(
                 "shared",
                 RootConfigData {
                     prefix: "local/files/shared/".to_string(),
@@ -6225,6 +6252,7 @@ mod connect_browse_stale_repro {
                     ..Default::default()
                 },
             )
+            .await
             .expect("add root");
 
         let shared_b_run = shared_b.clone();

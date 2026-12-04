@@ -17,7 +17,7 @@
 
 use std::sync::Arc;
 
-use entity_content::{blob_chunk_hashes, reassemble};
+use entity_content::blob_chunk_hashes;
 use entity_handler::HandlerResult;
 use entity_store::{ContentStore, MemoryContentStore};
 
@@ -45,7 +45,10 @@ pub fn materialize(result: &HandlerResult) -> Result<Vec<u8>, String> {
         .copied()
         .ok_or_else(|| "no content blob in read response".to_string())?;
 
-    let bytes = reassemble(&store, &blob_hash).map_err(|e| {
+    // A scratch memory store: the awaited reassembly answers at once (K-57).
+    let bytes = crate::writer_handle::poll_now(entity_content::reassemble_async(&store, &blob_hash))
+        .ok_or_else(|| "reassembly over a scratch store would wait".to_string())?
+        .map_err(|e| {
         format!(
             "reassemble failed ({e}) — the file's chunks may not be inlined \
              (large-file transfer is a follow-up)"

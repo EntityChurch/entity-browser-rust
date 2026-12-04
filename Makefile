@@ -1089,7 +1089,7 @@ lint: image
 # The linter tail is independent scripts, so it runs in parallel (tools/run-parallel.sh,
 # B-132): output stays in this order, and every red is named, not just the first.
 LINT_CHECKS := ./tools/ui-lint.sh ./tools/net-lint.sh ./tools/foreign-cache-lint.sh ./tools/cache-policy-lint.sh \
-  "python3 tools/publish-doc-check.py" "python3 tools/share-prefix-check.py" "python3 tools/listing-arm-check.py" \
+  "python3 tools/publish-doc-check.py" "python3 tools/share-prefix-check.py" "python3 tools/listing-arm-check.py" "python3 tools/open-grants-lint.py" \
   ./tools/ecf-lint.sh "python3 tools/fidelity-lint.py" ./tools/vocab-lint.sh ./tools/webrtc-slot-check.sh \
   ./tools/i18n-lint.sh "python3 tools/i18n_locale_check.py" "python3 tools/i18n_callsite_check.py" \
   "python3 tools/i18n_untranslated_check.py" "python3 tools/i18n_drift_check.py" \
@@ -1219,7 +1219,7 @@ E2E_DISPLAY_ARGS = $(shell \
 #   make e2e-worker UNTIL=20              # monolith stops after Phase 20
 #   make e2e-worker SKIP_BUILD=1          # reuse dist/ — skip the trunk rebuild
 #   make e2e-worker T=on_the_worker_arm E2E_EXTRA=--ignored   # run the #[ignore]d gates
-#   make e2e-worker E2E_FEATURES=demo-apps,audit-worker-reads   # break-glass lamp on
+#   make e2e-worker E2E_FEATURES=demo-apps,probes,audit-worker-reads   # break-glass lamp on
 # `make e2e-phases` lists the phase labels UNTIL accepts.
 E2E_UNTIL_ENV = $(if $(strip $(UNTIL)),-e E2E_UNTIL=$(strip $(UNTIL)),)
 
@@ -1231,9 +1231,11 @@ E2E_UNTIL_ENV = $(if $(strip $(UNTIL)),-e E2E_UNTIL=$(strip $(UNTIL)),)
 # documented invocation is a coupling no compiler maintains.
 E2E_EXTRA ?=
 
-# Cargo features for the e2e `dist/` build. `demo-apps` is load-bearing (see the
-# recipe); override to ADD to it, never to replace it — e.g.
-# `E2E_FEATURES=demo-apps,audit-worker-reads` turns on the unsubscribed-read
+# Cargo features for the e2e `dist/` build. `demo-apps` and `probes` are
+# load-bearing (the launcher phase; the `?revision_probe` / `?share_probe` /
+# `?commit_probe` phases, which a default build no longer carries — `B-163`);
+# override to ADD to them, never to replace them — e.g.
+# `E2E_FEATURES=demo-apps,probes,audit-worker-reads` turns on the unsubscribed-read
 # lamp (`peers_worker::warn_if_unsubscribed`) for a diagnostic run.
 #
 # Deliberately NOT `WASM_FEATURES`: that name is taken, by `make wasm`, and it
@@ -1241,7 +1243,7 @@ E2E_EXTRA ?=
 # produced `trunk build --features --features demo-apps` and a clap error — a
 # cheap collision, and the reason this comment names the distinction instead of
 # leaving the next reader to rediscover it.
-E2E_FEATURES ?= demo-apps
+E2E_FEATURES ?= demo-apps,probes
 
 # Hard wall-clock cap on an e2e run (see the `timeout` note in e2e-worker).
 # Measured 2026-09-15: the serial suite (78 tests, --test-threads=1) runs ~15 min

@@ -16,8 +16,9 @@
 //! the inverse of what ships:
 //!
 //! * **`Direct` + main-thread IndexedDB is the default**, and it is durable.
-//!   [`crate::peers::Peers::idb_checkpoint`] is `Some` only for a Direct/IDB
-//!   peer, and the boot path checkpoints through it.
+//!   [`crate::peers::Peers::idb_checkpoint_for`] is `Some` only for a
+//!   Direct/IDB peer, and the boot path keeps its L0 writes through
+//!   [`crate::peers::Peers::keep_unscoped`].
 //! * **`Worker` + OPFS is OPT-IN** via `?worker=1` — the Worker's journal at
 //!   `workers/{peer_id}/`, flush-on-write, owned upstream (`wasm-worker-host`).
 //! * The genuinely ephemeral cases are their own named states
@@ -57,6 +58,9 @@ pub struct PersistedPeerEntry {
 // ---------------------------------------------------------------------------
 // Native persistence (filesystem) — spec layout
 // ---------------------------------------------------------------------------
+
+// B-160: the system seed's durable second home.
+mod identity_keep;
 
 #[cfg(not(target_arch = "wasm32"))]
 mod native {
@@ -484,6 +488,9 @@ mod wasm {
     use super::*;
 
     const STORAGE_KEY: &str = "entity_peers";
+    /// ⛔ B-162: bumped by every write of [`STORAGE_KEY`], and kept with it in
+    /// `identity_keep`, so boot can tell which copy of the vault is newer.
+    const VAULT_GENERATION_KEY: &str = "entity_peers_generation";
     /// Newline-separated peer-ids whose `workers/{peer_id}/` OPFS
     /// subdirectory still needs deletion. Populated when a Backend(OPFS)
     /// peer is deleted at runtime (the worker holds sync access handles
@@ -534,6 +541,11 @@ mod wasm {
                 }
             }
         }
+        // `settle_system_seed` already reconciled with the keep, but could not
+        // write localStorage (unavailable): the keep's answer, not a fresh mint.
+        if let Some((seed, warm)) = SETTLED_SYSTEM_SEED.with(|c| c.get()) {
+            return (remember_system_seed(seed), warm);
+        }
         // First boot (or unreadable / malformed): generate + persist so
         // the next boot reconstructs the same identity.
         let seed = Keypair::generate().secret_key_bytes();
@@ -564,6 +576,37 @@ mod wasm {
         /// already carries for the carrier identity, one consumer over.
         static SESSION_SYSTEM_SEED: std::cell::Cell<Option<[u8; 32]>> =
             const { std::cell::Cell::new(None) };
+    }
+
+    thread_local! {
+        /// What [`settle_system_seed`] decided, for a [`system_seed`] that finds
+        /// no localStorage to read it from.
+        static SETTLED_SYSTEM_SEED: std::cell::Cell<Option<([u8; 32], bool)>> =
+            const { std::cell::Cell::new(None) };
+    }
+
+    /// ⛔ **B-160. Run once at boot, before anything reads the seed**: reconcile
+    /// `localStorage` with the seed's durable keep (`identity_keep`), minting
+    /// and keeping one on a fresh profile. Afterwards `localStorage` holds the
+    /// settled seed, so every synchronous [`system_seed`] read agrees with it.
+    /// On an unreachable keep it changes nothing, and boot runs as before.
+    pub async fn settle_system_seed() {
+        let storage = get_storage();
+        let local = storage
+            .as_ref()
+            .and_then(|s| s.get_item(SYSTEM_SEED_KEY).ok().flatten())
+            .and_then(|hex| vault_codec::hex_to_seed(&hex));
+        let Some((seed, warm)) = super::identity_keep::wasm::settle(local).await else {
+            return;
+        };
+        SETTLED_SYSTEM_SEED.with(|c| c.set(Some((seed, warm))));
+        if local != Some(seed) {
+            if let Some(storage) = storage.as_ref() {
+                if let Err(e) = storage.set_item(SYSTEM_SEED_KEY, &vault_codec::seed_to_hex(&seed)) {
+                    tracing::warn!(?e, "identity keep: could not write the settled seed to localStorage");
+                }
+            }
+        }
     }
 
     fn remember_system_seed(seed: [u8; 32]) -> [u8; 32] {
@@ -729,7 +772,55 @@ mod wasm {
             mode,
         });
         storage.set_item(STORAGE_KEY, &vault_codec::serialize(&entries)).ok();
+        vault_written(&storage);
         tracing::info!(peer_id = %peer_id, mode = %mode.persist_key(), "keypair saved to localStorage");
+    }
+
+    /// `localStorage`'s vault and its generation (`0` when it has none).
+    fn local_vault() -> (u64, String) {
+        let Some(storage) = get_storage() else { return (0, String::new()) };
+        let generation = storage
+            .get_item(VAULT_GENERATION_KEY)
+            .ok()
+            .flatten()
+            .and_then(|g| g.trim().parse().ok())
+            .unwrap_or(0);
+        (generation, storage.get_item(STORAGE_KEY).ok().flatten().unwrap_or_default())
+    }
+
+    /// After every vault write: bump the generation, and keep the vault by a
+    /// strict commit, in the background. A caller that must not go on before
+    /// the key is on disk awaits [`keep_peer_vault`] as well.
+    fn vault_written(storage: &web_sys::Storage) {
+        let next = local_vault().0 + 1;
+        storage.set_item(VAULT_GENERATION_KEY, &next.to_string()).ok();
+        wasm_bindgen_futures::spawn_local(async {
+            if let Err(e) = keep_peer_vault().await {
+                tracing::warn!(error = %e, "identity keep: could not keep the peer vault; it is in localStorage only");
+            }
+        });
+    }
+
+    /// ⛔ **B-162: the vault, kept by a strict commit.** Awaited by a create
+    /// before it builds anything named from the new key, so a crash can never
+    /// keep a peer's database and lose the key that opens it.
+    pub async fn keep_peer_vault() -> Result<(), String> {
+        super::identity_keep::wasm::keep_vault(local_vault).await
+    }
+
+    /// ⛔ **B-162. Run once at boot, before anything reads the vault**:
+    /// reconcile `localStorage`'s vault with its keep, the newer generation
+    /// winning. On an unreachable keep it changes nothing.
+    pub async fn settle_peer_vault() {
+        let Some((generation, vault)) = super::identity_keep::wasm::settle_vault(local_vault()).await else {
+            return;
+        };
+        let Some(storage) = get_storage() else { return };
+        if storage.set_item(STORAGE_KEY, &vault).is_err()
+            || storage.set_item(VAULT_GENERATION_KEY, &generation.to_string()).is_err()
+        {
+            tracing::warn!("identity keep: could not restore the peer vault to localStorage");
+        }
     }
 
     /// Legacy loader — returns `PersistedPeer` only, dropping mode
@@ -807,6 +898,7 @@ mod wasm {
         });
         let removed = before - entries.len();
         storage.set_item(STORAGE_KEY, &vault_codec::serialize(&entries)).ok();
+        vault_written(&storage);
         if removed == 0 {
             // Surface a no-op delete (D13 silence-is-the-enemy): a click
             // that removes nothing is a bug we want loud, not swallowed.
@@ -1021,7 +1113,7 @@ pub use wasm::{
     save_peer, save_peer_with_mode, load_all_peer_entries, delete_peer, held_keypairs,
     mark_opfs_for_cleanup, load_opfs_tombstones, set_opfs_tombstones,
     mark_idb_for_cleanup, load_idb_tombstones, set_idb_tombstones,
-    system_seed, system_seed_id,
+    system_seed, system_seed_id, settle_system_seed, settle_peer_vault, keep_peer_vault,
     roster_migration_done, mark_roster_migration_done,
 };
 

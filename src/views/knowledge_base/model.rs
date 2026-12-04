@@ -1040,8 +1040,8 @@ mod tests {
         assert!(pm.get_entity(&pid, &path).is_some());
     }
 
-    #[test]
-    fn initialize_does_not_overwrite_existing_state() {
+    #[tokio::test(flavor = "current_thread")]
+    async fn initialize_does_not_overwrite_existing_state() {
         let pm = pm();
         let pid = pm.primary_peer_id().to_string();
 
@@ -1052,7 +1052,10 @@ mod tests {
         };
         let ctx = pm.test_seed_ctx(&pid);
         let path = crate::app_paths::window_state_path(crate::app_paths::APP_ID, ctx.peer_id(), 7);
-        ctx.store().put(&path, custom.to_entity()).ok();
+        ctx.store()
+            .put_async(&path, custom.to_entity())
+            .await
+            .expect("seed write");
 
         let mut model = KnowledgeBaseModel::new(7, pid);
         model.initialize(&pm);
@@ -1122,14 +1125,16 @@ mod tests {
         assert_eq!(model.articles_snapshot(&pm).len(), 1);
     }
 
-    #[test]
-    fn select_article_loads_current_into_cache() {
+    #[tokio::test(flavor = "current_thread")]
+    async fn select_article_loads_current_into_cache() {
         let pm = pm();
         let pid = pm.primary_peer_id().to_string();
 
         let ctx = pm.test_seed_ctx(&pid);
-        ctx.store().put(&article_path(&pid, "preexisting"), encode_article("Pre", "existing body"))
-            .ok();
+        ctx.store()
+            .put_async(&article_path(&pid, "preexisting"), encode_article("Pre", "existing body"))
+            .await
+            .expect("seed write");
 
         let model = fresh_model(&pm);
         model.select_article("preexisting".into());
@@ -1293,11 +1298,12 @@ mod tests {
         // subscription callback can populate the cache.
         let ctx = pm.test_seed_ctx(&pid);
         ctx.store()
-            .put(
+            .put_async(
                 &article_path(&pid, "external"),
                 encode_article("External", "written outside model"),
             )
-            .unwrap();
+            .await
+            .expect("seed write");
 
         // Let the subscription chain run.
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;

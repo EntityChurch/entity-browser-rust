@@ -1134,8 +1134,8 @@ mod tests {
         assert_eq!(state, SettingsState::default());
     }
 
-    #[test]
-    fn ensure_state_does_not_overwrite_existing() {
+    #[tokio::test(flavor = "current_thread")]
+    async fn ensure_state_does_not_overwrite_existing() {
         let pm = pm();
         let pid = pm.primary_peer_id().to_string();
         let custom = SettingsState {
@@ -1158,7 +1158,10 @@ mod tests {
         };
         let path = crate::app_paths::settings_path(crate::app_paths::APP_ID, &pid, SETTINGS_PATH);
         let ctx = pm.test_seed_ctx(&pid);
-        ctx.store().put(&path, custom.clone().to_entity()).ok();
+        ctx.store()
+            .put_async(&path, custom.clone().to_entity())
+            .await
+            .expect("seed write");
 
         let model = SettingsModel::new(1, pid.clone());
         model.ensure_state(&pm);

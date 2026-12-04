@@ -339,9 +339,7 @@ impl RootProjector {
 
         // The manifest is the 3-key WIRE entity — `verify_signed_root` reads
         // its `content_hash`, which the bare hashable form does not carry.
-        let manifest_entity = shared
-            .content_store
-            .get(&head)
+        let manifest_entity = load_now(shared.content_store.as_ref(), &head)?
             .ok_or_else(|| "head is not in the publisher's store".to_string())?;
         let seq = entity_types::PublishedRootData::from_entity(&manifest_entity)
             .map_err(|e| format!("head decodes as a published-root: {e}"))?
@@ -353,7 +351,7 @@ impl RootProjector {
 
         // The trie closure. Reachable only by hash from the signed root, so
         // nothing that enumerates the location index will emit these.
-        let closure = trie_closure(shared.content_store.as_ref(), root);
+        let closure = trie_closure(shared.content_store.as_ref(), root)?;
         // **A SET, not a linear scan per closure member.** This counter is
         // report-only — `trie_nodes` is a line of output — and it was spelled
         // `self.bindings.values().any(…)` *inside* the closure loop, i.e.
@@ -366,7 +364,9 @@ impl RootProjector {
         let bound: BTreeSet<&Hash> = self.bindings.values().collect();
         let mut trie_nodes = 0usize;
         for h in &closure {
-            let Some(e) = shared.content_store.get(h) else { continue };
+            // `trie_closure` holds only what this store holds; a member that
+            // cannot be read fails the publish (K-57), never a shorter tree.
+            let Some(e) = load_now(shared.content_store.as_ref(), h)? else { continue };
             write_blob(base, h, &entity_ecf::ecf_for_hash(&e.entity_type, &e.data))?;
             if !bound.contains(h) {
                 trie_nodes += 1;
@@ -381,9 +381,7 @@ impl RootProjector {
             .location_index
             .get(&sig_path)
             .ok_or_else(|| format!("publisher bound no signature at {sig_path}"))?;
-        let sig_entity = shared
-            .content_store
-            .get(&sig_hash)
+        let sig_entity = load_now(shared.content_store.as_ref(), &sig_hash)?
             .ok_or_else(|| "signature entity is not stored".to_string())?;
         write_blob(
             base,
@@ -404,7 +402,7 @@ impl RootProjector {
         // the root — deliberately: an identity is verified by its own hash,
         // which the signature already names.
         for h in &self.extra_blobs {
-            let Some(e) = shared.content_store.get(h) else { continue };
+            let Some(e) = load_now(shared.content_store.as_ref(), h)? else { continue };
             write_blob(base, h, &entity_ecf::ecf_for_hash(&e.entity_type, &e.data))?;
         }
 
@@ -485,14 +483,17 @@ pub struct PriorHead {
 /// 33-byte hashes. Deliberately structure-agnostic: a publisher must not need
 /// to know the HAMT's internal encoding to project it, and if that assumption
 /// is ever wrong this is where it shows.
-pub fn trie_closure(store: &dyn ContentStore, root: Hash) -> BTreeSet<Hash> {
+///
+/// `Err` when a held node cannot be read (K-57): a closure short of it would
+/// publish a root whose trie a consumer cannot walk.
+pub fn trie_closure(store: &dyn ContentStore, root: Hash) -> Result<BTreeSet<Hash>, String> {
     let mut seen = BTreeSet::new();
     let mut queue = vec![root];
     while let Some(h) = queue.pop() {
         if !seen.insert(h) {
             continue;
         }
-        let Some(entity) = store.get(&h) else { continue };
+        let Some(entity) = load_now(store, &h)? else { continue };
         for w in entity.data.windows(33) {
             if let Ok(candidate) = Hash::from_bytes(w) {
                 if !seen.contains(&candidate) && store.has(&candidate) {
@@ -501,7 +502,17 @@ pub fn trie_closure(store: &dyn ContentStore, root: Hash) -> BTreeSet<Hash> {
             }
         }
     }
-    seen
+    Ok(seen)
+}
+
+/// The entity `hash` names, through the awaited `load` polled once (K-57).
+/// The publisher runs over a native store, which answers at once; one that
+/// would make it wait is refused rather than read as *not held*, and a held
+/// entity that cannot be read is an error.
+fn load_now(store: &dyn ContentStore, hash: &Hash) -> Result<Option<Entity>, String> {
+    crate::writer_handle::poll_now(store.load(hash))
+        .ok_or_else(|| format!("reading {} would wait: publish runs over a native store", hash.to_hex()))?
+        .map_err(|e| format!("{} could not be read: {e}", hash.to_hex()))
 }
 
 /// `{base}/content/{aa}/{bb}/{hex66}` — the same sharded content address the

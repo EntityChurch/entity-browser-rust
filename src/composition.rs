@@ -566,8 +566,8 @@ mod tests {
     /// ⚠ **It asserts the SHAPE of the answer, not a count.** A handler count
     /// moves with every feature flag and with the live subscription set; pinning
     /// one here would make this a tripwire for build knobs instead of for drift.
-    #[test]
-    fn the_registry_advertises_what_every_handler_declares() {
+    #[tokio::test(flavor = "current_thread")]
+    async fn the_registry_advertises_what_every_handler_declares() {
         use entity_peer::{PeerBuilder, PeerConfig};
         use std::collections::BTreeMap;
 
@@ -614,7 +614,9 @@ mod tests {
         let mut advertised: BTreeMap<String, Vec<String>> = BTreeMap::new();
         for entry in shared.location_index.list(&registry_prefix(&pid)) {
             let Some(hash) = shared.location_index.get(&entry.path) else { continue };
-            let Some(entity) = shared.content_store.get(&hash) else { continue };
+            let Some(entity) = shared.content_store.load(&hash).await.expect("a registry entity reads") else {
+                continue;
+            };
             let Some((bare, info)) = by_binding_path(&pid, &entry.path, &entity) else { continue };
             if bare.starts_with(SUBSCRIPTION_PREFIX) {
                 continue;

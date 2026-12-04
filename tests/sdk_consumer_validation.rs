@@ -325,11 +325,12 @@ async fn revisionops_resolve_and_fetch_diff_surfaces_compile() {
 // (covered by core-Rust tests, not duplicated here).
 // ---------------------------------------------------------------------------
 
-#[test]
-fn peercontext_mint_chain_capability_compiles_and_returns_entity() {
+#[tokio::test(flavor = "current_thread")]
+async fn peercontext_mint_chain_capability_compiles_and_returns_entity() {
     let ctx = make_ctx();
     let cap_entity = ctx
-        .mint_chain_capability(sample_grants())
+        .mint_chain_capability_async(sample_grants())
+        .await
         .expect("mint_chain_capability should succeed with valid grants");
 
     // The minted cap is content-addressed and persisted to the local
@@ -341,12 +342,12 @@ fn peercontext_mint_chain_capability_compiles_and_returns_entity() {
     );
 }
 
-#[test]
-fn peercontext_mint_chain_capability_rejects_empty_grants() {
+#[tokio::test(flavor = "current_thread")]
+async fn peercontext_mint_chain_capability_rejects_empty_grants() {
     use entity_sdk::SdkError;
 
     let ctx = make_ctx();
-    match ctx.mint_chain_capability(vec![]) {
+    match ctx.mint_chain_capability_async(vec![]).await {
         Err(SdkError::HandlerError(msg)) if msg.contains("at least one grant") => {}
         other => panic!("expected empty-grants HandlerError, got {:?}", other),
     }
@@ -370,16 +371,17 @@ fn cross_peer_cap_and_reconcile_surface_compiles() {
     // to compile if upstream changes a signature in a consumer-breaking
     // way. Pattern adopted from CLAUDE.md's anti-pattern guard against
     // silent surface drift.
-    fn _assert_mint_cross_peer_chain_sig(ctx: &PeerContext) {
-        let _r: Result<entity_entity::Entity, SdkError> =
-            ctx.mint_cross_peer_chain_capability("remote", Vec::<GrantEntry>::new(), None);
+    async fn _assert_mint_cross_peer_chain_sig(ctx: &PeerContext) {
+        let _r: Result<entity_entity::Entity, SdkError> = ctx
+            .mint_cross_peer_chain_capability("remote", Vec::<GrantEntry>::new(), None)
+            .await;
     }
-    fn _assert_bundle_cross_peer_chain_sig(ctx: &PeerContext, e: entity_entity::Entity) {
+    async fn _assert_bundle_cross_peer_chain_sig(ctx: &PeerContext, e: entity_entity::Entity) {
         // bundle returns HashMap<Hash, Entity> — content-addressed
         // closure map, not a flat Vec. Per V7 §3.5 invariant pointer
         // resolution at the receiving peer.
         let _r: Result<std::collections::HashMap<entity_hash::Hash, entity_entity::Entity>, SdkError> =
-            ctx.bundle_cross_peer_chain(&e);
+            ctx.bundle_cross_peer_chain(&e).await;
     }
     fn _assert_reconcile_sig(
         ctx: &PeerContext,
@@ -498,18 +500,20 @@ async fn computeops_uninstall_missing_returns_handler_error() {
     }
 }
 
-#[test]
-fn computeops_list_and_show_are_sync_l0_helpers() {
+#[tokio::test(flavor = "current_thread")]
+async fn computeops_list_and_show_are_l0_helpers() {
     let ctx = make_ctx();
 
     // Fresh peer — no subgraphs installed.
-    let listed = ctx.compute().list();
+    let listed = ctx.compute().list().await.expect("list");
     assert!(listed.is_empty(), "fresh peer has no installed subgraphs");
 
     // show() on a missing path returns None (not an error).
     let shown = ctx
         .compute()
-        .show("system/compute/processes/none");
+        .show("system/compute/processes/none")
+        .await
+        .expect("show");
     assert!(shown.is_none(), "show on missing path returns None");
 }
 
@@ -530,7 +534,7 @@ async fn bootstrap_default_then_idempotent_then_status() {
     let ctx = make_ctx();
 
     // Pre-condition: a freshly built ctx has not been bootstrapped.
-    let pre = ctx.identity().bootstrap_status();
+    let pre = ctx.identity().bootstrap_status().await.expect("status");
     assert!(!pre.bootstrapped, "fresh ctx is not bootstrapped");
     assert!(pre.quorum_id.is_none());
 
@@ -560,7 +564,7 @@ async fn bootstrap_default_then_idempotent_then_status() {
     }
 
     // Status reflects bootstrapped state.
-    let post = ctx.identity().bootstrap_status();
+    let post = ctx.identity().bootstrap_status().await.expect("status");
     assert!(post.bootstrapped);
     assert_eq!(post.quorum_id, Some(first_q));
     assert!(post.peer_config_path.is_some());
@@ -614,6 +618,7 @@ async fn identity_bundle_export_then_cbor_roundtrip() {
     let bundle = ctx
         .identity()
         .export_bundle()
+        .await
         .expect("export_bundle after bootstrap should succeed");
 
     // identity_hash matches the ctx's local identity. Post-O-32
@@ -649,6 +654,7 @@ async fn identity_bundle_export_without_bootstrap_errors() {
     let err = ctx
         .identity()
         .export_bundle()
+        .await
         .expect_err("export_bundle without bootstrap should error");
     match err {
         SdkError::HandlerError(msg) => {
@@ -672,7 +678,7 @@ async fn identity_bundle_restore_rejects_keypair_mismatch() {
         .bootstrap(BootstrapOptions::default())
         .await
         .expect("A bootstrap");
-    let bundle = ctx_a.identity().export_bundle().expect("A export");
+    let bundle = ctx_a.identity().export_bundle().await.expect("A export");
 
     // Build B with a different keypair — restore must reject.
     let ctx_b = make_ctx();

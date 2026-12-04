@@ -223,8 +223,8 @@ mod tests {
         assert!(read_site(&peers, &pid, "ghost").is_none());
     }
 
-    #[test]
-    fn read_all_sweeps_every_site_under_a_peer() {
+    #[tokio::test(flavor = "current_thread")]
+    async fn read_all_sweeps_every_site_under_a_peer() {
         let peers = Peers::new_direct();
         let pid = peers.primary_peer_id().to_string();
         let ctx = peers.test_seed_ctx(&pid);
@@ -237,13 +237,17 @@ mod tests {
             "index",
             vec![NavItem::new("Overview", "/index")],
         );
-        ctx.store().put(&paths::manifest_path(&pid, "entity-info"), info.to_entity()).ok();
         ctx.store()
-            .put(
+            .put_async(&paths::manifest_path(&pid, "entity-info"), info.to_entity())
+            .await
+            .expect("seed the manifest");
+        ctx.store()
+            .put_async(
                 &paths::page_path(&pid, "entity-info", "index"),
                 SitePage::markdown("Overview", "# Info\n\nBack to [Demo](site:demo/index).").to_entity(),
             )
-            .ok();
+            .await
+            .expect("seed the page");
 
         let mut sites = read_all_sites(&peers, &pid);
         sites.sort_by(|a, b| a.site_id.cmp(&b.site_id));

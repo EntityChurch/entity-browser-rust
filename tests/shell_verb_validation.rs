@@ -111,7 +111,7 @@ fn compute_list_dispatches_on_empty_peer() {
 }
 
 #[test]
-fn bootstrap_status_returns_info_rows() {
+fn bootstrap_status_streams_its_answer() {
     if !skip_if_pending("bootstrap") {
         return;
     }
@@ -130,15 +130,18 @@ fn bootstrap_status_returns_info_rows() {
         .expect("dispatcher should recognize `bootstrap`")
         .expect("bootstrap status should not error on fresh peer");
 
-    // Structural assertion only — variant must be Info per guide §8.
-    // Row content is end-to-end behavior covered by sdk_consumer_validation
-    // against a real PeerContext. The stub binding here returns the
-    // trait's default empty status; the verb's job is to wrap that as
-    // Info (possibly with a "not bootstrapped" row prepended), not to
-    // synthesize state the binding didn't provide.
+    // Structural assertion only. Row content is end-to-end behavior covered
+    // by sdk_consumer_validation against a real PeerContext.
+    //
+    // ⛔ K-57 (`B-167`): `bootstrap status` is a **streamed** answer now, as
+    // `bootstrap` and `bootstrap import` already were. The read waits, and a
+    // peer-config that cannot be read fails rather than rendering *not
+    // bootstrapped*. arch's GUIDE-SHELL-FRAMING §3.3 pins the variant set, not
+    // a variant per verb; the "guide §8 says Info" this test cited is in no
+    // tree we can find.
     assert!(
-        matches!(output, entity_shell::VerbOutput::Info(_)),
-        "guide §8 says `bootstrap status` returns Info; got {:?}",
+        matches!(output, entity_shell::VerbOutput::Dispatch(_)),
+        "`bootstrap status` streams its answer; got {:?}",
         output
     );
 }

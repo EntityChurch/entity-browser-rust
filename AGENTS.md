@@ -199,6 +199,8 @@ new area file, not for an appendix here.
 - **Make the access boundary visible:** `ctx.store()` (L0 sync) or `ctx.get()/.put()`
   (L1 dispatched); every `store()` is a visible security opt-out. Don't call
   `peer.tree().get()`, `peer.location_index()`, `peer.shared()` at runtime.
+  ⛔ **Operator, 11-18: the STRUCTURE enforces this, not memory** — standard ops respect
+  capabilities by construction; the owner road is an explicit, gated handle (`B-163`–`B-166`).
 - **Change detection is subscription-driven** (`WindowWatch` wraps
   `ctx.store().subscribe`) — don't poll or hash.
 - **Tree paths are fully qualified** `/{peer_id}/...` (leading slash) — never
@@ -256,16 +258,12 @@ extension ops are the **first** thing to read when building anything.
 | **`extensions/*`** | theirs to implement; **their ops are the parts we build with**, and arch's specs govern them |
 | **this repo** | the app tier and the veneer — windows, DOM, places, copy, app conventions (`app/entity-browser/…`) |
 
-**How a core-rust change lands — WE COMMIT IT** (operator, 2026-11-13: *"you own Entity Core
-Rust"*): in their tree, gated by THEIR `make lint`/`make test`, `git -C` form, pushed to **`origin`
-ONLY** (the DO box — never `github`/`pub`/`codeberg`). No patch files. A kernel/extension
-*behaviour* change is still a proposal.
-
-⛔⛔ **A SMALL FIX IS OURS TO TAKE, NOT TO SEND** — the operator, 2026-11-11: *"if it's just a
-reasonable size small little fix you're gonna have to take it yourself … we'll hold bigger changes
-for pulling in the core rust team."* **Do not spend a round trip of their attention on a three-site
-fix** — and it does **not** license deciding a `core/*` ruling for them. Its limits:
-[`memory/cross-repo-routing-and-claims`](docs/agents/memory/cross-repo-routing-and-claims.md).
+**How a core-rust change lands.** ⛔⛔ **We write and commit `bindings/*` only** (operator, 2026-11-17,
+after B-153 put ~10k lines of our design into their `core/store` and kernel). It goes in their tree,
+gated by THEIR `make lint`/`make test`, in `git -C` form, pushed to **`origin` ONLY** (never
+`github`/`pub`/`codeberg`). **`core/*` and `extensions/*` we neither edit nor design: no small fix,
+no trait, no signature.** We send core-rust the requirement and the measurement. They design it, and
+arch rules the contract. The 11-11 *"small fix is ours"* licence is scoped to `bindings/*`.
 
 ⇒ **So when something is missing the question is never *may we* — it is *where does it go*:** an
 **op** is the kernel's (packet) · a **wrapper or param builder** is **ours** (patch + route) · a

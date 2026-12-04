@@ -110,42 +110,48 @@ fn store_seeded_keys(keys: &[&str]) {
 pub fn ingest_embedded_docs(peers: &Peers) {
     let pid = peers.primary_peer_id().to_string();
 
-    // Direct arm (in-process tree; also the native unit-test path):
-    // synchronous L0 puts, idempotent via a per-path existence check.
+    // Direct arm (in-process tree; also the native unit-test path): awaited
+    // L0 puts (K-57) run through `write_now` — complete here on native, and on
+    // wasm the rest is kept by IndexedDB after the call — idempotent via a
+    // per-path existence check.
     if let Some(pm) = peers.primary_as_direct() {
         // Primary on the Direct arm is proven by the guard above, so the
-        // primary's own `PeerContext` is always present — no per-peer
+        // primary's own `PeerShared` is always present — no per-peer
         // arm routing, no default-to-primary footgun (the deleted
         // `peer_context_or_default`).
-        let ctx = pm
-            .peer_context(&pid)
+        let shared = pm
+            .peer_shared(&pid)
             .expect("knowledge_base ingest: primary present on Direct arm");
-        let mut written = 0usize;
-        let mut skipped = 0usize;
-        let mut failed = 0usize;
-        for &(rel_path, title, content) in EMBEDDED_DOCS {
-            let path = article_path(&pid, rel_path);
-            // Presence, not a read: an article over the large-body line is on disk
-            // and reads as absent, so it was rewritten at every boot (`B-153`).
-            if peers.has_entity(&pid, &path) {
-                skipped += 1;
-                continue;
-            }
-            match ctx.store().put(&path, encode_article(title, content)) {
-                Ok(_) => written += 1,
-                Err(e) => {
-                    failed += 1;
-                    tracing::warn!(rel_path = %rel_path, error = %e, "knowledge_base ingest: tree_put failed");
+        // Presence, not a read: an article over the large-body line is on disk
+        // and reads as absent, so it was rewritten at every boot (`B-153`).
+        let todo: Vec<(&'static str, String)> = EMBEDDED_DOCS
+            .iter()
+            .map(|&(rel_path, _, _)| (rel_path, article_path(&pid, rel_path)))
+            .collect();
+        let skipped = todo.iter().filter(|(_, path)| peers.has_entity(&pid, path)).count();
+        let todo: Vec<_> = todo.into_iter().filter(|(_, path)| !peers.has_entity(&pid, path)).collect();
+        crate::writer_handle::write_now(async move {
+            let (mut written, mut failed) = (0usize, 0usize);
+            for (rel_path, path) in todo {
+                let Some(&(_, title, content)) = EMBEDDED_DOCS.iter().find(|d| d.0 == rel_path) else {
+                    continue;
+                };
+                match shared.tree.put_async(&path, encode_article(title, content)).await {
+                    Ok(_) => written += 1,
+                    Err(e) => {
+                        failed += 1;
+                        tracing::warn!(rel_path = %rel_path, error = %e, "knowledge_base ingest: tree_put failed");
+                    }
                 }
             }
-        }
-        tracing::info!(
-            total = EMBEDDED_DOCS.len(),
-            written,
-            skipped,
-            failed,
-            "knowledge_base ingest (direct): complete"
-        );
+            tracing::info!(
+                total = EMBEDDED_DOCS.len(),
+                written,
+                skipped,
+                failed,
+                "knowledge_base ingest (direct): complete"
+            );
+        });
     }
 
     // Worker arm (browser/mobile). fingerprint-gated fire-and-forget.

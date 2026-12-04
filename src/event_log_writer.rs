@@ -77,10 +77,23 @@ impl EventLogWriter {
         match handle {
             WriterHandle::Direct(shared) => {
                 let prefix = app_paths::event_log_prefix(app_paths::APP_ID, &self.system_peer_id);
-                let entries = shared.tree.list(&prefix);
-                for entry in entries {
-                    shared.tree.remove(&entry.path);
-                }
+                let shared = shared.clone();
+                // Read and removed through the roads that wait and fail (K-57):
+                // a log that cannot be listed is left as it is, and said so.
+                crate::writer_handle::run_local(async move {
+                    let entries = match entity_store::scan_all(shared.location_index.as_ref(), &prefix).await {
+                        Ok(entries) => entries,
+                        Err(e) => {
+                            tracing::warn!(error = %e, "event_log: clear could not list the log — nothing removed");
+                            return;
+                        }
+                    };
+                    for entry in entries {
+                        if let Err(e) = shared.tree.remove_async(&entry.path).await {
+                            tracing::warn!(error = %e, path = %entry.path, "event_log: clear could not remove an entry");
+                        }
+                    }
+                });
             }
             #[cfg(target_arch = "wasm32")]
             WriterHandle::Worker { .. } => {

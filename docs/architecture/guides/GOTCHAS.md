@@ -956,7 +956,7 @@ earned. A `[AP*]`/`[D*]` tag refers to the anti-pattern catalog and disciplines 
     window models, and it is why the `surface=window` deployment shape re-reads window 1's
     state on every boot.
   - **The lamp is a POINTER, not a census** — `make e2e-worker
-    E2E_FEATURES=demo-apps,audit-worker-reads` prints `BREAK-GLASS: Worker-arm cache_get on a
+    E2E_FEATURES=demo-apps,probes,audit-worker-reads` prints `BREAK-GLASS: Worker-arm cache_get on a
     prefix with no active subscription` per uncovered path, but it **under-reports twice**:
     `record_subscription` records subscription *intent*, so subscribed-but-not-yet-mirrored
     reads as covered and stays silent; and the tests that open every window print a *filtered*

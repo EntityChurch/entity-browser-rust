@@ -973,7 +973,7 @@ mod tests {
 
     /// Seed a minimal site (manifest + two pages) into a peer's tree via
     /// L0 store puts, then return the peer id.
-    fn seed_church_site(peers: &Peers) -> String {
+    async fn seed_church_site(peers: &Peers) -> String {
         let pid = peers.primary_peer_id().to_string();
         let ctx = peers.test_seed_ctx(&pid);
 
@@ -983,26 +983,31 @@ mod tests {
             "index",
             vec![NavItem::new("Home", "/index"), NavItem::new("About", "/about")],
         );
-        ctx.store().put(&paths::manifest_path(&pid, "church"), manifest.to_entity()).ok();
         ctx.store()
-            .put(
+            .put_async(&paths::manifest_path(&pid, "church"), manifest.to_entity())
+            .await
+            .expect("seed write");
+        ctx.store()
+            .put_async(
                 &paths::page_path(&pid, "church", "index"),
                 SitePage::markdown("Home", "# Welcome\n\nSee [About](./about).").to_entity(),
             )
-            .ok();
+            .await
+            .expect("seed write");
         ctx.store()
-            .put(
+            .put_async(
                 &paths::page_path(&pid, "church", "about"),
                 SitePage::markdown("About", "# About us").to_entity(),
             )
-            .ok();
+            .await
+            .expect("seed write");
         pid
     }
 
-    #[test]
-    fn resolves_root_page_when_page_empty() {
+    #[tokio::test(flavor = "current_thread")]
+    async fn resolves_root_page_when_page_empty() {
         let peers = Peers::new_direct();
-        let pid = seed_church_site(&peers);
+        let pid = seed_church_site(&peers).await;
 
         let loc = Location { peer_id: Some(pid), site_id: "church".into(), page: String::new() };
         match LocalTreeResolver.resolve_page(&peers, &loc) {
@@ -1017,10 +1022,10 @@ mod tests {
         }
     }
 
-    #[test]
-    fn resolves_named_page() {
+    #[tokio::test(flavor = "current_thread")]
+    async fn resolves_named_page() {
         let peers = Peers::new_direct();
-        let pid = seed_church_site(&peers);
+        let pid = seed_church_site(&peers).await;
 
         let loc = Location { peer_id: Some(pid), site_id: "church".into(), page: "about".into() };
         match LocalTreeResolver.resolve_page(&peers, &loc) {
@@ -1043,10 +1048,10 @@ mod tests {
         }
     }
 
-    #[test]
-    fn missing_page_errors() {
+    #[tokio::test(flavor = "current_thread")]
+    async fn missing_page_errors() {
         let peers = Peers::new_direct();
-        let pid = seed_church_site(&peers);
+        let pid = seed_church_site(&peers).await;
         let loc = Location { peer_id: Some(pid), site_id: "church".into(), page: "ghost".into() };
         match LocalTreeResolver.resolve_page(&peers, &loc) {
             ResolveOutcome::Ready(Err(ResolveError::PageMissing)) => {}
@@ -1076,20 +1081,23 @@ mod tests {
         Location { peer_id: Some(pid.to_string()), site_id: "s".into(), page: slug.into() }
     }
 
-    /// ⛔ `B-153` M10: **the resolver holds the page on screen, not every page
-    /// visited.** Each large page is warmed off the render; navigating on
-    /// releases the one left behind, which was held until the window closed.
+    /// ⛔ `B-153` M10, under B-161: **the resolver holds no page itself.** A
+    /// large page is read through the SDK's copy — the awaited load, answered
+    /// at once on native, never the synchronous `get` — and the window's own
+    /// warm set holds nothing for it (the copy is bounded process-wide).
     #[test]
     fn the_resolver_releases_a_large_page_once_it_is_left() {
-        let (peers, pid) = large_page_site(std::sync::Arc::new(entity_store::testing::ColdBodiesStore::new()));
+        let cold = std::sync::Arc::new(entity_store::testing::ColdBodiesStore::new());
+        let (peers, pid) = large_page_site(cold.clone());
+        let misses = cold.cold_misses();
         let mr = MultiResolver::new(pid.clone(), repaint_cell());
         for slug in ["big-a", "big-b"] {
-            assert!(matches!(mr.resolve_page(&peers, &page(&pid, slug)), ResolveOutcome::Pending), "{slug} warms first");
             for _ in 0..3 {
-                assert!(matches!(mr.resolve_page(&peers, &page(&pid, slug)), ResolveOutcome::Ready(Ok(_))), "{slug} then renders");
+                assert!(matches!(mr.resolve_page(&peers, &page(&pid, slug)), ResolveOutcome::Ready(Ok(_))), "{slug} renders");
             }
         }
-        assert_eq!(mr.warm_held(), 1, "only the page on screen is held");
+        assert_eq!(mr.warm_held(), 0, "the window holds no page");
+        assert_eq!(cold.cold_misses(), misses, "no synchronous read of a large page");
     }
 
     /// ⛔ `B-153` M9: **a held page whose body cannot be read is an error, not an
@@ -1106,10 +1114,10 @@ mod tests {
         }
     }
 
-    #[test]
-    fn multi_resolver_uses_local_for_bound_peer_and_none() {
+    #[tokio::test(flavor = "current_thread")]
+    async fn multi_resolver_uses_local_for_bound_peer_and_none() {
         let peers = Peers::new_direct();
-        let pid = seed_church_site(&peers);
+        let pid = seed_church_site(&peers).await;
         let mr = MultiResolver::new(pid.clone(), repaint_cell());
 
         // peer == our peer → local sync resolve.
@@ -1169,8 +1177,8 @@ mod tests {
 
     // -- Peer-general durable cache (write-through + cache-read, §2/§3) ----
 
-    #[test]
-    fn cached_foreign_site_resolves_from_my_store_without_origin() {
+    #[tokio::test(flavor = "current_thread")]
+    async fn cached_foreign_site_resolves_from_my_store_without_origin() {
         let peers = Peers::new_direct();
         let me = peers.primary_peer_id().to_string();
         let mr = MultiResolver::new(me.clone(), repaint_cell());
@@ -1184,18 +1192,20 @@ mod tests {
         // keys on the full path with no peer-segment validation, §2.)
         let ctx = peers.test_seed_ctx(&me);
         ctx.store()
-            .put(
+            .put_async(
                 &paths::manifest_path(foreign, "blog"),
                 SiteManifest::new("blog", "Bob's Blog", "index", vec![NavItem::new("Home", "/index")])
                     .to_entity(),
             )
-            .ok();
+            .await
+            .expect("seed write");
         ctx.store()
-            .put(
+            .put_async(
                 &paths::page_path(foreign, "blog", "index"),
                 SitePage::markdown("Home", "# Hi from Bob").to_entity(),
             )
-            .ok();
+            .await
+            .expect("seed write");
 
         // No origin registered — a durable cache hit needs none (read-before-
         // route). This is the reload / exit-and-return / offline path.

@@ -47,16 +47,15 @@ impl ListenerStateWriter {
     pub fn set_address(&self, addr: &str) {
         let path = app_paths::listener_state_path(app_paths::APP_ID, &self.system_peer_id);
         let entity = make_listener_entity(Some(addr));
-        if let Err(e) = self.shared.tree.put(&path, entity) {
-            tracing::warn!(error = %e, "listener_state: write failed");
-        }
+        // The awaited write, through the app-tier writer (K-57).
+        crate::writer_handle::WriterHandle::Direct(self.shared.clone()).put(path, entity);
     }
 
     /// Clear the published address (listener stopped or never started).
     #[allow(dead_code)] // wired up when stop/restart is implemented
     pub fn clear(&self) {
         let path = app_paths::listener_state_path(app_paths::APP_ID, &self.system_peer_id);
-        self.shared.tree.remove(&path);
+        crate::writer_handle::WriterHandle::Direct(self.shared.clone()).remove(path);
     }
 }
 

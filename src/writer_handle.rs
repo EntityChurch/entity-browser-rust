@@ -39,8 +39,10 @@ use entity_wasm_worker_proxy::{WebTransport, WorkerProxy};
 
 #[derive(Clone)]
 pub enum WriterHandle {
-    /// Direct mode: writes go straight through `PeerShared::tree::put` /
-    /// `::remove`. Synchronous, in-process. Errors are logged.
+    /// Direct mode: writes go through `PeerShared::tree::put_async` /
+    /// `::remove_async`, awaited (K-57, `B-167`) through [`write_now`]: the
+    /// binding is visible at the call, as the synchronous write was, and on
+    /// wasm the rest (IndexedDB keeping it) runs spawned. Errors are logged.
     Direct(Arc<PeerShared>),
     /// Worker mode: writes spawn a `WorkerProxy::put` (or `::remove`)
     /// fire-and-forget task. The peer_id targets which peer's tree the
@@ -54,17 +56,43 @@ pub enum WriterHandle {
 }
 
 impl WriterHandle {
-    /// Fire-and-forget write at `path`. Direct: sync L0 `tree.put`
-    /// (errors logged). Worker: spawns `proxy.put` on the local
-    /// runtime; the consumer-side `tree` reflects the value once the
-    /// worker round-trips a Change event back through any covering
-    /// subscription (~10–20 ms).
+    /// Fire-and-forget write at `path`. Direct: the awaited L0
+    /// `tree.put_async` through [`run_local`] (errors and halts logged).
+    /// Worker: spawns `proxy.put` on the local runtime; the consumer-side
+    /// `tree` reflects the value once the worker round-trips a Change event
+    /// back through any covering subscription (~10–20 ms). ⛔ On wasm neither
+    /// arm's write is visible to the code right after this call: a caller
+    /// that needs the value read back first awaits [`Self::put_wait`].
     pub fn put(&self, path: String, entity: Entity) {
         match self {
             WriterHandle::Direct(shared) => {
-                if let Err(e) = shared.tree.put(&path, entity) {
-                    tracing::warn!(error = %e, path = %path, "writer: direct put failed");
-                }
+                let shared = shared.clone();
+                write_now(async move {
+                    // ⛔ **Unscoped, as the synchronous put it replaces was** — the
+                    // pipeline's awaited `set_async` with no write scope around it,
+                    // so the binding is visible at the call and a same-pass read
+                    // finds it (`seed_write`'s contract; `follow_via`'s amend). The
+                    // scoped `tree.put_async` keeps the write invisible OUTSIDE the
+                    // scope until IndexedDB commits it, and three e2e rows went red
+                    // (2026-11-18 (f)). Visible-before-kept is the old behaviour,
+                    // not a new one; whether it may stay is the operator's and
+                    // arch's to rule (`-18-b`). `put_wait` is the kept write.
+                    let hash = match shared.content_store.put(entity) {
+                        Ok(h) => h,
+                        Err(e) => {
+                            tracing::warn!(error = %e, path = %path, "writer: direct put failed: the entity was not stored");
+                            return;
+                        }
+                    };
+                    let cascade = shared.pipeline.set_async(&path, hash, entity_store::EmitContext::default()).await;
+                    match entity_store::WriteOutcome::of(cascade) {
+                        Ok(entity_store::WriteOutcome::Committed) => {}
+                        Ok(halted) => {
+                            tracing::warn!(?halted, path = %path, "writer: direct put landed, a consumer halted");
+                        }
+                        Err(refused) => tracing::warn!(?refused, path = %path, "writer: direct put refused"),
+                    }
+                });
             }
             #[cfg(target_arch = "wasm32")]
             WriterHandle::Worker { proxy, peer_id } => {
@@ -150,13 +178,14 @@ impl WriterHandle {
     /// resolved through.
     ///
     /// `None` on the Worker arm for the reason above, and `None` on Direct
-    /// when the blob simply is not held yet. **Those are the same value and
+    /// when the blob simply is not held yet — or is held and still being read,
+    /// through the SDK's copy (B-161, K-57). **Those are the same value and
     /// different facts**; the distinction is drawn one layer up, by
     /// `asset_store::ResolveError`, which is where a caller has something to
     /// say about it.
     pub fn content_get(&self, hash: &entity_hash::Hash) -> Option<Entity> {
         match self {
-            WriterHandle::Direct(shared) => shared.content_store.get(hash),
+            WriterHandle::Direct(shared) => entity_sdk::body_copy::read_held(&shared.content_store, hash).entity(),
             #[cfg(target_arch = "wasm32")]
             WriterHandle::Worker { .. } => None,
         }
@@ -264,7 +293,9 @@ impl WriterHandle {
     /// live path still binds it (`entity_sdk::content_remove_if_unbound` —
     /// GUIDE-GC pitfall #1). Fire-and-forget; used by app-level retention
     /// policies (bounded save-state) to reclaim the superseded blobs the
-    /// append-only content store would otherwise keep forever.
+    /// append-only content store would otherwise keep forever. A live set it
+    /// cannot read (a cold body that fails to load, an index that cannot be
+    /// scanned) keeps the blob (`K-57`, `B-167`).
     ///
     /// Direct (IDB) arm only — that's where games run, and where the
     /// content store reclaims a real per-record delete. The Worker/OPFS
@@ -274,12 +305,16 @@ impl WriterHandle {
     pub fn content_remove(&self, hash: entity_hash::Hash) {
         match self {
             WriterHandle::Direct(shared) => {
-                let outcome = entity_sdk::content_remove_if_unbound(
-                    shared.content_store.as_ref(),
-                    shared.location_index.as_ref(),
-                    &hash,
-                );
-                tracing::trace!(?outcome, hash = %hash.to_hex(), "writer: content_remove");
+                let shared = shared.clone();
+                run_local(async move {
+                    let outcome = entity_sdk::content_remove_if_unbound(
+                        shared.content_store.as_ref(),
+                        shared.location_index.as_ref(),
+                        &hash,
+                    )
+                    .await;
+                    tracing::trace!(?outcome, hash = %hash.to_hex(), "writer: content_remove");
+                });
             }
             #[cfg(target_arch = "wasm32")]
             WriterHandle::Worker { .. } => {
@@ -293,8 +328,8 @@ impl WriterHandle {
     }
 
     /// Awaitable write at `path` — resolves once the write has been
-    /// applied by the owning store (Direct: synchronously, ready
-    /// future; Worker: after the worker round-trips the put), so a
+    /// applied by the owning store (Direct: once `tree.put_async` has kept
+    /// it; Worker: after the worker round-trips the put), so a
     /// dispatch created *after* awaiting this observes the value.
     ///
     /// This is the ordering primitive the compute-program tick
@@ -310,12 +345,15 @@ impl WriterHandle {
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>>>> {
         match self {
             WriterHandle::Direct(shared) => {
-                let r = shared
-                    .tree
-                    .put(&path, entity)
-                    .map(|_| ())
-                    .map_err(|e| format!("direct put {path}: {e}"));
-                Box::pin(async move { r })
+                let shared = shared.clone();
+                Box::pin(async move {
+                    shared
+                        .tree
+                        .put_async(&path, entity)
+                        .await
+                        .map(|_| ())
+                        .map_err(|e| format!("direct put {path}: {e}"))
+                })
             }
             #[cfg(target_arch = "wasm32")]
             WriterHandle::Worker { proxy, peer_id } => {
@@ -338,7 +376,14 @@ impl WriterHandle {
     pub fn remove(&self, path: String) {
         match self {
             WriterHandle::Direct(shared) => {
-                shared.tree.remove(&path);
+                let shared = shared.clone();
+                // Unscoped, as `put` above and for the same reason.
+                write_now(async move {
+                    let (_, cascade) = shared.pipeline.remove_async(&path, entity_store::EmitContext::default()).await;
+                    if let Err(refused) = entity_store::WriteOutcome::of(cascade) {
+                        tracing::warn!(?refused, path = %path, "writer: direct remove refused");
+                    }
+                });
             }
             #[cfg(target_arch = "wasm32")]
             WriterHandle::Worker { proxy, peer_id } => {
@@ -534,38 +579,21 @@ pub fn read_for_render(
     peers: &crate::peers::Peers,
     peer_id: &str,
     path: &str,
-    warm: &WarmClosures,
-    on_ready: impl FnOnce() + 'static,
+    _warm: &WarmClosures,
+    _on_ready: impl FnOnce() + 'static,
 ) -> ForRender {
-    let Some(hash) = peers.entity_hash(peer_id, path) else {
-        return ForRender::Absent;
-    };
-    if let Some(closure) = warm.get(&hash) {
-        if let Some(e) = closure.first().cloned() {
-            return ForRender::Ready(e);
-        }
-    }
-    let large = peers
-        .entity_size(peer_id, path)
-        .is_some_and(|n| n > entity_store::LARGE_BODY_BYTES as u64);
-    if large {
-        if let Some(writer) = peers.writer_handle_for(peer_id) {
-            if writer.holds_content() {
-                if warm.failed(&hash) {
-                    return ForRender::Unreadable;
-                }
-                warm.warm(&writer, hash, on_ready);
-                // Native, the read finished inside `warm`; a success is still
-                // drawn by the next render (`on_ready` asked for one), a failure
-                // is an answer now.
-                return if warm.failed(&hash) { ForRender::Unreadable } else { ForRender::Loading };
-            }
-        }
-    }
-    match peers.get_entity(peer_id, path) {
-        Some(e) => ForRender::Ready(e),
-        None if peers.has_entity(peer_id, path) => ForRender::Loading,
-        None => ForRender::Absent,
+    // ⭐ B-161: the SDK's copy answers which of the four it is, so no size line
+    // decides it (step 5 removes it). A read that had to wait redraws through
+    // the frame loop's compare of `entity_sdk::body_copy::generation`, so the
+    // caller's `on_ready` is not needed for one entity; `WarmClosures` stays
+    // for what is read as a closure.
+    use entity_sdk::body_copy::HeldRead;
+    match peers.entity_read(peer_id, path) {
+        HeldRead::Ready(e) => ForRender::Ready(e),
+        HeldRead::Loading => ForRender::Loading,
+        HeldRead::Unreadable => ForRender::Unreadable,
+        HeldRead::NotHeld if peers.has_entity(peer_id, path) => ForRender::Loading,
+        HeldRead::NotHeld => ForRender::Absent,
     }
 }
 
@@ -610,6 +638,53 @@ pub fn copy_entity(writer: &WriterHandle, from: String, to: String, done: impl F
 /// A lookup over a loaded closure, for the synchronous resolvers.
 pub fn closure_lookup(closure: &[Entity]) -> impl Fn(&entity_hash::Hash) -> Option<Entity> + '_ {
     move |h| closure.iter().find(|e| &e.content_hash == h).cloned()
+}
+
+/// Poll `fut` once: its answer if it has one now, `None` if it would wait.
+/// For a synchronous caller over a store that answers at once (memory, a
+/// scratch store, native SQLite) — never a substitute for awaiting on wasm.
+pub(crate) fn poll_now<F: std::future::Future>(fut: F) -> Option<F::Output> {
+    let mut fut = std::pin::pin!(fut);
+    let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+    match fut.as_mut().poll(&mut cx) {
+        std::task::Poll::Ready(v) => Some(v),
+        std::task::Poll::Pending => None,
+    }
+}
+
+/// The entity `hash` names from `store`, for a synchronous lookup closure:
+/// the awaited `load` polled once ([`poll_now`]). `None` when not held, when
+/// the read would wait (a cold body on IndexedDB, which the synchronous `get`
+/// it replaces also answered `None`), or when it failed — that last logged, as
+/// a lookup's `None` is reported by its caller as *missing*, never silently.
+pub(crate) fn held_now(store: &dyn entity_store::ContentStore, hash: &entity_hash::Hash) -> Option<Entity> {
+    match poll_now(store.load(hash))? {
+        Ok(found) => found,
+        Err(e) => {
+            tracing::warn!(hash = %hash.to_hex(), error = %e, "a held entity could not be read");
+            None
+        }
+    }
+}
+
+/// Run an awaited **write** now: polled once at the call, so a binding the
+/// store makes in memory before it waits on its medium is visible to the code
+/// right after the call, as the synchronous write it replaces was (K-57); then,
+/// if it is still waiting (IndexedDB keeping the write), the rest is spawned.
+/// Native stores answer at once, so on native it completes here.
+///
+/// ⚠ For writes whose callers read back in the same pass (`seed_write`, the
+/// writer's `put`). A read-then-act flow wants [`run_local`].
+pub(crate) fn write_now(fut: impl std::future::Future<Output = ()> + 'static) {
+    let mut fut = Box::pin(fut);
+    let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+    if fut.as_mut().poll(&mut cx).is_ready() {
+        return;
+    }
+    #[cfg(target_arch = "wasm32")]
+    wasm_bindgen_futures::spawn_local(fut);
+    #[cfg(not(target_arch = "wasm32"))]
+    tracing::error!("writer: a native store pended on a write; it was not completed");
 }
 
 /// Run a local future: spawned on wasm; polled to completion now on native,
@@ -692,12 +767,14 @@ impl entity_store::ContentStore for UnreadableBodiesStore {
         self.0.header(h)
     }
     fn load<'a>(&'a self, h: &'a entity_hash::Hash) -> entity_store::LoadFuture<'a> {
-        let answer = match self.0.get(h) {
-            Some(small) => Ok(Some(small)),
-            None if self.0.has(h) => Err(entity_store::StoreError::Internal("could not be read (test)".into())),
-            None => Ok(None),
-        };
-        Box::pin(std::future::ready(answer))
+        Box::pin(async move {
+            match self.0.load(h).await? {
+                Some(large) if large.data.len() > entity_store::LARGE_BODY_BYTES => {
+                    Err(entity_store::StoreError::Internal("could not be read (test)".into()))
+                }
+                answer => Ok(answer),
+            }
+        })
     }
     fn remove(&self, h: &entity_hash::Hash) -> bool {
         self.0.remove(h)
@@ -737,9 +814,13 @@ mod tests {
             writer.content_put(e);
         }
 
+        // B-161: the synchronous read is the SDK's copy — the awaited load,
+        // answered at once on native — never the synchronous `get`.
+        let misses = cold.cold_misses();
         let sync = crate::apps::assets::resolve_entry(&entry, |h| writer.content_get(h));
-        assert!(sync.is_err(), "fixture: a synchronous read cannot see the cold chunks");
-        assert!(writer.closure_held(&entry.blob), "but the closure is held");
+        assert_eq!(sync.unwrap(), bytes, "read through the awaited load");
+        assert_eq!(cold.cold_misses(), misses, "no synchronous read of a cold chunk");
+        assert!(writer.closure_held(&entry.blob), "and the closure is held");
 
         let warm = WarmClosures::new();
         let landed = std::rc::Rc::new(std::cell::Cell::new(false));
@@ -775,17 +856,44 @@ mod tests {
         let warm = WarmClosures::new();
         let landed = std::rc::Rc::new(std::cell::Cell::new(0));
         let flag = landed.clone();
+        // B-161: the copy answers a render; a native store answers the awaited
+        // load at once, so the first render has it, and the window's warm set
+        // and `on_ready` are not used for one entity.
         let first = entity_for_render(&peers, &pid, &path, &warm, move || flag.set(flag.get() + 1));
-        assert!(first.is_none(), "the first render waits");
-        assert_eq!(landed.get(), 1, "on_ready ran when it landed (native: at once)");
+        assert_eq!(first.expect("the first render has it").data, big.data);
+        assert_eq!(landed.get(), 0, "no warm for one entity");
         assert_eq!(cold.cold_misses(), misses, "no synchronous read of the large body");
-        let second = entity_for_render(&peers, &pid, &path, &warm, || panic!("already warm"));
-        assert_eq!(second.expect("the next render has it").data, big.data);
+        let second = entity_for_render(&peers, &pid, &path, &warm, || panic!("no warm"));
+        assert_eq!(second.expect("and the next").data, big.data);
 
         let small = entity_for_render(&peers, &pid, &small_path, &warm, || panic!("small: no warm"));
         assert!(small.is_some(), "a small entity is answered now");
         let absent = format!("/{pid}/app/test/absent");
         assert!(entity_for_render(&peers, &pid, &absent, &warm, || panic!("absent: no warm")).is_none());
+    }
+
+    /// ⛔ `K-57` / `B-167`: **a reclaim that cannot read the live set keeps the
+    /// blob.** A large record (held, not in memory, and here unreadable) names a
+    /// blob; read synchronously, the record was `None`, counted as naming
+    /// nothing, and saves, game eviction and the site editor removed a blob a
+    /// bound entity still reached.
+    #[test]
+    fn content_remove_keeps_a_blob_an_unreadable_body_names() {
+        let (peers, pid) = Peers::new_direct_over_store(Arc::new(UnreadableBodiesStore::default()));
+        let blob = Entity::new("system/blob", b"save bytes".to_vec()).unwrap();
+        let blob_h = blob.content_hash;
+        peers.seed_content(&pid, blob);
+        let blob_ref = to_ecf(&ciborium::Value::Bytes(blob_h.to_bytes().to_vec()));
+        // An array: the reference, then the padding as one byte string.
+        let mut data = vec![0x82];
+        data.extend_from_slice(&blob_ref);
+        data.extend_from_slice(&to_ecf(&ciborium::Value::Bytes(vec![0u8; entity_store::LARGE_BODY_BYTES])));
+        let record = Entity::new("app/app-save", data).unwrap();
+        peers.seed_write(&pid, format!("/{pid}/app/test/save"), record);
+
+        let writer = peers.writer_handle_for(&pid).expect("a direct peer has a writer");
+        writer.content_remove(blob_h);
+        assert!(writer.content_has(&blob_h), "a blob an unreadable bound body may name is kept");
     }
 
     /// ⛔ `B-153` M9: **a held entity that cannot be read is an error, not an
@@ -801,36 +909,90 @@ mod tests {
         peers.seed_write(&pid, &path, big);
         assert!(peers.has_entity(&pid, &path), "fixture: held");
 
+        // B-161: the copy says *unreadable* at once and keeps saying it (it is
+        // read again after `entity_sdk::body_copy::RETRY_AFTER`, the copy's
+        // own row); nothing is cached in the window as an empty closure.
         let warm = WarmClosures::new();
-        let readies = std::rc::Rc::new(std::cell::Cell::new(0));
-        let r = readies.clone();
-        assert_eq!(read_for_render(&peers, &pid, &path, &warm, move || r.set(r.get() + 1)), ForRender::Unreadable);
-        assert_eq!(readies.get(), 1, "the window is told the read is over");
-        for _ in 0..3 {
+        for _ in 0..4 {
             assert_eq!(
-                read_for_render(&peers, &pid, &path, &warm, || panic!("a failed read is not re-read every frame")),
+                read_for_render(&peers, &pid, &path, &warm, || {}),
                 ForRender::Unreadable,
-                "every render after the failure draws the error, never loading"
+                "every render draws the error, never loading"
             );
         }
         assert_eq!(warm.held(), 0, "nothing empty is cached as a closure");
 
-        warm.sweep(); // asked for during this render: the failure stands
-        assert_eq!(read_for_render(&peers, &pid, &path, &warm, || {}), ForRender::Unreadable);
-        warm.sweep();
-        warm.sweep(); // not asked for since: released
-        let retried = std::rc::Rc::new(std::cell::Cell::new(false));
-        let r = retried.clone();
-        assert_eq!(read_for_render(&peers, &pid, &path, &warm, move || r.set(true)), ForRender::Unreadable);
-        assert!(retried.get(), "once released, the next ask reads again");
-        warm.forget(&peers.entity_hash(&pid, &path).unwrap());
-        let r = retried.clone();
-        r.set(false);
-        let _ = read_for_render(&peers, &pid, &path, &warm, move || r.set(true));
-        assert!(retried.get(), "forgotten, it reads again");
-
         let absent = format!("/{pid}/app/test/absent");
         assert_eq!(read_for_render(&peers, &pid, &absent, &warm, || panic!("absent")), ForRender::Absent);
+    }
+
+    /// A store whose `load` of a hash marked [`Self::keep_on_medium`] waits
+    /// once — what IndexedDB does for a body it keeps on its medium. The rest
+    /// answer at once, so the peer still builds synchronously.
+    #[derive(Default)]
+    struct WaitsOnceStore {
+        inner: entity_store::MemoryContentStore,
+        on_medium: std::sync::Mutex<std::collections::HashSet<entity_hash::Hash>>,
+    }
+
+    impl WaitsOnceStore {
+        fn keep_on_medium(&self, h: entity_hash::Hash) {
+            self.on_medium.lock().unwrap().insert(h);
+        }
+    }
+
+    impl entity_store::ContentStore for WaitsOnceStore {
+        fn put(&self, e: Entity) -> Result<entity_hash::Hash, entity_store::StoreError> {
+            self.inner.put(e)
+        }
+        fn get(&self, h: &entity_hash::Hash) -> Option<Entity> {
+            self.inner.get(h)
+        }
+        fn has(&self, h: &entity_hash::Hash) -> bool {
+            self.inner.has(h)
+        }
+        fn load<'a>(&'a self, h: &'a entity_hash::Hash) -> entity_store::LoadFuture<'a> {
+            let waits = self.on_medium.lock().unwrap().contains(h);
+            Box::pin(async move {
+                if waits {
+                    tokio::task::yield_now().await;
+                }
+                self.inner.load(h).await
+            })
+        }
+        fn remove(&self, h: &entity_hash::Hash) -> bool {
+            self.inner.remove(h)
+        }
+        fn len(&self) -> usize {
+            self.inner.len()
+        }
+    }
+
+    /// ⭐ B-161, the browser's path: a body the store can only read later is
+    /// *loading* for the render, never *absent*; when it lands the generation
+    /// the frame loop compares advances, and the next render draws it.
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_body_read_later_is_loading_then_drawn_after_the_generation_advances() {
+        let store = Arc::new(WaitsOnceStore::default());
+        let (peers, pid) = Peers::new_direct_over_store(store.clone());
+        let body = Entity::new("app/test/read-later", b"b-161: drawn once it lands".to_vec()).unwrap();
+        let path = format!("/{pid}/app/test/read-later");
+        store.keep_on_medium(body.content_hash);
+        peers.seed_write(&pid, &path, body.clone());
+        assert!(peers.has_entity(&pid, &path), "fixture: held");
+
+        let warm = WarmClosures::new();
+        let before = entity_sdk::body_copy::generation();
+        assert_eq!(read_for_render(&peers, &pid, &path, &warm, || {}), ForRender::Loading);
+        assert!(peers.get_entity(&pid, &path).is_none(), "not drawn yet, and not absent: has_entity says held");
+        for _ in 0..16 {
+            if entity_sdk::body_copy::generation() > before {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+        assert!(entity_sdk::body_copy::generation() > before, "the frame loop is told");
+        assert_eq!(read_for_render(&peers, &pid, &path, &warm, || {}), ForRender::Ready(body));
     }
 
     /// `load_at` and `copy_entity` read a large body from disk where a
@@ -843,7 +1005,6 @@ mod tests {
         let big = Entity::new("app/app-save", vec![9u8; entity_store::LARGE_BODY_BYTES + 1]).unwrap();
         let (from, to) = (format!("/{pid}/app/test/from"), format!("/{pid}/app/test/to"));
         peers.seed_write(&pid, &from, big.clone());
-        assert!(peers.get_entity(&pid, &from).is_none(), "fixture: cold");
         assert_eq!(writer.load_at(&from).await.unwrap().unwrap().data, big.data);
         copy_entity(&writer, from, to.clone(), |c| assert_eq!(c, Copied::Done));
         assert_eq!(peers.entity_hash(&pid, &to), Some(big.content_hash), "copied whole");

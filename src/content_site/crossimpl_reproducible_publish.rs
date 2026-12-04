@@ -149,7 +149,7 @@ fn their_store() -> MemoryContentStore {
 
 /// Their signed root, read out of the fixture's own bytes: the head entity, the
 /// trie root it commits to, its declared §3.3a prefix and its publish instant.
-fn their_signed_root(store: &MemoryContentStore) -> (Entity, Hash, String, u64) {
+async fn their_signed_root(store: &MemoryContentStore) -> (Entity, Hash, String, u64) {
     let head_ptr = fixture_dir()
         .join(GO_PEER_ID)
         .join("system/peer/published-root.bin");
@@ -158,7 +158,11 @@ fn their_signed_root(store: &MemoryContentStore) -> (Entity, Hash, String, u64) 
     // entity — `crack_pointer` is the reader the product uses for the same hop.
     let head_hash =
         super::http_poll::crack_pointer(&ptr).expect("their published-root pointer cracks");
-    let manifest = store.get(&head_hash).expect("their head is in their own shard");
+    let manifest = store
+        .load(&head_hash)
+        .await
+        .expect("their head reads")
+        .expect("their head is in their own shard");
     let data = entity_types::PublishedRootData::from_entity(&manifest)
         .expect("their head decodes as a published-root");
     (manifest, data.root_hash, data.prefix, data.published_at)
@@ -196,10 +200,10 @@ fn our_bindings() -> BTreeMap<String, Hash> {
 /// across two independent cores over the authored `(type, data)`, which is
 /// `ENTITY-CBOR-ENCODING` §4.1's whole contract and the precondition for every
 /// other cross-impl hash claim in the ecosystem.
-#[test]
-fn every_authored_page_hashes_to_what_the_go_publisher_bound() {
+#[tokio::test(flavor = "current_thread")]
+async fn every_authored_page_hashes_to_what_the_go_publisher_bound() {
     let store = their_store();
-    let (_, root, prefix, published_at) = their_signed_root(&store);
+    let (_, root, prefix, published_at) = their_signed_root(&store).await;
     let theirs = entity_tree::trie::collect_all_bindings(&store, root, "");
     let ours = our_bindings();
 
@@ -251,10 +255,10 @@ fn every_authored_page_hashes_to_what_the_go_publisher_bound() {
 /// The trie is built here from *our* bindings by *our* HAMT, and compared with
 /// the root **their** signed root commits to. Nothing on our side of the
 /// comparison came out of their bytes.
-#[test]
-fn the_site_root_is_identical_across_two_independent_publishers() {
+#[tokio::test(flavor = "current_thread")]
+async fn the_site_root_is_identical_across_two_independent_publishers() {
     let theirs = their_store();
-    let (_, their_root, their_prefix, _) = their_signed_root(&theirs);
+    let (_, their_root, their_prefix, _) = their_signed_root(&theirs).await;
     assert_eq!(
         their_root.to_hex(),
         GO_TRIE_ROOT_HEX,
@@ -330,10 +334,10 @@ fn one_changed_byte_moves_the_site_root() {
 /// (`FixtureInstant`), which is exactly why their fixture is vendorable at all.
 /// Ours is a live `now_ms()` with no seam — measured, and routed to
 /// `entity-core-rust` rather than worked around here.
-#[test]
-fn the_head_carries_a_clock_and_the_trie_root_does_not() {
+#[tokio::test(flavor = "current_thread")]
+async fn the_head_carries_a_clock_and_the_trie_root_does_not() {
     let store = their_store();
-    let (manifest, root, _, published_at) = their_signed_root(&store);
+    let (manifest, root, _, published_at) = their_signed_root(&store).await;
 
     assert_ne!(
         manifest.content_hash.to_hex(),
@@ -349,7 +353,12 @@ fn the_head_carries_a_clock_and_the_trie_root_does_not() {
     // them by accident — only a rig comparing hexes can.
     assert_eq!(manifest.entity_type, "system/peer/published-root");
     assert_eq!(
-        store.get(&root).expect("their trie root node is in their shard").entity_type,
+        store
+            .load(&root)
+            .await
+            .expect("their trie root node reads")
+            .expect("their trie root node is in their shard")
+            .entity_type,
         "system/tree/snapshot/node"
     );
 }

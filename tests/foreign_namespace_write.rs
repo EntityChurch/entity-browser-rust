@@ -141,8 +141,8 @@ fn resource_opts(path: &str) -> ExecuteOptions {
 /// is a raw L0 `shared.tree.put`, which is how `warm_peer_sites` caches another
 /// peer's site manifest on boot. No dispatch, so no capability dimension of any
 /// kind applies; the store does not validate the path's peer-segment.
-#[test]
-fn direct_arm_l0_write_lands_in_a_foreign_namespace() {
+#[tokio::test(flavor = "current_thread")]
+async fn direct_arm_l0_write_lands_in_a_foreign_namespace() {
     let peer = PeerBuilder::new().keypair(Keypair::generate()).build().unwrap();
     let shared = peer.shared();
     let them = foreign_peer_id();
@@ -151,10 +151,11 @@ fn direct_arm_l0_write_lands_in_a_foreign_namespace() {
     let entity = cached_page("their manifest, cached in our store");
     shared
         .tree
-        .put(&path, entity.clone())
+        .put_async(&path, entity.clone())
+        .await
         .expect("L0 put of a foreign-namespace path");
 
-    let got = shared.tree.get(&path).expect("present");
+    let got = shared.tree.load(&path).await.expect("the read answers").expect("present");
     assert_eq!(
         got.content_hash, entity.content_hash,
         "the Direct-arm site cache must hold the foreign peer's entity at its \
@@ -187,7 +188,7 @@ async fn dispatched_write_lands_in_a_foreign_namespace() {
          when made under a HANDLER ceiling"
     );
     assert!(
-        shared.tree.get(&path).is_some(),
+        shared.tree.load(&path).await.expect("the read answers").is_some(),
         "the mirrored message must be readable at the author's universal path \
          (ChatModel::load_messages reads the union)"
     );
@@ -231,7 +232,7 @@ async fn follow_payload_mirror_write_shape_lands() {
     .expect("dispatch");
 
     assert_eq!(result.status, 200, "the follow(Payload) mirror write must land");
-    assert!(shared.tree.get(&path).is_some());
+    assert!(shared.tree.load(&path).await.expect("the read answers").is_some());
 }
 
 /// **The regression itself, reproduced — and the fix pinned.**

@@ -101,8 +101,17 @@ mod file_types;
 // increment (the lane was open and unused).
 #[allow(dead_code)]
 mod local_files;
+// ⛔ The three URL-triggered probes are TEST INSTRUMENTS, not product (`B-163`):
+// `?commit_probe=` dials an address and authors a grant outside `ShareSync`. A
+// shipped build must not carry a query string that does that, so they compile
+// only for the native suite and for a `--features probes` dist (`make e2e-worker`).
+#[cfg(any(test, feature = "probes"))]
 mod revision_probe;
+#[cfg(any(test, feature = "probes"))]
 mod share_probe;
+// K-47's wire falsifier: a remote subscriber, a real deferred store, a failed commit.
+#[cfg(any(test, feature = "probes"))]
+mod commit_probe;
 mod monitor;
 // A file crossing an app sandbox, host side: the `x-file` verb pair, opt-in per
 // app via the catalog's `x-files`, landing as a `file_offer`. A local extension
@@ -883,6 +892,12 @@ pub async fn start() -> Result<(), JsValue> {
     // the fresh-profile window where two tabs both went durable. A secondary
     // stays ephemeral *intentionally* and says so, instead of letting the
     // second store open fail and silently downgrade (the data-loss papercut).
+    // ⛔ B-160: the seed's durable keep is reconciled FIRST, so the lock key,
+    // the database name and the primary all derive from the settled seed.
+    boot_progress::step("checking identity");
+    persistence::settle_system_seed().await;
+    // ⛔ B-162: likewise the created peers' key vault, before boot reads it.
+    persistence::settle_peer_vault().await;
     let multitab_key = persistence::system_seed_id();
     let multitab_secondary = if try_worker {
         multitab::detect_secondary(&multitab_key).await

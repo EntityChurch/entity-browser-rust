@@ -21,6 +21,16 @@ use entity_peer::published_root::{ContentFetcher, PublishedRootClient};
 use entity_peer::PeerBuilder;
 use entity_store::ContentStore;
 
+/// Drive one awaited read or write to completion from a synchronous test, on a
+/// runtime of its own. The stores here are in memory, so nothing pends for
+/// long; an `Err` the future answers is the caller's to `expect`.
+pub fn wait<F: std::future::Future>(future: F) -> F::Output {
+    tokio::runtime::Builder::new_current_thread()
+        .build()
+        .expect("a test runtime")
+        .block_on(future)
+}
+
 // ---------------------------------------------------------------------------
 // What a static publish put on the bucket
 // ---------------------------------------------------------------------------
@@ -144,6 +154,10 @@ impl Publisher {
     /// the result as static files. Mirrors what `entity-browser publish` does,
     /// minus the disk write.
     pub fn publish(&self) -> Published {
+        wait(self.publish_async())
+    }
+
+    async fn publish_async(&self) -> Published {
         let shared = self.peer.shared();
         let bindings = self.bindings.borrow().clone();
 
@@ -154,7 +168,7 @@ impl Publisher {
         // keys above are relative to.
         let head = self.peer.publish_root(root).expect("publishes a signed root");
         assert_eq!(
-            self.peer.published_root_head(),
+            self.peer.published_root_head_async().await.expect("the head pointer reads"),
             Some(head),
             "the head pointer must serve what we just published"
         );
@@ -162,25 +176,41 @@ impl Publisher {
         // `manifest` is the 3-key WIRE entity — `verify_signed_root` reads its
         // `content_hash` — while content blobs are the 2-key bare hashable
         // form, which is what our `content/` files already carry.
-        let manifest_entity = shared.content_store.get(&head).expect("head is stored");
+        let manifest_entity = shared
+            .content_store
+            .load(&head)
+            .await
+            .expect("the head reads")
+            .expect("head is stored");
         let manifest = entity_wire::encode_entity(&manifest_entity);
         let seq = entity_types::PublishedRootData::from_entity(&manifest_entity)
             .expect("head decodes as a published-root")
             .seq;
 
         let sig_path = invariant_signature_path(&self.peer_id, &head);
-        let signature = shared.location_index.get(&sig_path).map(|h| {
-            let e = shared.content_store.get(&h).expect("signature entity is stored");
-            entity_ecf::ecf_for_hash(&e.entity_type, &e.data)
-        });
+        let signature = match shared.location_index.get(&sig_path) {
+            Some(h) => {
+                let e = shared
+                    .content_store
+                    .load(&h)
+                    .await
+                    .expect("the signature reads")
+                    .expect("signature entity is stored");
+                Some(entity_ecf::ecf_for_hash(&e.entity_type, &e.data))
+            }
+            None => None,
+        };
         assert!(
             signature.is_some(),
             "publisher must bind a signature at the invariant path {sig_path}"
         );
 
-        let bare = |h: &Hash| -> Option<Vec<u8>> {
-            let e = shared.content_store.get(h)?;
-            Some(entity_ecf::ecf_for_hash(&e.entity_type, &e.data))
+        let bare = |h: Hash| {
+            let store = shared.content_store.clone();
+            async move {
+                let e = store.load(&h).await.expect("an in-memory store reads")?;
+                Some(entity_ecf::ecf_for_hash(&e.entity_type, &e.data))
+            }
         };
 
         let mut full = Origin {
@@ -193,7 +223,7 @@ impl Publisher {
         // The authored leaves, and the pointer mirror over them.
         let mut leaf_hashes = BTreeSet::new();
         for (key, h) in &bindings {
-            if let Some(bytes) = bare(h) {
+            if let Some(bytes) = bare(*h).await {
                 leaf_hashes.insert(*h);
                 full.blobs.insert(*h, bytes);
             }
@@ -204,8 +234,8 @@ impl Publisher {
         // The trie closure. These appear in NO location-index listing — they
         // are reachable only by hash from the signed root, which is why a
         // projector that enumerates bindings emits an unwalkable tree.
-        for h in trie_closure(shared.content_store.as_ref(), root) {
-            if let Some(bytes) = bare(&h) {
+        for h in trie_closure(shared.content_store.as_ref(), root).await {
+            if let Some(bytes) = bare(h).await {
                 full.blobs.insert(h, bytes);
             }
         }
@@ -225,17 +255,22 @@ impl Publisher {
 /// 33-byte hashes. Deliberately structure-agnostic: a publisher must not need
 /// to know the HAMT's internal encoding to project it, and if that assumption
 /// is wrong this is where it shows.
-pub fn trie_closure(store: &dyn ContentStore, root: Hash) -> BTreeSet<Hash> {
+///
+/// Reads wait (`ContentStore::load`); these stores are in memory, so a read
+/// error is a broken test and panics rather than reading as *not held*.
+pub async fn trie_closure(store: &dyn ContentStore, root: Hash) -> BTreeSet<Hash> {
     let mut seen = BTreeSet::new();
     let mut queue = vec![root];
     while let Some(h) = queue.pop() {
         if !seen.insert(h) {
             continue;
         }
-        let Some(entity) = store.get(&h) else { continue };
+        let Some(entity) = store.load(&h).await.expect("an in-memory store reads") else { continue };
         for w in entity.data.windows(33) {
             if let Ok(candidate) = Hash::from_bytes(w) {
-                if !seen.contains(&candidate) && store.get(&candidate).is_some() {
+                if !seen.contains(&candidate)
+                    && store.load(&candidate).await.expect("an in-memory store reads").is_some()
+                {
                     queue.push(candidate);
                 }
             }

@@ -150,11 +150,12 @@ fn save_size(peers: &Peers, peer_id: &str, path: &str) -> Option<(usize, entity_
         return None;
     }
     let hash = peers.entity_hash(peer_id, path)?;
-    if header.size > entity_store::LARGE_BODY_BYTES as u64 {
-        return Some((header.size as usize, hash));
+    // B-161: exact when the body is here; its stored size while it is read or
+    // when it cannot be — never dropped from the list (`B-153`).
+    match peers.entity_read(peer_id, path) {
+        entity_sdk::body_copy::HeldRead::Ready(e) => Some((AppSave::from_entity(&e).state.len(), hash)),
+        _ => Some((header.size as usize, hash)),
     }
-    let e = peers.get_entity(peer_id, path)?;
-    Some((AppSave::from_entity(&e).state.len(), hash))
 }
 
 /// A save packaged for another peer: the opaque state plus enough to file it.
@@ -610,7 +611,8 @@ mod tests {
         let state = format!("{{\"tape\":\"{}\"}}", "x".repeat(entity_store::LARGE_BODY_BYTES));
         let live = app_paths::app_save_path(APP_ID, &pid, &k("emu"));
         seed_save(&peers, &pid, &k("emu"), &state);
-        assert!(peers.get_entity(&pid, &live).is_none(), "the double keeps it out of memory");
+        // B-161: a render's read of the cold save is the awaited load, answered
+        // at once on native — never the synchronous `get` (`cold_misses`).
         let misses = cold.cold_misses();
 
         let rows = list_all_saves(&peers, &pid);

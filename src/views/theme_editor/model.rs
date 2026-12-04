@@ -187,14 +187,13 @@ impl ThemeEditorModel {
         *self.wake.borrow_mut() = Some(wake);
     }
 
-    /// Show `status` once `write` is on disk; *Saving…* until then.
-    fn follow(&self, peers: &Peers, status: String, write: user_themes::ThemeWrite) {
+    /// Show `status` once `write` is kept; *Saving…* until then.
+    fn follow(&self, status: String, write: user_themes::ThemeWrite) {
         #[cfg(target_arch = "wasm32")]
         if let Some(put) = write {
-            let store = peers.written_so_far(peers.system_peer_id());
             match self.wake.borrow().clone() {
                 Some(wake) => {
-                    let t = crate::monitor::save_ack::track_saved(put, store, wake);
+                    let t = crate::monitor::save_ack::track_saved(put, wake);
                     *self.saved.borrow_mut() = Some((status, t));
                 }
                 None => wasm_bindgen_futures::spawn_local(async move {
@@ -203,7 +202,7 @@ impl ThemeEditorModel {
             }
         }
         #[cfg(not(target_arch = "wasm32"))]
-        let _ = (peers, status, write);
+        let _ = (status, write);
     }
 
     pub fn state_path(&self) -> String {
@@ -259,7 +258,7 @@ impl ThemeEditorModel {
             Ok(write) => {
                 let said = crate::i18n::t("theme.status_created", &[("name", &name)]);
                 self.transition(peers, name.clone(), said.clone());
-                self.follow(peers, said, write);
+                self.follow(said, write);
             }
             Err(reason) => {
                 let editing = self.read_state(peers).editing;
@@ -292,7 +291,7 @@ impl ThemeEditorModel {
             Ok(write) => {
                 let said = crate::i18n::t("theme.status_saved", &[("name", &state.editing)]);
                 self.transition(peers, state.editing.clone(), said.clone());
-                self.follow(peers, said, write);
+                self.follow(said, write);
             }
             Err(reason) => self.transition(peers, state.editing.clone(), reason),
         }
@@ -318,7 +317,7 @@ impl ThemeEditorModel {
                     theme_tokens::user_theme_names().first().map(|n| n.to_string()).unwrap_or_default();
                 let said = crate::i18n::t("theme.status_deleted", &[("name", &state.editing)]);
                 self.transition(peers, next, said.clone());
-                self.follow(peers, said, write);
+                self.follow(said, write);
             }
             Err(reason) => self.transition(peers, state.editing.clone(), reason),
         }

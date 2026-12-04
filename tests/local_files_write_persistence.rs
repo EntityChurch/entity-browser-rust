@@ -75,7 +75,7 @@ async fn write_persists_with_engines_running() {
     peer.start_engines(&shared);
 
     peer.local_files_handler()
-        .add_root(
+        .add_root_async(
             "shared",
             RootConfigData {
                 prefix: "local/files/shared/".to_string(),
@@ -84,6 +84,7 @@ async fn write_persists_with_engines_running() {
                 ..Default::default()
             },
         )
+        .await
         .expect("add root");
 
     // Fully-qualified resource, like the wire path delivers it.
@@ -150,7 +151,7 @@ async fn write_then_watcher_debounce_does_not_delete() {
     peer.start_engines(&shared);
 
     peer.local_files_handler()
-        .add_root(
+        .add_root_async(
             "shared",
             RootConfigData {
                 prefix: "local/files/shared/".to_string(),
@@ -159,6 +160,7 @@ async fn write_then_watcher_debounce_does_not_delete() {
                 ..Default::default()
             },
         )
+        .await
         .expect("add root");
 
     // The live-backend ingredient: start the fs watcher on the root (short
@@ -268,7 +270,7 @@ async fn run_cross_peer_write(backend_sqlite: bool, real_ws: bool) {
     peer_b.start_engines(&shared_b);
     peer_b
         .local_files_handler()
-        .add_root(
+        .add_root_async(
             "shared",
             RootConfigData {
                 prefix: "local/files/shared/".to_string(),
@@ -277,6 +279,7 @@ async fn run_cross_peer_write(backend_sqlite: bool, real_ws: bool) {
                 ..Default::default()
             },
         )
+        .await
         .expect("add root");
 
     // Bind the listener (memory or real WS) and record the address A dials.

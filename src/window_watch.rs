@@ -332,8 +332,9 @@ mod tests {
 
         // Write under the watched prefix.
         ctx.store()
-            .put(&format!("/{}/test/note-1", pid), entity("hello"))
-            .unwrap();
+            .put_async(&format!("/{}/test/note-1", pid), entity("hello"))
+            .await
+            .expect("the write lands");
 
         // Subscription delivery is async — give it a tick.
         tokio::time::sleep(std::time::Duration::from_millis(20)).await;
@@ -352,8 +353,9 @@ mod tests {
         watch.take_dirty();
 
         ctx.store()
-            .put(&format!("/{}/elsewhere/x", pid), entity("ignore"))
-            .unwrap();
+            .put_async(&format!("/{}/elsewhere/x", pid), entity("ignore"))
+            .await
+            .expect("the write lands");
 
         tokio::time::sleep(std::time::Duration::from_millis(20)).await;
 
@@ -382,8 +384,9 @@ mod tests {
         // Closed: the write lands, the window does not rebuild.
         gate.set_open(false);
         ctx.store()
-            .put(&format!("/{}/saves/war", pid), entity("move-1"))
-            .unwrap();
+            .put_async(&format!("/{}/saves/war", pid), entity("move-1"))
+            .await
+            .expect("the write lands");
         tokio::time::sleep(std::time::Duration::from_millis(20)).await;
         assert!(
             !watch.take_dirty(),
@@ -395,8 +398,9 @@ mod tests {
         // with nothing re-registered.
         gate.set_open(true);
         ctx.store()
-            .put(&format!("/{}/saves/war", pid), entity("move-2"))
-            .unwrap();
+            .put_async(&format!("/{}/saves/war", pid), entity("move-2"))
+            .await
+            .expect("the write lands");
         tokio::time::sleep(std::time::Duration::from_millis(20)).await;
         assert!(
             watch.take_dirty(),
@@ -421,8 +425,9 @@ mod tests {
         // Subsequent write — the dropped watch must not see it (its flag
         // handle still exists via `dirty`, but the callback is gone).
         ctx.store()
-            .put(&format!("/{}/test/x", pid), entity("after-drop"))
-            .unwrap();
+            .put_async(&format!("/{}/test/x", pid), entity("after-drop"))
+            .await
+            .expect("the write lands");
 
         tokio::time::sleep(std::time::Duration::from_millis(20)).await;
 

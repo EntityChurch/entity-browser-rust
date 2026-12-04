@@ -876,16 +876,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "entity-durability"
-version = "0.10.0"
-dependencies = [
- "ciborium",
- "entity-ecf",
- "entity-entity",
- "entity-handler",
-]
-
-[[package]]
 name = "entity-ecf"
 version = "0.10.0"
 dependencies = [
@@ -1067,7 +1057,6 @@ dependencies = [
  "entity-content",
  "entity-continuation",
  "entity-crypto",
- "entity-durability",
  "entity-ecf",
  "entity-entity",
  "entity-handler",
