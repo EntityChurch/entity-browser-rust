@@ -1,7 +1,17 @@
 [workspace]
 # `worker/` is the Worker-arm binary, a package of its own because it shares no code with the app (its manifest
-# says why). `src-tauri` is the desktop backend, with its own lifecycle and suite.
-members = ["worker", "files-handler"]
+# says why).
+#
+# ⭐ **`backend/` is B — the native peer and its host services — and it is a MEMBER on purpose**
+# (`DESIGN-2026-11-26-i`). `src-tauri` is `exclude`d for a real reason: `tauri-build`, `wry` and
+# `webkit2gtk` are heavy native deps with a build script that wants `tauri.conf.json`, and that
+# exclusion is why `make lint` never saw it (hence `make lint-tauri`, 11-26 (h)). `backend/` has
+# none of those deps, so it can sit in the workspace and be compiled by the ordinary gates.
+# ⛔ **Membership is not coverage** — this repo has already been burned by assuming it. Whether a
+# bare `cargo test` / `cargo clippy` at this root reaches a member (there IS a root package here
+# and no `default-members`) is a MEASUREMENT, and the gate names the package explicitly rather
+# than trusting the default.
+members = ["worker", "files-handler", "backend", "dispatch", "convention", "files-host"]
 exclude = ["src-tauri"]
 
 [package]
@@ -181,6 +191,19 @@ entity-sdk = { path = "../entity-core-rust/bindings/sdk", default-features = fal
 # verbs Tier C/E live in the crate.
 entity-shell = { path = "../entity-core-rust/bindings/shell" }
 
+# ⭐ **The arm-agnostic dispatch floor, ours** — `DispatchHandle` · `fence` ·
+# `remote_read`, re-exported by `adapters::entity` at their old paths so no call
+# site changed. A package because `backend/` (B) must be able to run the duty
+# that is written against the handle, and B does not link this library
+# (`DESIGN-2026-11-27-a`).
+entity-browser-dispatch = { path = "dispatch" }
+# ⭐ **The app's tree addresses and the folder loop, as packages** — what B runs
+# with no window, written once (`DESIGN-2026-11-27-j` S3). Re-exported at their
+# old module paths (`base::app_paths`, `base::{bytes,line_diff}`,
+# `adapters::storage::blob`), so no call site changed.
+entity-browser-convention = { path = "convention" }
+entity-browser-files-host = { path = "files-host" }
+
 # async-trait for the SDK's L1 delivery Handler impl (same crate as entity-core)
 async-trait = "0.1"
 
@@ -262,10 +285,23 @@ probes = ["entity-sdk/kernel-access"]
 audit-worker-reads = []
 
 [dev-dependencies]
+# ⛔ **The dispatch floor's test rigs, which `#[cfg(test)]` cannot carry across a
+# crate boundary.** `DispatchHandle::keep`'s forced failure is asserted by a test
+# in THIS crate (an upload that cannot save, `views/files/upload.rs`), so the rig
+# has to be a feature rather than a `cfg(test)` item. Dev-only: a shipped build
+# never enables it.
+entity-browser-dispatch = { path = "dispatch", features = ["test-rig"] }
+entity-browser-files-host = { path = "files-host", features = ["test-rig"] }
 # Test-only: the SDK's kernel road (`PeerContext::{peer, peer_shared}`), which
 # unit tests and the e2e harness inspect directly. Shipped code uses the named
 # verbs (`start_engines`, `connect_to`, `renew`, `disconnect`, …).
-entity-sdk = { path = "../entity-core-rust/bindings/sdk", default-features = false, features = ["kernel-access"] }
+#
+# `sqlite` is the SDK's own feature, and it gates `EntitySDKBuilder::sqlite` —
+# the road to a DURABLE DEFAULT peer, which is the desktop's native peer (B).
+# The `entity-peer` dev-dep below enables sqlite on the *kernel*; a consumer
+# reaching it through the SDK has to name it here too, or the builder method
+# does not exist and the error says only "no method named `sqlite`".
+entity-sdk = { path = "../entity-core-rust/bindings/sdk", default-features = false, features = ["kernel-access", "sqlite"] }
 tokio = { version = "1", features = ["macros", "rt", "rt-multi-thread", "time", "process"] }
 tempfile = "3"
 # Test-only: enable the SQLite-backed tree so the cross-peer upload

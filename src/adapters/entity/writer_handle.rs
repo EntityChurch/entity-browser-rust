@@ -73,6 +73,30 @@ pub enum Over {
 }
 
 impl WriterHandle {
+    /// ⭐ **The same transport as a [`DispatchHandle`], for a write bound on what
+    /// was read** ([`crate::adapters::entity::peers::rewrite_awaited`]): a flow
+    /// holding a dispatch handle gets `rewrite`'s loop rather than a read and a
+    /// blind put.
+    ///
+    /// ⛔ **The direction is deliberate, and it was the other way until
+    /// 2026-11-27.** `DispatchHandle::writer()` made the portable handle name
+    /// this one, which pinned the dispatch floor to a module that also holds
+    /// `WarmClosures` and two `&Peers` render helpers — so the floor could not
+    /// move to a package B can link. The richer handle knows the narrower
+    /// (`DESIGN-2026-11-27-a` §3). It is the same two arms either way.
+    ///
+    /// [`DispatchHandle`]: crate::adapters::entity::dispatch_handle::DispatchHandle
+    pub fn from_dispatch(dispatch: &crate::adapters::entity::dispatch_handle::DispatchHandle) -> Self {
+        use crate::adapters::entity::dispatch_handle::DispatchHandle;
+        match dispatch {
+            DispatchHandle::Direct(ctx) => WriterHandle::Direct(ctx.clone()),
+            #[cfg(target_arch = "wasm32")]
+            DispatchHandle::Worker { proxy, peer_id } => {
+                WriterHandle::Worker { proxy: proxy.clone(), peer_id: peer_id.clone() }
+            }
+        }
+    }
+
     /// Fire-and-forget write at `path`. Direct: the dispatched put, spawned;
     /// its refusal or halt is logged. Worker: spawns `proxy.put` on the local
     /// runtime; the consumer-side `tree` reflects the value once the worker
@@ -619,131 +643,28 @@ impl WriterHandle {
         }
     }
 }
-
 /// ⛔ **The writes [`WriterHandle`] has spawned and not yet had answered**
-/// (`B-178` step 5). A Direct write is dispatched and kept before it is seen,
-/// so until its answer a store mark (`save_ack::Written`, `keep`) cannot see
-/// it at all: it has not been polled, and nothing is queued. *Saved* taken
-/// then would be said about a write that has not happened. Every spawned tree
-/// write takes a number here; a mark holds the range taken between its start
-/// and its end, and waits on it ([`settled`]).
+/// (`B-178` step 5) — the numbering and the barrier live in
+/// `entity_browser_dispatch::fence`, because they are the same on every arm
+/// and a non-window host needs them (`DESIGN-2026-11-27-a` §4).
 ///
-/// Per thread: writes are spawned on the thread that runs the page.
+/// ⭐ **What stays HERE is the spawner**, and that is the whole reason this
+/// module is not just a `pub use`: [`fence::spawn_tracked`] needs a runtime,
+/// and which runtime exists is the HOST's fact. The page has
+/// `wasm_bindgen_futures`; a native test has the deferred queue; B has a
+/// `LocalSet`. The portable crate must not pick one.
 pub mod fence {
-    use std::cell::RefCell;
-    use std::collections::BTreeSet;
-    use std::task::Waker;
-
-    #[derive(Default)]
-    struct State {
-        next: u64,
-        outstanding: BTreeSet<u64>,
-        /// Failed writes, kept for the marks that may still ask; the oldest
-        /// go first (a mark asks about writes it watched being spawned).
-        failed: BTreeSet<u64>,
-        waiting: Vec<Waker>,
-    }
-
-    const FAILED_KEPT: usize = 1024;
-
-    thread_local! {
-        static STATE: RefCell<State> = RefCell::new(State::default());
-    }
-
-    /// The number the next spawned write will take: a mark's bound.
-    pub fn now() -> u64 {
-        STATE.with(|s| s.borrow().next)
-    }
-
-    /// A spawned write starts. Answer it with [`end`].
-    pub fn begin() -> u64 {
-        STATE.with(|s| {
-            let mut s = s.borrow_mut();
-            let id = s.next;
-            s.next += 1;
-            s.outstanding.insert(id);
-            id
-        })
-    }
-
-    /// Write `id` was answered: `ok` = kept.
-    pub fn end(id: u64, ok: bool) {
-        let waiting = STATE.with(|s| {
-            let mut s = s.borrow_mut();
-            s.outstanding.remove(&id);
-            if !ok {
-                s.failed.insert(id);
-                while s.failed.len() > FAILED_KEPT {
-                    s.failed.pop_first();
-                }
-            }
-            std::mem::take(&mut s.waiting)
-        });
-        waiting.into_iter().for_each(Waker::wake);
-    }
-
-    /// Where the writes numbered `from..to` are.
-    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-    pub enum Range {
-        Answered,
-        InFlight,
-        /// At least one was refused: nothing it carried was kept.
-        Refused,
-    }
-
-    pub fn range(from: u64, to: u64) -> Range {
-        STATE.with(|s| {
-            let s = s.borrow();
-            if s.failed.range(from..to).next().is_some() {
-                Range::Refused
-            } else if s.outstanding.range(from..to).next().is_some() {
-                Range::InFlight
-            } else {
-                Range::Answered
-            }
-        })
-    }
-
-    /// The writes in flight now: what a barrier with no mark waits on.
-    pub fn in_flight() -> Vec<u64> {
-        STATE.with(|s| s.borrow().outstanding.iter().copied().collect())
-    }
-
-    /// Resolves once every write in `ids` has been answered: `false` if one
-    /// was refused.
-    pub async fn all_kept(ids: Vec<u64>) -> bool {
-        std::future::poll_fn(|cx| {
-            STATE.with(|s| {
-                let mut s = s.borrow_mut();
-                if ids.iter().any(|id| s.outstanding.contains(id)) {
-                    s.waiting.push(cx.waker().clone());
-                    std::task::Poll::Pending
-                } else {
-                    std::task::Poll::Ready(!ids.iter().any(|id| s.failed.contains(id)))
-                }
-            })
-        })
-        .await
-    }
+    pub use entity_browser_dispatch::fence::{all_kept, begin, end, in_flight, now, range, settled, Range};
 
     /// Spawn a flow of writes as ONE numbered write: a mark taken after this
     /// call waits for the whole flow, and `false` from it is a refusal. For an
     /// order the writes need (write the new binding, THEN remove the old one).
+    ///
+    /// Uses [`run_local`](super::run_local): on native it completes only where
+    /// the host installed a spawner (`entity_browser_files_host::spawn`).
     pub fn spawn_tracked(flow: impl std::future::Future<Output = bool> + 'static) {
         let id = begin();
         super::run_local(async move { end(id, flow.await) });
-    }
-
-    /// Resolves once every write numbered `from..to` has been answered.
-    pub async fn settled(from: u64, to: u64) -> Range {
-        std::future::poll_fn(|cx| match range(from, to) {
-            Range::InFlight => {
-                STATE.with(|s| s.borrow_mut().waiting.push(cx.waker().clone()));
-                std::task::Poll::Pending
-            }
-            done => std::task::Poll::Ready(done),
-        })
-        .await
     }
 }
 
@@ -1027,45 +948,32 @@ pub fn closure_lookup(closure: &[Entity]) -> impl Fn(&entity_hash::Hash) -> Opti
     move |h| closure.iter().find(|e| &e.content_hash == h).cloned()
 }
 
-/// Run an awaited **write** now: polled once at the call, so a binding the
-/// store makes in memory before it waits on its medium is visible to the code
-/// right after the call, as the synchronous write it replaces was (K-57); then,
-/// if it is still waiting (IndexedDB keeping the write), the rest is spawned.
-/// Native stores answer at once, so on native it completes here.
+/// Run an awaited **write** now: polled once at the call, so a binding made in
+/// memory is visible right after it (K-57); the rest is spawned. ⭐ **The body
+/// is `files-host`'s** (`entity_browser_files_host::spawn::write_now`): on native
+/// it completes through the spawner the HOST installed on this thread (B's duty
+/// thread installs one), and with none installed it is abandoned and logged, as
+/// it always was.
 ///
 /// ⚠ Nothing it runs is readable in the same pass on IndexedDB: a dispatched
 /// write is kept before it is seen (`B-178` step 5). A read-then-act flow
 /// wants [`run_local`].
 pub(crate) fn write_now(fut: impl std::future::Future<Output = ()> + 'static) {
-    let mut fut = Box::pin(fut);
-    let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
-    if fut.as_mut().poll(&mut cx).is_ready() {
-        return;
-    }
-    #[cfg(target_arch = "wasm32")]
-    wasm_bindgen_futures::spawn_local(fut);
-    #[cfg(not(target_arch = "wasm32"))]
-    tracing::error!("writer: a native store pended on a write; it was not completed");
+    entity_browser_files_host::spawn::write_now(fut);
 }
 
-/// Run a local future: spawned on wasm; polled to completion now on native,
-/// where every store answers at once (a native store never keeps a body cold).
+/// Run a local future: spawned on wasm; on native, through the host's installed
+/// spawner, else polled once (`entity_browser_files_host::spawn::run_local`,
+/// whose module doc carries the ⛔). Tests may defer it first ([`deferred`]),
+/// which is why this wrapper stays in the app: `#[cfg(test)]` does not cross a
+/// crate.
 pub(crate) fn run_local(fut: impl std::future::Future<Output = ()> + 'static) {
-    #[cfg(target_arch = "wasm32")]
-    wasm_bindgen_futures::spawn_local(fut);
     #[cfg(all(test, not(target_arch = "wasm32")))]
     if let Some(queue) = deferred::QUEUE.with(|q| q.borrow().is_some().then(|| q.clone())) {
         queue.borrow_mut().as_mut().expect("checked").push(Box::pin(fut));
         return;
     }
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        let mut fut = std::pin::pin!(fut);
-        let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
-        if fut.as_mut().poll(&mut cx).is_pending() {
-            tracing::error!("WarmClosures: a native store pended on load; nothing was warmed");
-        }
-    }
+    entity_browser_files_host::spawn::run_local(fut);
 }
 
 /// [`run_local`] **as wasm runs it**, for a test: a spawned future runs after
@@ -1110,31 +1018,6 @@ pub(crate) mod deferred {
 pub(crate) mod tests {
     use super::*;
 
-    /// ⭐ The fence: a range is in flight while any write in it is unanswered,
-    /// and refused if any was refused, which is what keeps a save mark from
-    /// saying *on disk* about a spawned write nobody has polled yet (`B-178`
-    /// step 5). Another range's refusal is not this one's.
-    #[test]
-    fn a_fenced_range_is_in_flight_until_answered_and_refused_if_one_was() {
-        use fence::Range;
-        let from = fence::now();
-        let (a, b) = (fence::begin(), fence::begin());
-        let to = fence::now();
-        assert_eq!(fence::range(from, to), Range::InFlight);
-        fence::end(a, true);
-        assert_eq!(fence::range(from, to), Range::InFlight, "one is still out");
-        let later = fence::begin();
-        fence::end(later, false);
-        fence::end(b, true);
-        assert_eq!(fence::range(from, to), Range::Answered, "a refusal after the range is not its");
-        assert_eq!(fence::range(to, fence::now()), Range::Refused);
-        let pending = fence::begin();
-        let mut waits = Box::pin(fence::all_kept(vec![pending]));
-        let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
-        assert!(std::future::Future::poll(waits.as_mut(), &mut cx).is_pending(), "a barrier waits for a write in flight");
-        fence::end(pending, true);
-        assert_eq!(std::future::Future::poll(waits.as_mut(), &mut cx), std::task::Poll::Ready(true));
-    }
     use crate::adapters::entity::peers::Peers;
     use entity_ecf::{cbor_map, to_ecf};
 

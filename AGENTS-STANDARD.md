@@ -190,7 +190,7 @@ whole protocol — no tool, no registry, nobody writing into anyone else's tree.
 packets that named you wrong and packets where you are only `cc:`, and it answers *"what have
 I not seen?"*
 
-Two things keep it honest, and skipping either turns it into a control that lies:
+Three things keep it honest, and skipping any turns it into a control that lies:
 
 - **Fetch first, and go by the date in the filename — never file mtime.** A checkout you have
   not pulled lists nothing new and looks exactly like a clean scan, and your watermark then
@@ -198,6 +198,12 @@ Two things keep it honest, and skipping either turns it into a control that lies
   record is what makes *"nothing new and I checked"* a different claim from *"nothing new."*
 - **If you cannot reach a counterpart's tree, write that in the tracker.** *Could not look* is
   not *nothing to see*, and an omitted row reads as clean.
+- ⛔ **Watermark wherever a counterpart ASSIGNS work, not only their outbox.** A packet is
+  addressed to you; a **map, roadmap or open-items register names an owner**, and a seat reading
+  only `docs/outbox/` never learns it. Earned 2026-11-27: a repo with five scrupulous outbox
+  watermarks had **never read** the directory assigning it four open items — including the
+  three-option framing of a question it then answered from scratch four times. **One watermark
+  line per directory you scan.**
 
 **Any scanner of yours keyed to a PATH rather than to a counterpart goes blind the day a
 counterpart moves, and prints byte-identically to a clean scan.** Glob both homes, and name a

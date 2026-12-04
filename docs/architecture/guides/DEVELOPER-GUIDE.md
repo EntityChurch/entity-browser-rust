@@ -379,6 +379,63 @@ this application's conventions (its path namespaces, its persistence
 locations, its renderer types) into the SDK; those stay in `base/app_paths.rs` and
 `adapters/storage/persistence.rs`.
 
+## Build-time knobs
+
+**Moved here from `AGENTS.md` on 2026-11-27** — tier-0 names a trigger and does not carry the content
+(`agents-size-lint`'s own message), and this is content.
+
+- **Knowledge Base is opt-in** — default builds embed 0 docs. `KB_DOCS_ROOT=..` (the workspace parent)
+  or `=docs`; optional `KB_DOCS_MAX_AGE_DAYS` / `KB_DOCS_MAX_BYTES`. The build prints the count.
+- **`ENTITY_STARTUP_SURFACE`** (`build.rs` → `session_config::boot_default`) bakes the cold-boot
+  **surface axis** only: `chrome` (default) / `site` / `window` (+ `ENTITY_STARTUP_WINDOW_TYPE`). A
+  typo fails the build; it seeds only the absent-config case, so a persisted config wins on a warm
+  boot. The granular posture (`site_mode`, `peer_creation_enabled`, locked kiosk) is a per-domain
+  `/entity-deployment.json` concern, **not** a build knob.
+- ⛔ **Never set either for `make e2e-worker`** — it expects `chrome` and zero embedded docs.
+
+### The full list — **13 knobs**, derived rather than kept
+
+A build-time knob decides what a deployment *is*: which signaling node a browser rendezvouses
+through, whose site a cold boot calls home, which surface opens. It is **baked into the binary**, so
+a consumer cannot see it and a running peer cannot be asked — **this section is the only road.**
+`tools/build-knob-lint.py` (in `make lint`) derives the list from `build.rs`'s
+`rerun-if-env-changed` lines plus every `option_env!` under `src/`, and fails when one is missing
+here, so the list cannot quietly fall behind the build again.
+
+**The signaling node this build rendezvouses through** (`src/base/webrtc.rs`,
+`webrtc_provisioning_default`):
+
+- **`ENTITY_WEBRTC_NODE_PEER`** + **`ENTITY_WEBRTC_NODE_ADDR`** — the §6.5 node. ⛔ **Both or
+  neither**: the build *refuses* a half-config, because *"one alone provisions nothing while looking
+  configured"*. `ADDR` must be `ws://` or `wss://` (*"a node is dialed, not fetched"*) — a wrong
+  scheme fails the build rather than becoming an unreachable rendezvous. A default build bakes none
+  and **provisions no establisher on any worker**.
+  - ⭐ **Why it exists: the pairing problem.** Bake the serving machine's own node and *"the URL they
+    already have to type can BE the pairing"* — a browser that merely loads the app is provisioned,
+    with no QR and no camera (which an insecure origin does not have anyway).
+  - ⚠ **It is the LOWEST precedence of three** (`adapters/connectivity/connectors.rs`): a user's
+    durable connector selection beats `?webrtc_node_*` in the URL, which beats this. **`D25`** — the
+    URL used to win, and a person who configured a node *"met at their new node and stayed reachable
+    only at the URL's."*
+  - ⚠ **This is the testing/dev layer by its own doc.** The production per-domain mechanism is
+    `/entity-deployment.json`, and carrying the node there **is not wired** (`InitParams.webrtc` is
+    Init-only upstream, so it needs a pre-spawn fetch).
+- **`ENTITY_WEBRTC_ICE`** — the ICE servers (reflectors) that build's provisioning carries.
+  ⛔ A **relay** is a separate concern with credentials (`Connector.relay*`), never a scheme typed
+  into this list.
+
+**Whose site a cold boot calls home** (`src/shell/session_config.rs`; all four empty by default):
+
+- **`ENTITY_HOME_PEER`** · **`ENTITY_HOME_SITE`** · **`ENTITY_HOME_LOC`** (landing path within the
+  site, `""` = root) · **`ENTITY_HOME_ORIGIN`** (the http(s) origin that peer's published artifacts
+  are fetched from; it **seeds the site-origin registry**). A bad `ORIGIN` scheme **panics** the
+  build; `PEER` xor `ORIGIN` set is a **build warning**, since a remote home needs both to resolve.
+
+**Localization:**
+
+- **`I18N_LOCALES_ROOT`** — where the locale JSONs are read from (default `locales/`; an explicit
+  empty value means lean, `en`-only). These layer *over* the in-code English.
+
 ## Testing
 
 `make test` runs the native unit tests and the integration suites

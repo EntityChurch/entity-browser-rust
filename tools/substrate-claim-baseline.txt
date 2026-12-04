@@ -1,0 +1,24 @@
+# substrate-claim-lint baseline — absence claims about the substrate with no citation.
+# D28. MAY ONLY SHRINK: cite where you looked, then drop the line in the same commit.
+docs/outbox/ROUTING-2026-11-03-i-entity-apps-ALL-THREE-ASKS-BUILT-AND-MEASURED-IN-TWO-ENGINES-YOUR-X-EVAL-POPULATION-IS-EXACT-AND-OUR-OWN-WORKER-COUNT-WAS-WRONG.md:`code-editor`/`iade`/`runner`, plus the `sdk` comment stating there is
+docs/outbox/ROUTING-2026-11-05-e-entity-core-rust-K-13-AND-K-14-ARE-PATCHED-MEASURED-AND-WAITING-FOR-YOU-PLUS-A-CHECKLIST-STEP-THAT-ONLY-L0-VARIANTS-MISS.md:`CORE_RUST_PATCH=` is green against a kernel that does not exist and r
+docs/outbox/ROUTING-2026-11-05-h-entity-system-architecture-THREE-SEATS-PAPER-OVER-ONE-HOLE-IN-REVISION-CONFIG-DELETE-AND-THE-BLOB-RETENTION-CONTRACT-IS-PINNED-ON-A-FIELD-THAT-DOES-NOT-EXIST.md:1. ⭐⭐ **`A-120`: `system/revision/config-params` gives a `delete` no w
+docs/outbox/ROUTING-2026-11-05-h-entity-system-architecture-THREE-SEATS-PAPER-OVER-ONE-HOLE-IN-REVISION-CONFIG-DELETE-AND-THE-BLOB-RETENTION-CONTRACT-IS-PINNED-ON-A-FIELD-THAT-DOES-NOT-EXIST.md:2. ⭐ **`A-121`: `EXTENSION-CONTENT` §6.6 pins the blob/chunk retention
+docs/outbox/ROUTING-2026-11-10-f-entity-system-architecture-THE-MAP-IS-TAKEN-AND-A-137-TELLS-US-TO-WRITE-A-RECORD-NO-OPERATION-IN-ANY-OF-THE-THREE-KERNELS-WRITES.md:**There is no operation that records a decision, and the extension own
+docs/outbox/ROUTING-2026-11-10-f-entity-system-architecture-THE-MAP-IS-TAKEN-AND-A-137-TELLS-US-TO-WRITE-A-RECORD-NO-OPERATION-IN-ANY-OF-THE-THREE-KERNELS-WRITES.md:`revision config` · `handler register`. **Discovery is not in it, beca
+docs/outbox/ROUTING-2026-11-10-h-entity-core-rust-K-26-IS-THE-ONE-THING-BLOCKING-US-AND-THE-THREE-CALL-WORKAROUND-DOES-NOT-EXIST-NOTHING-KERNEL-SIDE-IS-ASKED.md:# `K-26` is the one thing blocking us, the three-call workaround does
+docs/outbox/ROUTING-2026-11-13-b-entity-core-rust-K-33-SDK-NAMES-THE-CALLERS-SIDE-OF-A-CONFLICT-PATCH-ATTACHED-AND-K-34-SECTION-5-3-MERGE-HANDLER-DISPATCH-IS-NOT-BUILT.md:# K-33: the SDK names the caller's side of a conflict (committed, `1d8
+docs/outbox/ROUTING-2026-11-13-c-entity-system-architecture-THE-NATIVE-DEVICE-PEER-CONTRACT-NO-SPENDING-A-HELD-GRANT-FOR-A-STRANGER-AND-THE-APP-CONTRACT-INVERSION-HISTORY-MERGE-ALIGNED-DATA-AND-THE-APP-CLOSURE.md:terminal or TCP capability; no such extension exists yet.
+docs/outbox/ROUTING-2026-11-17-f-entity-core-rust-THE-CENSUS-IS-IN-C1-FAILS-ON-OUR-OWN-APP-TYPES-THE-READERS-ARE-40-AND-A-SLOW-DISK-COSTS-300-MS-A-WRITE.md:**there is no SDK wrapper for `capability:revoke`** that does it. It w
+docs/outbox/ROUTING-2026-11-25-a-entity-system-architecture-A-25E-2-KEEPING-A-FOLDER-CURRENT-BELONGS-IN-CORE-RUST-AND-OUR-HOST-KEEPS-ONLY-THE-DECISIONS-AND-THE-SURFACE.md:- **No follow exists in `extensions/revision`.** Its modules are admit
+docs/plans/AUDIT-2026-11-27-b-WE-HAND-ROLLED-A-STANDING-FOLLOW-THE-SDK-SHIPS-AND-THEN-PLANNED-A-SIX-SLICE-REFACTOR-TO-HOST-IT.md:> *Earned:* `AUDIT-2026-11-10-e` (two summaries said *"there is no syn
+docs/plans/AUDIT-MULTI-PEER-HOSTING-AND-THE-HOME-SITE-2026-09-03.md:BROKEN signed root — Fetch("manifest …/system/peer/published-root: No
+docs/plans/AUDIT-SYNTHESIS-2026-07-14.md:> **A standard, model, or kernel service already exists — and there is
+docs/plans/DESIGN-2026-09-11-h-THE-IMAGE-IS-A-SEAM-ALPINE-FITS-AND-PACKAGES-DO-NOT-NEED-THE-NETWORK.md:**9p is a module in every stock Alpine kernel, so there is no kernel t
+docs/plans/DESIGN-2026-11-17-c-MAIN-THREAD-INDEXEDDB-FIRST-THE-STORE-COMMITS-BEFORE-IT-ANSWERS-WHAT-CORE-RUST-BUILDS-WHAT-WE-REMOVE.md:| **R-8** | Nothing above `core/store` names a backend or carries a sa
+docs/plans/DESIGN-2026-11-26-i-THE-BACKEND-IS-A-PROCESS-NOT-A-WINDOW-SPLITTING-B-OUT-OF-THE-TAURI-CRATE.md:4. ⚠ **§16.1's own-record arm is NOT BUILT** (the extension says so):
+docs/plans/REVIEW-2026-11-02-b-THE-FILE-ABSTRACTION-IS-ALREADY-NORMATIVE-THE-NATIVE-HALF-IS-BUILT-AND-A-MOUNTED-READ-IMPORTS-THE-DISK.md:As **built**, their SDK is right: `sdk/hostext.js:267` rejects `unavai
+docs/plans/REVIEW-2026-11-09-a-THE-SDK-STOPPED-OPENING-GRANTS-AND-EVERY-CROSS-PEER-FEATURE-WENT-DARK-SO-THE-CAPABILITY-SURFACE-IS-NOW-THE-SYNC-ROAD.md:`system/revision`.** That fourth entry does not exist yet, and §3.3 sa
+docs/plans/REVIEW-2026-11-26-h-THE-WINDOW-TO-B-BOUNDARY-WHAT-THE-PROTOCOL-CAN-CARRY-WHAT-IPC-MUST-KEEP-AND-WHAT-A-HOST-HANDLER-COSTS.md:4. ⚠ **§16.1's own-record arm is NOT BUILT** (the extension says so),
+docs/plans/REVIEW-2026-11-26-h-THE-WINDOW-TO-B-BOUNDARY-WHAT-THE-PROTOCOL-CAN-CARRY-WHAT-IPC-MUST-KEEP-AND-WHAT-A-HOST-HANDLER-COSTS.md:operation on `local/files`, and a standing-follow operation. (`AGENTS.
+docs/plans/REVIEW-2026-11-26-h-THE-WINDOW-TO-B-BOUNDARY-WHAT-THE-PROTOCOL-CAN-CARRY-WHAT-IPC-MUST-KEEP-AND-WHAT-A-HOST-HANDLER-COSTS.md:| `system_backend_share_path` | the `local/files` root's filesystem pa

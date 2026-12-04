@@ -1200,6 +1200,12 @@ sysoverview.listen fcb0e0d002a1ae76 translated
 sysoverview.loading_status aa609773dffbcfb7 translated
 sysoverview.logs c3f6d8ed1123362c translated
 sysoverview.native_peer d1e3ed5085386268 translated
+sysoverview.native_peer_hint 83e916f7150813c5 translated
+sysoverview.native_peer_off 5cda656b63a46ea6 translated
+sysoverview.native_peer_on 93ab03b81439f295 translated
+sysoverview.native_peer_on_tray 53e0818c64d664ef translated
+sysoverview.native_peer_stopped 6a5bdd8bbe2d0ded translated
+sysoverview.native_peer_switch 9d15e83f5e741132 translated
 sysoverview.no_backend c8c7bb888f4e2b25 translated
 sysoverview.no_devices c2e64e78b1c6b60f translated
 sysoverview.no_logs 497f57c6b1922db1 translated
@@ -1217,6 +1223,7 @@ sysoverview.portmap_start 218ea8b0129de5bd translated
 sysoverview.portmap_stop f590fd4a7dcc9205 translated
 sysoverview.profile_pull d782ace6e7de7b0d translated
 sysoverview.profile_twoway 66bb5524d0607e2a translated
+sysoverview.quit_desktop b5bad7578dd642b5 translated
 sysoverview.rendezvous 2e41137b2f69abd3 translated
 sysoverview.rendezvous_hint 13f437b4078338cf translated
 sysoverview.rendezvous_off 57b1cc5d4a17afc8 translated

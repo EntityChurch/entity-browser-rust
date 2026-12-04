@@ -75,7 +75,7 @@ gives a wrong picture of the other.
   persist) — so arming it is a decision about whether every profile pays a mint
   per write, not a missing feature.
 - **The desktop peer serves the SPA and never its own tree.**
-  `src-tauri/src/app_server.rs` is one exact-key lookup against the embedded
+  `backend/src/app_server.rs` is one exact-key lookup against the embedded
   `frontendDist` (`assets.get(lookup)`); `EXTENSION-NETWORK` §6.5.6's live
   serving mode is unimplemented. So the one component here with a real
   long-lived tree cannot expose it over HTTP.

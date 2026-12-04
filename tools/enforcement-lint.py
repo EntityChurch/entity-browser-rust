@@ -62,7 +62,7 @@ VARIANT = re.compile(r"^\s*([A-Z][A-Za-z0-9]*)\b", re.M)
 SKIP_DIRS = {".git", "dist", "node_modules", "vendor"}
 SRC_EXT = (".rs", ".py", ".js", ".sh", ".html")
 # Where a cited name can be defined. Walking the whole of either tree is 15 s of target dirs and docs.
-HERE_CODE = ("src", "tests", "tools", "src-tauri/src", "src-tauri/tests", "build.rs", "index.html", "sw.js")
+HERE_CODE = ("src", "tests", "tools", "src-tauri/src", "src-tauri/tests", "backend/src", "backend/tests", "build.rs", "index.html", "sw.js")
 CORE_CODE = ("core", "extensions", "bindings", "tools", "tests")
 CORE_ROOTS = ("core/", "extensions/", "bindings/")
 
@@ -113,7 +113,7 @@ def knobs():
     """Every make variable and environment variable this repo's Makefile, scripts and Rust read."""
     names = set()
     paths = [os.path.join(ROOT, "Makefile"), os.path.join(ROOT, "build.rs")]
-    for top in ("tools", "tests", "src", "src-tauri/src"):
+    for top in ("tools", "tests", "src", "src-tauri/src", "backend/src"):
         for dirpath, dirs, files in os.walk(os.path.join(ROOT, top)):
             dirs[:] = [d for d in dirs if d not in SKIP_DIRS and not d.startswith("target")]
             paths.extend(os.path.join(dirpath, f) for f in files if f.endswith((".sh", ".py", ".rs")))

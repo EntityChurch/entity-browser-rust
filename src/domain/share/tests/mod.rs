@@ -1424,17 +1424,18 @@ fn a_grant_is_shared_once_the_entry_carries_it() {
 fn a_withdrawal_says_access_ended_only_when_every_key_has_settled() {
     let revoking = KeyStatus::Revoking { failed: None };
     let n = |s: &[KeyStatus]| WithdrawalNotice::of(s, false).unwrap();
+    let words = |c: &Claim| crate::domain::share_words::claim_words(c, "x");
     assert!(WithdrawalNotice::of(&[KeyStatus::Settled, KeyStatus::Loading], false).is_none());
-    assert_eq!(n(&[KeyStatus::Settled, revoking.clone()]).claim("x"), crate::i18n::t("share.no_new_access", &[("name", "x")]));
-    assert_eq!(n(&[KeyStatus::Settled, KeyStatus::Settled]).claim("x"), crate::i18n::t("share.access_ended", &[("name", "x")]));
+    assert_eq!(words(&n(&[KeyStatus::Settled, revoking.clone()]).claim()), crate::i18n::t("share.no_new_access", &[("name", "x")]));
+    assert_eq!(words(&n(&[KeyStatus::Settled, KeyStatus::Settled]).claim()), crate::i18n::t("share.access_ended", &[("name", "x")]));
     assert!(!n(&[revoking]).request_minted_outstanding, "under -K every token is named, so none is outstanding");
     assert_eq!(
-        WithdrawalNotice::of(&[KeyStatus::Settled], true).unwrap().claim("x"),
+        words(&WithdrawalNotice::of(&[KeyStatus::Settled], true).unwrap().claim()),
         crate::i18n::t("share.unlisted", &[("name", "x")]),
         "a publication is unlisted, never *access ended* (§2.5)"
     );
     assert_eq!(
-        n(&[KeyStatus::NotChangedYet { failed: Some("e".into()) }]).claim("x"),
+        words(&n(&[KeyStatus::NotChangedYet { failed: Some("e".into()) }]).claim()),
         crate::i18n::t("share.not_applied", &[("name", "x"), ("why", "e")])
     );
 }

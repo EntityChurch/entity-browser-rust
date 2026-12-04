@@ -543,12 +543,13 @@ mod tests {
     #[test]
     fn every_module_that_encodes_a_blob_pointer_is_classified() {
         const FILES: &[(&str, &str)] = &[
-            ("src/domain/files/file_offer.rs", "offers (OFFER_TYPE) and the manifest kept files reuse (KEPT_TYPE)"),
+            ("files-host/src/file_offer.rs", "offers (OFFER_TYPE) and the manifest kept files reuse (KEPT_TYPE) — the encoder, in the folder loop's package since DESIGN-2026-11-27-a slice 5"),
             ("src/domain/apps/workspace.rs", "workspace files (FILE_TYPE)"),
             ("files-handler/src/lib.rs", "the person's files — APP-CONVENTION-FILES F-2 (person_files::FILE_TYPE, re-exported from the files handler's package)"),
         ];
         const NOT_FILES: &[(&str, &str)] = &[
-            ("src/domain/share/codec.rs", "a share POINTS AT a file or prefix; the file is its offer"),
+            ("files-host/src/share/codec.rs", "a share POINTS AT a file or prefix; the file is its offer"),
+            ("src/domain/files/file_offer.rs", "file_offer's own fixtures: its tests stayed in the app, they drive `Peers`"),
             ("src/domain/share/tests/mod.rs", "the share codec's own fixtures (what `codec.rs` writes)"),
             ("src/domain/apps/assets.rs", "an app bundle's asset index — publisher input, not the person's file"),
             ("src/domain/apps/datasets.rs", "§2.3's dataset index — the same publisher input one vocabulary over (R8: the publisher's bytes are refetchable; the person's are not)"),
@@ -559,8 +560,15 @@ mod tests {
         let mut found = Vec::new();
         // Every workspace package that holds app code, not only `src/`: F-2's
         // encoder lives in `files-handler/`, and a scan of `src/` alone went
-        // quiet about it when it moved there.
-        let mut stack = vec![std::path::PathBuf::from("src"), std::path::PathBuf::from("files-handler/src")];
+        // quiet about it when it moved there. Twice now: the offer encoder and
+        // the share codec moved to `files-host/` (slice 5), and `convention/`
+        // is scanned so a path builder that grows an encoder is seen too.
+        let mut stack = vec![
+            std::path::PathBuf::from("src"),
+            std::path::PathBuf::from("files-handler/src"),
+            std::path::PathBuf::from("files-host/src"),
+            std::path::PathBuf::from("convention/src"),
+        ];
         while let Some(dir) = stack.pop() {
             for entry in std::fs::read_dir(&dir).expect("read src") {
                 let path = entry.unwrap().path();

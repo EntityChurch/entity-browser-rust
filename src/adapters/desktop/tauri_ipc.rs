@@ -39,6 +39,9 @@ pub struct BackendPeerInfo {
     pub port_mapping: bool,
     /// Why there is no external address, already written for a person.
     pub port_mapping_note: Option<String>,
+    /// The persisted *run this peer* setting — for the system backend, whether
+    /// the desktop runs its native peer. Distinct from `status`.
+    pub enabled: bool,
 }
 
 impl BackendPeerInfo {
@@ -71,6 +74,12 @@ impl BackendPeerInfo {
                 .and_then(|v| v.as_bool())
                 .unwrap_or(false),
             port_mapping_note: get_string(result, "port_mapping_note"),
+            // Absent reads as TRUE: an older backend that does not send the
+            // field had no off switch, so whatever it reports was running.
+            enabled: js_sys::Reflect::get(result, &JsValue::from_str("enabled"))
+                .ok()
+                .and_then(|v| v.as_bool())
+                .unwrap_or(true),
         })
     }
 }
@@ -288,6 +297,26 @@ pub async fn ensure_system_backend(manager_peer_id: &str) -> Result<BackendPeerI
     BackendPeerInfo::from_js(&result).ok_or("invalid ensure_system_backend response".into())
 }
 
+/// Switch the desktop's native peer (the system backend) on or off,
+/// persistently. On starts it and seeds `manager_peer_id` (this window's
+/// system peer) as its manager; off stops it. Returns its state after.
+pub async fn set_system_backend_enabled(
+    enabled: bool,
+    manager_peer_id: &str,
+) -> Result<BackendPeerInfo, String> {
+    let args = js_sys::Object::new();
+    js_sys::Reflect::set(&args, &JsValue::from_str("enabled"), &JsValue::from_bool(enabled))
+        .map_err(|_| "failed to set enabled arg")?;
+    js_sys::Reflect::set(
+        &args,
+        &JsValue::from_str("managerPeerId"),
+        &JsValue::from_str(manager_peer_id),
+    )
+    .map_err(|_| "failed to set managerPeerId arg")?;
+    let result = invoke("set_system_backend_enabled", &args.into()).await?;
+    BackendPeerInfo::from_js(&result).ok_or("invalid set_system_backend_enabled response".into())
+}
+
 /// The backend's shared-files directory on disk (behind the `local/files/shared/`
 /// tree prefix). Shown in the System Backend window so the operator knows where
 /// shared files actually live. `None` if the share root couldn't be resolved.
@@ -348,6 +377,18 @@ pub async fn set_backend_log_level(level: &str) -> Result<(), String> {
 
 /// The backend's current `tracing` level, so the window can pre-select its level
 /// control on open.
+/// Is the desktop's tray up? With it, closing the window hides it and the
+/// native peer keeps running; without it, closing the window quits.
+pub async fn tray_status() -> Result<bool, String> {
+    let result = invoke("tray_status", &JsValue::undefined()).await?;
+    Ok(result.as_bool().unwrap_or(false))
+}
+
+/// Quit the desktop — the native peer with it.
+pub async fn quit_app() -> Result<(), String> {
+    invoke("quit_app", &JsValue::undefined()).await.map(|_| ())
+}
+
 pub async fn get_backend_log_level() -> Result<String, String> {
     let result = invoke("get_backend_log_level", &JsValue::undefined()).await?;
     Ok(result.as_string().unwrap_or_default())

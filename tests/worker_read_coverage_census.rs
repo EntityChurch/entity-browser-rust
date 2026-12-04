@@ -361,12 +361,12 @@ fn no_registry_row_has_gone_stale() {
         );
         assert!(
             crate_root()
-                .join("src/base/app_paths.rs")
+                .join("convention/src/app_paths.rs")
                 .exists()
-                .then(|| std::fs::read_to_string(crate_root().join("src/base/app_paths.rs")).unwrap())
+                .then(|| std::fs::read_to_string(crate_root().join("convention/src/app_paths.rs")).unwrap())
                 .map(|s| s.contains(&format!("pub fn {}", reg.subscription)))
                 .unwrap_or(false),
-            "`{}` names `{}` as its subscription marker, but `src/base/app_paths.rs` has no \
+            "`{}` names `{}` as its subscription marker, but `convention/src/app_paths.rs` has no \
              `pub fn {}` — a marker that matches no real path helper can never be found, so \
              this row would fail every reader for the wrong reason (or, if it is also absent \
              from the readers, pass vacuously)",

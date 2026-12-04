@@ -38,7 +38,7 @@ struct Row {
     status: u32,
 }
 
-/// The same correlation `src-tauri/src/access_log.rs` runs, replicated here so
+/// The same correlation `backend/src/access_log.rs` runs, replicated here so
 /// the test proves the *algorithm* on *real* events: park `request_id → caller`
 /// on an inbound wire frame, emit a row on the matching dispatch exit.
 #[derive(Default)]

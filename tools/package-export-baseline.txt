@@ -1,0 +1,16 @@
+# package-export-lint — exports no consumer names. MAY ONLY SHRINK.
+# Each line is a `pub` item in a member package that nothing outside its own file
+# names. rustc cannot report these (see the tool's header); this ledger does.
+backend/src/access_log.rs:struct AccessRecord
+backend/src/backend_log.rs:struct LogLine
+backend/src/backend_log.rs:struct TeeMakeWriter
+backend/src/backend_log.rs:struct TeeWriter
+backend/src/persistence.rs:struct LoadedBackendPeer
+backend/src/persistence.rs:struct UnmanagedIdentity
+backend/src/port_mapping.rs:enum GatewayError
+backend/src/port_mapping.rs:enum MapError
+backend/src/port_mapping.rs:struct Mapping
+backend/src/signaling_node.rs:struct NodeMount
+dispatch/src/dispatch_handle.rs:struct Guard
+files-handler/src/lib.rs:const CONTENT_RESPONSE
+files-handler/src/lib.rs:const GET_REQUEST_TYPE

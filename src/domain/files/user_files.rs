@@ -30,8 +30,10 @@ use entity_hash::Hash;
 /// Entity type of a My files manifest.
 pub const USER_FILE_TYPE: &str = "app/entity-browser/user-file";
 
-/// The `system/content` namespace My files' bytes are ingested into.
-pub const NAMESPACE: &str = "user-files";
+/// The `system/content` namespace My files' bytes are ingested into. Defined by
+/// `person_files` (the convention's model) and read here: one namespace, and
+/// the legacy model depends on the new one, not the reverse.
+pub const NAMESPACE: &str = crate::domain::files::person_files::NAMESPACE;
 
 /// Which private store a file's bytes were ingested into — what a save or an
 /// offer of that file reads back from. An offer is not a private store and is

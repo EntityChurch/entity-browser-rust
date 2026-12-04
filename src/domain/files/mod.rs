@@ -11,6 +11,9 @@
 // its consumers, so the offer/pull entry points have no caller yet.
 #[allow(dead_code)]
 pub mod file_offer;
+/// Save a file to this device: the closure walk into a browser download (wasm).
+#[cfg(target_arch = "wasm32")]
+pub mod device_save;
 pub mod kept_files;
 pub mod user_files;
 // ⭐⭐ `APP-CONVENTION-FILES`' records — **the person's files at the address the
@@ -23,6 +26,10 @@ pub mod person_files;
 // ⭐⭐ Keep a folder another peer shared, on this peer: `pull` + a byte pass,
 // and *kept* only when every byte is here (`B-122`).
 pub mod folder_sync;
+// ⭐⭐⭐ `FILES-THREE-MEMBERS`: the convention's model (one folder, the same id, every
+// member pulls from every other) on `pull_folder` and the share alone (`HANDOFF-2026-11-27-r`).
+#[cfg(test)]
+mod three_members_tests;
 pub mod file_kinds;
 // ⭐ The directory noun over the five places (`B-83`) — pure, derived, and the
 // thing `dom::files` renders instead of a flat row list. Folders live INSIDE a

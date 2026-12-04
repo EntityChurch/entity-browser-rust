@@ -1,0 +1,131 @@
+[package]
+name = "entity-browser-backend"
+version = "0.10.0"
+edition = "2021"
+license = "Apache-2.0"
+description = "Entity Browser — the native backend peer (B) and its host services, with no window"
+
+# ⛔⛔ **NOTHING TAURI MAY ENTER THIS MANIFEST.** That is the whole point of the
+# crate, and the only enforcement is this line plus the fact that the crate is a
+# workspace member (so `make lint` / `make test` compile it without a Tauri
+# toolchain anywhere near them). The operator's framing, 2026-11-26:
+# *"technically we don't even need tauri and could just load the webserver and
+# websocket to the core rust peer which may be where we end up."* So: B, its
+# WebSocket listener, its HTTP app server, the rendezvous mount, the router
+# door, the two log rings and `config.toml` live here; the window, the tray and
+# the IPC commands live in `src-tauri/`, which depends on this crate.
+# Why, what moved and what the three seams were:
+# `docs/plans/DESIGN-2026-11-26-i-THE-BACKEND-IS-A-PROCESS-NOT-A-WINDOW-…`.
+
+[features]
+# ⛔ A gate's road into a running B's tree (`Backend::peer_context_for_test`).
+# Enabled by this crate's own dev-dependency below and by nothing else.
+test-rig = []
+
+[dependencies]
+# ⭐ The `log` FACADE only — never an implementation. Which logger is installed
+# is the shell's choice (`src-tauri` uses `tauri-plugin-log`; a headless binary
+# would install its own), and that is a seam rather than an accident: this crate
+# must not decide for a front end it does not know about.
+log = "0.4"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+# `net` + `time` are for `port_mapping.rs` (UDP to the gateway on 5351, and the
+# retransmit/renewal timers). Declared rather than inherited: relying on another
+# crate's feature selection is how a build breaks when that crate drops one.
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "net", "time"] }
+dirs = "6"
+# PCP mapping nonces (RFC 6887 §11.2) — the one field an off-path attacker must
+# not be able to predict.
+getrandom = "0.2"
+
+# Entity system — the native peer. `sqlite` so B's tree persists across
+# restarts (GUIDE-PERSISTENCE.md §1).
+entity-peer = { path = "../../entity-core-rust/core/peer", features = [
+    "websocket", "inbox", "continuation", "subscription", "clock", "revision", "query",
+    "sqlite", "history",
+    # EXTENSION-SIGNALING: lets B MOUNT `system/signaling` and be the rendezvous
+    # itself (`signaling_node.rs`), not merely call one. A browser peer has no
+    # listener, so two browsers need a third party holding the bulletin board —
+    # and this process already binds a WebSocket a browser can reach. Off unless
+    # the user turns it on; see `signaling_node::mount`.
+    "signaling",
+] }
+# ⭐ **The SDK, because B is built through it** (`B-124` / E1b-i). The operator's
+# ruling, 2026-11-26: *the desktop IS its core-rust native peer*, and the peer
+# measured keeping a folder (E1a) is an SDK peer — so B is a `PeerContext`, not a
+# bare `PeerBuilder` peer. That also puts `register_handler` (SDK-OPERATIONS
+# §11.5) within reach, the only road to a handler a remote front end can
+# DISCOVER rather than merely dispatch on.
+#
+# ⛔ **`kernel-access` is deliberately NOT enabled.** Every kernel verb B needs
+# has a named method on `PeerContext` — `start_engines`, `serve`, `entity_count`,
+# `path_count`, `store().put_async`, and `add_local_root` / `start_local_watcher`,
+# the last two added for exactly this consumer. The day one is missing, add the
+# verb upstream rather than the feature here.
+entity-sdk = { path = "../../entity-core-rust/bindings/sdk", features = [
+    # B's reason to exist is disk: the share root, and (E3) the watcher.
+    "local-files",
+] }
+# ⭐ `app/files` — a file's bytes to a caller who may read its path (`B-189`).
+# The same package both browser arms install, so B serves the convention's one
+# handler and not a native twin of it (`DESIGN-2026-11-27-j` S2).
+entity-browser-files-handler = { path = "../files-handler" }
+# ⭐ The folder loop's package (`DESIGN-2026-11-27-j` S3): `spawn`, the seam
+# B's duty thread installs its spawner through, and since S4.2 the loop itself
+# (`KeptSync`, `ShareSync`) over `port::DirectPeer` (`folder_loop.rs`).
+entity-browser-files-host = { path = "../files-host" }
+# The app's tree addresses: the manager grant names the keep and status prefixes
+# (S4.3) from the one place they are spelled, not a copy.
+entity-browser-convention = { path = "../convention" }
+entity-crypto = { path = "../../entity-core-rust/core/crypto" }
+# The signaling extension as a DIRECT edge — `SignalingCore` / `SignalingHandler`
+# / `signaling_seed_grants` / `Limits`, which are what mounting a node needs.
+# `entity-peer/signaling` compiles the crate but re-exports none of it.
+entity-signaling = { path = "../../entity-core-rust/extensions/signaling" }
+# Capability grant authoring — B self-seeds S's manager grant at designation
+# (DESIGN-AUTHORIZE-GATE-INCREMENT-3 §3 Step 1).
+entity-capability = { path = "../../entity-core-rust/core/capability" }
+entity-ecf = { path = "../../entity-core-rust/core/ecf" }
+entity-entity = { path = "../../entity-core-rust/core/entity" }
+entity-types = { path = "../../entity-core-rust/core/types" }
+# `display` as well as `parse`: `persistence::set_signaling_node` rewrites
+# config.toml from the parsed table rather than appending a line, so flipping a
+# setting twice cannot leave two keys with the stale first one winning — and
+# round-tripping the table is what preserves keys this version does not know.
+toml = { version = "0.8", default-features = false, features = ["parse", "display"] }
+# Capture the backend peer's `tracing` output. entity-peer logs exclusively via
+# `tracing` (handshake/dispatch/write/errors); without a subscriber in the
+# process those events are dropped and B runs dark (DESIGN-SYSTEM-BACKEND-PEER §2).
+#
+# `default-features = false` deliberately DROPS the `tracing-log` feature: its
+# `try_init` installs a global `log` logger (the log→tracing bridge), which then
+# collides with whatever logger the SHELL installed — measured against
+# `tauri-plugin-log` ("attempted to set a logger after the logging system was
+# already initialized"). We don't need that bridge: B uses `tracing` directly, so
+# the shell keeps sole ownership of the `log` crate. ⛔ **The collision is the
+# shell's either way** — a headless binary installing `env_logger` would hit the
+# identical one, so this stays `false` here rather than becoming the shell's
+# problem to remember.
+# `registry` enables the layered subscriber + `reload` (runtime-adjustable log
+# level for the System Backend window).
+tracing-subscriber = { version = "0.3", default-features = false, features = ["std", "fmt", "ansi", "env-filter", "registry"] }
+
+[dev-dependencies]
+# Itself, with `test-rig`: the integration tests in `tests/` are a separate
+# crate and cannot see a `cfg(test)` item.
+entity-browser-backend = { path = ".", features = ["test-rig"] }
+# `b_keeps_a_folder`: the owner's folder, share and pass are the package's.
+entity-browser-files-host = { path = "../files-host" }
+entity-browser-dispatch = { path = "../dispatch" }
+entity-sdk = { path = "../../entity-core-rust/bindings/sdk" }
+tempfile = "3"
+# manager_grant tests decode the authored policy body the way the kernel does.
+ciborium = "0.2"
+# access_log tests construct DispatchEvent fixtures (params_hash: Hash).
+entity-hash = { path = "../../entity-core-rust/core/hash" }
+# `backend_composition` scopes a cross-peer `system/tree:get` to one resource
+# path, which is an `ExecuteOptions`. `entity-peer` re-exports no handler types,
+# and B's own code never needs options — only a test that reads somebody else's
+# tree does.
+entity-handler = { path = "../../entity-core-rust/core/handler" }

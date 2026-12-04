@@ -155,7 +155,15 @@ fn direct_peer_shared_callers_are_budgeted() {
 const KERNEL_REACH: &[&str] = &[".peer_shared(", ".shared()", "content_store.put(", "location_index."];
 const KERNEL_REACH_ALLOWED: &[&str] = &[
     "src/domain/content_site/signed_root.rs", // native `publish` only: the publisher signs its own root on its own peer
-    "src-tauri/src/lib.rs",            // the desktop node's boot starts its engines
+    // ⭐ **`src-tauri/src/lib.rs` LEFT, 2026-11-26 (`B-124` / E1b)** — and this
+    // gate is what noticed. Its entry read *"the desktop node's boot starts its
+    // engines"*, which was `peer.start_engines(&shared)` on a `PeerBuilder`
+    // peer. B is now a `PeerContext`, so the whole construction — engines, the
+    // accept loop, the store counts, the share root, the manager-grant write —
+    // goes through named SDK verbs (`start_engines`, `serve`, `entity_count`,
+    // `path_count`, `add_local_root`, `store().put_async`), and the crate
+    // deliberately does not enable `kernel-access`. The budget went DOWN by
+    // one; `stale` is the assertion that spends it.
 ];
 
 /// `body` with each top-level `#[cfg(test)]` / `#[cfg(all(test, …))]` `mod … { … }` block removed, so code after a test module is

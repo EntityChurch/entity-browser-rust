@@ -251,6 +251,22 @@ impl WindowView for SystemOverviewWindow {
             // this network can load it. Same `\x1f`-packed shape as its two
             // neighbours and for the same reason — the row is the only place
             // that knows both which backend and which direction.
+            // Run (or stop running) the desktop's native peer. `value` is the
+            // desired state and this window's system peer, `\x1f`-packed.
+            "sb_set_native_peer" => {
+                #[cfg(target_arch = "wasm32")]
+                {
+                    if let Some((want, manager)) = value.split_once('\u{1f}') {
+                        self.model.set_native_peer(want == "1", manager, self.watch.flag());
+                    }
+                }
+                #[cfg(not(target_arch = "wasm32"))]
+                let _ = value;
+            }
+            "sb_quit" => {
+                #[cfg(target_arch = "wasm32")]
+                self.model.quit();
+            }
             "sb_set_app_server" => {
                 #[cfg(target_arch = "wasm32")]
                 {

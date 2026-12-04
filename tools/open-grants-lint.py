@@ -25,6 +25,7 @@ import sys
 ROOTS = [
     ("src", True),
     ("src-tauri/src", True),
+    ("backend/src", True),
     ("../entity-core-rust/bindings/wasm-worker-host/src", True),
 ]
 LITERAL = re.compile(r"debug_open_grants\s*:\s*true\b")

@@ -399,6 +399,38 @@ internal = true
 path     = "docs/architecture/specs/MODEL-REACTIVE-DATA-FLOW.md"
 internal = true
 
+# The two FA3 outputs of AUDIT-2026-11-27-d (2026-11-27), declared the same way and for
+# the same reason as MODEL-REACTIVE-DATA-FLOW above: both are durable, undated and
+# canonical HERE, and both are unpublishable as written — they cite B- rows, sibling
+# repo paths, another seat's internal map filenames and arch proposal stems on nearly
+# every claim ([ADR-0012] Am. 1). Declared so every "must be declared" gate reads them.
+#
+# REFERENCE-SUBSTRATE-COMPOSITIONS is the document whose ABSENCE let four design
+# documents in four days carry a false premise about the substrate: what the kernel, the
+# extensions and the SDK offer, how they compose into a product verb, which of arch's
+# seven named compositions we are, and the decision ledger that keeps one line from being
+# drawn four ways. MODEL-NATIVE-HOST-RUNTIME is the OS-substrate peer of
+# MODEL-BROWSER-WASM-RUNTIME — 401 lines of browser substrate model against 137 lines of
+# peer topology was the asymmetry the operator named on 2026-11-27.
+#
+# ⚠ Promote either to [[doc]] only after a rewrite for a stranger, and note that
+# MODEL-NATIVE-HOST-RUNTIME is explicitly a FIRST PASS whose rows are tagged
+# [src]/[host]/[?] — a published reader must not be handed a [?] row as a fact.
+[[living]]
+path     = "docs/architecture/specs/REFERENCE-SUBSTRATE-COMPOSITIONS.md"
+internal = true
+
+[[living]]
+path     = "docs/architecture/specs/MODEL-NATIVE-HOST-RUNTIME.md"
+internal = true
+
+# The DERIVED substrate census the reference cites — written by
+# tools/derive-substrate-ops.py and checked by it in `make lint`, never edited by hand.
+# Internal: it is a measurement of another repo's source at a pinned internal ref.
+[[living]]
+path     = "docs/architecture/specs/attachments/substrate-census.md"
+internal = true
+
 # The discipline charter and GOTCHAS: UNPUBLISHED 2026-11-25 (docs restructure S1; the operator's call on plan
 # §6 item 3 — "the gotchas was always supposed to be in memory"). Both are written to the next session, not to a
 # reader: the charter is 309 KB of which the AP catalog is 220, GOTCHAS is 648 KB, and both cite internal SHAs,

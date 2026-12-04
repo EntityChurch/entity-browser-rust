@@ -9,8 +9,26 @@ description = "Entity Browser — Tauri desktop shell"
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
-tauri = { version = "2", features = ["devtools"] }
+# ⭐⭐ **B lives HERE, not in this crate** (`DESIGN-2026-11-26-i`). The backend
+# peer, its WebSocket listener, the HTTP app server, the rendezvous mount, the
+# router door, both log rings, the manager grant and `config.toml` are
+# `entity-browser-backend`, which has no Tauri dependency and does not know a
+# window exists. This crate is the **shell** over it.
+#
+# ⛔ **The edge is one-way.** Nothing in that crate may depend on this one — the
+# operator's standing ruling is that *the WebView is a front end, not the
+# desktop*, and *nothing durable may depend on the window*. A second, windowless
+# binary over the same crate is the point of the arrangement.
+entity-browser-backend = { path = "../backend" }
+# `tray-icon`: the desktop is its native peer, so the process outlives its
+# window and the tray is how you get back to it (open the window, open the app
+# in a real browser, Quit).
+tauri = { version = "2", features = ["devtools", "tray-icon"] }
 tauri-plugin-log = "2"
+# A second launch shows the running desktop's window instead of refusing on the
+# held ports — the way back when no tray is visible (GNOME without the
+# AppIndicator extension builds the tray and shows nothing).
+tauri-plugin-single-instance = "2"
 log = "0.4"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -37,6 +55,22 @@ entity-peer = { path = "../../entity-core-rust/core/peer", features = [
     # bulletin board — and this process already binds a WebSocket a browser can
     # reach. Off unless the user turns it on; see `signaling_node::mount`.
     "signaling",
+] }
+# ⭐ **The SDK, because B is built through it** (`B-124` / E1b). The operator's
+# ruling, 2026-11-26: *the desktop IS its core-rust native peer*, and the peer
+# we measured keeping a folder (E1a) is an SDK peer — so B is a `PeerContext`,
+# not a bare `PeerBuilder` peer. That also puts `register_handler`
+# (SDK-OPERATIONS §11.5) within reach, which is the only road to a handler a
+# remote front end can DISCOVER rather than merely dispatch on.
+#
+# ⛔ **`kernel-access` is deliberately NOT enabled.** Every kernel verb this
+# file needs has a named method on `PeerContext` — `start_engines`, `serve`,
+# `entity_count`, `path_count`, `store().put_async`, and `add_local_root` /
+# `start_local_watcher`, the last two added for exactly this consumer. The day
+# one is missing, add the verb upstream rather than the feature here.
+entity-sdk = { path = "../../entity-core-rust/bindings/sdk", features = [
+    # B's reason to exist is disk: the share root, and (E3) the watcher.
+    "local-files",
 ] }
 entity-crypto = { path = "../../entity-core-rust/core/crypto" }
 # The signaling extension as a DIRECT edge — `SignalingCore` / `SignalingHandler`

@@ -133,7 +133,44 @@ Apps window is one generic `AppWindow` over an app set (the embedded-HTML-apps p
 
 ## Deployment modes
 
-Two active modes (there is **no** native UI mode).
+There is **no** native UI mode: the frontend is the same WASM + DOM code everywhere, and what
+differs is what is connected at startup and which storage arm is active.
+
+**Three ways this software is deployed, and they coexist — the first is not a lesser version of the
+second:**
+
+1. **The web deployment.** The app is served as a static bundle from an ordinary domain; a visitor
+   needs no install. Peers meet over WebRTC, so the **one** piece of infrastructure such a
+   deployment requires is a signaling node for connection establishment (plus ICE reflectors, and a
+   relay for the network pairs where reflexive candidates are not enough). Durability here is
+   per-browser and best-effort — see *Storage honesty* below — so a deployment that spans several
+   machines gets its resilience from peers holding each other's data, not from any one store.
+2. **The native install.** Adds a real process with a disk: a local store, a listener, the filesystem
+   bridge, and the ability to **serve** the rendezvous that deployment 1 needs, so a person can
+   supply that infrastructure themselves rather than depend on someone else's.
+3. **Published static trees.** The same signed, content-addressed bytes a peer authored, served over
+   plain HTTP — sites, feeds, app catalogs, registries. Their value is **availability**: they stay
+   readable when the author is offline and they scale to a CDN.
+
+⭐ **Authority, availability and reachability are three separate things, and only the third differs
+by platform.**
+
+- **Authority** is the signing identity: a peer id *is* the trust decision, and every byte a reader
+  takes is checked against a hash chaining to a signature by it. A host that serves those bytes is
+  **trusted for nothing** — it is only where they came from. So a peer **is** the authority for its
+  own tree, and a browser peer publishes that tree simply by being reachable.
+- **Availability** is a scale, not a flag: live from the author only · a follower or mirror holding
+  a copy · a static tree on an HTTP host · a CDN. Each step is more holders of the *same* signed
+  bytes. Pushing to a static host raises availability; it confers no authorship.
+- **Reachability** is what the platform decides. A browser peer connects over WebRTC but has **no
+  inbound listener and no byte server of its own**.
+
+⇒ **and the answer to a reachability gap is another peer, not a different class of participant.**
+That is the point of the peer-to-peer design: a rendezvous peer lets an undialable peer be found, a
+relay carries a connection that cannot go direct, a follower or mirror holds bytes so they outlive a
+session, and one publisher can **gather** another's published feed and serve it onward. Those
+bridges are built from ordinary grants, handlers and capabilities — the specified ones, or ones a
+particular deployment adds.
 
 ### Web browser — WASM peer + DOM (`make wasm` / `make serve`)
 
@@ -160,17 +197,24 @@ not what is stored. The store contract is in `IMPLEMENTATION-ARCHITECTURE.md`
 
 The **same WASM frontend** runs in a WebKitGTK WebView, routed through the same
 main-thread IDB system-peer default (WebKitGTK is forced-Direct — no worker-OPFS).
-A **separate Tauri-side Rust backend** (`src-tauri/`) can spawn native peers via
-IPC; those backend peers ARE durably tree-persisted using the GUIDE-PERSISTENCE
-spec layout `~/.entity/peers/{name}/{keypair,config.toml,store.db}` (SQLite tree).
+
+⭐ **The desktop *is* its native peer.** That peer lives in its own crate,
+`entity-browser-backend`, which does not depend on Tauri at all: it owns the store, the listener,
+the local HTTP app server and the rendezvous. The Tauri crate is a **shell** over it — window, tray,
+WebView and bundling — and the dependency runs one way only, shell → backend. The WebView is a
+front end, not the desktop. ⚠ The point of that split is to make a windowless build possible;
+**that binary does not exist yet** — the backend crate is a library, and today Tauri supplies its
+process, its async runtime and its lifetime.
+
+Native peers are durably tree-persisted using the GUIDE-PERSISTENCE spec layout
+`~/.entity/peers/{name}/{keypair,config.toml,store.db}` (SQLite tree).
 
 WebKitGTK IndexedDB durability for the WebView frontend has been measured
 (files kept across relaunch), as has backend-peer SQLite persistence.
 WebKitGTK has no `navigator.storage`, so the desktop cannot request persistent
 storage or read its quota.
 
-The frontend is the same code in both modes; what differs is what's connected at
-startup and which storage arm is active. **The protocol is the interface** —
+**The protocol is the interface** —
 building the UI against protocol access (not privileged internal access) means it
 works with any peer, local or remote, in any implementation.
 

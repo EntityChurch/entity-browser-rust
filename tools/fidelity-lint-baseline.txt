@@ -58,7 +58,11 @@ src/shell/views/site_editor/model.rs sp deliberate-editing-our-own-site
 # site; the flagged binding is a different `file` earlier in the module. The
 # heuristic keys on the name, so this is a known false positive rather than an
 # unanswered question.
-src/domain/files/folder_sync.rs kept not-a-decode-constructed-fresh
+# ⛔ RETIRED 2026-11-27 (`B-124` S4.1). `src/domain/files/folder_sync.rs kept` was a
+# name collision: `keep` writes a `Kept` it constructs fresh, and `list_kept` in the
+# same file bound a DIFFERENT `kept` from `from_entity`. `list_kept` moved to
+# `files-host/` behind the folder port, so the collision is gone. Checked against
+# the WIDENED scan (`SCANNED`, same commit): no finding at either path.
 
 # ⛔ RETIRED 2026-11-04 (`B-62` increment 6b). The row existed because
 # `ensure_demo_set` writes an authored `AppCatalog` while a DIFFERENT binding

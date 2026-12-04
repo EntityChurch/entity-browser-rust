@@ -1,0 +1,45 @@
+[package]
+name = "entity-browser-files-host"
+version = "0.10.0"
+edition = "2021"
+license = "Apache-2.0"
+description = "Entity Browser — the folder loop (APP-CONVENTION-FILES Am. 10) as a package, for the page and for B"
+publish = false
+
+[features]
+# ⛔ `#[cfg(test)]` does not cross a crate: the app's tests read a counter the
+# moved fetch path bumps (`file_offer::fetched_so_far`). The app's
+# dev-dependency enables this; nothing else may (`dispatch/`'s precedent).
+test-rig = []
+
+[dependencies]
+entity-browser-convention = { path = "../convention" }
+entity-browser-dispatch = { path = "../dispatch" }
+entity-browser-files-handler = { path = "../files-handler" }
+entity-sdk = { path = "../../entity-core-rust/bindings/sdk", default-features = false, features = ["revision", "content", "subscription"] }
+entity-capability = { path = "../../entity-core-rust/core/capability" }
+entity-crypto = { path = "../../entity-core-rust/core/crypto" }
+entity-ecf = { path = "../../entity-core-rust/core/ecf" }
+entity-handler = { path = "../../entity-core-rust/core/handler" }
+entity-types = { path = "../../entity-core-rust/core/types" }
+entity-revision = { path = "../../entity-core-rust/extensions/revision" }
+entity-registry = { path = "../../entity-core-rust/extensions/registry" }
+entity-signaling = { path = "../../entity-core-rust/extensions/signaling" }
+ciborium = "0.2"
+entity-entity = { path = "../../entity-core-rust/core/entity" }
+entity-hash = { path = "../../entity-core-rust/core/hash" }
+entity-store = { path = "../../entity-core-rust/core/store" }
+# `blob::chunk_hashes_of` reads the blob wire shape through the content extension.
+entity-content = { path = "../../entity-core-rust/extensions/content" }
+tracing = "0.1"
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+# `spawn`: the page's spawner.
+wasm-bindgen-futures = "0.4"
+# `share::now_epoch_ms`: the wall clock on the page.
+js-sys = "0.3"
+
+[dev-dependencies]
+# `spawn`'s gate runs a current-thread runtime with a `LocalSet`, B's model.
+tokio = { version = "1", features = ["rt", "macros", "time"] }
+entity-browser-dispatch = { path = "../dispatch", features = ["test-rig"] }

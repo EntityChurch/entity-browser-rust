@@ -4,7 +4,7 @@
 # expressions in three languages and they cannot all be one function:
 #
 #   1. src/base/cache_policy.rs                 — the canonical Rust rule
-#   2. src-tauri/src/app_server.rs         — `include!`s (1) verbatim
+#   2. backend/src/app_server.rs         — `include!`s (1) verbatim
 #   3. tools/cors-serve.py                 — the dev/CDN reference server (Python)
 #   4. docs/PUBLISHING-QUICKSTART.md §6.2  — the CDN recipe an operator copies
 #

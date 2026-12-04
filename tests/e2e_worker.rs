@@ -1235,10 +1235,10 @@ fn start_tauri_listener() -> Result<Option<TauriListener>, Box<dyn std::error::E
         // below reads `403 capability_denied` (measured 2026-11-19 (f): Phase
         // 14b red on every display run since the flip, unseen because every run
         // was headless). These phases gate the transfer and the bytes on disk;
-        // the enforced authorize is gated by `src-tauri/src/manager_grant.rs`'s
+        // the enforced authorize is gated by `backend/src/manager_grant.rs`'s
         // `the_manager_holds_every_scope_the_authorize_profiles_confer`, `lib.rs`'s
         // `an_unspoken_environment_enforces_and_only_an_explicit_word_opens` and
-        // `src-tauri/tests/manager_grant_under_enforcement.rs`, and is not
+        // `backend/tests/manager_grant_under_enforcement.rs`, and is not
         // covered end to end here.
         .env("ENTITY_BROWSER_OPEN_GRANTS", "1")
         // Any free port for both: the operator's own desktop may be running

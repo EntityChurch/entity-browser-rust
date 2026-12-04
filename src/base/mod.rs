@@ -10,7 +10,7 @@ pub mod addr;
 // A spawned task's result, handed to the next frame: the app's spawned-task queues (P6).
 // Generic and uses nothing of ours, so it is base (REVIEW-2026-11-23-b §3.2).
 pub mod inbox;
-pub mod bytes;
+pub use entity_browser_files_host::bytes; // moved: files-host/ (DESIGN-2026-11-27-j S3)
 pub mod clock;
 pub mod deployment;
 pub mod ids;
@@ -21,7 +21,7 @@ pub mod webrtc;
 pub mod app_paths;
 pub mod archive;
 pub mod ansi;
-pub mod line_diff;
+pub use entity_browser_files_host::line_diff; // moved: files-host/ (DESIGN-2026-11-27-j S3)
 pub mod file_types;
 // The applications domain's foundational atom (`APP-CONVENTION-REFERENCE`) and
 // the percent-encoding both it and `session_config` read. `entity_ref` mints no

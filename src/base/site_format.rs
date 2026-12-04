@@ -346,7 +346,9 @@ pub use crate::base::embed::INLINE_PAYLOAD_MAX;
 /// the content store never meet that rule, so an all-inline asset path does
 /// not *fail* §6.1, it makes it **unreachable** — which is why our G-PIN-4
 /// asset row was incomparable rather than merely large.
-pub const CANONICAL_CHUNK_SIZE: usize = 1024 * 1024;
+///
+/// Defined in `files-host` (`bytes`), because the folder loop chunks at it too.
+pub use entity_browser_files_host::bytes::CANONICAL_CHUNK_SIZE;
 
 /// An asset's payload — `APP-CONVENTION-EMBED` §3's **tagged** union, reused
 /// rather than restated (the content-site CDDL says so in as many words:

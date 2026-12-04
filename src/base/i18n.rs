@@ -1281,6 +1281,34 @@ pub const EN: &[(&str, Message)] = &[
     ("sysoverview.app_addr", Message::Simple("App at")),
     ("sysoverview.app_not_serving", Message::Simple("(not serving the app)")),
     ("sysoverview.native_peer", Message::Simple("Native peer")),
+    // The desktop IS its native peer; this window is a front end to it. Off is
+    // the person's choice, so the strings say what off costs, not that it is
+    // broken — and stopped-while-on is the one state that IS a fault.
+    ("sysoverview.native_peer_switch", Message::Simple("Run the native peer")),
+    (
+        "sysoverview.native_peer_on",
+        Message::Simple("Running — closing this window quits the desktop"),
+    ),
+    (
+        "sysoverview.native_peer_on_tray",
+        Message::Simple("Running — it keeps running when you close this window (tray → Quit to stop)"),
+    ),
+    ("sysoverview.quit_desktop", Message::Simple("Quit the desktop")),
+    (
+        "sysoverview.native_peer_stopped",
+        Message::Simple("Switched on but not running — see the log below"),
+    ),
+    (
+        "sysoverview.native_peer_off",
+        Message::Simple("Switched off — this desktop is only a browser window until you turn it on"),
+    ),
+    (
+        "sysoverview.native_peer_hint",
+        Message::Simple(
+            "The native peer is this desktop: it holds your files on disk, serves the app and \
+             lets other devices reach you. It starts when the app starts.",
+        ),
+    ),
     ("sysoverview.listen", Message::Simple("Listen")),
     ("sysoverview.not_listening", Message::Simple("(not listening)")),
     ("sysoverview.link", Message::Simple("Link (S↔B)")),

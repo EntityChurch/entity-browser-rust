@@ -330,9 +330,9 @@ impl ShareAck {
         let statuses = crate::domain::share::change_status(peers, &self.owner, &self.row, &self.keys);
         let (line, error, landed) = match crate::domain::share::WithdrawalNotice::of(&statuses, self.publication) {
             None => (crate::i18n::t("share.applying", &[("name", &self.name)]), false, false),
-            Some(n) if self.withdraws => (n.claim(&self.name), n.failed.is_some(), n.complete()),
+            Some(n) if self.withdraws => (crate::domain::share_words::claim_words(&n.claim(), &self.name), n.failed.is_some(), n.complete()),
             Some(n) if n.policy_written => (self.done.clone(), false, true),
-            Some(n) => (n.claim(&self.name), n.failed.is_some(), false),
+            Some(n) => (crate::domain::share_words::claim_words(&n.claim(), &self.name), n.failed.is_some(), false),
         };
         if landed {
             acknowledge(self.written.again(), line, slot);

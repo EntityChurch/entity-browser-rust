@@ -1421,16 +1421,19 @@ fn poll_or_spawn(
     match std::future::Future::poll(fut.as_mut(), &mut cx) {
         std::task::Poll::Ready(done) => done,
         std::task::Poll::Pending => {
-            #[cfg(target_arch = "wasm32")]
-            {
-                let id = crate::adapters::entity::writer_handle::fence::begin();
-                wasm_bindgen_futures::spawn_local(async move {
-                    let done = fut.await;
-                    crate::adapters::entity::writer_handle::fence::end(id, done != Rewrite::Refused);
-                });
+            use crate::adapters::entity::writer_handle::fence;
+            let id = fence::begin();
+            let spawned = entity_browser_files_host::spawn::spawn_pending(Box::pin(async move {
+                let done = fut.await;
+                fence::end(id, done != Rewrite::Refused);
+            }));
+            if !spawned {
+                // Native, and no spawner on this thread: the write was dropped.
+                // Answered as REFUSED, so a save mark taken after this cannot
+                // report it kept (it used to be left un-numbered).
+                fence::end(id, false);
+                tracing::error!("rewrite: a native store pended on a write and no spawner is installed; it was not completed");
             }
-            #[cfg(not(target_arch = "wasm32"))]
-            tracing::error!("rewrite: a native store pended on a write; it was not completed");
             Rewrite::Sent
         }
     }
@@ -1889,6 +1892,35 @@ impl Peers {
     /// answer sayable: see [`crate::adapters::storage::persistence::remember_ephemeral_identity`].
     pub fn new_direct_with_keypair(keypair: entity_crypto::Keypair) -> Self {
         Self::new_direct_with_sdk(Sdk::new_direct_sdk_with_keypair(keypair))
+    }
+
+    /// ⭐⭐ **A Direct `Peers` over an `EntitySDK` the caller built itself** —
+    /// the road for **the desktop's native peer (B)**, whose shape none of the
+    /// constructors above describes: a durable SQLite tree, a stable identity,
+    /// a composed extension mount (the §6.5 rendezvous) and its admission
+    /// grant, plus the access-log hooks.
+    ///
+    /// The caller assembles all of that with `entity_sdk::EntitySDK::builder()`
+    /// and hands the result here. ⚠ **The peer it built is the PRIMARY** — in
+    /// B's process B *is* the peer, so a constructor that generated one beside
+    /// it would leave every `primary_peer_id()` reader pointing at an identity
+    /// in no durable drawer, which is the defect `new_direct_with_keypair`'s
+    /// doc above describes one layer down.
+    ///
+    /// ⛔ **`None` for the connector override is deliberate, not a default**:
+    /// it governs peers created *later* through this manager, and B creates
+    /// none — its connector came from the builder, where the caller chose it.
+    /// A host that does create more peers wants `PeerManager::from_sdk`
+    /// directly, with its own override.
+    ///
+    /// ⚠ **Native-only, and that is the meaning rather than a build fix.** The
+    /// durability this exists for is `EntitySDKBuilder::sqlite`, which does not
+    /// exist on wasm32 — a browser peer's durable road is `idb`/`opfs` through
+    /// [`Self::new_direct_idb_with_establish`]. Left ungated it is dead code in
+    /// the wasm build, which that build refuses.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn new_direct_from_sdk(sdk: entity_sdk::EntitySDK) -> Self {
+        Self::new_direct_with_sdk(Sdk::Direct(entity_sdk::PeerManager::from_sdk(sdk, None)))
     }
 
     /// A Direct `Peers` whose one extra peer is built over `store`, returned
@@ -4075,6 +4107,57 @@ pub(crate) mod memory_transport_tests {
         // ⭐ The person's files serve their bytes as the product's peer does
         // (`B-189`): registered BEFORE the server accepts, so no request can
         // arrive ahead of it, and held for as long as the peer is served.
+        let ctx = pm.sdk().peer_arc(&pid).expect("primary peer");
+        let pid_for_files = pid.clone();
+        let handle = tokio::spawn(async move {
+            let _files = crate::domain::files::person_files::handler::install_on(&ctx, &pid_for_files).await.expect("the files handler registers");
+            let _ = entity_peer::server::run(listener, shared_for_server).await;
+        });
+
+        (peers, pid, handle)
+    }
+
+    /// ⭐⭐ **The DESKTOP's native peer (B), in a test** — built the way
+    /// `src-tauri` builds it rather than the way a test finds convenient:
+    /// through `EntitySDK::builder()` with a **stable keypair** and a **SQLite
+    /// tree on disk**, wrapped by [`Peers::new_direct_from_sdk`], then given
+    /// its engines, its listener and the person's files handler.
+    ///
+    /// ⚠ **The store is the point of the duplication.** The sibling above is
+    /// in-memory, and an in-memory peer cannot answer *does the desktop keep
+    /// this folder across a restart* — the question B exists for. Everything
+    /// after the first four lines is identical on purpose: a divergence there
+    /// would mean the two peers in a two-peer gate are not peers of the same
+    /// kind, and the asymmetry would be read as a finding.
+    ///
+    /// The one thing it does NOT carry is the §6.5 rendezvous mount. B serves
+    /// it in production; nothing on the memory transport needs a rendezvous,
+    /// and a seed policy admitting a signaling caller would widen what this
+    /// gate's peers confer each other. Stated rather than silent.
+    pub(crate) fn spawn_durable_peer_on_registry(
+        registry: std::sync::Arc<MemoryTransportRegistry>,
+        sqlite_path: &std::path::Path,
+    ) -> (Peers, String, tokio::task::JoinHandle<()>) {
+        let keypair = entity_crypto::Keypair::generate();
+        let pid = keypair.peer_id().to_string();
+        let sdk = entity_sdk::EntitySDK::builder()
+            // §4.4: a debug posture is the operator's choice, never a default.
+            .config(entity_peer::PeerConfig::default())
+            .keypair(keypair)
+            .connector(std::sync::Arc::new(MemoryConnector::new(registry.clone())))
+            .sqlite(sqlite_path)
+            .build()
+            .expect("a durable peer whose tree is on disk");
+        let peers = Peers::new_direct_from_sdk(sdk);
+        assert_eq!(peers.primary_peer_id(), pid, "the built peer is the primary");
+
+        let shared = peers.direct_peer_shared(&pid).expect("primary peer_shared");
+        let pm = peers.primary_as_direct().expect("primary is Direct");
+        let peer = pm.sdk().peer(&pid).expect("primary peer").peer();
+        peer.start_engines(&shared);
+
+        let listener = MemoryListener::bind(pid.clone(), registry).expect("bind listener");
+        let shared_for_server = shared.clone();
         let ctx = pm.sdk().peer_arc(&pid).expect("primary peer");
         let pid_for_files = pid.clone();
         let handle = tokio::spawn(async move {

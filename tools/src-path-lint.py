@@ -41,7 +41,7 @@ from rustlex import string_literals, strip  # noqa: E402  (the shared lexer, pla
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 BASELINE = os.path.join(ROOT, "tools", "src-path-lint-baseline.txt")
-SCAN_DIRS = ("tools", "tests", "src-tauri/tests")
+SCAN_DIRS = ("tools", "tests", "src-tauri/tests", "backend/tests")
 SCAN_FILES = ("Makefile", "Cargo.toml", "Trunk.toml", "build.rs", ".gitignore", "CANONICAL-DOCS.toml", "index.html",
               "recovery-preview.html", "assets/sw.js")
 SKIP_DIRS = {"target", "__pycache__", ".git", "node_modules"}

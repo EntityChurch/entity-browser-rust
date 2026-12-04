@@ -8,12 +8,14 @@ peer may list and pull. `B-89` found it in **three** places; this gate compares
 
   1. `src/domain/files/local_files.rs`   `pub const SHARE_PREFIX` — the browser's one
      spelling, which the browse surface walks.
-  2. `src-tauri/src/lib.rs` `const SHARE_PREFIX`     — ⭐ **the authoritative
+  2. `backend/src/lib.rs` `pub const SHARE_PREFIX`   — ⭐ **the authoritative
      one.** It is the path the backend actually mounts; both app-side comments
-     said they *"mirror"* it. `src-tauri` is workspace-EXCLUDED and is a
-     different crate, so **nothing in `make test` or `cargo check` ever puts
-     these two in the same compilation.** That is the boundary, and this gate
-     is the only thing standing on it.
+     said they *"mirror"* it. ⚠ **The reason the two never meet was corrected
+     2026-11-26 (`DESIGN-2026-11-26-i`): it is not the workspace `exclude`.**
+     B moved out of `src-tauri` into `backend/`, which IS a workspace member —
+     and the gate is still needed, because the two are different crates and
+     **neither depends on the other**, so nothing ever puts them in one
+     compilation. The boundary is the dependency graph, not the member list.
 
 ⭐ **The third was not gated — it was MERGED, which outranks checking it.**
 `manager_grant.rs`'s grant scope (the capability that *authorizes* the read, so
@@ -57,9 +59,9 @@ SITES = [
         lambda v: v,
     ),
     (
-        Path("src-tauri/src/lib.rs"),
+        Path("backend/src/lib.rs"),
         "the backend's mount (AUTHORITATIVE)",
-        re.compile(r'^const SHARE_PREFIX:\s*&str\s*=\s*"([^"]*)"\s*;', re.M),
+        re.compile(r'^pub const SHARE_PREFIX:\s*&str\s*=\s*"([^"]*)"\s*;', re.M),
         lambda v: v,
     ),
 ]
@@ -72,7 +74,7 @@ SITES = [
 # if someone re-spells the literal there, the gate that was replaced by a
 # compiler goes back to being needed, and silence is the wrong answer.
 DERIVED = (
-    Path("src-tauri/src/manager_grant.rs"),
+    Path("backend/src/manager_grant.rs"),
     "the grant that authorizes the read",
     re.compile(r'scoped\(&format!\("\{\}\*",\s*crate::SHARE_PREFIX\)\)'),
     re.compile(r'scoped\("local/files/[^"]*"\)'),
@@ -146,7 +148,7 @@ def main() -> int:
             "\n  The backend's own const is AUTHORITATIVE — it is the path that is\n"
             "  really mounted. If it moved, move the browser's to match. Nothing compiles\n"
             "  these\n"
-            "  together (src-tauri is workspace-excluded), so the symptom otherwise is\n"
+            "  together (two crates, neither depending on the other), so the symptom is\n"
             "  an empty folder listing on a paired device, with every gate green."
         )
         return 1

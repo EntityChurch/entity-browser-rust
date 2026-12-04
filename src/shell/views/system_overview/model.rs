@@ -14,7 +14,7 @@ use std::sync::{Arc, Mutex};
 use crate::adapters::entity::peers::Peers;
 
 use super::output::{
-    AppServerView, AuthRow, AuthorizationsView, BackendStatusView, SystemOverviewOutput,
+    AppServerView, AuthRow, AuthorizationsView, BackendStatusView, NativePeerSwitch, SystemOverviewOutput,
 };
 
 pub use crate::adapters::desktop::peer_display::SYSTEM_BACKEND_LABEL;
@@ -59,6 +59,9 @@ pub struct BackendStatus {
     pub external_addr: Option<String>,
     pub port_mapping: bool,
     pub port_mapping_note: Option<String>,
+    /// The persisted *run the native peer* setting. Part of the polled
+    /// identity, so the switch repaints when it changes.
+    pub enabled: bool,
 }
 
 #[derive(Default)]
@@ -76,6 +79,9 @@ struct Inner {
     /// The backend's on-disk shared-files directory, fetched once (it doesn't
     /// change). `None` until fetched / if the share root couldn't be resolved.
     share_path: Option<String>,
+    /// Whether the desktop's tray is up (closing the window hides it). Fetched
+    /// once at open; `None` until then.
+    tray_up: Option<bool>,
     /// Current backend log level (`off`/…/`trace`). Fetched once at open, then
     /// updated optimistically when the user changes the level control.
     level: String,
@@ -250,7 +256,18 @@ impl SystemOverviewModel {
             }
         });
 
+        // The native-peer switch reads the IPC poll, NOT the registry: a peer
+        // the person switched off has no live connection to register, and its
+        // switch is exactly what they need to find.
+        let native_peer = inner.backend.as_ref().map(|b| NativePeerSwitch {
+            enabled: b.enabled,
+            running: b.status == "running",
+            manager_pid: peers.system_peer_id().to_string(),
+            tray_up: inner.tray_up.unwrap_or(false),
+        });
+
         SystemOverviewOutput {
+            native_peer,
             backend: backend_view,
             fetched: inner.fetched,
             connected,
@@ -310,6 +327,47 @@ impl SystemOverviewModel {
                 }
             }
             dirty.mark();
+        });
+    }
+
+    /// Switch the desktop's native peer on or off, persistently. Not
+    /// optimistic: the switch shows what the backend reports after the change
+    /// (a start can fail on a held port), never what was asked for.
+    #[cfg(target_arch = "wasm32")]
+    pub fn set_native_peer(
+        &self,
+        enabled: bool,
+        manager_pid: &str,
+        dirty: crate::adapters::entity::window_watch::DirtyFlag,
+    ) {
+        let manager_pid = manager_pid.to_string();
+        let inner = std::sync::Arc::downgrade(&self.inner);
+        wasm_bindgen_futures::spawn_local(async move {
+            let result =
+                crate::adapters::desktop::tauri_ipc::set_system_backend_enabled(enabled, &manager_pid).await;
+            let Some(inner) = inner.upgrade() else { return };
+            let Ok(mut inner) = inner.lock() else { return };
+            match result {
+                Ok(info) => {
+                    if let Some(b) = inner.backend.as_mut() {
+                        b.enabled = info.enabled;
+                        b.status = info.status;
+                        b.ws_addr = info.ws_addr;
+                    }
+                }
+                Err(e) => tracing::warn!(error = %e, "native peer switch failed"),
+            }
+            dirty.mark();
+        });
+    }
+
+    /// Quit the desktop, native peer included.
+    #[cfg(target_arch = "wasm32")]
+    pub fn quit(&self) {
+        wasm_bindgen_futures::spawn_local(async move {
+            if let Err(e) = crate::adapters::desktop::tauri_ipc::quit_app().await {
+                tracing::warn!(error = %e, "quit failed");
+            }
         });
     }
 
@@ -421,6 +479,12 @@ impl SystemOverviewModel {
         }
         let weak = Arc::downgrade(&self.inner);
         wasm_bindgen_futures::spawn_local(async move {
+            // The tray is decided at launch — fetch it once up front too.
+            if let Ok(up) = crate::adapters::desktop::tauri_ipc::tray_status().await {
+                if let Some(inner_arc) = weak.upgrade() {
+                    inner_arc.lock().unwrap().tray_up = Some(up);
+                }
+            }
             // The share path is fixed for the process — fetch it once up front.
             if let Ok(Some(path)) = crate::adapters::desktop::tauri_ipc::system_backend_share_path().await {
                 if let Some(inner_arc) = weak.upgrade() {
@@ -474,6 +538,7 @@ impl SystemOverviewModel {
                                 external_addr: p.external_addr,
                                 port_mapping: p.port_mapping,
                                 port_mapping_note: p.port_mapping_note,
+                                enabled: p.enabled,
                             });
                         if found != inner.backend {
                             inner.backend = found;

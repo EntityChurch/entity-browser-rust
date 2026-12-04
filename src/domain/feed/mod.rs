@@ -346,17 +346,9 @@ pub fn entry_prefix() -> &'static str {
     ENTRY_PREFIX_REL.trim_start_matches('/')
 }
 
-/// ⭐ **A peer's whole feed subtree — `/{peer}/app/feed/`.** The coordinate a
-/// share over *my feed* names, and what a reader's walk touches: the index head,
-/// its pages, and every entry.
-///
-/// **One expression, because two sides have to meet on it.** It was spelled by
-/// hand at three sites in `feed_peer` (two of them in a test helper, one in a
-/// doc comment), and a share whose prefix does not cover the read is a 403 that
-/// looks like an outage. `B-110`.
-pub fn feed_prefix(peer_id: &str) -> String {
-    format!("/{peer_id}/app/feed/")
-}
+/// A peer's whole feed subtree, `/{peer}/app/feed/` — defined in `convention/`
+/// (a share over *my feed* names it, and that code leaves the app).
+pub use entity_browser_convention::feed::feed_prefix;
 
 /// Where an entry is bound — **keyed by its own content hash.**
 ///

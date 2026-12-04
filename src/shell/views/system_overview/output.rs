@@ -60,9 +60,29 @@ pub struct HealthView {
     pub checks_open: bool,
 }
 
+/// The **Native peer** switch: does this desktop run its native peer. The
+/// desktop IS that peer (operator, 2026-11-12 and 2026-11-26) — on by default,
+/// started by Tauri at launch — so off is the person's choice and is kept.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NativePeerSwitch {
+    /// The persisted setting.
+    pub enabled: bool,
+    /// Whether it is running right now; enabled-and-stopped is a fault.
+    pub running: bool,
+    /// This window's system peer — seeded as the native peer's manager when it
+    /// is switched on.
+    pub manager_pid: String,
+    /// Whether closing this window leaves the native peer running (the tray is
+    /// up) or quits the desktop.
+    pub tray_up: bool,
+}
+
 /// Everything the System Backend window renders.
 #[derive(Clone, Debug)]
 pub struct SystemOverviewOutput {
+    /// The native-peer switch, from the IPC poll; `None` until polled or when
+    /// no system backend has been provisioned.
+    pub native_peer: Option<NativePeerSwitch>,
     /// The `system-backend` peer, once polled; `None` if not fetched yet or
     /// (unexpectedly) not provisioned.
     pub backend: Option<BackendStatusView>,

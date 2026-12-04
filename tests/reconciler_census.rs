@@ -10,7 +10,9 @@
 //! (`B-164`).
 //!
 //! **The population is derived, not listed** (AP77): every `struct` under `src/` outside `shell/views/`
-//! and `shell/dom/` with a `WindowWatch` field, in shipped code. Each must have a row below that names
+//! and `shell/dom/`, or under `files-host/src/`, with a `WindowWatch` field or the folder port's
+//! `Box<dyn …port::Watch>` (`DESIGN-2026-11-27-j` §6.1: `KeptSync` moved and holds the port's watch, and
+//! a scan of `src/` for `WindowWatch` alone went blind to it), in shipped code. Each must have a row below that names
 //! the `app_paths` prefix function(s) it rebuilds from, and each named function must appear in that
 //! file's shipped code. A new reconciler with no row fails here; a row whose reconciler is gone fails
 //! here.
@@ -27,14 +29,16 @@ use std::path::{Path, PathBuf};
 const RECONCILERS: &[(&str, &str, &[&str], &str)] = &[
     (
         "ShareSync",
-        "src/domain/share/reconcile.rs",
+        // S4.2: the scheduler moved behind the port, so B runs it too; the app's
+        // `ShareSync` is a wrapper holding this one, not a second watch.
+        "files-host/src/share/reconcile.rs",
         &["shares_prefix", "share_policy_ledger_prefix"],
         "re-authors the share policy and finishes a withdrawal (B-164)",
     ),
     ("TakeBack", "src/domain/files/kept_files.rs", &["offers_prefix"], "takes back an app file an earlier build offered"),
     (
         "KeptSync",
-        "src/domain/files/folder_sync.rs",
+        "files-host/src/folder_sync.rs",
         &["shares_prefix"],
         "syncs every kept folder (B-122); `kept_prefix`/`subscribers_prefix` are folder_sync's own",
     ),
@@ -81,10 +85,11 @@ fn shipped(path: &Path) -> String {
     out
 }
 
-/// Every shipped `struct` holding a `WindowWatch` field outside a window, by file.
+/// Every shipped `struct` holding a `WindowWatch` (or the port's `Watch`) field outside a window, by file.
 fn derived_population() -> BTreeMap<String, String> {
     let mut files = Vec::new();
     rust_files(Path::new("src"), &mut files);
+    rust_files(Path::new("files-host/src"), &mut files);
     let mut found = BTreeMap::new();
     for path in files {
         let rel = path.to_string_lossy().replace('\\', "/");
@@ -100,7 +105,8 @@ fn derived_population() -> BTreeMap<String, String> {
                 current = None;
             }
             if let Some(name) = &current {
-                if !t.starts_with("//") && t.contains("WindowWatch,") && t.contains(':') {
+                let watch_field = t.contains("WindowWatch,") || t.contains("port::Watch>,");
+                if !t.starts_with("//") && watch_field && t.contains(':') {
                     found.insert(name.clone(), rel.clone());
                 }
             }

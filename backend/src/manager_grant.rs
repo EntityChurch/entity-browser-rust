@@ -1,0 +1,403 @@
+//! Seed the **manager capability** for the system peer (S) on this backend
+//! peer (B), authored as a policy entity on B's own tree
+//! (`DESIGN-AUTHORIZE-GATE-INCREMENT-3 §3 Step 1`,
+//! `DESIGN-SYSTEM-BACKEND-PEER §8.2`).
+//!
+//! Why B self-authors: B owns its tree, so it can write
+//! `/{B}/system/capability/policy/{S}` locally with no grant. This is the
+//! **only** pre-authored grant in the locked-down posture — it must exist
+//! before `debug_open_grants` is retired (step 7) or S loses its read of B's
+//! `system/*` observability paths and its ability to author per-peer grants,
+//! i.e. locks itself out. Re-seeded on every backend start (idempotent on the
+//! path), so a lost/corrupt grant self-heals — a robustness the connecting
+//! side couldn't provide once `debug_open_grants` is off.
+//!
+//! The grant is a `system/capability/policy-entry` entity; the kernel unions it
+//! onto S at connect (`build_authenticate_response_envelope` →
+//! `lookup_capability_policy_grants`, `core/peer/src/connection.rs`). The grantee
+//! path segment is S's Base58 PeerID — the pre-connect affordance the kernel
+//! resolves and self-heals to the identity-hash hex form at handshake
+//! (`connection.rs:3099`).
+//!
+//! NOTE (verified under enforcement at step 7): the exact operation/resource
+//! tuples below are the intended manager scope. While `debug_open_grants` is
+//! still on, S receives a wildcard grant regardless, so this seed is inert until
+//! the flip — its correctness is proven when debug is retired and S connects.
+
+use entity_capability::{encode_grant_entry, GrantEntry, IdScope, PathScope};
+use entity_ecf::{text, to_ecf, Value};
+use entity_entity::Entity;
+use entity_sdk::PeerContext;
+use entity_types::TYPE_CAP_POLICY_ENTRY;
+
+/// Build the manager-capability policy entity granting `manager_pid` (S) the
+/// scope it needs over `backend_pid` (B): read + subscribe on B's observability
+/// paths, and author per-peer grants via the capability handler.
+///
+/// Grants (four dimensions must all match per grant, `core/capability` §5.4):
+/// - **read** — handler `system/tree`, op `get`, over B's session + capability
+///   subtrees (the `prefix/*` glob is subtree-recursive, so `capability/*`
+///   covers both `policy/*` and `pending/*`).
+/// - **subscribe** — handler `system/subscription`, ops `subscribe`/`unsubscribe`
+///   over the same subtrees (for the live surface; today's UI reads on refresh,
+///   but the manager role owns this scope).
+/// - **author** — handler `system/capability`, op `configure`, over
+///   `system/capability/policy/*` (the validated grant-authoring API).
+/// - **delegable** — handler `local/files`, ops `list`/`read`/`write`/`delete`
+///   over B's `local/files/shared/*`. ⭐ **Not scope S uses itself: scope S must
+///   HOLD in order to CONFER.** `entity-core-rust` revision 14's **S-15 rule 1**
+///   refuses an entry broader than the configurer's presented capability, so the
+///   authoring right above is inert without this (`B-33` — every authorize
+///   returned `403 scope_exceeds_authority`). Keep it the union of the profiles
+///   `src/adapters/desktop/backend_auth.rs::grants` can author; see the entry's own comment for
+///   why `Trusted` is excluded.
+/// - **ask B to keep a folder** — handler `app/folder-sync`, op `keep`, over B's
+///   keep records (B's own body writes the record), plus `system/tree` `get`
+///   over the same records and over its folder-sync status
+///   (`DESIGN-2026-11-27-j` §7b): the window asks, B keeps it and reports back.
+fn build_manager_grant_entity(backend_pid: &str, manager_pid: &str) -> Result<Entity, String> {
+    let scoped = |p: &str| format!("/{}/{}", backend_pid, p);
+    let observe = vec![
+        scoped("system/peer/session/*"),
+        scoped("system/capability/*"),
+    ];
+
+    let grants = [
+        GrantEntry {
+            readable: true,
+            handlers: PathScope::new(vec!["system/tree".into()]),
+            resources: PathScope::new(observe.clone()),
+            operations: IdScope::new(vec!["get".into()]),
+            peers: None,
+            constraints: None,
+            allowances: None,
+        },
+        GrantEntry {
+            readable: true,
+            handlers: PathScope::new(vec!["system/subscription".into()]),
+            resources: PathScope::new(observe),
+            operations: IdScope::new(vec!["subscribe".into(), "unsubscribe".into()]),
+            peers: None,
+            constraints: None,
+            allowances: None,
+        },
+        GrantEntry {
+            readable: true,
+            handlers: PathScope::new(vec!["system/capability".into()]),
+            resources: PathScope::new(vec![scoped("system/capability/policy/*")]),
+            operations: IdScope::new(vec!["configure".into()]),
+            peers: None,
+            constraints: None,
+            allowances: None,
+        },
+        // ⭐ **DELEGABLE — the scope S hands to devices, which S must therefore
+        // HOLD.** Added 2026-10-15 for `B-33`; without it the manager's whole
+        // reason to exist fails closed under enforcement.
+        //
+        // `entity-core-rust` revision 14, **S-15 rule 1**, refuses a
+        // `configure` whose entry exceeds the configurer's presented
+        // capability, in its own words:
+        //
+        // > *"a policy entry may not grant more than the configurer's presented
+        // > capability. An entry is the ceiling every later mint for that peer
+        // > is bounded by, so this one outlives the request that wrote it"*
+        //
+        // (`code = scope_exceeds_authority`.) The three entries above let S
+        // *author* grants but gave it no `local/files` scope at all, while
+        // `handle_authorize_peer` authors exactly that — so every authorize
+        // returned **403**. The right fix is not to widen `configure`: it is to
+        // make the manager's presented scope **cover what it confers**, which is
+        // what the rule is asking for and the only shape that keeps the entry a
+        // real ceiling.
+        //
+        // **This is the UNION of the two profiles the UI offers** —
+        // `GrantProfile::FileTransfer` (`list`+`read`) and `FileTransferRw`
+        // (+`write`+`delete`), both over `local/files` on B's `shared` subtree
+        // (`src/adapters/desktop/backend_auth.rs::grants`). It is deliberately **not** wider:
+        // the same subtree, the same handler, and `peers` absent.
+        //
+        // ⚠ **`GrantProfile::Trusted` is NOT covered, on purpose.** It confers
+        // handlers `*` / resources `/*/*` / ops `*` / peers `*`, so under S-15
+        // rule 1 a manager could only author it by holding the whole space —
+        // i.e. by being `debug_open_grants` itself. No surface offers it (the
+        // picker in `dom/system_overview.rs` lists the two profiles above and
+        // nothing else; `Trusted` is reachable only via `from_token("trusted")`,
+        // which nothing calls), and §2.2 already describes it as build-gated out
+        // of production. ⇒ under enforcement a `trusted` authorize now refuses
+        // with `scope_exceeds_authority`, **which is the rule working**, not a
+        // regression to fix by widening this entry.
+        GrantEntry {
+            readable: true,
+            handlers: PathScope::new(vec!["local/files".into()]),
+            // ⭐ DERIVED from the mount, not restated (`B-89`). This is the
+            // grant that AUTHORIZES the read, so a mount that moved without it
+            // leaves the backend serving a subtree nobody is granted — and the
+            // literal was spelled out here, in a different module, which is the
+            // shape that lets one move and the other not. Same crate as
+            // `lib.rs`, so this needs no gate between them: the compiler is the
+            // gate. (The browser's own copy is a different crate and genuinely
+            // cannot import it — that pair is what
+            // `tools/share-prefix-check.py` is for.)
+            resources: PathScope::new(vec![scoped(&format!("{}*", crate::SHARE_PREFIX))]),
+            operations: IdScope::new(vec![
+                "list".into(),
+                "read".into(),
+                "write".into(),
+                "delete".into(),
+            ]),
+            peers: None,
+            constraints: None,
+            allowances: None,
+        },
+        // ⭐ **ASK B TO KEEP A FOLDER: a call, and B writes its own record**
+        // (`DESIGN-2026-11-27-j` §7b Q-A mechanism 2, `entity_browser_files_host::keep_handler`;
+        // it replaces S4.3's `system/tree` `put` here). `keep` names the keep
+        // records and nothing beside them, so the window can ask for a folder
+        // and cannot write anything in B's tree itself. `get` on the same
+        // records and on the status B writes after each sync is the read-back.
+        // Whose folder B may then pull is still the OWNER's grant to B: this
+        // confers no reach into anyone else's tree.
+        GrantEntry {
+            readable: true,
+            handlers: PathScope::new(vec![entity_browser_files_host::keep_handler::PATTERN.into()]),
+            resources: PathScope::new(vec![format!(
+                "{}*",
+                entity_browser_convention::app_paths::kept_folders_prefix(entity_browser_convention::app_paths::APP_ID, backend_pid)
+            )]),
+            operations: IdScope::new(vec![entity_browser_files_host::keep_handler::KEEP.into()]),
+            peers: None,
+            constraints: None,
+            allowances: None,
+        },
+        GrantEntry {
+            readable: true,
+            handlers: PathScope::new(vec!["system/tree".into()]),
+            resources: PathScope::new(vec![format!(
+                "{}*",
+                entity_browser_convention::app_paths::kept_folders_prefix(entity_browser_convention::app_paths::APP_ID, backend_pid)
+            )]),
+            operations: IdScope::new(vec!["get".into()]),
+            peers: None,
+            constraints: None,
+            allowances: None,
+        },
+        GrantEntry {
+            readable: true,
+            handlers: PathScope::new(vec!["system/tree".into()]),
+            resources: PathScope::new(vec![format!(
+                "{}*",
+                entity_browser_convention::app_paths::folder_sync_status_prefix(entity_browser_convention::app_paths::APP_ID, backend_pid)
+            )]),
+            operations: IdScope::new(vec!["get".into()]),
+            peers: None,
+            constraints: None,
+            allowances: None,
+        },
+    ];
+
+    // Refuses an unreadable grant instead of re-emitting one nobody signed
+    // (§5.2 `grant_readable`, 0.8.3.24). Unreachable from these literals;
+    // propagated because `seed_manager_grant` is fire-and-forget and logs the
+    // `Err` — a panic here would take the desktop backend down at startup.
+    let arr: Vec<Value> = grants
+        .iter()
+        .map(encode_grant_entry)
+        .collect::<Result<_, _>>()
+        .map_err(|e| format!("manager-grant encoding failed: {e}"))?;
+    // Body shape the kernel decodes (`decode_policy_grants_at` reads `grants`;
+    // the `configure` writer requires `peer_pattern` — include both).
+    let data = to_ecf(&Value::Map(vec![
+        (text("grants"), Value::Array(arr)),
+        (text("peer_pattern"), text(manager_pid)),
+    ]));
+    Entity::new(TYPE_CAP_POLICY_ENTRY, data)
+        .map_err(|e| format!("manager-grant entity construction failed: {e}"))
+}
+
+/// Author the manager grant onto B's tree at
+/// `/{backend_pid}/system/capability/policy/{manager_pid}`. Fire-and-forget:
+/// a failure is logged, not fatal (the backend still runs; observability just
+/// won't work once debug grants are retired). No-op when `manager_pid` is empty
+/// (no designated manager — e.g. a headless spawn with no frontend).
+///
+/// ⭐ **The write is L0 and stays L0** (`B-124` / E1b, when B moved from
+/// `PeerBuilder` onto the SDK): `ctx.store().put_async` is the SAME road
+/// `shared.tree.put_async` was — *"no dispatch and no capability check, like
+/// every method on this handle"* — so the posture this function is responsible
+/// for did not change when its argument did. ⛔ It must not become `ctx.put`:
+/// that dispatches `system/tree:put`, and a peer authoring the policy entity
+/// that decides who may read it is the one write that may not depend on a
+/// capability check passing first. Visible-boundary rule: the `store()` here is
+/// a deliberate security opt-out, and this is the place for one.
+pub async fn seed_manager_grant(ctx: &PeerContext, backend_pid: &str, manager_pid: &str) {
+    if manager_pid.is_empty() {
+        log::warn!("no manager peer designated for backend {}; skipping manager-grant seed", short(backend_pid));
+        return;
+    }
+    let entity = match build_manager_grant_entity(backend_pid, manager_pid) {
+        Ok(e) => e,
+        Err(e) => {
+            log::warn!("{e}");
+            return;
+        }
+    };
+    let path = format!("/{}/system/capability/policy/{}", backend_pid, manager_pid);
+    match ctx.store().put_async(&path, entity).await {
+        Ok(_hash) => log::info!(
+            "seeded manager grant for {} on backend {}",
+            short(manager_pid),
+            short(backend_pid)
+        ),
+        Err(e) => log::warn!("failed to seed manager grant at {path}: {e}"),
+    }
+}
+
+fn short(pid: &str) -> &str {
+    &pid[..12.min(pid.len())]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Decode the built entity back the way the kernel does
+    // (`decode_policy_grants_at`): read the `grants` array, decode each element
+    // via the capability crate's own decoder. This asserts our authored shape
+    // is exactly what the connect-time union will accept.
+    fn decode_grants(entity: &Entity) -> Vec<GrantEntry> {
+        let val: ciborium::Value =
+            ciborium::de::from_reader(entity.data.as_slice()).expect("entity body is CBOR");
+        let map = val.as_map().expect("body is a map");
+        let grants = map
+            .iter()
+            .find(|(k, _)| k.as_text() == Some("grants"))
+            .map(|(_, v)| v)
+            .expect("grants key present");
+        grants
+            .as_array()
+            .expect("grants is an array")
+            .iter()
+            .map(|e| entity_capability::decode_grant_entry(e).expect("grant decodes"))
+            .collect()
+    }
+
+    #[test]
+    fn entity_has_policy_type() {
+        let e = build_manager_grant_entity("BPID", "SPID").unwrap();
+        assert_eq!(e.entity_type, TYPE_CAP_POLICY_ENTRY);
+    }
+
+    #[test]
+    fn peer_pattern_is_the_manager_id() {
+        let e = build_manager_grant_entity("BPID", "SPID").unwrap();
+        let val: ciborium::Value = ciborium::de::from_reader(e.data.as_slice()).unwrap();
+        let map = val.as_map().unwrap();
+        let pat = map
+            .iter()
+            .find(|(k, _)| k.as_text() == Some("peer_pattern"))
+            .and_then(|(_, v)| v.as_text())
+            .unwrap();
+        assert_eq!(pat, "SPID", "grantee key must be the manager (S) peer id");
+    }
+
+    #[test]
+    fn grants_round_trip_through_kernel_decoder() {
+        let e = build_manager_grant_entity("BPID", "SPID").unwrap();
+        let grants = decode_grants(&e);
+        assert_eq!(grants.len(), 7, "read, subscribe, author, delegable, ask-to-keep, keep read-back, keep status");
+    }
+
+    /// §7b: the manager holds NO `system/tree` write anywhere in B's tree. It
+    /// asks B to keep a folder by calling `app/folder-sync:keep`, scoped to the
+    /// keep records, and B's own body writes the record.
+    #[test]
+    fn the_manager_writes_nothing_in_b_s_tree_and_asks_by_a_call() {
+        let e = build_manager_grant_entity("BPID", "SPID").unwrap();
+        let grants = decode_grants(&e);
+        let tree_puts = grants
+            .iter()
+            .filter(|g| g.handlers.include.contains(&"system/tree".to_string()) && g.operations.include.contains(&"put".to_string()))
+            .count();
+        assert_eq!(tree_puts, 0, "the manager holds a system/tree put on B");
+        let keeps: Vec<_> = grants
+            .iter()
+            .filter(|g| g.handlers.include.contains(&entity_browser_files_host::keep_handler::PATTERN.to_string()))
+            .collect();
+        assert_eq!(keeps.len(), 1, "one entry carries the keep call");
+        assert_eq!(keeps[0].operations.include, vec![entity_browser_files_host::keep_handler::KEEP.to_string()]);
+        assert_eq!(keeps[0].resources.include, vec!["/BPID/app/entity-browser/kept-folders/*".to_string()]);
+    }
+
+    /// ⭐ **S-15 rule 1, as a native test: the manager must HOLD everything it
+    /// can CONFER.** `B-33` — the seed carried the right to author grants and
+    /// none of the scope it authors, so `configure` returned
+    /// `403 scope_exceeds_authority` and the manager role was inert under
+    /// enforcement.
+    ///
+    /// ⚠ **This is HALF of a two-sided census, and it has to be.** The profile
+    /// definitions live in `src/adapters/desktop/backend_auth.rs::GrantProfile::grants`, in the
+    /// **other crate** — `entity-browser-rust` has no `[lib]` target and
+    /// `entity-browser-tauri` does not depend on it, so this test cannot read
+    /// them and must restate the tuples. The other half is
+    /// `the_offered_profiles_confer_nothing_the_manager_does_not_hold` in
+    /// `src/adapters/desktop/backend_auth.rs`, which reds if a profile grows past this list.
+    /// **Change a profile and both sides must move**; each test names the other.
+    #[test]
+    fn the_manager_holds_every_scope_the_authorize_profiles_confer() {
+        let e = build_manager_grant_entity("BPID", "SPID").unwrap();
+        let held = decode_grants(&e);
+
+        // The union of `GrantProfile::FileTransfer` and `FileTransferRw` — the
+        // two tokens `dom/system_overview.rs`'s picker offers. `Trusted` is
+        // excluded by design (see the delegable entry's comment).
+        let required_handler = "local/files";
+        let required_resource = "/BPID/local/files/shared/*";
+        for op in ["list", "read", "write", "delete"] {
+            assert!(
+                held.iter().any(|g| {
+                    g.handlers.include.contains(&required_handler.to_string())
+                        && g.operations.include.contains(&op.to_string())
+                        && g.resources.include.contains(&required_resource.to_string())
+                }),
+                "the authorize profiles confer ({required_handler}, {op}, \
+                 {required_resource}) and the manager seed does not hold it — S-15 rule 1 \
+                 refuses such an authorize with `scope_exceeds_authority` (B-33). Add it to \
+                 the delegable entry in `build_manager_grant_entity`."
+            );
+        }
+    }
+
+    #[test]
+    fn read_grant_covers_session_and_capability_subtrees() {
+        let e = build_manager_grant_entity("BPID", "SPID").unwrap();
+        let grants = decode_grants(&e);
+        let read = grants
+            .iter()
+            .find(|g| g.handlers.include.contains(&"system/tree".to_string()))
+            .expect("a system/tree read grant");
+        assert!(read.operations.include.contains(&"get".to_string()));
+        assert!(read
+            .resources
+            .include
+            .contains(&"/BPID/system/peer/session/*".to_string()));
+        assert!(read
+            .resources
+            .include
+            .contains(&"/BPID/system/capability/*".to_string()));
+    }
+
+    #[test]
+    fn author_grant_targets_policy_prefix_via_configure() {
+        let e = build_manager_grant_entity("BPID", "SPID").unwrap();
+        let grants = decode_grants(&e);
+        let author = grants
+            .iter()
+            .find(|g| g.handlers.include.contains(&"system/capability".to_string()))
+            .expect("a system/capability author grant");
+        assert!(author.operations.include.contains(&"configure".to_string()));
+        assert!(author
+            .resources
+            .include
+            .contains(&"/BPID/system/capability/policy/*".to_string()));
+    }
+}

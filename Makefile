@@ -139,7 +139,7 @@ PODMAN_RUN_CAPS   := --memory=$(CAP_MEM) --memory-swap=$(CAP_SWAP) \
 # (the compositor socket); it keeps it, and loses its `:z` for the reason above.
 PODMAN_LABEL_OPT := --security-opt label=disable
 
-.PHONY: image build help fmt fmt-check check clean test-tauri test-tauri-one test-core-pin clippy-core-pin
+.PHONY: image build help fmt fmt-check check clean test-tauri test-tauri-one lint-tauri test-core-pin clippy-core-pin
 
 # ============================================================================
 # ADR-0019 native opt-in — `NATIVE=1` binds a release recipe to the HOST
@@ -390,9 +390,10 @@ help:
 	@echo "  test       main-crate unit + peer-integration suite, in-container"
 	@echo "  test-tauri src-tauri backend unit tests (workspace-excluded from test)"
 	@echo "    test-tauri-one  BIN=<tests/*.rs> T=<name> — the narrow loop, --nocapture"
+	@echo "    lint-tauri      clippy -D warnings for src-tauri — `lint` cannot see it"
 	@echo "  lint       cargo clippy, in-container (read-only)"
 	@echo "  fmt        cargo fmt, in-container (writes) · fmt-check verifies only"
-	@echo "  check      lint + test + test-tauri (the green gate)"
+	@echo "  check      lint + test + test-tauri + lint-tauri (the green gate)"
 	@echo "  clean      remove build outputs + run artifacts + the toolchain image"
 	@echo "  tidy       list stale serve containers, host servers, dist-* dirs; YES=1 removes them"
 	@echo "  preview    SCENARIO=<name> [EXIT=1] — a whole deployment, served + checked (preview-list)"
@@ -739,8 +740,16 @@ native:
 # Selenium-dependent e2e suite is gated behind the `e2e` cargo feature
 # (off by default), so this target is fully bare-box: no Selenium needed.
 # Run `make e2e-worker` for the browser E2E path.
+#
+# ⭐ **`-p entity-browser-backend` is NAMED, not inherited** (`DESIGN-2026-11-26-i`).
+# B lives in `backend/`, a workspace member — but this root has a root package
+# and no `default-members`, so a bare `cargo test` may well target the root
+# package alone. "It's a member so it's covered" is precisely the belief that
+# left `src-tauri` with no warning gate for ~6k lines until 11-26 (h). The
+# package is spelled out so the coverage is a fact rather than a cargo default
+# that can change under us.
 test: image
-	$(call RUN,cargo test)
+	$(call RUN,cargo test && cargo test -p entity-browser-backend && cargo test -p entity-browser-dispatch && cargo test -p entity-browser-convention && cargo test -p entity-browser-files-host)
 
 # One test binary / one test name, in-container — the narrow loop for iterating
 # on a single gate without paying for all 14 binaries. Mirrors `make e2e-worker`'s
@@ -749,8 +758,9 @@ test: image
 # measurement note — a pipeline swallows every stage's status but the last).
 #   make test-one BIN=published_root_walk
 #   make test-one BIN=published_root_walk T=unwalkable
+#   make test-one PKG=entity-browser-backend BIN=b_keeps_a_folder   # a member's
 test-one: image
-	$(call RUN,cargo test $(if $(BIN),--test $(BIN),) -- --nocapture --test-threads=1 $(T))
+	$(call RUN,cargo test $(if $(PKG),-p $(PKG),) $(if $(BIN),--test $(BIN),) -- --nocapture --test-threads=1 $(T))
 
 # B-146 §2 — the dataset census DERIVED from entity-apps' own dist/index.json:
 # every x-assets value of every declaring app must have a §2.3 dataset spelling
@@ -778,6 +788,24 @@ test-tauri: image
 #   make test-tauri-one BIN=backend_composition
 test-tauri-one: image
 	$(call RUN,cd src-tauri && cargo test $(if $(BIN),--test $(BIN),) -- --nocapture --test-threads=1 $(T))
+
+# ⭐ CLIPPY FOR THE DESKTOP BACKEND — and the reason it is a target of its own
+# is that `make lint` NEVER SAW THIS CRATE. `lint`'s clippy runs over the
+# workspace, and `src-tauri` is `exclude`d from it (same line that keeps it out
+# of `make test`), so 6k lines of the native host — the peer's construction, the
+# listener, the manager grant, the port mapping — were type-checked only by
+# whatever `make test-tauri` happened to compile, with warnings nobody read.
+# Found while moving B onto the SDK (`B-124` / E1b): the crate turned out to be
+# **two** `useless use of vec!` away from clean at `-D warnings`, so the floor
+# was free to take. Both were cleared in the same commit that added this.
+#
+# ⚠ Not folded into `make lint`: this crate's graph is tauri + webkit2gtk and a
+# cold build is minutes, where `lint` is the per-change gate. It is the sibling
+# of `test-tauri`, and AGENTS.md lists both.
+# ⚠ Not in `LINT_CHECKS`, so `lint-canaries` does not cover it — clippy is its
+# own canary (a planted warning IS the red).
+lint-tauri: image
+	$(call RUN,cd src-tauri && cargo clippy --all-targets -- -D warnings)
 
 # RUN ONE PINNED-KERNEL CRATE'S OWN TESTS — the half `make wasm` cannot answer
 # about a `CORE_RUST_PATCH`.
@@ -1146,9 +1174,11 @@ LINT_CHECKS := ./tools/ui-lint.sh ./tools/net-lint.sh ./tools/foreign-cache-lint
   ./tools/agents-size-lint.sh ./tools/tree-hygiene.sh ./tools/structure-lint.sh "python3 tools/part-map.py --check" \
   "python3 tools/enforcement-lint.py" "python3 tools/src-path-lint.py" "python3 tools/doc-attr-lint.py" \
   "python3 tools/memory-index-check.py" "python3 tools/ref-lint.py" "python3 tools/rustlex.py" "python3 tools/new-window.py --check" \
-  "python3 tools/lint-canaries.py"
+  "python3 tools/lint-canaries.py" "python3 tools/package-export-lint.py" "python3 tools/substrate-claim-lint.py" \
+  "python3 tools/derive-substrate-ops.py --check" "python3 tools/backlog-status.py --check" \
+  "python3 tools/build-knob-lint.py --check"
 lint: image
-	$(call RUN,cargo clippy -- -D warnings && cargo clippy --tests -- -D warnings && cargo clippy --features e2e --tests -- -D warnings && ./tools/run-parallel.sh $(LINT_CHECKS))
+	$(call RUN,cargo clippy -- -D warnings && cargo clippy --tests -- -D warnings && cargo clippy --features e2e --tests -- -D warnings && cargo clippy -p entity-browser-backend --all-targets -- -D warnings && cargo clippy -p entity-browser-dispatch --all-targets -- -D warnings && cargo clippy -p entity-browser-convention --all-targets -- -D warnings && cargo clippy -p entity-browser-files-host --all-targets -- -D warnings && ./tools/run-parallel.sh $(LINT_CHECKS))
 
 # Tier-1 fmt = autoformat (writes), in-container.
 fmt: image
@@ -1162,7 +1192,11 @@ fmt-check: image
 
 # Tier-1 check = the green gate: lint + BOTH test suites (main crate + the
 # workspace-excluded src-tauri backend).
-check: lint test test-tauri
+# `lint-tauri` is here and not only beside `test-tauri`: `test-tauri` already
+# compiles the crate, so the clippy pass over the same graph is nearly free
+# once it has run — and the gate that excluded 6k lines of the native host
+# from every warning check should not also exclude them from "the green gate".
+check: lint test test-tauri lint-tauri
 
 # Tier-1 clean = remove the host-visible build OUTPUTS + run artifacts and the
 # toolchain image. Leaves the expensive COMPILE CACHES intact (target/,

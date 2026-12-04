@@ -8,7 +8,7 @@ pub mod access_log_store;
 /// union — the inline ceiling, the canonical chunker, and the resolution every consumer arm
 /// shares. Moved out of `content_site` (P5): it sits in the adapters' writer cycle.
 pub mod asset_store;
-pub mod blob;
+pub use entity_browser_files_host::blob; // moved: files-host/ (DESIGN-2026-11-27-j S3)
 pub mod peer_supersession;
 pub mod event_log_writer;
 pub mod peer_registry;

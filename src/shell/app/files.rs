@@ -306,7 +306,7 @@ impl EntityApp {
             let mut outcome = Err(String::new());
             for (i, ns) in namespaces.iter().enumerate() {
                 let tried =
-                    crate::domain::files::file_offer::save_to_device(&dispatch, crate::domain::files::file_offer::Holder::Local, ns, &blob, &filename, |_, _| {})
+                    crate::domain::files::device_save::save_to_device(&dispatch, crate::domain::files::file_offer::Holder::Local, ns, &blob, &filename, |_, _| {})
                         .await;
                 if tried.is_ok() || i == 0 {
                     outcome = tried;

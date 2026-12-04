@@ -8,7 +8,7 @@ use crate::shell::dom::components::{self, AuthState, ConnState};
 use crate::shell::dom::theme;
 use crate::shell::dom::util::{self, DomCtx};
 use crate::shell::views::system_overview::output::{
-    AppServerView, AuthorizationsView, AuthRow, BackendStatusView, PairScope, SystemOverviewOutput,
+    AppServerView, AuthorizationsView, AuthRow, BackendStatusView, NativePeerSwitch, PairScope, SystemOverviewOutput,
 };
 use crate::shell::views::system_peers::output::SystemPeersOutput;
 
@@ -125,7 +125,7 @@ pub fn render(
     // became a pile the first time.
     match &output.backend {
         Some(b) => {
-            render_device_card(&wrapper, output, b);
+            render_device_card(&wrapper, output, b, ctx);
             render_services_card(&wrapper, output, b, ctx);
         }
         None => {
@@ -134,7 +134,11 @@ pub fn render(
             // to connect to — three empty cards would be three copies of the
             // same absence.
             let status = components::card(&crate::i18n::t("sysoverview.card_device", &[]));
-            if output.fetched {
+            // A native peer the person switched off is polled but not
+            // registered (nothing connects to it): its switch must still show.
+            if let Some(n) = &output.native_peer {
+                render_native_peer_row(&status, n, ctx);
+            } else if output.fetched {
                 util::append(&status, &components::empty(&crate::i18n::t("sysoverview.no_backend", &[])));
             } else {
                 util::append(&status, &components::loading(&crate::i18n::t("sysoverview.loading_status", &[])));
@@ -410,8 +414,16 @@ fn health_finding(f: &crate::shell::doctor::Finding, ctx: &DomCtx) -> Element {
     block
 }
 
-fn render_device_card(parent: &Element, output: &SystemOverviewOutput, b: &BackendStatusView) {
+fn render_device_card(
+    parent: &Element,
+    output: &SystemOverviewOutput,
+    b: &BackendStatusView,
+    ctx: &DomCtx,
+) {
     let card = components::card(&crate::i18n::t("sysoverview.card_device", &[]));
+    if let Some(n) = &output.native_peer {
+        render_native_peer_row(&card, n, ctx);
+    }
     add_row(
         &card,
         &crate::i18n::t("sysoverview.native_peer", &[]),
@@ -625,6 +637,50 @@ fn render_rendezvous_row(
             ),
         );
     }
+    util::append(parent, &row);
+}
+
+/// The **Native peer** row: does this desktop run its native peer. First in
+/// card A, because the desktop IS that peer — every other row describes it.
+fn render_native_peer_row(parent: &Element, n: &NativePeerSwitch, ctx: &DomCtx) {
+    let (state, key) = match (n.enabled, n.running) {
+        (true, true) if n.tray_up => (components::ServiceState::On, "sysoverview.native_peer_on_tray"),
+        (true, true) => (components::ServiceState::On, "sysoverview.native_peer_on"),
+        (true, false) => (components::ServiceState::Off, "sysoverview.native_peer_stopped"),
+        (false, _) => (components::ServiceState::Off, "sysoverview.native_peer_off"),
+    };
+    let label = if n.enabled {
+        crate::i18n::t("label.turn_off", &[])
+    } else {
+        crate::i18n::t("label.turn_on", &[])
+    };
+    let control = components::button_value(
+        ctx,
+        &label,
+        components::ButtonKind::Small,
+        "sb_set_native_peer",
+        &format!("{}\u{1f}{}", if n.enabled { "0" } else { "1" }, n.manager_pid),
+    );
+    let row = components::service_row(
+        &crate::i18n::t("sysoverview.native_peer_switch", &[]),
+        state,
+        &crate::i18n::t(key, &[]),
+        control,
+    );
+    row.set_attribute("title", &crate::i18n::t("sysoverview.native_peer_hint", &[])).ok();
+    // Quit lives here as well as in the tray: a tray can be built and still not
+    // be visible (GNOME without the AppIndicator extension), and a desktop that
+    // hides on close must always leave a way to stop it.
+    util::append(
+        &row,
+        &components::button_value(
+            ctx,
+            &crate::i18n::t("sysoverview.quit_desktop", &[]),
+            components::ButtonKind::Small,
+            "sb_quit",
+            "",
+        ),
+    );
     util::append(parent, &row);
 }
 

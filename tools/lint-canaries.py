@@ -122,6 +122,10 @@ CANARIES = {
     ],
     "python3 tools/fidelity-lint.py": [
         ("a decoded view written back", [("new", "src/domain/content_site/" + C, FIDELITY)], C),
+        # One per package the scan reads (`SCANNED`): the folder loop moved into `files-host/` and a
+        # scan of `src/` alone retired a row by losing sight of it (S4.1, `DESIGN-2026-11-27-j` §6.1).
+        *[(f"a decoded view written back, in {d}/", [("new", f"{d}/src/" + C, FIDELITY)], C)
+          for d in ("files-host", "convention", "files-handler", "backend", "dispatch")],
         # In a real file, after its early test-only helper (line 230) and before its test module
         # (1487): the region a cut at the first `#[cfg(test)]` never read. A new file has no such region.
         ("a decoded view written back, after an early test-only item", [
@@ -163,6 +167,22 @@ CANARIES = {
         ("an area file with no row", [("new", "docs/agents/memory/lint-canary.md", "- **a canary entry.**\n")], "lint-canary.md"),
         ("a file in a subdirectory with no row", [("newdir", "docs/agents/memory/lint-canary/x.md", "- **a canary entry.**\n")], "lint-canary/x.md"),
         ("a total off its column", [("replace", "docs/agents/memory/INDEX.md", " entries**, the sum of the column", "0 entries**, the sum of the column")], "the total says"),
+    ],
+    "python3 tools/build-knob-lint.py --check": [
+        # A new knob declared in build.rs and named in no guide — the shape all eight
+        # undocumented ones had. Planted at the end of build.rs: the lint reads it textually.
+        ("a build knob nobody documented",
+         [("append", "build.rs",
+           '\n// println!("cargo:rerun-if-env-changed=ENTITY_LINT_CANARY");\n')],
+         "ENTITY_LINT_CANARY"),
+    ],
+    "python3 tools/backlog-status.py --check": [
+        # Planted at the END of the backlog, which is where a new row goes: a heading with no
+        # closure token whose last subsection reads closed — the shape that made 88 look like 73.
+        ("a row open in its heading and closed in its body",
+         [("append", "docs/plans/BACKLOG.md",
+           "\n## B-901 · a lint canary row, which reads open in its heading\n\n"
+           "### ✅ BUILT — and the canary is that this subsection reads closed\n")], "B-901"),
     ],
     "./tools/agents-size-lint.sh": [
         # Sized past the cap from ANY size under it: a fixed 2 KiB went blind on 2026-11-25, when S4 took AGENTS.md
@@ -230,8 +250,52 @@ CANARIES = {
         ("a memory area that does not exist", [("append", "docs/agents/memory/testing-and-the-gates.md",
             "\n- see `memory/lint-canary-gone`.\n")], "lint-canary-gone"),
     ],
+    # One row per PACKAGE the lint scans — its population is `PACKAGES` there, and a package added
+    # without a row here is a package the gate never proves it can see (AP77).
+    "python3 tools/package-export-lint.py": [
+        ("an unnamed export in dispatch/", [("append", "dispatch/src/fence.rs",
+            "\npub fn lint_canary_unnamed_export() -> u8 { 7 }\n")], "lint_canary_unnamed_export"),
+        ("an unnamed export in backend/", [("append", "backend/src/access_log.rs",
+            "\npub fn lint_canary_unnamed_export() -> u8 { 7 }\n")], "lint_canary_unnamed_export"),
+        ("an unnamed export in files-handler/", [("append", "files-handler/src/lib.rs",
+            "\npub fn lint_canary_unnamed_export() -> u8 { 7 }\n")], "lint_canary_unnamed_export"),
+        # ⭐ The module-visibility half, planted as the red it really is: re-widen a wire codec's
+        # module and its whole interior becomes export nothing names. This guards two things at
+        # once — that the lint still TRACKS module visibility (a lint that ignored it would be red
+        # here anyway, but one that treated every `pub(crate) mod` as closed would go green), and
+        # that 11-27's `pub mod natpmp`/`pcp` → `pub(crate)` narrowing cannot be reverted in silence.
+        ("a private module widened back to pub", [("replace", "backend/src/port_mapping.rs",
+            "pub(crate) mod pcp {", "pub mod pcp {")], "result_meaning"),
+        # The ledger's other direction: a baseline entry whose cause is gone must be a red, because
+        # a stale entry is how a ledger starts lying.
+        ("a stale baseline entry", [("append", "tools/package-export-baseline.txt",
+            "dispatch/src/fence.rs:fn lint_canary_no_longer_there\n")], "lint_canary_no_longer_there"),
+    ],
+    # ⭐ D28's gate. The canary that MATTERS is the discriminating one: the same claim, cited, must
+    # stay green — so the gate is about the evidence and not about the word "no". The harness only
+    # expresses red-when-planted, so that half is falsified by hand in `AUDIT-2026-11-27-b` A6 and
+    # the rows below cover the two reds.
+    "python3 tools/substrate-claim-lint.py": [
+        ("an uncited substrate absence claim in a DESIGN", [("append",
+            "docs/plans/DESIGN-2026-11-26-g-THE-NATIVE-PEER-KEEPS-THE-FOLDER-AND-THE-WINDOW-CONFIGURES-IT.md",
+            "\nNo lint-canary operation exists in the kernel.\n")], "lint-canary operation"),
+        ("an uncited substrate absence claim in a packet another seat reads", [("append",
+            "docs/outbox/ROUTING-2026-11-25-a-entity-system-architecture-A-25E-2-KEEPING-A-FOLDER-CURRENT-BELONGS-IN-CORE-RUST-AND-OUR-HOST-KEEPS-ONLY-THE-DECISIONS-AND-THE-SURFACE.md",
+            "\nThere is no lint-canary handler in the SDK.\n")], "lint-canary handler"),
+        ("a stale baseline entry", [("append", "tools/substrate-claim-baseline.txt",
+            "docs/plans/lint-canary.md:there is no kernel operation for the canary\n")], "lint-canary.md"),
+    ],
     "python3 tools/doc-attr-lint.py": [
         ("a doc under an attribute in app/", [("new", "src/shell/app/" + C, "#[inline]\n/// lint canary\nfn lint_canary() {}\n")], C),
+    ],
+    # The census is DERIVED from core-rust's source, so the thing that can go wrong is the committed
+    # copy drifting from the kernel — which is what happened for 17 days after `AUDIT-2026-11-10-f`
+    # measured it correctly and nobody re-ran it. Planting a line in the committed census is exactly
+    # that drift, from the other direction.
+    "python3 tools/derive-substrate-ops.py --check": [
+        ("a committed census that disagrees with the kernel", [("append",
+            "docs/architecture/specs/attachments/substrate-census.md",
+            "\n| `lint-canary` | 1 | lint-canary-op |\n")], "substrate-census.md"),
     ],
 }
 

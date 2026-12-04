@@ -19,11 +19,12 @@
 //! (`shell::app::start`'s duty interval, which a hidden tab throttles but does not stop) **and** by
 //! the frame, so a visible tab keeps its one-frame latency.
 //!
-//! **What this does NOT reach** (stated, so it is not read as done): a peer with no page at all.
-//! The desktop backend (`src-tauri`) does not link this crate, so it runs none of these. Go's
-//! answer is the standing leg in the peer — a subscription on the other side's revision head whose
-//! installed continuation dispatches `revision:pull` — and that is a kernel/extension composition,
-//! not ours to build here (`AGENTS.md` § Where the lines are).
+//! ⭐ **B runs two of the three with no page at all** (`DESIGN-2026-11-27-j` S4.2): `KeptSync` and
+//! `ShareSync`'s scheduler are `files-host`'s, and `backend/src/folder_loop.rs` ticks the same ones
+//! on B's duty thread over its own `PeerContext`. `TakeBack` is the legacy file model's (AP57) and
+//! stays here. Go's answer to the trigger — a subscription on the other side's revision head whose
+//! installed continuation dispatches `revision:pull` — is S5's, and the kernel composition under it
+//! is not ours to build here (`AGENTS.md` § Where the lines are).
 //!
 //! Every tick is one atomic check per duty unless a watch went dirty or a sync is due, so calling
 //! it from two clocks costs nothing. Each duty guards its own in-flight pass, so two clocks never
@@ -51,7 +52,7 @@ impl PeerDuties {
         Self {
             share: ShareSync::new(peers, peer_id),
             take_back: TakeBack::new(peers, peer_id),
-            kept: KeptSync::new(peers, peer_id),
+            kept: KeptSync::new(&peers.folder_peer(peer_id)),
         }
     }
 
@@ -59,6 +60,12 @@ impl PeerDuties {
     pub fn tick(&mut self, peers: &Peers) {
         self.share.sync(peers);
         self.take_back.sync(peers);
-        self.kept.tick(peers);
+        // The page's clock and spawner. Natively the app drives no loop here
+        // (its tests call `plan` themselves).
+        #[cfg(target_arch = "wasm32")]
+        {
+            let pid = self.kept.peer_id().to_string();
+            self.kept.tick(&peers.folder_peer(&pid), js_sys::Date::now());
+        }
     }
 }

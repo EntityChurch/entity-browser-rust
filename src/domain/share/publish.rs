@@ -25,10 +25,7 @@ pub(super) fn read_own_shares_settled_or_not(peers: &crate::adapters::entity::pe
         .tree_listing(peer_id, &prefix)
         .into_iter()
         .filter_map(|entry| {
-            let id = entry.path.strip_prefix(&prefix)?;
-            if id.is_empty() || id.contains('/') {
-                return None; // one level; defensive — it never nests today
-            }
+            listed_share_id(&prefix, &entry.path)?; // one level; defensive — it never nests today
             let entity = match peers.read_for_write(peer_id, &entry.path) {
                 crate::adapters::entity::peers::WriteBase::Here(e) => e,
                 crate::adapters::entity::peers::WriteBase::Absent => return None, // unbound since the listing
@@ -37,30 +34,10 @@ pub(super) fn read_own_shares_settled_or_not(peers: &crate::adapters::entity::pe
                     return None;
                 }
             };
-            // The publisher is the namespace we just read, which is what makes
-            // it a fact rather than a claim (§4).
-            match decode_share(&entity, peer_id) {
-                Ok(share) => Some(share),
-                // Reported rather than swallowed, and the three outcomes stay
-                // apart. A share that will not decode is a share whose policy
-                // this pass is about to omit — silence here is a grant quietly
-                // not authored.
-                Err(ShareDecodeError::NotAShare { entity_type }) => {
-                    tracing::debug!(
-                        path = %entry.path,
-                        entity_type = %entity_type,
-                        "shares: skipping a non-share entity under the shares prefix"
-                    );
-                    None
-                }
-                Err(e) => {
-                    tracing::warn!(path = %entry.path, error = %e, "shares: undecodable");
-                    None
-                }
-            }
+            share_at(&entry.path, &entity, peer_id)
         })
         .collect();
-    out.sort_by(|a, b| a.title.cmp(&b.title).then(a.id().cmp(&b.id())));
+    sort_shares(&mut out);
     (out, settled)
 }
 
