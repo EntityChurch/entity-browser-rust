@@ -109,7 +109,7 @@ use crate::adapters::entity::peers::Peers;
 
 /// The record's format and the chain walk are `host-port`'s, so B reads the same fact
 /// (`DESIGN-2026-12-08-j`); this module keeps the page's boot-loaded map and its writers.
-pub use entity_browser_host_port::supersession::{decode, resolve_in, supersession_entity};
+pub use entity_sdk_port::supersession::{decode, resolve_in, supersession_entity};
 
 
 
@@ -495,7 +495,7 @@ pub async fn revalidate(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use entity_browser_host_port::supersession::MAX_CHAIN;
+    use entity_sdk_port::supersession::MAX_CHAIN;
 
     /// Every test shares one thread-local, so each starts from empty.
     fn reset() {

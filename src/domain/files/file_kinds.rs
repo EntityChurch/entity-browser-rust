@@ -543,17 +543,17 @@ mod tests {
     #[test]
     fn every_module_that_encodes_a_blob_pointer_is_classified() {
         const FILES: &[(&str, &str)] = &[
-            ("files-host/src/file_offer.rs", "offers (OFFER_TYPE) and the manifest kept files reuse (KEPT_TYPE) — the encoder, in the folder loop's package since DESIGN-2026-11-27-a slice 5"),
+            ("../entity-core-rust/bindings/sdk-conventions/files/src/file_offer.rs", "offers (OFFER_TYPE) and the manifest kept files reuse (KEPT_TYPE) — the encoder, in the folder loop's package since DESIGN-2026-11-27-a slice 5"),
             ("src/domain/apps/workspace.rs", "workspace files (FILE_TYPE)"),
-            ("files-handler/src/lib.rs", "the person's files — APP-CONVENTION-FILES F-2 (person_files::FILE_TYPE, re-exported from the files handler's package)"),
+            ("../entity-core-rust/bindings/sdk-conventions/files-handler/src/lib.rs", "the person's files — APP-CONVENTION-FILES F-2 (person_files::FILE_TYPE, re-exported from the files handler's package)"),
         ];
         const NOT_FILES: &[(&str, &str)] = &[
-            ("files-host/src/share/codec.rs", "a share POINTS AT a file or prefix; the file is its offer"),
+            ("../entity-core-rust/bindings/sdk-conventions/files/src/share/codec.rs", "a share POINTS AT a file or prefix; the file is its offer"),
             ("src/domain/files/file_offer.rs", "file_offer's own fixtures: its tests stayed in the app, they drive `Peers`"),
             ("src/domain/share/tests/mod.rs", "the share codec's own fixtures (what `codec.rs` writes)"),
             ("src/domain/apps/assets.rs", "an app bundle's asset index — publisher input, not the person's file"),
             ("src/domain/apps/datasets.rs", "§2.3's dataset index — the same publisher input one vocabulary over (R8: the publisher's bytes are refetchable; the person's are not)"),
-            ("records/src/embed.rs", "an embed payload inside a site asset or feed entry"),
+            ("../entity-core-rust/bindings/sdk-conventions/records/src/embed.rs", "an embed payload inside a site asset or feed entry"),
             ("src/probes/gpin4_joint_fixture.rs", "a cross-impl test fixture"),
             ("src/probes/share_crossimpl_fixture.rs", "a cross-impl test fixture (app/share bodies for the other seat)"),
         ];
@@ -564,12 +564,22 @@ mod tests {
         // the share codec moved to `files-host/` (slice 5), and `convention/`
         // is scanned so a path builder that grows an encoder is seen too.
         // ⛔ Every member, read from `Cargo.toml` (AP77): a hand list missed `records/` the day
-        // `embed` moved there (12-08 (i)).
+        // `embed` moved there (12-08 (i)). Plus the SDK's crates, below.
         let manifest = std::fs::read_to_string("Cargo.toml").expect("Cargo.toml");
         let members = manifest.lines().find(|l| l.trim_start().starts_with("members")).expect("a `members` line");
         let mut stack: Vec<std::path::PathBuf> = std::iter::once(std::path::PathBuf::from("src"))
             .chain(members.split('"').skip(1).step_by(2).filter(|m| *m != "worker").map(|m| std::path::Path::new(m).join("src")))
             .collect();
+        // ⭐ And the application SDK, ours in core-rust's tree (`B-345`): every encoder above moved there on
+        // 12-09 (f), and a scan of the members alone went blind to all four at once. Empty is a red.
+        const SDK_APP: &str = "../entity-core-rust/bindings/sdk-conventions";
+        let sdk: Vec<_> = std::fs::read_dir(SDK_APP)
+            .unwrap_or_else(|e| panic!("{SDK_APP}: {e} — the application SDK moved; re-point SDK_APP"))
+            .filter_map(|e| e.ok().map(|e| e.path().join("src")))
+            .filter(|p| p.is_dir())
+            .collect();
+        assert!(!sdk.is_empty(), "{SDK_APP} holds no crate");
+        stack.extend(sdk);
         while let Some(dir) = stack.pop() {
             for entry in std::fs::read_dir(&dir).expect("read src") {
                 let path = entry.unwrap().path();

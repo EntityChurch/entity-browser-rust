@@ -16,11 +16,11 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use entity_browser_backend::Backend;
-use entity_browser_convention::app_paths::{self, APP_ID};
-use entity_browser_dispatch::dispatch_handle::DispatchHandle;
-use entity_browser_files_host::folder_sync;
-use entity_browser_files_host::person_files::{self, SharedFolder};
-use entity_browser_files_host::share::{self, AudienceMember, Share};
+use entity_sdk_convention::app_paths::{self, CONVENTION_NS};
+use entity_sdk_dispatch::dispatch_handle::DispatchHandle;
+use entity_sdk_files::folder_sync;
+use entity_sdk_files::person_files::{self, SharedFolder};
+use entity_sdk_files::share::{self, AudienceMember, Share};
 use entity_peer::transport::{Connector, WebSocketConnector};
 use entity_peer::PeerConfig;
 use entity_sdk::{PeerContext, PeerContextBuilder};
@@ -93,7 +93,7 @@ async fn scale_a_keep() {
 
     let now = share::now_epoch_ms();
     let s = Share::folder(&a_pid, &folder, "Scale", vec![AudienceMember::direct(&b_pid, now)], now).with_versions(true);
-    a.put(app_paths::share_path(APP_ID, &a_pid, &s.id()), share::share_entity(&s).expect("encodes")).await.expect("shared");
+    a.put(app_paths::share_path(CONVENTION_NS, &a_pid, &s.id()), share::share_entity(&s).expect("encodes")).await.expect("shared");
     let actx = backend.peer_context_for_test(&a_pid).expect("A");
     assert_eq!(actx.connect_to(&b_ws).await.expect("A reaches B"), b_pid);
     assert_eq!(window.connect_to(&b_ws).await.expect("window reaches B"), b_pid);

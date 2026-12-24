@@ -10,7 +10,7 @@
 //! (`B-164`).
 //!
 //! **The population is derived, not listed** (AP77): every `struct` under `src/` outside `shell/views/`
-//! and `shell/dom/`, or under `files-host/src/` or `exchange-host/src/`, with a `WindowWatch` field or the folder port's
+//! and `shell/dom/`, or under the application SDK (`bindings/sdk-conventions/`), with a `WindowWatch` field or the folder port's
 //! `Box<dyn …port::Watch>` (`DESIGN-2026-11-27-j` §6.1: `KeptSync` moved and holds the port's watch, and
 //! a scan of `src/` for `WindowWatch` alone went blind to it), in shipped code. Each must have a row below that names
 //! the `app_paths` prefix function(s) it rebuilds from, and each named function must appear in that
@@ -31,7 +31,7 @@ const RECONCILERS: &[(&str, &str, &[&str], &str)] = &[
         "ShareSync",
         // S4.2: the scheduler moved behind the port, so B runs it too; the app's
         // `ShareSync` is a wrapper holding this one, not a second watch.
-        "files-host/src/share/reconcile.rs",
+        "../entity-core-rust/bindings/sdk-conventions/files/src/share/reconcile.rs",
         &["shares_prefix", "share_policy_ledger_prefix"],
         "re-authors the share policy and finishes a withdrawal (B-164)",
     ),
@@ -44,7 +44,7 @@ const RECONCILERS: &[(&str, &str, &[&str], &str)] = &[
     ),
     (
         "KeptSync",
-        "files-host/src/folder_sync.rs",
+        "../entity-core-rust/bindings/sdk-conventions/files/src/folder_sync.rs",
         &["members_prefix"],
         "pulls each folder from each member this peer's person chose (B-122, DESIGN-27-s); `members_prefix` wraps app_paths' `folder_members_prefix`",
     ),
@@ -56,16 +56,27 @@ const RECONCILERS: &[(&str, &str, &[&str], &str)] = &[
     ),
     (
         "Declarations",
-        "exchange-host/src/declarations.rs",
+        SDK_KEEP,
         // ⭐ Its prefixes are its KINDS' (`DESIGN-2026-12-08-j`): each `KeptKind` names its own, and
         // `every_kept_kind_names_the_records_that_declare_it` below holds each one to them.
         &[],
         "the kept set's DeclarationChanged trigger (B-323), over every kind's `declaration_prefixes`; the set itself is `kept_set`, read from the tree per call",
     ),
+    (
+        "KeptCurrent",
+        SDK_KEEP,
+        // `B-342` (1): its watch is on the kernel's liveness records, and which kept links are open is
+        // read from them at every look; the first look only records (the start-up pass runs anyway).
+        &["liveness_prefix"],
+        "the kept set's ConnectionEvent trigger (B-342): a kept peer's link opening runs a pass over that peer's subjects",
+    ),
     ("UserThemes", "src/shell/user_themes.rs", &["themes_prefix"], "reconciles the runtime theme registry"),
     ("PendingDevices", "src/adapters/desktop/device_authorizations.rs", &["backend_auth_prefix"], "asks whether a device is waiting (B-107)"),
     ("BackendSilence", "src/adapters/desktop/backend_silence.rs", &["peer_status_prefix"], "asks whether B has stopped answering (B-223)"),
 ];
+
+/// `entity_sdk::keep`, in core-rust's tree beside ours: the keep loop, lifted into the SDK (`B-345`).
+const SDK_KEEP: &str = "../entity-core-rust/bindings/sdk/src/keep.rs";
 
 fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
     for entry in std::fs::read_dir(dir).expect("read src") {
@@ -102,11 +113,29 @@ fn shipped(path: &Path) -> String {
 
 /// The workspace's library members, read from `Cargo.toml` (`tools/members.py` is the same rule):
 /// a new member is in the census the day it is added, with no list to remember (AP77).
+///
+/// ⭐ **And every crate of the application SDK** (`B-345`): ours in core-rust's `bindings/sdk-conventions/`, listed
+/// from the directory (`tools/members.py` `owned`). An empty listing is a red: a census over nothing
+/// reports clean.
 fn library_members() -> Vec<String> {
     let manifest = std::fs::read_to_string("Cargo.toml").expect("Cargo.toml");
     let line = manifest.lines().find(|l| l.trim_start().starts_with("members")).expect("a `members` line");
-    line.split('"').skip(1).step_by(2).filter(|m| *m != "worker").map(str::to_string).collect()
+    let mut dirs: Vec<String> =
+        line.split('"').skip(1).step_by(2).filter(|m| *m != "worker").map(str::to_string).collect();
+    let mut sdk: Vec<String> = std::fs::read_dir(SDK_APP)
+        .unwrap_or_else(|e| panic!("{SDK_APP}: {e} — the application SDK moved; re-point SDK_APP"))
+        .filter_map(|e| e.ok())
+        .filter(|e| e.path().join("Cargo.toml").is_file())
+        .map(|e| e.path().to_string_lossy().replace('\\', "/"))
+        .collect();
+    assert!(!sdk.is_empty(), "{SDK_APP} holds no crate");
+    sdk.sort();
+    dirs.extend(sdk);
+    dirs
 }
+
+/// The application SDK's crates, ours in core-rust's tree (`B-345`).
+const SDK_APP: &str = "../entity-core-rust/bindings/sdk-conventions";
 
 /// Every shipped `struct` holding a `WindowWatch` (or the port's `Watch`) field outside a window, by file.
 fn derived_population() -> BTreeMap<String, String> {
@@ -115,6 +144,8 @@ fn derived_population() -> BTreeMap<String, String> {
     for member in library_members() {
         rust_files(&Path::new(&member).join("src"), &mut files);
     }
+    // ⭐ The keep loop's two reconcilers live in OUR SDK module now (`B-345`): still ours, still run here.
+    files.push(PathBuf::from(SDK_KEEP));
     let mut found = BTreeMap::new();
     for path in files {
         let rel = path.to_string_lossy().replace('\\', "/");
@@ -130,7 +161,7 @@ fn derived_population() -> BTreeMap<String, String> {
                 current = None;
             }
             if let Some(name) = &current {
-                let watch_field = t.contains("WindowWatch,") || t.contains("port::Watch>,");
+                let watch_field = t.contains("WindowWatch,") || t.contains("port::Watch>,") || t.contains("dyn Watch>,");
                 if !t.starts_with("//") && watch_field && t.contains(':') {
                     found.insert(name.clone(), rel.clone());
                 }
@@ -167,15 +198,15 @@ fn every_reconciler_names_the_tree_it_rebuilds_from() {
 /// (`DESIGN-2026-12-08-j`). The kept set is the union of these, so a kind that reads its population
 /// from anywhere but the tree, or names no prefix, is the `B-164` shape one level up.
 const KEPT_KINDS: &[(&str, &str, &[&str])] = &[
-    ("FeedKind", "feed-host/src/kept.rs", &["feed_follows_prefix"]),
-    ("FolderKind", "files-host/src/kept.rs", &["folder_members_prefix"]),
+    ("FeedKind", "../entity-core-rust/bindings/sdk-conventions/feed/src/kept.rs", &["feed_follows_prefix"]),
+    ("FolderKind", "../entity-core-rust/bindings/sdk-conventions/files/src/kept.rs", &["folder_members_prefix"]),
     // A conversation is its keep, not our share (B-333).
-    ("ConversationKind", "files-host/src/kept.rs", &["conversation_keeps_prefix"]),
+    ("ConversationKind", "../entity-core-rust/bindings/sdk-conventions/chat/src/kept.rs", &["conversation_keeps_prefix"]),
     // The page's one named extra, until the apps' records are a package's (B-341 step 3).
     ("AppCatalogKind", "src/domain/kept.rs", &["adoptions_prefix"]),
 ];
 
-/// Every shipped `impl KeptKind for X`, by file.
+/// Every shipped `impl KeptKind<…> for X`, by file.
 fn derived_kinds() -> BTreeMap<String, String> {
     let mut files = Vec::new();
     rust_files(Path::new("src"), &mut files);
@@ -186,7 +217,10 @@ fn derived_kinds() -> BTreeMap<String, String> {
     for path in files {
         let rel = path.to_string_lossy().replace('\\', "/");
         for line in shipped(&path).lines() {
-            if let Some(rest) = line.trim_start().strip_prefix("impl KeptKind for ") {
+            // `impl KeptKind<HostPorts> for X`: the kind slot is the SDK's, generic over the port family
+            // (`B-345`), so the header carries it; any spelling of the family still counts.
+            let rest = line.trim_start().strip_prefix("impl KeptKind").and_then(|r| r.split_once(" for ")).map(|(_, r)| r);
+            if let Some(rest) = rest {
                 let name = rest.split(|c: char| !c.is_alphanumeric() && c != '_').next().unwrap_or_default();
                 found.insert(name.to_string(), rel.clone());
             }

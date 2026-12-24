@@ -29,9 +29,9 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
-use entity_browser_host_port::fetch::BinSource;
-use entity_browser_host_port::port::DirectPeer;
-use entity_browser_peer_duties::Duties;
+use entity_sdk_port::fetch::BinSource;
+use entity_sdk_port::port::DirectPeer;
+use entity_sdk_duties::Duties;
 use entity_sdk::PeerContext;
 
 /// How often B looks. Each duty is one flag check unless something is due; the
@@ -57,7 +57,7 @@ pub fn duties_for(port: &DirectPeer) -> Duties {
 /// Start the roster on `duty` over `ctx`. It runs until the duty thread stops.
 pub(crate) fn start(duty: &crate::duty::DutyThread, ctx: Arc<PeerContext>) -> Result<(), crate::duty::Stopped> {
     duty.spawn(move || async move {
-        let bytes: Option<Rc<dyn BinSource>> = match entity_browser_published_host::native::HttpBinSource::new() {
+        let bytes: Option<Rc<dyn BinSource>> = match entity_sdk_published::native::HttpBinSource::new() {
             Ok(s) => Some(Rc::new(s)),
             Err(e) => {
                 log::warn!("backend duties: no HTTP client, so published trees are not read ({e})");

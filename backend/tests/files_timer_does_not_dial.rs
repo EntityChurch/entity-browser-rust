@@ -14,20 +14,22 @@
 //! the kernel CAN dial H from any run; whether it does is the loop's choice,
 //! and that is what is measured.
 //!
-//! ⚠ **What these gates cannot see** (DX §19-4, `K-82`): a link that drops in
-//! the MIDDLE of a run is re-dialed by the kernel on the run's next request.
-//! The loop checks between runs; no dispatch mode refuses instead.
+//! ⚠ **What these gates cannot see** (DX §19-4, `K-82`): a link that drops
+//! after the loop's check, or in the middle of a run. Since `B-343` a run that
+//! may not dial holds an open-only handle and its doorbell asks open-only, so
+//! the kernel refuses instead of re-dialing; that is gated with the check made
+//! stale on purpose in `a_timer_pass_dials_nothing.rs`.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use entity_browser_convention::app_paths::{self, APP_ID};
-use entity_browser_dispatch::dispatch_handle::DispatchHandle;
-use entity_browser_files_host::folder_sync::KeptSync;
-use entity_browser_files_host::members;
-use entity_browser_files_host::person_files;
-use entity_browser_host_port::port::DirectPeer;
-use entity_browser_files_host::share::{self, AudienceMember, Share};
+use entity_sdk_convention::app_paths::{self, CONVENTION_NS};
+use entity_sdk_dispatch::dispatch_handle::DispatchHandle;
+use entity_sdk_files::folder_sync::KeptSync;
+use entity_sdk_files::members;
+use entity_sdk_files::person_files;
+use entity_sdk_port::port::DirectPeer;
+use entity_sdk_files::share::{self, AudienceMember, Share};
 use entity_peer::transport::{Connector, MemoryConnector, MemoryListener, MemoryTransportRegistry};
 use entity_peer::PeerConfig;
 use entity_sdk::{PeerContext, PeerContextBuilder};
@@ -70,13 +72,13 @@ fn listen(ctx: &Arc<PeerContext>, on: &Arc<MemoryTransportRegistry>) -> tokio::t
 /// (versions on), and its own share passes run so the grant exists.
 async fn holder(h: &Arc<PeerContext>, with: &str) -> (String, entity_sdk::register_handler::RegisteredHandler) {
     let pid = h.peer_id().to_string();
-    let files = entity_browser_files_handler::install_on(h, &pid).await.expect("app/files registers");
+    let files = entity_sdk_files_handler::install_on(h, &pid).await.expect("app/files registers");
     let d = DispatchHandle::Direct(h.clone());
     let made = person_files::create_folder(&d, "Notes").await.expect("a folder");
     person_files::place_bytes(&d, &made.id, "notes.md", b"from H", None, None, None).await.expect("placed");
     let now = share::now_epoch_ms();
     let s = Share::folder(&pid, &made.id, "Notes", vec![AudienceMember::direct(with, now)], now).with_versions(true);
-    d.put(app_paths::share_path(APP_ID, &pid, &s.id()), share::share_entity(&s).expect("encodes")).await.expect("the share is written");
+    d.put(app_paths::share_path(CONVENTION_NS, &pid, &s.id()), share::share_entity(&s).expect("encodes")).await.expect("the share is written");
     for _ in 0..4 {
         let _ = share::reconcile::reconcile_pass(&d, &pid).await;
     }
@@ -115,7 +117,7 @@ async fn as_b<F: std::future::Future<Output = ()>>(body: F) {
     let local = tokio::task::LocalSet::new();
     local
         .run_until(async move {
-            use entity_browser_host_port::spawn::{install, LocalFuture, Spawner};
+            use entity_sdk_port::spawn::{install, LocalFuture, Spawner};
             let spawner: Spawner = std::rc::Rc::new(|f: LocalFuture| {
                 tokio::task::spawn_local(f);
             });

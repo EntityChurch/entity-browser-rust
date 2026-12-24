@@ -89,7 +89,7 @@ pub struct BoundedResponse {
 }
 
 // `is_page_fallback` lives in `published-host` (every HTTP `BinSource` needs it, the page's and B's).
-pub use entity_browser_published_host::http::is_page_fallback;
+pub use entity_sdk_published::http::is_page_fallback;
 
 
 /// Clears the deadline timer and drops its closure on **every** exit path —

@@ -69,8 +69,8 @@ def _walk_roots():
     """`src/` and every library member's `src/` (`tools/members.py`, 12-08 (i)): code moved into a
     package must not leave this gate's view."""
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-    from members import members
-    for root in ["src"] + [os.path.join(m, "src") for m in members()]:
+    from members import owned
+    for root in ["src"] + [os.path.join(m, "src") for m in owned()]:
         yield from os.walk(os.path.join(ROOT, root))
 
 def fn_spans(text):

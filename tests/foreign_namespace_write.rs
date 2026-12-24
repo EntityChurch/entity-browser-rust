@@ -85,7 +85,7 @@ use entity_crypto::Keypair;
 use entity_ecf::{text, to_ecf, Value};
 use entity_entity::Entity;
 use entity_handler::ExecuteOptions;
-use entity_peer::connection::{make_execute_fn, DispatchCeiling};
+use entity_peer::connection::{make_execute_fn, make_execute_fn_under, DispatchCeiling};
 use entity_peer::PeerBuilder;
 
 /// A real, well-formed peer id that is not ours — the `{them}` of the mirror.
@@ -283,14 +283,23 @@ async fn handler_ceiling_denies_the_old_encoding_and_allows_the_fixed_one() {
         // `CapabilityToken::nonce`: `None` on a probe that is never signed).
         nonce: None,
     };
+    // ⚠ Under core-rust `A-466-2` (arch `-09-d` §3) the tree judges a
+    // no-principal access on the DISPATCHING grant, which reaches it only with
+    // its hash — `make_execute_fn_under`, as the dispatcher builds every
+    // handler's sub-dispatch. Without the hash the callee holds no authority and
+    // even the `/*/*` ceiling is refused (their `e4ba4ebe` re-took their copy of
+    // this row the same way).
     let dispatch = |grants| {
-        make_execute_fn(
+        let grant = token(grants);
+        let grant_hash = grant.to_entity().expect("ceiling entity").content_hash;
+        make_execute_fn_under(
             shared.clone(),
             Some(identity),
             Default::default(),
             None,
             None,
-            DispatchCeiling::Handler(Some(Box::new(token(grants)))),
+            DispatchCeiling::Handler(Some(Box::new(grant))),
+            Some(grant_hash),
         )
     };
     let entity = cached_page("mirrored by a handler");

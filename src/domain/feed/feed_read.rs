@@ -1,6 +1,6 @@
 //! The FEED reader moved to `feed-host::read` (B-324 slice 4c); re-exported at its old path.
 
-pub use entity_browser_feed_host::read::*;
+pub use entity_sdk_feed::read::*;
 
 // What the tests read beside the re-export: the body's own imports went with it to the package.
 #[cfg(test)]

@@ -254,7 +254,7 @@ pub fn held_hash(peers: &Peers, me: &str, what: &ForeignArtifact) -> HeldHash {
 }
 
 /// [`held_hash`] over any host's port (`AppCatalogKind`, `DESIGN-2026-12-08-j`).
-pub fn held_hash_at(port: &dyn entity_browser_host_port::port::HostPeer, what: &ForeignArtifact) -> HeldHash {
+pub fn held_hash_at(port: &dyn entity_sdk_port::port::HostPeer, what: &ForeignArtifact) -> HeldHash {
     HeldHash(port.hash_at(&what.store_path()))
 }
 
@@ -504,7 +504,7 @@ fn not_served(e: &PollError) -> NotServed {
 
 /// A [`SignedFetchError::IncompleteWalk`]'s cut point, as the SDK carries it.
 fn cut_of(w: Withheld) -> Cut {
-    Cut { missing: w.missing, declared_by: w.declared_by }
+    Cut { missing: w.missing, declared_by: Some(w.declared_by) }
 }
 
 impl PublishedOrigin<'_> {

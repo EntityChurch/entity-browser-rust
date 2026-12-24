@@ -130,9 +130,9 @@ pub fn provenance_path(my_peer_id: &str, foreign_peer_id: &str, site_id: &str) -
 
 
 // The floor record, its path and its one load/raise rule live in `published-host::floor` (B-324 4d).
-pub use entity_browser_published_host::floor::PublishedRootFloor;
+pub use entity_sdk_published::floor::PublishedRootFloor;
 #[cfg(not(target_arch = "wasm32"))] // its readers here are the native publish path and tests
-pub use entity_browser_published_host::floor::published_root_floor_path;
+pub use entity_sdk_published::floor::published_root_floor_path;
 
 /// The pinned root hash (hex) for a manifest entity — `Hash::compute(type,
 /// data)` over the manifest, exactly the integrity proof the two-hop fetch

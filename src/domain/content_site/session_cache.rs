@@ -127,7 +127,7 @@ pub async fn keep_floor(writer: &WriterHandle, session: &SignedSession) {
 /// does not decode, or a store that does not answer, is reported and treated as
 /// none: the tab's own floor still applies.
 pub(crate) async fn load_floor(writer: &WriterHandle, publisher: &str) -> Option<PublishedRootFloor> {
-    entity_browser_published_host::floor::load(writer, publisher).await
+    entity_sdk_published::floor::load(writer, publisher).await
 }
 
 /// Raise the persisted floor to an accepted root's `seq`. Never lowers it, and
@@ -139,7 +139,7 @@ pub(crate) async fn raise_floor(
     seq: u64,
     prefix: String,
 ) {
-    entity_browser_published_host::floor::raise(writer, publisher, held, seq, prefix).await
+    entity_sdk_published::floor::raise(writer, publisher, held, seq, prefix).await
 }
 
 /// Drop every session. Only for tests and an explicit "forget what I've seen" —

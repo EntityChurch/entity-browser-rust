@@ -528,7 +528,7 @@ fn write(
 }
 
 #[cfg(not(target_arch = "wasm32"))] // its readers here are the native publish path and tests (the page reads the held copy, B-324 4e)
-pub use entity_browser_feed_host::mirror::*;
+pub use entity_sdk_feed::mirror::*;
 
 #[cfg(test)]
 mod tests {

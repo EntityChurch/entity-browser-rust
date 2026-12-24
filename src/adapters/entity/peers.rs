@@ -1423,7 +1423,7 @@ fn poll_or_spawn(
         std::task::Poll::Pending => {
             use crate::adapters::entity::writer_handle::fence;
             let id = fence::begin();
-            let spawned = entity_browser_host_port::spawn::spawn_pending(Box::pin(async move {
+            let spawned = entity_sdk_port::spawn::spawn_pending(Box::pin(async move {
                 let done = fut.await;
                 fence::end(id, done != Rewrite::Refused);
             }));
@@ -3548,6 +3548,7 @@ impl Peers {
         peer_id: &str,
         remote: &str,
         pattern: String,
+        open_only: bool,
         on_change: F,
     ) -> Option<RemoteSubscribeFuture>
     where
@@ -3556,7 +3557,9 @@ impl Peers {
         match self.sdk_for(peer_id).ok()? {
             Sdk::Direct(pm) => {
                 let ctx = pm.peer_context(peer_id)?;
-                let fut = ctx.subscribe_at(remote.to_string(), pattern, move |ev| on_change(ev.path));
+                // `open_only`: the subscribe opens no connection (DX §19-4, `B-343`).
+                let options = entity_sdk::subscription::SubscribeOptions { open_connection_only: open_only, ..Default::default() };
+                let fut = ctx.subscribe_at_with_options(remote.to_string(), pattern, options, move |ev| on_change(ev.path));
                 Some(Box::pin(async move { fut.await.map_err(|e| e.to_string()) }))
             }
             #[cfg(target_arch = "wasm32")]
@@ -6769,6 +6772,61 @@ pub(crate) mod memory_transport_tests {
             }
         }
         assert!(arrived, "the follow installed but A's message never reached B through it");
+
+        handle_a.abort();
+        handle_b.abort();
+    }
+
+    /// ⭐ **`B-294` prerequisite 1, natively: over ONE connection, which only B dialed, each side's
+    /// follow delivers the other's message — both directions, no poll.** The gate above has both
+    /// peers dial; a person has one link (the phone dials the desktop), so one follow runs over the
+    /// connection its own side opened and the other over a connection it ACCEPTED. September's
+    /// asymmetry (`PLAN-2026-09-09-b` §1.3: B→A reactive, A→B not) was measured over WebRTC; this
+    /// separates *a follow over an accepted connection* from the transport.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn over_one_connection_each_sides_follow_delivers_the_others_message() {
+        use crate::shell::views::chat::model::{conversation_messages_prefix, ChatModel};
+        use entity_sdk::follow::FollowOptions;
+
+        let registry = MemoryTransportRegistry::new();
+        let (peers_a, pid_a, handle_a) = spawn_peer_on_registry(registry.clone());
+        let (peers_b, pid_b, handle_b) = spawn_peer_on_registry(registry.clone());
+        tokio::task::yield_now().await;
+        peers_b.connect_peer(&pid_b, format!("memory://{pid_a}")).await.expect("B dials A; A dials no one");
+
+        let conv = "one-link".to_string();
+        author_conversation_policy(&peers_a, &pid_a, &pid_b, &conv).await;
+        author_conversation_policy(&peers_b, &pid_b, &pid_a, &conv).await;
+
+        // B follows A over the connection B opened; A follows B over the one it accepted.
+        let follow = |peers: &Peers, me: &str, them: &str| {
+            peers.follow_remote(me, them, conversation_messages_prefix(them, &conv), FollowOptions::payload()).expect("Direct arm follows")
+        };
+        let b_follows = tokio::time::timeout(Duration::from_secs(5), follow(&peers_b, &pid_b, &pid_a)).await.expect("B's follow answers in time");
+        let a_follows = tokio::time::timeout(Duration::from_secs(5), follow(&peers_a, &pid_a, &pid_b)).await.expect("A's follow answers in time");
+        eprintln!("[measure] follow over the dialed side: {:?}; over the accepted side: {:?}", b_follows.as_ref().err(), a_follows.as_ref().err());
+        let (_b_held, _a_held) = (b_follows.expect("B's follow of A (its own dial)"), a_follows.expect("A's follow of B (an accepted connection)"));
+
+        let participants = vec![pid_a.clone(), pid_b.clone()];
+        let model_a = ChatModel::with_conversation(pid_a.clone(), conv.clone(), participants.clone());
+        let model_b = ChatModel::with_conversation(pid_b.clone(), conv.clone(), participants);
+        async fn arrives(model: &ChatModel, peers: &Peers, body: &str) -> Option<Duration> {
+            let start = std::time::Instant::now();
+            while start.elapsed() < Duration::from_secs(3) {
+                if model.load_messages(peers).iter().any(|m| m.body == body) {
+                    return Some(start.elapsed());
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            None
+        }
+        assert!(model_a.send(&peers_a, "a to b"));
+        let a_to_b = arrives(&model_b, &peers_b, "a to b").await;
+        assert!(model_b.send(&peers_b, "b to a"));
+        let b_to_a = arrives(&model_a, &peers_a, "b to a").await;
+        eprintln!("[measure] one link, follows only: A→B {a_to_b:?}, B→A {b_to_a:?}");
+        assert!(a_to_b.is_some(), "A→B never arrived through B's follow over the connection B dialed");
+        assert!(b_to_a.is_some(), "B→A never arrived through A's follow over the connection A accepted");
 
         handle_a.abort();
         handle_b.abort();

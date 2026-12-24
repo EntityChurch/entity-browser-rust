@@ -273,18 +273,21 @@ which way its edge goes. Two names are also re-exported at the crate root becaus
   in `standard_window_types`. **The window shows and asks; it does not do the work;**
 - ⭐ **a verb** — anything a person does that changes their data or reaches a peer (rename, delete,
   share, keep, sync, upload): `async fn(&DispatchHandle, …) -> Result<…>` (or over `&dyn HostPeer`) in the
-  package that owns the data (`files-host/`, `exchange-host/`, `feed-host/`, `published-host/`, else `domain`), with every guard it needs inside it and no
+  package that owns the data: an application-SDK crate in core-rust's `bindings/sdk-conventions/` (`entity-sdk-files`, `-exchange`, `-feed`, `-chat`, `-published`; ours, `B-345`), else `domain`, with every guard it needs inside it and no
   i18n, DOM, spawn or `cfg(target_arch)`. B, the CLI and a native test then run the same body. The
   window calls it through `shell::windowing::act::act` and turns the outcome into what it says
   (Files › Rename's folder branch is the worked example). `tools/window-logic-lint.py` counts the
   calls by which a window does the work itself, and that count only goes down;
 - ⭐⭐ **something a peer keeps doing with no window open** (keeping a subject current, a sync, a
   reconcile): a **duty**, never a window's timer. A new kind of kept subject is **`impl KeptKind`** in the
-  package that owns its records (`exchange-host::kept_current::KeptKind`: which records declare it, and
-  one pass over `&dyn HostPeer`), plus one line in `peer-duties::standard_kinds`; **neither host names a
+  package that owns its records (`entity_sdk::keep::KeptKind`, re-exported by `entity_sdk_exchange`: which records
+  declare it, and one pass over `&dyn HostPeer`), plus one line in `entity_sdk_duties::standard_kinds`; **neither host names a
   kind** (a page-only kind is a named extra, `domain::kept`). A package asks its host for anything only
-  through **`host-port::HostPeer`** (`DESIGN-2026-12-08-j`); the page and B each implement it once;
+  through **`entity_sdk_port::HostPeer`** (`DESIGN-2026-12-08-j`); the page and B each implement it once;
 - a record, codec or rule of a convention: `domain`, in its group;
+- ⭐ **anything that could run on both the page and B** (a verb, a kind, a record's address): the application SDK,
+  `bindings/sdk-conventions/` (`DESIGN-2026-12-09-f`). Here stay the platform's own (the page's `Peers`, B's process) and the
+  windows. *"Most of the stuff that could run in both envs"*, the operator, 12-09 (f);
 - a seam over the SDK, the browser or Tauri, with no DOM: `adapters`, in the group of the substrate it
   names (an SDK wrapper itself belongs in the SDK, `entity-core-rust`'s `bindings/`);
 - a name or helper more than one part needs, which uses nothing of ours: `base`;

@@ -1,11 +1,11 @@
 //! A **Share** — a titled grant.
 //!
-//! ⭐ **Its portable half is `files-host`'s** (`entity_browser_files_host::share`,
+//! ⭐ **Its portable half is `files-host`'s** (`entity_sdk_files::share`,
 //! `DESIGN-2026-11-27-a` slice 5), re-exported below, **with this module's full
 //! doc**. What stays here takes the app's `Peers` façade, a `WriterHandle`, a
 //! window watch, or the app's words.
 
-pub use entity_browser_files_host::share::*;
+pub use entity_sdk_files::share::*;
 
 #[cfg(test)] // used only by this file's tests, through `use super::*`
 use entity_capability::{GrantEntry, IdScope, PathScope, POLICY_FALLBACK_SEGMENT};

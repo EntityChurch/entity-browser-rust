@@ -229,7 +229,7 @@ impl SharingWindow {
         let members: Vec<String> = taken
             .and_then(|s| match &s.target {
                 crate::domain::share::ShareTarget::Prefix(p) => crate::domain::share::person_folder_id(p, &self.peer_id).map(|folder| {
-                    s.grantees().into_iter().map(|r| entity_browser_files_host::members::member_path(&self.peer_id, folder, r)).collect()
+                    s.grantees().into_iter().map(|r| entity_sdk_files::members::member_path(&self.peer_id, folder, r)).collect()
                 }),
                 _ => None,
             })
@@ -477,7 +477,7 @@ mod tests {
     #[tokio::test]
     async fn taking_a_folder_share_back_here_removes_its_member_records_and_only_its() {
         use crate::adapters::entity::peers::memory_transport_tests::spawn_peer_on_registry;
-        use entity_browser_files_host::members::{member_entity, member_path};
+        use entity_sdk_files::members::{member_entity, member_path};
         let registry = entity_peer::transport::MemoryTransportRegistry::new();
         let (peers, me, serve) = spawn_peer_on_registry(registry.clone());
         let (_other_peers, them, serve_them) = spawn_peer_on_registry(registry);

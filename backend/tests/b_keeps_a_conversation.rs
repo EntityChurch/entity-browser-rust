@@ -4,7 +4,7 @@
 //! the Chat window's first bind does (`Share::conversation`). B is the native peer, started with no
 //! manager. **The only thing that changes on B is its keep record** — *I keep this conversation
 //! current, from A* — and B's duty roster (`peer-duties`, the same on every host) takes it from there:
-//! `ConversationKind::pass` runs the SDK's one entry point over A's tree and holds the message at A's
+//! `ConversationKind::pass` (`chat-host`) runs the SDK's one entry point over A's tree and holds the message at A's
 //! own path in B's store, where the Chat window reads it.
 //!
 //! Control: with the link open and the grant in place, B holds nothing before the keep record exists,
@@ -14,17 +14,21 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use entity_browser_backend::Backend;
-use entity_browser_convention::app_paths::{self, conversation_messages_prefix, APP_ID};
-use entity_browser_convention::chat::{CHAT_MESSAGE_TYPE, CONVERSATION_KEEP_TYPE};
-use entity_browser_dispatch::dispatch_handle::DispatchHandle;
-use entity_browser_files_host::share::{self, Share};
-use entity_browser_host_port::port::{DirectPeer, HostPeer};
+use entity_sdk_convention::app_paths::{self, conversation_messages_prefix, CONVENTION_NS};
+use entity_sdk_convention::chat::{CHAT_MESSAGE_TYPE, CONVERSATION_KEEP_TYPE};
+use entity_sdk_dispatch::dispatch_handle::DispatchHandle;
+use entity_sdk_files::share::{self, Share};
+use entity_sdk_port::port::{DirectPeer, HostPeer};
 use entity_entity::Entity;
 use entity_peer::transport::{Connector, WebSocketConnector};
 use entity_peer::PeerConfig;
 use entity_sdk::{PeerContext, PeerContextBuilder};
 
 const BUDGET: Duration = Duration::from_secs(30);
+/// ⛔ **Load-bearing**: long enough for a declaration's pass that finds its member unreachable to have
+/// ENDED — `remote_read`'s establish ladder retries for ~9 s. Measured 12-09: at 2 s the pass was still
+/// retrying when A connected, its retry found the new link, and the falsifier below went GREEN.
+const SETTLE: Duration = Duration::from_secs(15);
 
 static ENV_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
@@ -99,7 +103,7 @@ async fn b_keeps_a_conversation_it_declares_with_no_page() {
     da.put(path.clone(), said.clone()).await.expect("A writes its message");
     let now = share::now_epoch_ms();
     let s = Share::conversation(&a_pid, conv, &b_pid, now);
-    da.put(app_paths::share_path(APP_ID, &a_pid, &s.id()), share::share_entity(&s).expect("encodes"))
+    da.put(app_paths::share_path(CONVENTION_NS, &a_pid, &s.id()), share::share_entity(&s).expect("encodes"))
         .await
         .expect("A shares the conversation with B");
     for _ in 0..4 {
@@ -113,11 +117,63 @@ async fn b_keeps_a_conversation_it_declares_with_no_page() {
 
     // ── B's one change: its keep record.
     let declared = Instant::now();
-    db.put(app_paths::conversation_keep_path(APP_ID, &b_pid, conv, &a_pid), empty_record(CONVERSATION_KEEP_TYPE))
+    db.put(app_paths::conversation_keep_path(CONVENTION_NS, &b_pid, conv, &a_pid), empty_record(CONVERSATION_KEEP_TYPE))
         .await
         .expect("B declares the conversation");
 
     let took = within(BUDGET, || b_port.read(&path).entity().is_some_and(|e| e.content_hash == said.content_hash)).await;
     assert!(took.is_some(), "B did not hold A's message within {BUDGET:?} of declaring the conversation");
     eprintln!("[measure] keep record -> A's message held on B: {:?}", declared.elapsed());
+}
+
+/// ⭐⭐ **`B-342` (1): B holds a kept member's messages when the member's link OPENS, not at the next
+/// timer pass** (DX §6.6, the connection event). B declares the conversation while A is unreachable (A
+/// listens nowhere, so the declaration's pass looks and finds nobody), and only then does A connect. The
+/// next pass the timer would run is minutes away (`START_INTERVAL_MS`, backed off after a quiet pass), so
+/// a hold within the budget is the connection event's. Falsifier: `KeptCurrent::look_at_links` not
+/// queuing the peer (red: nothing held within the budget).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn b_holds_a_kept_members_message_when_the_members_link_opens() {
+    let _env = ENV_LOCK.lock().await;
+    let _ = tracing_subscriber::fmt().with_env_filter(tracing_subscriber::EnvFilter::from_default_env()).with_test_writer().try_init();
+    let tmp = tempfile::tempdir().expect("tempdir");
+    isolate(&tmp);
+
+    let backend = Backend::load();
+    let b_pid = field(&backend.create_backend_peer(Some("chat-link-test".into())).expect("create"), "peer_id");
+    let started = backend.start_backend_peer(b_pid.clone(), String::new()).await.expect("B starts");
+    let b = backend.peer_context_for_test(&b_pid).expect("B is running");
+    let ws = field(&started, "ws_addr");
+    let db = DispatchHandle::Direct(b.clone());
+    let b_port = DirectPeer::new(b.clone());
+
+    let a = enforcing_peer(92);
+    let a_pid = a.peer_id().to_string();
+    let da = DispatchHandle::Direct(a.clone());
+    let conv = "c-test-2";
+    let said = message("hello once the link is up");
+    let path = format!("{}{}", conversation_messages_prefix(&a_pid, conv), said.content_hash);
+    da.put(path.clone(), said.clone()).await.expect("A writes its message");
+    let s = Share::conversation(&a_pid, conv, &b_pid, share::now_epoch_ms());
+    da.put(app_paths::share_path(CONVENTION_NS, &a_pid, &s.id()), share::share_entity(&s).expect("encodes"))
+        .await
+        .expect("A shares the conversation with B");
+    for _ in 0..4 {
+        let _ = share::reconcile::reconcile_pass(&da, &a_pid).await;
+    }
+
+    // ── B declares the conversation while A is unreachable: the declaration's pass finds nobody.
+    db.put(app_paths::conversation_keep_path(CONVENTION_NS, &b_pid, conv, &a_pid), empty_record(CONVERSATION_KEEP_TYPE))
+        .await
+        .expect("B declares the conversation");
+    tokio::time::sleep(SETTLE).await;
+    assert!(b_port.read(&path).entity().is_none(), "B held A's message with no link to A");
+    assert!(!b_port.link_open(&a_pid), "no link to A yet");
+
+    // ── A's link opens.
+    let opened = Instant::now();
+    assert_eq!(a.connect_to(&ws).await.expect("A reaches B"), b_pid);
+    let took = within(BUDGET, || b_port.read(&path).entity().is_some_and(|e| e.content_hash == said.content_hash)).await;
+    assert!(took.is_some(), "B did not hold A's message within {BUDGET:?} of A's link opening");
+    eprintln!("[measure] A's link opens -> A's message held on B: {:?}", opened.elapsed());
 }

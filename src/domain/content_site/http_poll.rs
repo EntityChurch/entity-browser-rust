@@ -9,7 +9,7 @@ use entity_entity::Entity;
 #[cfg(not(target_arch = "wasm32"))]
 use entity_hash::Hash;
 
-pub use entity_browser_published_host::http::*;
+pub use entity_sdk_published::http::*;
 
 /// HTTP URL of a site's `manifest.bin` leaf under a published origin —
 /// `{origin}/{peer_id}/sites/{site_id}/manifest.bin`. This **mirrors the

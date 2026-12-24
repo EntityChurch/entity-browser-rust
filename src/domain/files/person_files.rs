@@ -1,12 +1,12 @@
 //! **The person's files, at the address the convention gives them** —
 //! `APP-CONVENTION-FILES` DRAFT 2 (`B-106` step 1).
 //!
-//! ⭐ **Its portable half is `files-host`'s** (`entity_browser_files_host::person_files`,
+//! ⭐ **Its portable half is `files-host`'s** (`entity_sdk_files::person_files`,
 //! `DESIGN-2026-11-27-a` slice 5), re-exported below, **with this module's full
 //! doc**. What stays here takes the app's `Peers` façade, a `WriterHandle`, a
 //! window watch, or the app's words.
 
-pub use entity_browser_files_host::person_files::*;
+pub use entity_sdk_files::person_files::*;
 
 use entity_ecf::{text, to_ecf, Value};
 use entity_entity::Entity;
@@ -23,10 +23,10 @@ use crate::base::bytes::MAX_OFFER_BYTES;
 pub mod handler;
 
 /// `app/files/file` and F-2's record live in the files handler's package, which
-/// reads them on both arms (`entity_browser_files_handler`).
-pub use entity_browser_files_handler::{FileRecord, FILE_TYPE};
+/// reads them on both arms (`entity_sdk_files_handler`).
+pub use entity_sdk_files_handler::{FileRecord, FILE_TYPE};
 #[cfg(test)] // used only by this file's tests, through `use super::*`
-use entity_browser_files_handler::{body_of, field};
+use entity_sdk_files_handler::{body_of, field};
 
 /// Every folder in this peer's `files/` domain, by id, sorted by id so rows do
 /// not reshuffle between reads.
@@ -513,8 +513,8 @@ mod two_peer_tests {
         let Some(crate::adapters::entity::writer_handle::WriterHandle::Direct(ctx)) = owner.writer_handle_for(&pid_owner) else {
             panic!("a Direct owner")
         };
-        dispatch_a.remove(entity_browser_files_handler::ledger_begun_path(&pid_owner)).await.expect("the ledger un-begun");
-        assert!(entity_browser_files_handler::admit_what_is_bound(&ctx, &pid_owner).await.expect("admitted") >= placed.len());
+        dispatch_a.remove(entity_sdk_files_handler::ledger_begun_path(&pid_owner)).await.expect("the ledger un-begun");
+        assert!(entity_sdk_files_handler::admit_what_is_bound(&ctx, &pid_owner).await.expect("admitted") >= placed.len());
 
         reader.connect_peer(&pid_reader, format!("memory://{pid_owner}")).await.expect("connect");
         let dispatch_b = reader.dispatch_handle(&pid_reader).expect("the reader is routed");
@@ -711,6 +711,25 @@ mod two_peer_tests {
             let served = asked.included.contains_key(&one.content);
             assert_eq!((asked.status, code, served), (400, true, false), "A12-1, {what}: refused invalid_params, the blob not served");
         }
+        // (f) FILES A5-1 `[MUST]`: no record at a path the caller may read is `404 not_found`, the code
+        // a tree `get` gives. Red if the handler spells it otherwise (it said `file_not_found`, which is
+        // LOCAL-FILES' mounted-folder code, until core-rust's census read it, `B-345`).
+        let absent = file_path(&pid_owner, &id, "absent.md");
+        let asked = crate::adapters::entity::remote_read::remote_execute(
+            &dispatch_b,
+            crate::domain::files::person_files::handler::handler_uri(&pid_owner),
+            crate::domain::files::person_files::handler::GET_REQUEST.to_string(),
+            crate::domain::files::person_files::handler::get_request_params(&one.content, &[one.content]).unwrap(),
+            crate::adapters::entity::remote_read::resource_opts(&absent),
+        )
+        .await
+        .expect("an answer");
+        let spelled = |code: &[u8]| asked.result.data.windows(code.len()).any(|w| w == code);
+        assert_eq!(
+            (asked.status, spelled(b"not_found"), spelled(b"file_not_found")),
+            (404, true, false),
+            "A5-1: no record at the path is `404 not_found`"
+        );
 
         let seen = read_peer_folder(&dispatch_b, &pid_owner, &private).await;
         match &seen {

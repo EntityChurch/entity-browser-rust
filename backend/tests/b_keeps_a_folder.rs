@@ -19,13 +19,13 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use entity_browser_backend::Backend;
-use entity_browser_convention::app_paths::{self, APP_ID};
-use entity_browser_dispatch::dispatch_handle::DispatchHandle;
-use entity_browser_files_host::folder_sync;
-use entity_browser_files_host::members;
-use entity_browser_files_host::person_files::SharedFolder;
-use entity_browser_files_host::person_files;
-use entity_browser_files_host::share::{self, AudienceMember, Share};
+use entity_sdk_convention::app_paths::{self, CONVENTION_NS};
+use entity_sdk_dispatch::dispatch_handle::DispatchHandle;
+use entity_sdk_files::folder_sync;
+use entity_sdk_files::members;
+use entity_sdk_files::person_files::SharedFolder;
+use entity_sdk_files::person_files;
+use entity_sdk_files::share::{self, AudienceMember, Share};
 use entity_peer::transport::{Connector, WebSocketConnector};
 use entity_peer::PeerConfig;
 use entity_sdk::{PeerContext, PeerContextBuilder};
@@ -83,7 +83,7 @@ async fn owner(seed: u8, files: &[(&str, &[u8])], serve_files: bool) -> Owner {
 }
 
 async fn install_files(ctx: &Arc<PeerContext>) -> entity_sdk::register_handler::RegisteredHandler {
-    entity_browser_files_handler::install_on(ctx, ctx.peer_id()).await.expect("app/files registers")
+    entity_sdk_files_handler::install_on(ctx, ctx.peer_id()).await.expect("app/files registers")
 }
 
 /// A shares its folder with `with`, versions on, and runs its own passes so
@@ -91,7 +91,7 @@ async fn install_files(ctx: &Arc<PeerContext>) -> entity_sdk::register_handler::
 async fn share_folder(a: &Owner, with: &str) {
     let now = now_ms();
     let s = Share::folder(&a.pid, &a.folder, "Notes", vec![AudienceMember::direct(with, now)], now).with_versions(true);
-    a.d.put(app_paths::share_path(APP_ID, &a.pid, &s.id()), share::share_entity(&s).expect("encodes"))
+    a.d.put(app_paths::share_path(CONVENTION_NS, &a.pid, &s.id()), share::share_entity(&s).expect("encodes"))
         .await
         .expect("the share is written");
     for _ in 0..4 {
@@ -161,14 +161,14 @@ async fn a_window_asks_b_to_join_a_folder_closes_and_b_holds_it_both_ways() {
 
     // ── Asking again is harmless: every write is a set.
     folder_sync::ask_to_join(&wd, &b_pid, &shared).await.expect("a second ask is answered");
-    assert_eq!(members::list_members(&entity_browser_host_port::port::DirectPeer::new(b.clone()), &b_pid), vec![(ours.clone(), a.pid.clone())], "a second ask made a second member record on B");
+    assert_eq!(members::list_members(&entity_sdk_port::port::DirectPeer::new(b.clone()), &b_pid), vec![(ours.clone(), a.pid.clone())], "a second ask made a second member record on B");
 
     // ── Control: the grant is the CALL. The window writes nothing in B's tree,
     // not even a member record itself (S4.3's road is closed).
     let beside = [
         members::member_path(&b_pid, &person_files::mint_folder_id(), &a.pid),
         person_files::folder_record_path(&b_pid, &ours),
-        app_paths::share_path(APP_ID, &b_pid, "anything"),
+        app_paths::share_path(CONVENTION_NS, &b_pid, "anything"),
     ];
     for path in &beside {
         let status = remote_put(&window, &b_pid, path).await;
@@ -294,7 +294,7 @@ async fn b_is_a_member_both_ways_by_its_own_loop() {
     // in B's tree first (did the pass run?), then over the wire after A
     // renews — A's connection predates the grant, which is `B-104`'s shape,
     // and A's own loop renews for the same reason.
-    let ledger = app_paths::share_policy_ledger_prefix(APP_ID, &b_pid);
+    let ledger = app_paths::share_policy_ledger_prefix(CONVENTION_NS, &b_pid);
     let authored = within(BUDGET, || {
         let n = b.store().list(&ledger).len();
         async move { n > 0 }
@@ -446,9 +446,9 @@ async fn files_sweep_retries_a_refused_file_arrives_on_a_later_run_with_no_new_w
     let ours = join_on_b(&db, &a).await;
 
     // ── Run 1: the records arrive, the bytes are refused, and B says so.
-    let status_path = app_paths::folder_sync_status_path(APP_ID, &b_pid, &ours, &a.pid);
+    let status_path = app_paths::folder_sync_status_path(CONVENTION_NS, &b_pid, &ours, &a.pid);
     let first = within(BUDGET, || {
-        let s = b.store().get(&status_path).and_then(|e| entity_browser_files_host::folder_sync::Status::from_entity(&e));
+        let s = b.store().get(&status_path).and_then(|e| entity_sdk_files::folder_sync::Status::from_entity(&e));
         async move { s.is_some_and(|s| s.files == 1 && !s.kept) }
     })
     .await;

@@ -342,6 +342,9 @@ fn every_standing_subscriber_still_subscribes() {
     }
 }
 
+/// Where the path builders a registry row names are defined: the app's own and the convention's.
+const PATH_HELPER_HOMES: [&str; 2] = ["src/base/app_paths.rs", "../entity-core-rust/bindings/sdk-conventions/convention/src/app_paths.rs"];
+
 /// **The instrument's own self-check.** A registry whose reader symbols match
 /// nothing has gone stale — renamed, moved, or deleted — and from the outside a
 /// stale row is indistinguishable from a clean sweep. That is the exact failure
@@ -359,14 +362,16 @@ fn no_registry_row_has_gone_stale() {
             reg.name,
             reg.readers
         );
+        // Both homes of a path builder (`DESIGN-2026-12-09-f` §3): the app's own, and the
+        // convention's. A home that is not there is a red, never a skip: a census that reads no
+        // file reports every marker missing for the wrong reason.
+        let homes = PATH_HELPER_HOMES.map(|h| {
+            std::fs::read_to_string(crate_root().join(h))
+                .unwrap_or_else(|e| panic!("{h}: {e} — a path-helper home moved; re-point PATH_HELPER_HOMES"))
+        });
         assert!(
-            crate_root()
-                .join("convention/src/app_paths.rs")
-                .exists()
-                .then(|| std::fs::read_to_string(crate_root().join("convention/src/app_paths.rs")).unwrap())
-                .map(|s| s.contains(&format!("pub fn {}", reg.subscription)))
-                .unwrap_or(false),
-            "`{}` names `{}` as its subscription marker, but `convention/src/app_paths.rs` has no \
+            homes.iter().any(|s| s.contains(&format!("pub fn {}", reg.subscription))),
+            "`{}` names `{}` as its subscription marker, but no path-helper home ({PATH_HELPER_HOMES:?}) has \
              `pub fn {}` — a marker that matches no real path helper can never be found, so \
              this row would fail every reader for the wrong reason (or, if it is also absent \
              from the readers, pass vacuously)",

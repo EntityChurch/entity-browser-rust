@@ -55,7 +55,7 @@ pub mod render;
 pub mod resolver;
 /// The `http-poll` endpoint, **read rather than assumed** — the v1.8 MUST that
 /// says a consumer never derives the manifest's location by convention.
-pub use entity_browser_published_host::publish_layout;
+pub use entity_sdk_published::publish_layout;
 /// B15 — consume a signed published root over an async transport (both arches).
 pub mod session_cache;
 pub mod signed_fetch;

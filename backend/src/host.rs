@@ -100,7 +100,7 @@ struct BackendPeerRuntime {
     /// the SDK reclaims its own previous registration on the next boot
     /// (`register_handler.rs`); `tests/app_files_on_b.rs` kills one to check.
     _files_handler: entity_sdk::register_handler::RegisteredHandler,
-    /// `app/folder-sync`, the join call (`entity_browser_files_host::join_handler`). Held as
+    /// `app/folder-sync`, the join call (`entity_sdk_files::join_handler`). Held as
     /// `app/files` is, for the same reason.
     _join_handler: entity_sdk::register_handler::RegisteredHandler,
     /// ⭐ **The data folder's lock** (`B-203`): one B per folder. Held, never
@@ -665,12 +665,12 @@ async fn start_backend_peer(
     // runtime handler lands has that handler's grant dropped by the kernel's
     // advertisement filter until it re-handshakes (`files-handler`'s doc).
     // Refused, not logged: a B that cannot serve its files is a wrong one.
-    let files_handler = entity_browser_files_handler::install_on(&ctx, &peer_id)
+    let files_handler = entity_sdk_files_handler::install_on(&ctx, &peer_id)
         .await
         .map_err(|e| format!("Failed to install app/files on the backend peer: {e}"))?;
     // `app/folder-sync`, for the same reason and in the same place: the call a
-    // peer makes to ask B to join a folder (`entity_browser_files_host::join_handler`).
-    let join_handler = entity_browser_files_host::join_handler::install_on(&ctx)
+    // peer makes to ask B to join a folder (`entity_sdk_files::join_handler`).
+    let join_handler = entity_sdk_files::join_handler::install_on(&ctx)
         .await
         .map_err(|e| format!("Failed to install app/folder-sync on the backend peer: {e}"))?;
 

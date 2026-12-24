@@ -4839,7 +4839,7 @@ mod tests {
     /// reorder what the author's own legs served.
     #[test]
     fn a_mirror_adds_what_the_reader_lacks_and_never_removes_what_the_author_served() {
-        use entity_browser_feed_host::current::{ensure_feed_current, read_held, Legs, MirrorLeg, PassOutcome, PublishedLeg};
+        use entity_sdk_feed::current::{ensure_feed_current, read_held, Legs, MirrorLeg, PassOutcome, PublishedLeg};
         use std::rc::Rc;
         let tmp = std::env::temp_dir().join(format!("entity-mirror-adds-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&tmp);

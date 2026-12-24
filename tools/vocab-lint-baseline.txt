@@ -321,6 +321,7 @@
 #   ⛔ The family now reads 7 declared / 7 implemented here, 6 of them two-seat.
 #   `app/feed/collection` is the only single-seat row left in it, and it stays
 #   honest: we built it last week because the composer's verbs needed it.
+#   ⚠ 12-09 (f): the code that emits it moved to core-rust `bindings/sdk-conventions/feed` (ours, `B-345`), so `spec vocab`
+#   now lists the single-seat finding under core-rust and this lint no longer sees it. STILL OUR DEBT.
 
-single-seat	app/feed/collection
 single-seat	app/site-asset

@@ -1254,15 +1254,18 @@ name = "entity-browser-backend"
 version = "0.11.0"
 dependencies = [
  "dirs",
- "entity-browser-convention",
- "entity-browser-files-handler",
- "entity-browser-files-host",
  "entity-capability",
  "entity-crypto",
  "entity-ecf",
  "entity-entity",
  "entity-peer",
  "entity-sdk",
+ "entity-sdk-convention",
+ "entity-sdk-duties",
+ "entity-sdk-files",
+ "entity-sdk-files-handler",
+ "entity-sdk-port",
+ "entity-sdk-published",
  "entity-signaling",
  "entity-types",
  "getrandom 0.2.17",
@@ -1272,71 +1275,6 @@ dependencies = [
  "tokio",
  "toml 0.8.2",
  "tracing-subscriber",
-]
-
-[[package]]
-name = "entity-browser-convention"
-version = "0.11.0"
-
-[[package]]
-name = "entity-browser-dispatch"
-version = "0.11.0"
-dependencies = [
- "entity-capability",
- "entity-ecf",
- "entity-entity",
- "entity-handler",
- "entity-sdk",
- "entity-wasm-worker-protocol",
- "entity-wasm-worker-proxy",
- "js-sys",
- "tokio",
- "tracing",
- "wasm-bindgen-futures",
- "web-sys",
-]
-
-[[package]]
-name = "entity-browser-files-handler"
-version = "0.11.0"
-dependencies = [
- "ciborium",
- "entity-capability",
- "entity-content",
- "entity-ecf",
- "entity-entity",
- "entity-handler",
- "entity-hash",
- "entity-local-files",
- "entity-sdk",
- "tracing",
-]
-
-[[package]]
-name = "entity-browser-files-host"
-version = "0.11.0"
-dependencies = [
- "ciborium",
- "entity-browser-convention",
- "entity-browser-dispatch",
- "entity-browser-files-handler",
- "entity-capability",
- "entity-content",
- "entity-crypto",
- "entity-ecf",
- "entity-entity",
- "entity-handler",
- "entity-hash",
- "entity-peer",
- "entity-registry",
- "entity-revision",
- "entity-sdk",
- "entity-signaling",
- "entity-store",
- "entity-types",
- "js-sys",
- "tracing",
- "wasm-bindgen-futures",
 ]
 
 [[package]]
@@ -1960,6 +1898,7 @@ dependencies = [
  "entity-tree",
  "entity-types",
  "entity-wire",
+ "futures-util",
  "js-sys",
  "thiserror 2.0.19",
  "tokio",
@@ -1967,6 +1906,178 @@ dependencies = [
  "wasm-bindgen",
  "wasm-bindgen-futures",
  "web-time",
+]
+
+[[package]]
+name = "entity-sdk-chat"
+version = "0.11.0"
+dependencies = [
+ "entity-entity",
+ "entity-sdk",
+ "entity-sdk-convention",
+ "entity-sdk-dispatch",
+ "entity-sdk-exchange",
+ "entity-sdk-files",
+ "entity-sdk-port",
+ "tracing",
+]
+
+[[package]]
+name = "entity-sdk-convention"
+version = "0.11.0"
+
+[[package]]
+name = "entity-sdk-dispatch"
+version = "0.11.0"
+dependencies = [
+ "entity-capability",
+ "entity-ecf",
+ "entity-entity",
+ "entity-handler",
+ "entity-sdk",
+ "entity-wasm-worker-protocol",
+ "entity-wasm-worker-proxy",
+ "js-sys",
+ "tokio",
+ "tracing",
+ "wasm-bindgen-futures",
+ "web-sys",
+]
+
+[[package]]
+name = "entity-sdk-duties"
+version = "0.11.0"
+dependencies = [
+ "entity-sdk-chat",
+ "entity-sdk-exchange",
+ "entity-sdk-feed",
+ "entity-sdk-files",
+ "entity-sdk-port",
+]
+
+[[package]]
+name = "entity-sdk-exchange"
+version = "0.11.0"
+dependencies = [
+ "entity-entity",
+ "entity-hash",
+ "entity-sdk",
+ "entity-sdk-dispatch",
+ "entity-sdk-port",
+ "futures-util",
+ "tracing",
+]
+
+[[package]]
+name = "entity-sdk-feed"
+version = "0.11.0"
+dependencies = [
+ "ciborium",
+ "entity-crypto",
+ "entity-ecf",
+ "entity-entity",
+ "entity-hash",
+ "entity-revision",
+ "entity-sdk",
+ "entity-sdk-convention",
+ "entity-sdk-dispatch",
+ "entity-sdk-exchange",
+ "entity-sdk-files",
+ "entity-sdk-port",
+ "entity-sdk-published",
+ "entity-sdk-records",
+ "entity-types",
+ "tracing",
+]
+
+[[package]]
+name = "entity-sdk-files"
+version = "0.11.0"
+dependencies = [
+ "ciborium",
+ "entity-capability",
+ "entity-content",
+ "entity-crypto",
+ "entity-ecf",
+ "entity-entity",
+ "entity-handler",
+ "entity-hash",
+ "entity-peer",
+ "entity-registry",
+ "entity-revision",
+ "entity-sdk",
+ "entity-sdk-convention",
+ "entity-sdk-dispatch",
+ "entity-sdk-exchange",
+ "entity-sdk-files-handler",
+ "entity-sdk-port",
+ "entity-signaling",
+ "entity-store",
+ "entity-types",
+ "js-sys",
+ "tracing",
+]
+
+[[package]]
+name = "entity-sdk-files-handler"
+version = "0.11.0"
+dependencies = [
+ "ciborium",
+ "entity-capability",
+ "entity-content",
+ "entity-ecf",
+ "entity-entity",
+ "entity-handler",
+ "entity-hash",
+ "entity-local-files",
+ "entity-sdk",
+ "tracing",
+]
+
+[[package]]
+name = "entity-sdk-port"
+version = "0.11.0"
+dependencies = [
+ "ciborium",
+ "entity-ecf",
+ "entity-entity",
+ "entity-hash",
+ "entity-peer",
+ "entity-sdk",
+ "entity-sdk-convention",
+ "entity-sdk-dispatch",
+ "entity-store",
+ "tracing",
+ "wasm-bindgen-futures",
+]
+
+[[package]]
+name = "entity-sdk-published"
+version = "0.11.0"
+dependencies = [
+ "ciborium",
+ "entity-crypto",
+ "entity-ecf",
+ "entity-entity",
+ "entity-hash",
+ "entity-peer",
+ "entity-sdk",
+ "entity-sdk-convention",
+ "entity-sdk-dispatch",
+ "entity-sdk-files",
+ "entity-sdk-port",
+ "entity-tree",
+ "reqwest 0.12.28",
+ "tracing",
+]
+
+[[package]]
+name = "entity-sdk-records"
+version = "0.11.0"
+dependencies = [
+ "entity-ecf",
+ "entity-entity",
+ "entity-hash",
 ]
 
 [[package]]

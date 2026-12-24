@@ -11,8 +11,8 @@ use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::sync::Arc;
 
-use entity_browser_published_host::http::{content_url, fetch_content, fetch_pointer, BinSource, Freshness, PollError, HASH_POINTER_TYPE};
-use entity_browser_published_host::native::HttpBinSource;
+use entity_sdk_published::http::{content_url, fetch_content, fetch_pointer, BinSource, Freshness, PollError, HASH_POINTER_TYPE};
+use entity_sdk_published::native::HttpBinSource;
 use entity_entity::Entity;
 
 /// Serve `files` (path → (content type, body)) until the test ends. Returns the origin.

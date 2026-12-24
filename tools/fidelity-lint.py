@@ -80,9 +80,9 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 # the folder loop into `files-host/`, and a scan of `src/` went blind to it — the `folder_sync kept`
 # row read as retired because its code had left the scan, not because the debt was paid.
 sys.path.insert(0, str(ROOT / "tools"))
-from members import members  # noqa: E402  (derived from Cargo.toml, AP77)
+from members import owned  # noqa: E402  (derived from Cargo.toml, AP77)
 
-SCANNED = ["src"] + [f"{m}/src" for m in members()]
+SCANNED = ["src"] + [f"{m}/src" for m in owned()]
 BASELINE = ROOT / "tools" / "fidelity-lint-baseline.txt"
 
 # `.rewrite(` is `Peers::rewrite` (`B-178`), the bound write over a read: its

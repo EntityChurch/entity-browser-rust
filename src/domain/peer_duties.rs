@@ -37,7 +37,7 @@ use crate::domain::files::kept_files::{MoveOut, TakeBack};
 pub struct PeerDuties {
     /// ⭐ The roster B runs too (`peer-duties`, `DESIGN-2026-12-08-j`): shares, kept folders, and every
     /// kept subject through its kind, plus the page's one named extra kind (adopted apps' catalogs).
-    duties: entity_browser_peer_duties::Duties,
+    duties: entity_sdk_duties::Duties,
     /// The legacy file model's two (AP57), page only.
     take_back: TakeBack,
     move_out: MoveOut,
@@ -49,7 +49,7 @@ impl PeerDuties {
     /// interrupted).
     pub fn new(peers: &Peers, peer_id: &str) -> Self {
         Self {
-            duties: entity_browser_peer_duties::Duties::new(&peers.folder_peer(peer_id), crate::domain::kept::page_extra_kinds()),
+            duties: entity_sdk_duties::Duties::new(&peers.folder_peer(peer_id), crate::domain::kept::page_extra_kinds()),
             take_back: TakeBack::new(peers, peer_id),
             move_out: MoveOut::new(peers, peer_id),
         }
@@ -86,7 +86,7 @@ mod tests {
     fn the_page_and_b_run_the_same_standard_kinds() {
         let peers = Peers::new_direct();
         let me = peers.primary_peer_id().to_string();
-        let standard: Vec<&str> = entity_browser_peer_duties::standard_kinds().iter().map(|k| k.kind()).collect();
+        let standard: Vec<&str> = entity_sdk_duties::standard_kinds().iter().map(|k| k.kind()).collect();
         let mut want = standard.clone();
         want.push(crate::domain::kept::APP_CATALOG);
         assert_eq!(PeerDuties::new(&peers, &me).kinds(), want);

@@ -310,8 +310,8 @@ where
 {
     // The walk is `files-host`'s (a package's reader needs it too, B-324 4c); the error is this
     // module's vocabulary.
-    use entity_browser_files_host::blob::ReassembleError;
-    entity_browser_files_host::blob::reassemble_blob(blob_hash, lookup).map_err(|e| match e {
+    use entity_sdk_files::blob::ReassembleError;
+    entity_sdk_files::blob::reassemble_blob(blob_hash, lookup).map_err(|e| match e {
         ReassembleError::BlobMissing(h) => ResolveError::BlobMissing(h),
         ReassembleError::ChunkMissing(h) => ResolveError::ChunkMissing(h),
         ReassembleError::Malformed(why) => ResolveError::Malformed(why),

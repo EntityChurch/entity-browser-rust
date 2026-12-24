@@ -61,7 +61,7 @@
 /// the sweep was right and the layout was wrong.
 // Moved to `published-host::publish_layout`; every reader here is the native publish path.
 #[cfg(not(target_arch = "wasm32"))]
-pub use entity_browser_published_host::publish_layout::PUBLISHED_ROOT_REL;
+pub use entity_sdk_published::publish_layout::PUBLISHED_ROOT_REL;
 
 /// Tree path (peer-relative, no suffix) of a registry's name enumeration —
 /// `{peer}/system/registry/binding/by-name` + `.list` (Amendment 5's

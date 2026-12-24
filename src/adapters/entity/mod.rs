@@ -11,14 +11,14 @@ pub mod inspect_router;
 // must be able to run the duty that is written against it, and B does not link
 // the app (`DESIGN-2026-11-27-a` §1: 78 functions take this handle, 33 take the
 // `Peers` façade, and none take both).
-pub use entity_browser_dispatch::dispatch_handle;
+pub use entity_sdk_dispatch::dispatch_handle;
 // Reading something out of ANOTHER peer's tree, over whatever transport reaches
 // them. Extracted from `file_offer` — where every line of it was about a remote
 // read and none about a file — when `feed_peer` became the second consumer.
 // Owns the four-outcome split that keeps a 403 from arriving as an absence.
 // In the `entity-browser-dispatch` package with the handle it is written
 // against (it takes no `Peers` at all), re-exported at its old path.
-pub use entity_browser_dispatch::remote_read;
+pub use entity_sdk_dispatch::remote_read;
 // ⭐ What extensions a peer has installed, ASKED of the peer — the one primitive
 // the independence constraint needs (install continuation without revision and
 // no surface may notice from our build). Staged: the model, the cross-peer

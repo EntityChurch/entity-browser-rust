@@ -112,7 +112,7 @@ impl FeedWindow {
                 pm.watch_prefix(
                     &mut window.watch,
                     peer_id,
-                    entity_browser_feed_host::current::held_watch_prefix(peer_id),
+                    entity_sdk_feed::current::held_watch_prefix(peer_id),
                 );
                 // ⭐ **The FIFTH — the session config.** It carried the home
                 // publisher this window used to fall back to; that privilege is

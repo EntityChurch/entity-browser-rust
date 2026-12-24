@@ -28,11 +28,11 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use entity_browser_backend::Backend;
-use entity_browser_convention::app_paths::{self, APP_ID};
-use entity_browser_dispatch::dispatch_handle::DispatchHandle;
-use entity_browser_files_host::members;
-use entity_browser_files_host::person_files;
-use entity_browser_files_host::share::{self, AudienceMember, Share};
+use entity_sdk_convention::app_paths::{self, CONVENTION_NS};
+use entity_sdk_dispatch::dispatch_handle::DispatchHandle;
+use entity_sdk_files::members;
+use entity_sdk_files::person_files;
+use entity_sdk_files::share::{self, AudienceMember, Share};
 use entity_sdk::PeerContext;
 
 static ENV_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
@@ -78,7 +78,7 @@ async fn own_folder_at(n: &Node, id: &str, label: &str, rel: &str, bytes: &[u8])
 }
 
 async fn write_share(n: &Node, s: &Share) {
-    n.d.put(app_paths::share_path(APP_ID, &n.pid, &s.id()), share::share_entity(s).expect("encodes")).await.expect("the share is written");
+    n.d.put(app_paths::share_path(CONVENTION_NS, &n.pid, &s.id()), share::share_entity(s).expect("encodes")).await.expect("the share is written");
 }
 
 fn share_of(n: &Node, folder: &str, with: &Node) -> Share {
@@ -94,7 +94,7 @@ async fn write_claim(n: &Node, share: &Share, peer: &str, folder: &str) {
     let Value::Map(mut fields) = ciborium::from_reader::<Value, _>(entity.data.as_slice()).expect("a map") else { panic!("a share is a map") };
     fields.push((text("copy_of"), Value::Map(vec![(text("peer"), text(peer.to_string())), (text("folder"), text(folder.to_string()))])));
     let claim = entity_entity::Entity::new(&entity.entity_type, entity_ecf::to_ecf(&Value::Map(fields))).expect("re-encodes");
-    n.d.put(app_paths::share_path(APP_ID, &n.pid, &share.id()), claim).await.expect("the claim is written");
+    n.d.put(app_paths::share_path(CONVENTION_NS, &n.pid, &share.id()), claim).await.expect("the claim is written");
 }
 
 async fn rels_on(n: &Node, folder: &str) -> Vec<String> {
@@ -102,7 +102,7 @@ async fn rels_on(n: &Node, folder: &str) -> Vec<String> {
 }
 
 fn conflict_entities(n: &Node, folder: &str) -> Vec<String> {
-    let prefix = entity_browser_files_host::folder_sync::conflicts_prefix(&n.pid, folder);
+    let prefix = entity_sdk_files::folder_sync::conflicts_prefix(&n.pid, folder);
     n.ctx.store().list(&prefix).into_iter().map(|e| e.path).collect()
 }
 

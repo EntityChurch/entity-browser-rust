@@ -271,7 +271,7 @@ CARGO_TARGET = $(TARGET_DIR)$(CORE_PIN_SUFFIX)
 # UNPINNED build was last made (measured: an 11-16 binary beside a fresh pin).
 TAURI_BIN = ./src-tauri/$(CARGO_TARGET)/debug/entity-browser-tauri
 
-.PHONY: core-pin core-pin-clean core-pin-clean-builds prune-incremental reclaim
+.PHONY: core-pin core-pin-clean core-pin-clean-builds prune-incremental prune-superseded reclaim
 core-pin:
 	@./tools/core-pin.sh
 
@@ -301,9 +301,17 @@ prune-incremental:
 	if [ -n "$(YES)" ]; then echo "prune-incremental: removed $$n dir(s), $$((kb/1024)) MB."; \
 	else echo "prune-incremental: $$n dir(s), $$((kb/1024)) MB — DRY RUN. Re-run with YES=1."; fi
 
-# Both at once, which is the shape a person actually wants. Still a dry run
+# Superseded artifact GENERATIONS in every `deps/` of this tree. A crate's hash
+# changes with its dependency graph and the old copy stays beside the new one,
+# never read again: 187 of 213 GB of `target/debug/deps` on 2026-12-09 (c), and
+# the disk filled mid-gate. Keeps each stem's newest generation, which is what
+# the next build reuses. DRY RUN without YES=1. `tools/prune-superseded.py`.
+prune-superseded:
+	@python3 tools/prune-superseded.py $(if $(YES),--yes,) "$(CURDIR)"
+
+# All three at once, which is the shape a person actually wants. Still a dry run
 # without YES=1, and it still keeps the pin CORE_RUST_REF names.
-reclaim: prune-incremental core-pin-clean-builds
+reclaim: prune-incremental prune-superseded core-pin-clean-builds
 
 # === preview — ONE way to stand a whole deployment up, check it, and walk it (B-132) ===
 #
@@ -438,7 +446,9 @@ help:
 	@echo "    reclaim [YES=1]      the EXPENSIVE half: cargo incremental caches across"
 	@echo "                         every worktree + retired per-pin target dirs (~23 GB"
 	@echo "                         each). DRY RUN without YES=1; keeps CORE_RUST_REF's"
-	@echo "                         pin. = prune-incremental + core-pin-clean-builds"
+	@echo "                         pin, and superseded deps/ generations (187 GB in"
+	@echo "                         target/debug on 12-09). = prune-incremental +"
+	@echo "                         prune-superseded + core-pin-clean-builds"
 	@echo "  cross-implementation (find divergences HERE, not in a packet round trip):"
 	@echo "    crossimpl-site       G-PIN-4: our joint fixture through entity-workbench-go's"
 	@echo "                         own site types + entity-core-go's trie; per-key report"
@@ -1193,7 +1203,7 @@ LINT_CHECKS := ./tools/ui-lint.sh ./tools/net-lint.sh ./tools/foreign-cache-lint
   "python3 tools/memory-index-check.py" "python3 tools/ref-lint.py" "python3 tools/rustlex.py" "python3 tools/new-window.py --check" \
   "python3 tools/lint-canaries.py" "python3 tools/package-export-lint.py" "python3 tools/substrate-claim-lint.py" \
   "python3 tools/derive-substrate-ops.py --check" "python3 tools/backlog-status.py --check" \
-  "python3 tools/build-knob-lint.py --check" "python3 tools/state-ledger-lint.py" "python3 tools/focus-read-lint.py" "python3 tools/window-logic-lint.py"
+  "python3 tools/build-knob-lint.py --check" "python3 tools/state-ledger-lint.py" "python3 tools/focus-read-lint.py" "python3 tools/window-logic-lint.py" "python3 tools/convention-ns-lint.py"
 lint: image
 	$(call RUN,cargo clippy -- -D warnings && cargo clippy --tests -- -D warnings && cargo clippy --features e2e --tests -- -D warnings && $(foreach p,$(MEMBER_PKGS),cargo clippy -p $(p) --all-targets -- -D warnings &&) ./tools/run-parallel.sh $(LINT_CHECKS))
 

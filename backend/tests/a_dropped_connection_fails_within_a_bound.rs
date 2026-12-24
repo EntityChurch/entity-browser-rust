@@ -23,8 +23,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use entity_browser_backend::Backend;
-use entity_browser_dispatch::dispatch_handle::DispatchHandle;
-use entity_browser_dispatch::remote_read::read_entity_once;
+use entity_sdk_dispatch::dispatch_handle::DispatchHandle;
+use entity_sdk_dispatch::remote_read::read_entity_once;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::task::JoinHandle;
 

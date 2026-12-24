@@ -63,12 +63,12 @@ SKIP_DIRS = {".git", "dist", "node_modules", "vendor"}
 SRC_EXT = (".rs", ".py", ".js", ".sh", ".html")
 # Where a cited name can be defined. Walking the whole of either tree is 15 s of target dirs and docs.
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from members import members  # noqa: E402  (derived from Cargo.toml, AP77)
+from members import owned  # noqa: E402  (derived from Cargo.toml, AP77)
 # ⛔ Every workspace member, DERIVED (B-341 1b): the list named `backend/` and no other member, so a name a
 # memory clause cites went "dead" the moment its code moved into a package (`apply_supersession`,
 # 12-08 (j)) — the same blindness the five domain lints had on 12-08 (i).
 HERE_CODE = ("src", "tests", "tools", "src-tauri/src", "src-tauri/tests", "build.rs", "index.html", "sw.js") + tuple(
-    p for m in members() for p in (f"{m}/src", f"{m}/tests"))
+    p for m in owned() for p in (f"{m}/src", f"{m}/tests"))
 CORE_CODE = ("core", "extensions", "bindings", "tools", "tests")
 CORE_ROOTS = ("core/", "extensions/", "bindings/")
 

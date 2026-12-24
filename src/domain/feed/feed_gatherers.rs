@@ -50,16 +50,16 @@ use crate::app_paths::{self, APP_ID};
 use crate::adapters::entity::peers::{Peers, Rewrite};
 
 // The record and its one reader live in `feed-host::gatherers` (B-324 4f).
-pub use entity_browser_feed_host::gatherers::GathererRow;
+pub use entity_sdk_feed::gatherers::GathererRow;
 #[cfg(test)]
-use entity_browser_feed_host::gatherers::GATHERER_TYPE;
+use entity_sdk_feed::gatherers::GATHERER_TYPE;
 
 /// Every gatherer this profile reads through, sorted by peer id.
 ///
 /// ⚠ **Read per call.** `tree_listing` is synchronous and answers from the
 /// per-prefix cache mirror; retaining the result in a model is AP41.
 pub fn list(peers: &Peers, our_peer_id: &str) -> Vec<GathererRow> {
-    entity_browser_feed_host::gatherers::list(&peers.folder_peer(our_peer_id), our_peer_id)
+    entity_sdk_feed::gatherers::list(&peers.folder_peer(our_peer_id), our_peer_id)
 }
 
 /// What happened when somebody added a gatherer.
@@ -144,7 +144,7 @@ pub fn legs(
     peers: &Peers,
     our_peer_id: &str,
 ) -> Vec<crate::domain::feed::feed_route::Gatherer> {
-    entity_browser_feed_host::gatherers::routed(&peers.folder_peer(our_peer_id))
+    entity_sdk_feed::gatherers::routed(&peers.folder_peer(our_peer_id))
 }
 
 #[cfg(test)]

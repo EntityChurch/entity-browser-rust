@@ -31,7 +31,7 @@ pub fn materialize(result: &HandlerResult) -> Result<Vec<u8>, String> {
     let store: Arc<dyn ContentStore> = Arc::new(MemoryContentStore::new());
     // Only bodies that re-hash to their key (`B-337`): one that does not stays
     // unresolved, which reassemble() reports loudly below.
-    entity_browser_files_host::file_offer::keep_included(store.as_ref(), &result.included);
+    entity_sdk_files::file_offer::keep_included(store.as_ref(), &result.included);
 
     // Identify the blob: it's the one included entity that decodes as a
     // blob manifest. Chunks are raw payloads and fail this decode, so this

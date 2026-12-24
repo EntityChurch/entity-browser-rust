@@ -8,13 +8,13 @@
 //! every peer, a window's verb through `act`) and held in the tree; the window reads it there.
 
 #[cfg(not(target_arch = "wasm32"))] // its readers here are the native publish path and tests (the page reads the held copy, B-324 4e)
-pub use entity_browser_feed_host::origin::*;
+pub use entity_sdk_feed::origin::*;
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use std::rc::Rc;
-    use entity_browser_feed_host::current::WINDOW;
+    use entity_sdk_feed::current::WINDOW;
 
     // -- the real source, against a real published origin -------------------
 
@@ -108,7 +108,7 @@ mod tests {
         );
     }
 
-    fn copy_tree(from: &std::path::Path, to: &std::path::Path) {
+    pub(crate) fn copy_tree(from: &std::path::Path, to: &std::path::Path) {
         std::fs::create_dir_all(to).unwrap();
         for entry in std::fs::read_dir(from).unwrap() {
             let entry = entry.unwrap();

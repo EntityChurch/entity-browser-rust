@@ -1,11 +1,11 @@
 //! **A conversation's share, authored once** (`B-193` R7).
 //!
-//! ⭐ **Its portable half is `files-host`'s** (`entity_browser_files_host::share::conversation`,
+//! ⭐ **Its portable half is `files-host`'s** (`entity_sdk_files::share::conversation`,
 //! `DESIGN-2026-11-27-a` slice 5), re-exported below, **with this module's full
 //! doc**. What stays here takes the app's `Peers` façade, a `WriterHandle`, a
 //! window watch, or the app's words.
 
-pub use entity_browser_files_host::share::conversation::*;
+pub use entity_sdk_files::share::conversation::*;
 
 use crate::adapters::entity::peers::{rewrite_awaited, Peers, Rewrite};
 use crate::adapters::entity::writer_handle::WriterHandle;
@@ -19,7 +19,7 @@ fn marker_entity() -> Result<entity_entity::Entity, String> {
 /// The keep record. Its **presence** is the whole content (`B-333`).
 fn keep_entity() -> Result<entity_entity::Entity, String> {
     entity_entity::Entity::new(
-        entity_browser_convention::chat::CONVERSATION_KEEP_TYPE,
+        entity_sdk_convention::chat::CONVERSATION_KEEP_TYPE,
         entity_ecf::to_ecf(&entity_ecf::Value::Map(vec![])),
     )
     .map_err(|e| e.to_string())

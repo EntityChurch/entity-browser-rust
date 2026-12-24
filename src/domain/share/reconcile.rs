@@ -1,12 +1,12 @@
 //! ⭐ The reconcile: the ledger of what it authored, the plan, the pass that re-authors policy and
 //! finishes a withdrawal (`B-164`), its status for the surfaces, and [`ShareSync`].
 //!
-//! ⭐ **Its portable half is `files-host`'s** (`entity_browser_files_host::share::reconcile`,
+//! ⭐ **Its portable half is `files-host`'s** (`entity_sdk_files::share::reconcile`,
 //! `DESIGN-2026-11-27-a` slice 5), re-exported below, **with this module's full
 //! doc**. What stays here takes the app's `Peers` façade, a `WriterHandle`, a
 //! window watch, or the app's words.
 
-pub use entity_browser_files_host::share::reconcile::*;
+pub use entity_sdk_files::share::reconcile::*;
 
 use super::*;
 
@@ -51,21 +51,21 @@ pub fn change_status(peers: &crate::adapters::entity::peers::Peers, owner: &str,
         .collect()
 }
 
-/// [`entity_browser_files_host::share::reconcile::ShareSync`] through the
+/// [`entity_sdk_files::share::reconcile::ShareSync`] through the
 /// façade, **for the gates and the probe**: they await one pass. The duty that
 /// runs it every tick is the roster's (`peer-duties`, the same on B; `B-341` 1c).
 #[cfg(any(test, feature = "probes"))] // the gates and `probes::share_probe`; the duty is `peer-duties`' (`B-341` 1c)
-pub struct ShareSync(entity_browser_files_host::share::reconcile::ShareSync);
+pub struct ShareSync(entity_sdk_files::share::reconcile::ShareSync);
 
 #[cfg(any(test, feature = "probes"))]
 impl ShareSync {
     /// Subscribe the shares prefix and the ledger; the first pass is the boot pass.
     pub fn new(peers: &crate::adapters::entity::peers::Peers, peer_id: &str) -> Self {
-        Self(entity_browser_files_host::share::reconcile::ShareSync::new(&peers.folder_peer(peer_id)))
+        Self(entity_sdk_files::share::reconcile::ShareSync::new(&peers.folder_peer(peer_id)))
     }
 
     /// ⭐ **The awaited pass**, for a spawned flow or a gate — the package's
-    /// [`sync_awaited`](entity_browser_files_host::share::reconcile::ShareSync::sync_awaited).
+    /// [`sync_awaited`](entity_sdk_files::share::reconcile::ShareSync::sync_awaited).
     ///
     /// ⚠ **Not for the frame loop** — `DispatchHandle`'s rule.
     pub async fn sync_awaited(&mut self, peers: &crate::adapters::entity::peers::Peers) -> PassOutcome {

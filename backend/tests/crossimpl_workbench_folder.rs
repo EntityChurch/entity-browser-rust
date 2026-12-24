@@ -23,11 +23,11 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use entity_browser_backend::Backend;
-use entity_browser_convention::app_paths::{self, APP_ID};
-use entity_browser_dispatch::dispatch_handle::DispatchHandle;
-use entity_browser_files_host::members;
-use entity_browser_files_host::person_files;
-use entity_browser_files_host::share::{self, AudienceMember, Share};
+use entity_sdk_convention::app_paths::{self, CONVENTION_NS};
+use entity_sdk_dispatch::dispatch_handle::DispatchHandle;
+use entity_sdk_files::members;
+use entity_sdk_files::person_files;
+use entity_sdk_files::share::{self, AudienceMember, Share};
 use entity_sdk::PeerContext;
 
 const PROMPT: &str = "entity:/ >";
@@ -193,7 +193,7 @@ async fn crossimpl_one_folder_between_our_backend_peer_and_workbench_go_both_dir
     // ── R's person: share the folder with W, versions on, and pull it from W.
     let now = share::now_epoch_ms();
     let s = Share::folder(&r_pid, &fid, "Trip", vec![AudienceMember::direct(&w_pid, now)], now).with_versions(true);
-    rd.put(app_paths::share_path(APP_ID, &r_pid, &s.id()), share::share_entity(&s).expect("encodes")).await.expect("R's share");
+    rd.put(app_paths::share_path(CONVENTION_NS, &r_pid, &s.id()), share::share_entity(&s).expect("encodes")).await.expect("R's share");
     rd.put(members::member_path(&r_pid, &fid, &w_pid), members::member_entity()).await.expect("R's member record");
 
     // ── W's person: connect to R, share the folder with it. Then R dials W:
@@ -201,7 +201,7 @@ async fn crossimpl_one_folder_between_our_backend_peer_and_workbench_go_both_dir
     // after W's share.
     // R's share pass authors the grant on its own schedule, and a grant is
     // assembled at the handshake (`B-104`): W connects once R's ledger holds it.
-    let ledger = app_paths::share_policy_ledger_prefix(APP_ID, &r_pid);
+    let ledger = app_paths::share_policy_ledger_prefix(CONVENTION_NS, &r_pid);
     let authored = within(BUDGET, || {
         let n = r.store().list(&ledger).len();
         async move { n > 0 }
@@ -405,14 +405,14 @@ async fn crossimpl_chain_a_b_c_with_workbench_go_at_c() {
         Share::folder(owner, &fid, "Trip", with.iter().map(|p| AudienceMember::direct(*p, now)).collect(), now).with_versions(true)
     };
     let sa = share(&a_pid, &[&b_pid]);
-    ad.put(app_paths::share_path(APP_ID, &a_pid, &sa.id()), share::share_entity(&sa).unwrap()).await.expect("A's share");
+    ad.put(app_paths::share_path(CONVENTION_NS, &a_pid, &sa.id()), share::share_entity(&sa).unwrap()).await.expect("A's share");
     ad.put(members::member_path(&a_pid, &fid, &b_pid), members::member_entity()).await.expect("A pulls from B");
     let sb = share(&b_pid, &[&a_pid, &c_pid]);
-    bd.put(app_paths::share_path(APP_ID, &b_pid, &sb.id()), share::share_entity(&sb).unwrap()).await.expect("B's share");
+    bd.put(app_paths::share_path(CONVENTION_NS, &b_pid, &sb.id()), share::share_entity(&sb).unwrap()).await.expect("B's share");
     for remote in [&a_pid, &c_pid] {
         bd.put(members::member_path(&b_pid, &fid, remote), members::member_entity()).await.expect("B's member record");
     }
-    let ledger = app_paths::share_policy_ledger_prefix(APP_ID, &b_pid);
+    let ledger = app_paths::share_policy_ledger_prefix(CONVENTION_NS, &b_pid);
     let authored = within(BUDGET, || {
         let n = b.store().list(&ledger).len();
         async move { n >= 2 }
@@ -472,8 +472,8 @@ async fn crossimpl_chain_a_b_c_with_workbench_go_at_c() {
     eprintln!("[measure] (ii) C -> A through B, records and bytes: {ii:?} (at B: {:?})", bytes_on(&bd, &fid, "from-c.md").await.is_some());
     let b_status = b
         .store()
-        .get(&app_paths::folder_sync_status_path(APP_ID, &b_pid, &fid, &c_pid))
-        .and_then(|e| entity_browser_files_host::folder_sync::Status::from_entity(&e));
+        .get(&app_paths::folder_sync_status_path(CONVENTION_NS, &b_pid, &fid, &c_pid))
+        .and_then(|e| entity_sdk_files::folder_sync::Status::from_entity(&e));
     eprintln!("[measure] (ii) B's own status for C: {b_status:?}");
     eprintln!("[measure] (ii) C `folder follows`: {}", c.say("folder follows").await.trim_end());
 
@@ -481,7 +481,7 @@ async fn crossimpl_chain_a_b_c_with_workbench_go_at_c() {
     // C's head, read by B over the wire: C's `folder show` prints none, and its
     // share grants B the head (F-11).
     let c_head_path = person_files::revision_head_path(&c_pid, &person_files::folder_prefix(&c_pid, &fid));
-    let c_head = entity_browser_dispatch::remote_read::read_entity_once(&bd, &c_pid, &c_head_path).await;
+    let c_head = entity_sdk_dispatch::remote_read::read_entity_once(&bd, &c_pid, &c_head_path).await;
     eprintln!(
         "[measure] (iii) heads: A {:?} / B {:?} / C, read by B: {:?}",
         person_files::folder_head(&ad, &fid).await,

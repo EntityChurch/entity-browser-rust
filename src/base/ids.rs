@@ -1,8 +1,8 @@
 //! Identifiers and the handles that travel with them.
 
-/// Unique identifier for a window instance (defined in `convention/`, which
-/// keys window-state paths by it).
-pub use entity_browser_convention::WindowId;
+/// Unique identifier for a window instance; window-state paths are keyed by it
+/// (`base::app_paths`).
+pub type WindowId = u64;
 
 /// Repaint callback — call this to request a frame redraw. Produced only
 /// on wasm (the render loop), but the type alias is defined for all

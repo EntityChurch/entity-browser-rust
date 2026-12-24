@@ -83,7 +83,7 @@ report() {
         [[ "$f" == "src/domain/content_site/foreign_cache.rs" ]] && continue
         [[ "$f" == "src/domain/content_site/http_poll.rs" ]] && continue
         # The mechanism itself, moved to a package with B-324 4b: its definitions, not callers.
-        [[ "$f" == "published-host/src/http.rs" ]] && continue
+        [[ "$f" == "../entity-core-rust/bindings/sdk-conventions/published/src/http.rs" ]] && continue
         flat=$(flatten "$f")
         raw=$(count "$PATTERN" "$flat")
         if ((raw > 0)); then

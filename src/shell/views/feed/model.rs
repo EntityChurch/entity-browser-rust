@@ -29,7 +29,7 @@
 use crate::domain::feed::feed_follows::{self, FollowOutcome};
 use crate::domain::feed::feed_gatherers::{self, AddOutcome};
 use crate::domain::feed::feed_read::{Attribution, Unattributed};
-use entity_browser_feed_host::current::{read_held, HeldView, PassOutcome};
+use entity_sdk_feed::current::{read_held, HeldView, PassOutcome};
 use entity_sdk::exchange::{SourceClass, Trigger};
 use crate::adapters::entity::peers::Peers;
 use crate::shell::windowing::window::WindowId;
@@ -820,7 +820,7 @@ mod tests {
     /// What a pass over `them` left in the tree: nothing held, and `outcome` (B-324 4e). The panel
     /// reads exactly this, whichever peer's pass wrote it.
     fn seed_last(peers: &Peers, me: &str, them: &str, outcome: PassOutcome, attempts: &[&str]) {
-        use entity_browser_feed_host::current::{held_feed_path, HeldFeed, LastPass};
+        use entity_sdk_feed::current::{held_feed_path, HeldFeed, LastPass};
         let rec = HeldFeed {
             witness: None,
             entries: Vec::new(),
@@ -1233,7 +1233,7 @@ mod tests {
 
         crate::adapters::entity::writer_handle::deferred::spawn_after(|| m.unfollow(&peers, &me, &them));
         assert!(
-            peers.get_entity(&me, &entity_browser_feed_host::current::held_feed_path(&me, &them)).is_none(),
+            peers.get_entity(&me, &entity_sdk_feed::current::held_feed_path(&me, &them)).is_none(),
             "the held record left the tree"
         );
         let out = m.render_output(&peers, &me, CLOCK);

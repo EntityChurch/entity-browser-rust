@@ -10,8 +10,8 @@
 use std::future::Future;
 use std::pin::Pin;
 
-use entity_browser_host_port::fetch::{BinSource, Freshness, PollError};
-use entity_browser_published_host::http::{admit_body, admit_declared};
+use entity_sdk_port::fetch::{BinSource, Freshness, PollError};
+use entity_sdk_published::http::{admit_body, admit_declared};
 
 /// The live [`BinSource`] — a browser `fetch()` of the URL. **Simple GET
 /// only** (no custom request headers) so a static CDN answers without a

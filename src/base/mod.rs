@@ -10,7 +10,7 @@ pub mod addr;
 // A spawned task's result, handed to the next frame: the app's spawned-task queues (P6).
 // Generic and uses nothing of ours, so it is base (REVIEW-2026-11-23-b §3.2).
 pub mod inbox;
-pub use entity_browser_files_host::bytes; // moved: files-host/ (DESIGN-2026-11-27-j S3)
+pub use entity_sdk_files::bytes; // moved: files-host/ (DESIGN-2026-11-27-j S3)
 pub mod clock;
 pub mod deployment;
 pub mod ids;
@@ -21,23 +21,23 @@ pub mod webrtc;
 pub mod app_paths;
 pub mod archive;
 pub mod ansi;
-pub use entity_browser_files_host::line_diff; // moved: files-host/ (DESIGN-2026-11-27-j S3)
+pub use entity_sdk_files::line_diff; // moved: files-host/ (DESIGN-2026-11-27-j S3)
 pub mod file_types;
 // The applications domain's foundational atom (`APP-CONVENTION-REFERENCE`) and
 // the percent-encoding both it and `session_config` read. `entity_ref` mints no
 // entity type and reaches no published surface until a type that carries one
 // ships — it is here because every FEED field is a reference.
-pub use entity_browser_records::entity_ref;
+pub use entity_sdk_records::entity_ref;
 // `APP-CONVENTION-EMBED` §3's input surface. Distinct from
 // `content_site::embed`, which is the SITE convention's inline-directive
 // grammar — §3 says that grammar belongs to the consuming convention.
-pub use entity_browser_records::embed;
+pub use entity_sdk_records::embed;
 // `publish_axes`' list read backwards: given an address, which viewer shows it.
 // `Action::SpawnWindow` carried a window kind and a peer and no address, so the
 // two callers that knew what a reader wanted to look at used a side channel.
 pub mod obtained;
 // `entity_ref`, `embed` and `percent` live in `records/` (a package B links); re-exported at their old paths.
-pub use entity_browser_records::percent;
+pub use entity_sdk_records::percent;
 pub mod format;
 // The content-site WIRE vocabulary — manifest, page, nav, asset and their CBOR
 // codec. Moved out of `content_site` (P5): it uses only `embed`, and the

@@ -304,7 +304,7 @@ pub async fn resolve_name<S: BinSource + ?Sized>(
         Err(e) => return Err(NameError::Registry(e)),
     }
 
-    let layout = http_poll_layout(registry, src, &binding.transports).await?;
+    let layout = http_poll_layout(registry, src, &binding_hash, &binding.transports).await?;
     Ok(NamedTarget {
         name: norm,
         origin: layout.as_ref().map(|l: &PublishLayout| l.origin_for(&binding.target_peer_id)),
@@ -383,10 +383,11 @@ pub async fn resolve_name<S: BinSource + ?Sized>(
 async fn http_poll_layout<S: BinSource + ?Sized>(
     registry: &SignedSession,
     src: &S,
+    binding: &entity_hash::Hash,
     transports: &[entity_hash::Hash],
 ) -> Result<Option<PublishLayout>, NameError> {
     for hash in transports {
-        let entity = registry.content(src, hash).await.map_err(NameError::Registry)?;
+        let entity = registry.content(src, hash, binding).await.map_err(NameError::Registry)?;
         // The entity is typed, which is what the by-hash form buys us: a
         // consumer runs `EXTENSION-NETWORK` §6.5.1a D5's fail-closed
         // `transport_type` check against the entity's own type instead of
@@ -880,7 +881,7 @@ mod tests {
         let pin = PinnedPublisher::from_peer_id("https://x.example", &peer)
             .expect("a canonical peer-id pins");
         let session = super::super::signed_fetch::SignedSession::new(pin);
-        let got = block_on(super::http_poll_layout(&session, &NeverFetched, &[]))
+        let got = block_on(super::http_poll_layout(&session, &NeverFetched, &entity_hash::Hash::sha256_over_bytes(b"binding"), &[]))
             .expect("an empty transports list is not an error");
         assert!(got.is_none(), "no transports published ⇒ no layout, never a guess");
     }

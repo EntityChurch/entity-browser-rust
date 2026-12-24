@@ -20,11 +20,11 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use entity_browser_backend::Backend;
-use entity_browser_convention::app_paths::{self, APP_ID};
-use entity_browser_dispatch::dispatch_handle::DispatchHandle;
-use entity_browser_files_host::members;
-use entity_browser_files_host::person_files;
-use entity_browser_files_host::share::{self, AudienceMember, Share};
+use entity_sdk_convention::app_paths::{self, CONVENTION_NS};
+use entity_sdk_dispatch::dispatch_handle::DispatchHandle;
+use entity_sdk_files::members;
+use entity_sdk_files::person_files;
+use entity_sdk_files::share::{self, AudienceMember, Share};
 use entity_sdk::PeerContext;
 
 static ENV_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
@@ -93,7 +93,7 @@ async fn joined_pair(backend: &Backend) -> (Node, Node, String, String) {
     person_files::place_bytes(&a.d, &folder, "start.md", b"from A", None, None, None).await.expect("placed");
     let now = share::now_epoch_ms();
     let s = Share::folder(&a.pid, &folder, "Notes", vec![AudienceMember::direct(&b.pid, now)], now).with_versions(true);
-    a.d.put(app_paths::share_path(APP_ID, &a.pid, &s.id()), share::share_entity(&s).expect("encodes")).await.expect("shared");
+    a.d.put(app_paths::share_path(CONVENTION_NS, &a.pid, &s.id()), share::share_entity(&s).expect("encodes")).await.expect("shared");
     b.d.put(members::member_path(&b.pid, &folder, &a.pid), members::member_entity()).await.expect("joined");
     assert_eq!(b.ctx.connect_to(&a.ws).await.expect("B dials A"), a.pid);
 
@@ -163,11 +163,11 @@ async fn files_teardown_a_share_taken_back_delivers_nothing_more_to_the_member()
     let heard = within(Duration::from_secs(20), || async { rings.load(Ordering::SeqCst) >= 1 }).await;
     assert!(heard.is_some(), "control: the probe never heard an edit made while the folder was shared");
     let record = person_files::folder_record_path(&a.pid, &folder);
-    let read = entity_browser_dispatch::remote_read::read_entity_once(&b.d, &a.pid, &record).await;
+    let read = entity_sdk_dispatch::remote_read::read_entity_once(&b.d, &a.pid, &record).await;
     assert!(matches!(read, Ok(Some(_))), "control: B reads A's folder while shared: {read:?}");
 
     // A's person takes it back: the share goes, and A's reconciler revokes.
-    a.d.remove(app_paths::share_path(APP_ID, &a.pid, &share_id)).await.expect("taken back");
+    a.d.remove(app_paths::share_path(CONVENTION_NS, &a.pid, &share_id)).await.expect("taken back");
     let revoked_by = Instant::now();
     // Revocation is the reconciler's, so give it the loop's own timer to run.
     tokio::time::sleep(Duration::from_secs(35)).await;
@@ -177,7 +177,7 @@ async fn files_teardown_a_share_taken_back_delivers_nothing_more_to_the_member()
         held_at(&a, &pattern).await
     );
 
-    let read = entity_browser_dispatch::remote_read::read_entity_once(&b.d, &a.pid, &record).await;
+    let read = entity_sdk_dispatch::remote_read::read_entity_once(&b.d, &a.pid, &record).await;
     eprintln!("[measure] B reads A's folder record after the take-back: {:?}", read.as_ref().map(|e| e.is_some()).map_err(|e| e.kind()));
     let issued = a.ctx.store().list(&entity_sdk::capability::issued_prefix(&a.pid)).len();
     eprintln!("[measure] A's issued records: {issued}");

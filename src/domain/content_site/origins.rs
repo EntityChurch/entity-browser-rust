@@ -29,11 +29,11 @@ use crate::adapters::entity::peers::Peers;
 
 /// Entity type for a registry entry (frontend app state).
 // The record's type, its encoder and its `apps` token live in `published-host::origins` (B-324 4f).
-use entity_browser_published_host::origins::{origin_record, FOR_APPS};
+use entity_sdk_published::origins::{origin_record, FOR_APPS};
 #[cfg(test)]
-use entity_browser_published_host::origins::ORIGIN_TYPE;
+use entity_sdk_published::origins::ORIGIN_TYPE;
 /// The one lookup and its pure resolve are `published-host`'s, so B answers the same (`B-341` 1b).
-use entity_browser_published_host::origins::decode_source;
+use entity_sdk_published::origins::decode_source;
 
 /// Record `target_peer_id`'s HTTP origin under `our_peer_id`'s registry.
 /// The write fires the registry-prefix watch (reactive). `origin` is a
@@ -96,11 +96,11 @@ pub fn origin_path(our_peer_id: &str, target_peer_id: &str) -> String {
 /// *identity*, and the identity did not change. Preserving a real override needs
 /// a **marked** override, not an absence check. (AP30, one layer down from the
 /// record shape: the same "we already asked once" defect.)
-pub use entity_browser_published_host::origins::SOURCE_DEPLOYMENT;
+pub use entity_sdk_published::origins::SOURCE_DEPLOYMENT;
 /// A peer the **user** went and opened (the Registry Browser's *Open in Site
 /// Browser*). A deployment document does not overwrite one of these; it says so
 /// and leaves it.
-pub use entity_browser_published_host::origins::SOURCE_USER;
+pub use entity_sdk_published::origins::SOURCE_USER;
 
 /// Build the origin registry entity for `origin` (trailing slash trimmed),
 /// marked as deployment-written. See [`origin_entity_from`].
@@ -561,7 +561,7 @@ pub fn supersession_effect(
     peers: &Peers,
     our_peer_id: &str,
 ) -> (usize, usize, Vec<(String, String)>) {
-    entity_browser_published_host::origins::supersession_effect(&peers.folder_peer(our_peer_id))
+    entity_sdk_published::origins::supersession_effect(&peers.folder_peer(our_peer_id))
 }
 
 /// Look up `target_peer_id`'s registered HTTP origin from `our_peer_id`'s
@@ -589,7 +589,7 @@ pub fn supersession_effect(
 /// being true, cache the listing per frame — do **not** reintroduce a second
 /// path to the answer.
 pub fn get_origin(peers: &Peers, our_peer_id: &str, target_peer_id: &str) -> Option<String> {
-    entity_browser_published_host::origins::origin_of(&peers.folder_peer(our_peer_id), target_peer_id)
+    entity_sdk_published::origins::origin_of(&peers.folder_peer(our_peer_id), target_peer_id)
 }
 
 /// List **every** registered `(target_peer_id, origin)` under `our_peer_id`'s
@@ -647,7 +647,7 @@ pub fn list_origins_marked(
     peers: &Peers,
     our_peer_id: &str,
 ) -> Vec<(String, String, String)> {
-    entity_browser_published_host::origins::list_origins_marked(&peers.folder_peer(our_peer_id))
+    entity_sdk_published::origins::list_origins_marked(&peers.folder_peer(our_peer_id))
 }
 
 
@@ -870,12 +870,12 @@ pub async fn unname_withdrawn_origins(
 }
 
 // The record's one decoder lives in `published-host::origins` (B-324 4f).
-use entity_browser_published_host::origins::decode_origin;
+use entity_sdk_published::origins::decode_origin;
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use entity_browser_published_host::origins::apply_supersession;
+    use entity_sdk_published::origins::apply_supersession;
 
     /// ⭐ `B-257` chunk 4: the document's `apps_only` lands on the row, both
     /// warm paths read it off the row, and taking it out of the document takes

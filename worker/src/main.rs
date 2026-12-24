@@ -28,7 +28,7 @@ pub fn worker_main() {
 /// The handlers this binary can register, each run only if `Init` asks for it.
 #[cfg(target_arch = "wasm32")]
 fn handler_factories() -> Vec<entity_wasm_worker_host::HandlerFactory> {
-    use entity_browser_files_handler as files;
+    use entity_sdk_files_handler as files;
     vec![entity_wasm_worker_host::HandlerFactory::with_install(
         files::PATTERN,
         Box::new(|ctx, pid| Box::pin(async move { files::install_on(&ctx, &pid).await })),

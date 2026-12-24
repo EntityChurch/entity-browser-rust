@@ -9,8 +9,8 @@ use std::cell::Cell;
 use std::pin::Pin;
 use std::rc::Rc;
 
-use entity_browser_feed_host::current::{ensure_feed_current, held_feed_path, read_held, Legs, PassOutcome, PassReport, PublishedLeg};
-use entity_browser_published_host::http::{BinSource, Freshness, PollError};
+use entity_sdk_feed::current::{ensure_feed_current, held_feed_path, read_held, Legs, PassOutcome, PassReport, PublishedLeg};
+use entity_sdk_published::http::{BinSource, Freshness, PollError};
 use entity_sdk::exchange::{Intent, Trigger, Unlimited};
 
 use crate::adapters::entity::peers::Peers;
@@ -188,7 +188,7 @@ impl BinSource for AtOrigin {
 #[tokio::test]
 async fn a_followed_feed_is_kept_current_with_no_feed_window_open() {
     use crate::domain::kept::{page_kinds, KeptCurrent};
-    use entity_browser_feed_host::kept::kept_subject;
+    use entity_sdk_feed::kept::kept_subject;
     let (dir, author) = published_origin(3);
     let peers = Peers::new_direct();
     let me = peers.primary_peer_id().to_string();
@@ -199,7 +199,7 @@ async fn a_followed_feed_is_kept_current_with_no_feed_window_open() {
     });
 
     let inner = peers.folder_peer(&me);
-    let port = entity_browser_host_port::port::WithBytes { inner: &inner, bytes: Some(Rc::new(AtOrigin { origin, dir: Origin(dir.path().into()) })) };
+    let port = entity_sdk_port::port::WithBytes { inner: &inner, bytes: Some(Rc::new(AtOrigin { origin, dir: Origin(dir.path().into()) })) };
     let mut duty = KeptCurrent::new(&port, page_kinds());
     assert_eq!(held_count(&peers, &author), 0, "nothing is held before the duty runs");
 
@@ -254,7 +254,7 @@ async fn an_unreachable_author_costs_one_attempt_not_the_ladder() {
     let peers = Peers::new_direct();
     let me = peers.primary_peer_id().to_string();
     let dispatch = peers.dispatch_handle(&me).unwrap();
-    let legs = entity_browser_feed_host::current::legs_over(&peers.folder_peer(&me), &author, Some(String::new()), Vec::new(), Some(Rc::new(Origin(dir.path().into()))));
+    let legs = entity_sdk_feed::current::legs_over(&peers.folder_peer(&me), &author, Some(String::new()), Vec::new(), Some(Rc::new(Origin(dir.path().into()))));
     let started = std::time::Instant::now();
     let report = ensure_feed_current(&dispatch, &author, legs, &Intent::Declared("follow".into()), Trigger::Startup, &Unlimited, 1.0).await;
     let took = started.elapsed();
@@ -282,7 +282,7 @@ async fn a_slow_origin_does_not_hold_up_the_others() {
     });
     let src = TwoOrigins { fast: AtOrigin { origin: fast, dir: Origin(dir.path().into()) }, slow };
     let inner = peers.folder_peer(&me);
-    let port = entity_browser_host_port::port::WithBytes { inner: &inner, bytes: Some(Rc::new(src)) };
+    let port = entity_sdk_port::port::WithBytes { inner: &inner, bytes: Some(Rc::new(src)) };
     let mut duty = KeptCurrent::new(&port, page_kinds());
     let pass = duty.plan(&port, 0.0).expect("the start-up pass is due");
     tokio::task::LocalSet::new()
@@ -300,4 +300,99 @@ async fn a_slow_origin_does_not_hold_up_the_others() {
             running.await.unwrap();
         })
         .await;
+}
+
+/// ⭐⭐ **`B-343` (2), arch's `BR-09a-2`, on the page: a re-key record moves where the page looks, and
+/// never whose posts it holds** (DX §6.5.3). The person follows X and Y; the page's map says X was
+/// replaced by Y; the only origin registered is Y's, and it serves Y's signed tree at **X's path too**
+/// (a mistaken or hostile origin), so every path the reader asks for under X resolves to real,
+/// correctly-hashed entities signed by Y. The page's duty runs its start-up pass over both.
+///
+/// The record did move where the page looks (`origin_of(X)` is Y's origin), Y's posts are held under
+/// Y (the control: these bytes ARE a feed), and X holds **none**, refused by X's pin (`mismatch`),
+/// not missing (`404`). Holds because `PublishedLeg` pins the subject's own key. Falsified by pinning
+/// the resolved successor there instead: X's pass says `Updated` and its record names Y's 3, which
+/// `read_held` then hides (it re-checks each entry against the author), so the RECORD is asserted.
+#[tokio::test]
+async fn a_re_key_record_moves_where_the_page_looks_and_never_whose_posts_it_holds() {
+    use crate::adapters::storage::peer_supersession;
+    use crate::domain::feed::feed_fetch::tests::copy_tree;
+    use crate::domain::feed::feed_publish::tests::other_author_id;
+    use crate::domain::kept::{page_kinds, KeptCurrent};
+    let (dir, successor) = published_origin(3);
+    let retired = other_author_id();
+    copy_tree(&dir.path().join(&successor), &dir.path().join(&retired));
+    let peers = Peers::new_direct();
+    let me = peers.primary_peer_id().to_string();
+    let origin = "http://successor.example";
+    crate::domain::content_site::origins::set_origin(&peers, &me, &successor, origin);
+    peer_supersession::set_all([(retired.clone(), successor.clone())].into());
+    crate::adapters::entity::writer_handle::deferred::spawn_after(|| {
+        crate::domain::feed::feed_follows::follow(&peers, &me, &retired, 1);
+        crate::domain::feed::feed_follows::follow(&peers, &me, &successor, 1)
+    });
+
+    let inner = peers.folder_peer(&me);
+    assert_eq!(
+        entity_sdk_published::origins::origin_of(&inner, &retired).as_deref(),
+        Some(origin),
+        "the record moves where the page looks: X's reads go to Y's origin"
+    );
+    let port = entity_sdk_port::port::WithBytes { inner: &inner, bytes: Some(Rc::new(AtOrigin { origin, dir: Origin(dir.path().into()) })) };
+    let mut duty = KeptCurrent::new(&port, page_kinds());
+    duty.plan(&port, 0.0).expect("the start-up pass is due").await;
+    peer_supersession::set_all(Default::default());
+
+    assert_eq!(held_count(&peers, &successor), 3, "the control: Y's feed is held from that origin");
+    let x = read_held(&peers.folder_peer(&me), &retired);
+    let named = held_record(&peers.folder_peer(&me), &me, &retired).map(|r| r.entries.len());
+    let said = format!("{:?}", x.last.as_ref().map(|l| &l.attempts));
+    eprintln!("[measure] X's pass over Y's origin: {:?}, its record names {named:?}, legs said {said}", x.last.as_ref().map(|l| &l.outcome));
+    assert!(x.last.is_some(), "the measure is void: X's pass never ran");
+    // The RECORD, not only the view: `read_held` re-checks each named entry against the author and
+    // skips what fails, so a record naming Y's posts under X reads back empty (measured: the mutant).
+    assert_eq!(named, Some(0), "a re-key record moved X's writer: X's held record names Y's posts");
+    assert_eq!(x.entries.len(), 0, "a re-key record moved X's writer: Y's posts read back as X's");
+    assert!(said.contains("mismatch"), "X's leg must be refused by X's pin, not miss: {said}");
+    assert!(!said.contains("404"), "a 404 means the substituted tree was never read: {said}");
+    // `B-344`: the origin was asked and answered with a root that does not verify. That is *nothing
+    // usable was heard*, never *no leg was asked*.
+    assert_eq!(x.last.as_ref().map(|l| l.outcome.clone()), Some(PassOutcome::Unavailable), "X's pass must say it looked: {said}");
+}
+
+/// What `author`'s held record NAMES, read past `read_held`'s per-entry check.
+fn held_record(port: &dyn entity_sdk_port::port::HostPeer, me: &str, author: &str) -> Option<entity_sdk_feed::current::HeldFeed> {
+    match port.read(&held_feed_path(me, author)) {
+        entity_sdk::body_copy::HeldRead::Ready(e) => entity_sdk_feed::current::HeldFeed::from_entity(&e),
+        _ => None,
+    }
+}
+
+/// ⭐ **`B-344`, the mirror leg: a gatherer's origin serving somebody else's root is unreadable, not
+/// unasked.** The author's signed tree sits at the gatherer's path, so the gatherer's pin reads a root
+/// that verifies under another key. The pass looked and heard nothing usable (`Unavailable`), holds
+/// nothing, and says why; before `B-344` it said `NotLooked`, *no leg was asked*.
+#[test]
+fn a_gatherers_origin_serving_somebody_elses_root_is_unreadable_not_unasked() {
+    use crate::domain::feed::feed_fetch::tests::copy_tree;
+    use crate::domain::feed::feed_publish::tests::other_author_id;
+    use entity_sdk_feed::current::MirrorLeg;
+    let (dir, author) = published_origin(3);
+    let gatherer = other_author_id();
+    copy_tree(&dir.path().join(&author), &dir.path().join(&gatherer));
+    let peers = Peers::new_direct();
+    let legs = Legs {
+        live: None,
+        published: None,
+        mirrors: vec![MirrorLeg::new(gatherer, String::new(), author.clone(), Rc::new(Origin(dir.path().into())))],
+    };
+
+    let report = pass(&peers, &author, legs, Trigger::Need);
+    let held = read_held(&peers.folder_peer(peers.primary_peer_id()), &author);
+    let said = format!("{:?}", held.last.as_ref().map(|l| &l.attempts));
+    eprintln!("[measure] the mirror pass: {report:?}, legs said {said}");
+    assert!(said.contains("mismatch"), "the gatherer's pin refused the root: {said}");
+    assert_eq!(held.entries.len(), 0, "nothing is held from a root that did not verify");
+    assert!(report.looked, "the leg was asked and answered: {report:?}");
+    assert_eq!(report.outcome, PassOutcome::Unavailable, "looked, nothing usable heard: {report:?}");
 }

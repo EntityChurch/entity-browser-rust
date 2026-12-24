@@ -11,7 +11,7 @@
 # bare `cargo test` / `cargo clippy` at this root reaches a member (there IS a root package here
 # and no `default-members`) is a MEASUREMENT, and the gate names the package explicitly rather
 # than trusting the default.
-members = ["worker", "host-port", "files-handler", "backend", "dispatch", "convention", "files-host", "exchange-host", "records", "published-host", "feed-host", "peer-duties"]
+members = ["worker", "backend"]
 exclude = ["src-tauri"]
 
 [package]
@@ -96,7 +96,7 @@ entity-revision = { path = "../entity-core-rust/extensions/revision" }
 # ask to move it.
 entity-local-files = { path = "../entity-core-rust/extensions/local-files" }
 # The person's files handler (`B-189`), its own package so the Worker binary registers the same body.
-entity-browser-files-handler = { path = "files-handler" }
+entity-sdk-files-handler = { path = "../entity-core-rust/bindings/sdk-conventions/files-handler" }
 
 # Peer runtime (WASM-safe with default-features=false). Direct because
 # `Peer`/`Connection`/`MemoryConnector` etc. are referenced by app-tier
@@ -196,21 +196,23 @@ entity-shell = { path = "../entity-core-rust/bindings/shell" }
 # site changed. A package because `backend/` (B) must be able to run the duty
 # that is written against the handle, and B does not link this library
 # (`DESIGN-2026-11-27-a`).
-entity-browser-dispatch = { path = "dispatch" }
+entity-sdk-dispatch = { path = "../entity-core-rust/bindings/sdk-conventions/dispatch" }
 # ⭐ **The app's tree addresses and the folder loop, as packages** — what B runs
 # with no window, written once (`DESIGN-2026-11-27-j` S3). Re-exported at their
 # old module paths (`base::app_paths`, `base::{bytes,line_diff}`,
 # `adapters::storage::blob`), so no call site changed.
-entity-browser-convention = { path = "convention" }
-entity-browser-host-port = { path = "host-port" }
-entity-browser-files-host = { path = "files-host" }
+entity-sdk-convention = { path = "../entity-core-rust/bindings/sdk-conventions/convention" }
+entity-sdk-port = { path = "../entity-core-rust/bindings/sdk-conventions/port" }
+entity-sdk-files = { path = "../entity-core-rust/bindings/sdk-conventions/files" }
 # The kept set and (slice 3b) the duty that keeps it, for the page and B (`B-323`).
-entity-browser-exchange-host = { path = "exchange-host" }
-entity-browser-records = { path = "records" }
-entity-browser-published-host = { path = "published-host" }
+entity-sdk-exchange = { path = "../entity-core-rust/bindings/sdk-conventions/exchange" }
+entity-sdk-records = { path = "../entity-core-rust/bindings/sdk-conventions/records" }
+entity-sdk-published = { path = "../entity-core-rust/bindings/sdk-conventions/published" }
 # The roster: what a peer keeps doing, the same list as B (`DESIGN-2026-12-08-j`).
-entity-browser-peer-duties = { path = "peer-duties" }
-entity-browser-feed-host = { path = "feed-host" }
+entity-sdk-duties = { path = "../entity-core-rust/bindings/sdk-conventions/duties" }
+entity-sdk-feed = { path = "../entity-core-rust/bindings/sdk-conventions/feed" }
+# A kept conversation: the kind and its pass (`B-341` 2c).
+entity-sdk-chat = { path = "../entity-core-rust/bindings/sdk-conventions/chat" }
 
 # async-trait for the SDK's L1 delivery Handler impl (same crate as entity-core)
 async-trait = "0.1"
@@ -293,15 +295,15 @@ probes = ["entity-sdk/kernel-access"]
 audit-worker-reads = []
 
 [dev-dependencies]
-entity-browser-records = { path = "records", features = ["test-support"] }
-entity-browser-feed-host = { path = "feed-host", features = ["test-support"] }
+entity-sdk-records = { path = "../entity-core-rust/bindings/sdk-conventions/records", features = ["test-support"] }
+entity-sdk-feed = { path = "../entity-core-rust/bindings/sdk-conventions/feed", features = ["test-support"] }
 # ⛔ **The dispatch floor's test rigs, which `#[cfg(test)]` cannot carry across a
 # crate boundary.** `DispatchHandle::keep`'s forced failure is asserted by a test
 # in THIS crate (an upload that cannot save, `views/files/upload.rs`), so the rig
 # has to be a feature rather than a `cfg(test)` item. Dev-only: a shipped build
 # never enables it.
-entity-browser-dispatch = { path = "dispatch", features = ["test-rig"] }
-entity-browser-files-host = { path = "files-host", features = ["test-rig"] }
+entity-sdk-dispatch = { path = "../entity-core-rust/bindings/sdk-conventions/dispatch", features = ["test-rig"] }
+entity-sdk-files = { path = "../entity-core-rust/bindings/sdk-conventions/files", features = ["test-rig"] }
 # Test-only: the SDK's kernel road (`PeerContext::{peer, peer_shared}`), which
 # unit tests and the e2e harness inspect directly. Shipped code uses the named
 # verbs (`start_engines`, `connect_to`, `renew`, `disconnect`, …).

@@ -1,9 +1,9 @@
 src-root-modules 2
+../entity-core-rust/bindings/sdk-conventions/feed/src/records.rs dead=1 unused=0
+../entity-core-rust/bindings/sdk-conventions/published/src/publish_layout.rs dead=3 unused=0
+../entity-core-rust/bindings/sdk-conventions/published/src/signed_fetch.rs dead=4 unused=0
+../entity-core-rust/bindings/sdk-conventions/records/src/embed.rs dead=2 unused=0
 backend/src/host.rs dead=1 unused=0
-feed-host/src/records.rs dead=1 unused=0
-published-host/src/publish_layout.rs dead=3 unused=0
-published-host/src/signed_fetch.rs dead=4 unused=0
-records/src/embed.rs dead=2 unused=0
 src/adapters/browser/frame_wedge.rs dead=1 unused=0
 src/adapters/connectivity/reach_keeper.rs dead=1 unused=0
 src/adapters/connectivity/reachability.rs dead=2 unused=0

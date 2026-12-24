@@ -348,7 +348,7 @@ pub use crate::base::embed::INLINE_PAYLOAD_MAX;
 /// asset row was incomparable rather than merely large.
 ///
 /// Defined in `files-host` (`bytes`), because the folder loop chunks at it too.
-pub use entity_browser_files_host::bytes::CANONICAL_CHUNK_SIZE;
+pub use entity_sdk_files::bytes::CANONICAL_CHUNK_SIZE;
 
 /// An asset's payload — `APP-CONVENTION-EMBED` §3's **tagged** union, reused
 /// rather than restated (the content-site CDDL says so in as many words:

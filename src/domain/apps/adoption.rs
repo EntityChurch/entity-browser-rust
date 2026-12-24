@@ -150,7 +150,7 @@ pub fn list(peers: &Peers, me: &str) -> Vec<Adoption> {
 
 /// [`list`] over any host's port: the adoptions in the port's own tree (`AppCatalogKind`'s
 /// declarations, `DESIGN-2026-12-08-j`).
-pub fn list_in(port: &dyn entity_browser_host_port::port::HostPeer) -> Vec<Adoption> {
+pub fn list_in(port: &dyn entity_sdk_port::port::HostPeer) -> Vec<Adoption> {
     let prefix = adoptions_prefix(&port.peer_id());
     let mut out = std::collections::BTreeMap::new();
     for entry in port.list(&prefix) {

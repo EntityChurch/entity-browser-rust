@@ -58,8 +58,11 @@ SCRATCH = os.path.join(ROOT, "target", "lint-canaries")
 # named `lint_canary.rs` so a kept copy is easy to read.
 C = "lint_canary.rs"
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from members import members  # noqa: E402  (derived from Cargo.toml, AP77)
-MEMBERS = members()
+from members import owned, SDK_APP  # noqa: E402  (derived from Cargo.toml, AP77)
+# Every directory of code we own: the members and the application SDK in core-rust (`B-345`).
+MEMBERS = owned()
+# Where the SDK's crates are planted into: a real copy inside the scratch tree (`make_copy`).
+SDK = SDK_APP.replace(os.sep, "/") + "/"
 ATOM = 'fn lint_canary(d: &web_sys::Document) { let _ = d.create_element("button"); }\n'
 PROSE = 'fn lint_canary(e: &web_sys::Element) { e.set_text_content(Some("The canary sentence a person would read")); }\n'
 WOR = ("fn lint_canary(peers: &Peers, p: &str) {\n"
@@ -86,13 +89,13 @@ CANARIES = {
     ],
     "./tools/net-lint.sh": [
         ("raw fetch in rust", [("new", "src/shell/app/" + C, "fn lint_canary(w: &web_sys::Window) { let _ = w.fetch_with_str(\"/x\"); }\n")], None),
-        ("raw fetch in rust, in a package", [("new", "published-host/src/" + C, "fn lint_canary(w: &web_sys::Window) { let _ = w.fetch_with_str(\"/x\"); }\n")], None),
+        ("raw fetch in rust, in a package", [("new", SDK + "published/src/" + C, "fn lint_canary(w: &web_sys::Window) { let _ = w.fetch_with_str(\"/x\"); }\n")], None),
         ("bare fetch in sw.js", [("append", "assets/sw.js", "fetch('/lint-canary');\n")], None),
         ("bare fetch in index.html", [("append", "index.html", "<script>fetch('/lint-canary')</script>\n")], None),
     ],
     "./tools/foreign-cache-lint.sh": [
         ("direct foreign fetch", [("new", "src/domain/" + C, "fn lint_canary() { let _ = fetch_manifest(\"x\"); }\n")], C),
-        ("direct foreign fetch, in a package", [("new", "feed-host/src/" + C, "fn lint_canary() { let _ = fetch_manifest(\"x\"); }\n")], C),
+        ("direct foreign fetch, in a package", [("new", SDK + "feed/src/" + C, "fn lint_canary() { let _ = fetch_manifest(\"x\"); }\n")], C),
     ],
     "./tools/cache-policy-lint.sh": [
         ("a vector flipped", [("replace", "tools/cache-policy-vectors.txt", "\nimmutable ", "\nmutable ")], None),
@@ -114,11 +117,11 @@ CANARIES = {
     "python3 tools/write-over-read-lint.py": [
         ("a defaulted read that writes, in shell/app/", [("new", "src/shell/app/" + C, WOR)], None),
         ("a defaulted read that writes, in domain/", [("new", "src/domain/" + C, WOR)], None),
-        ("a defaulted read that writes, in a package", [("new", "feed-host/src/" + C, WOR)], None),
+        ("a defaulted read that writes, in a package", [("new", SDK + "feed/src/" + C, WOR)], None),
     ],
     "python3 tools/rewrite-ledger.py": [
         ("an unledgered read_for_write", [("new", "src/shell/views/" + C, "fn lint_canary(p: &Peers) { let _ = p.read_for_write(\"x\"); }\n")], "lint_canary"),
-        ("an unledgered read_for_write, in a package", [("new", "feed-host/src/" + C, "fn lint_canary(p: &Peers) { let _ = p.read_for_write(\"x\"); }\n")], "lint_canary"),
+        ("an unledgered read_for_write, in a package", [("new", SDK + "feed/src/" + C, "fn lint_canary(p: &Peers) { let _ = p.read_for_write(\"x\"); }\n")], "lint_canary"),
         # The unit `rewrite-ledger` follows a helper across: `shell/app/` is one impl split in files.
         ("a sync read in one app/ file deciding a write in another", [
             ("new", "src/shell/app/lint_canary_a.rs", SYNC_HELPER),
@@ -127,7 +130,7 @@ CANARIES = {
     "./tools/ecf-lint.sh": [
         ("a non-canonical encoder", [("new", "src/adapters/" + C, "fn lint_canary() { let _ = ciborium::into_writer(&1, Vec::new()); }\n")], None),
         # In a package (12-08 (i)): the scan reads every member, and a move into one must not blind it.
-        ("a non-canonical encoder, in a package", [("new", "feed-host/src/" + C, "fn lint_canary() { let _ = ciborium::into_writer(&1, Vec::new()); }\n")], None),
+        ("a non-canonical encoder, in a package", [("new", SDK + "feed/src/" + C, "fn lint_canary() { let _ = ciborium::into_writer(&1, Vec::new()); }\n")], None),
     ],
     "python3 tools/new-window.py --check": [
         ("an anchor the scaffold edits, moved", [("replace", "src/shell/views/mod.rs", "pub mod theme_editor;\n", "pub mod theme_editor; // moved\n")], "views_mod"),
@@ -142,8 +145,8 @@ CANARIES = {
         # at the first `#[cfg(test)]` never read. A new file has no such region. (The feed's records moved
         # to `feed-host` on 12-08 (i), and the canary with them.)
         ("a decoded view written back, after an early test-only item", [
-            ("replace", "feed-host/src/records.rs", "\n#[cfg(test)]\nmod tests {", "\n" + FIDELITY + "\n#[cfg(test)]\nmod tests {")],
-         "feed-host/src/records.rs"),
+            ("replace", SDK + "feed/src/records.rs", "\n#[cfg(test)]\nmod tests {", "\n" + FIDELITY + "\n#[cfg(test)]\nmod tests {")],
+         "feed/src/records.rs"),
     ],
     "./tools/vocab-lint.sh": [
         # A DECLARED family: an undeclared tag in a family nothing declares is "NOT MEASURED", by design.
@@ -315,7 +318,7 @@ CANARIES = {
             "\n- See `src/shell/lint_canary_gone.rs`.\n")], "lint_canary_gone"),
         ("a [[living]] glob doc citing a path that is gone", [("append", "docs/architecture/guides/WORKFLOW-SUBSTRATE-INVENTORY.md",
             "\nSee `src/shell/lint_canary_gone.rs`.\n")], "lint_canary_gone"),
-        ("a workspace member's census key naming a path that is gone", [("append", "files-handler/src/lib.rs",
+        ("a workspace member's census key naming a path that is gone", [("append", "backend/src/access_log.rs",
             '\nconst _LINT_CANARY: &str = "src/domain/lint_canary_gone.rs";\n')], "lint_canary_gone"),
         ("a test path to an item that is gone", [("replace", "tests/e2e_worker.rs",
             '"domain::content_site::registry_publish::tests::emit_registry_walk_fixture"',
@@ -337,14 +340,20 @@ CANARIES = {
         ("a memory area that does not exist", [("append", "docs/agents/memory/testing-and-the-gates.md",
             "\n- see `memory/lint-canary-gone`.\n")], "lint-canary-gone"),
     ],
+    # Both rules, planted in a package that moves, outside its test module.
+    "python3 tools/convention-ns-lint.py": [
+        ("APP_ID in the SDK", [("append", SDK + "feed/src/kept.rs",
+            "\nconst LINT_CANARY_NS: &str = APP_ID;\n")], "names APP_ID"),
+        # Above the file's test module: the lint stops at `mod tests` on purpose (a test pins an address).
+        ("the app's name spelled in the SDK", [("replace", SDK + "files/src/members.rs",
+            "pub(crate) const MEMBER_TYPE",
+            "const LINT_CANARY_PATH: &str = \"/p/app/entity-browser/lint-canary/\";\npub(crate) const MEMBER_TYPE")],
+            "spells `entity-browser`"),
+    ],
     # One row per PACKAGE the lint scans — its population is `PACKAGES` there, and a package added
     # without a row here is a package the gate never proves it can see (AP77).
     "python3 tools/package-export-lint.py": [
-        ("an unnamed export in dispatch/", [("append", "dispatch/src/fence.rs",
-            "\npub fn lint_canary_unnamed_export() -> u8 { 7 }\n")], "lint_canary_unnamed_export"),
         ("an unnamed export in backend/", [("append", "backend/src/access_log.rs",
-            "\npub fn lint_canary_unnamed_export() -> u8 { 7 }\n")], "lint_canary_unnamed_export"),
-        ("an unnamed export in files-handler/", [("append", "files-handler/src/lib.rs",
             "\npub fn lint_canary_unnamed_export() -> u8 { 7 }\n")], "lint_canary_unnamed_export"),
         # ⭐ The module-visibility half, planted as the red it really is: re-widen a wire codec's
         # module and its whole interior becomes export nothing names. This guards two things at
@@ -356,7 +365,7 @@ CANARIES = {
         # The ledger's other direction: a baseline entry whose cause is gone must be a red, because
         # a stale entry is how a ledger starts lying.
         ("a stale baseline entry", [("append", "tools/package-export-baseline.txt",
-            "dispatch/src/fence.rs:fn lint_canary_no_longer_there\n")], "lint_canary_no_longer_there"),
+            "backend/src/access_log.rs:fn lint_canary_no_longer_there\n")], "lint_canary_no_longer_there"),
     ],
     # ⭐ D28's gate. The canary that MATTERS is the discriminating one: the same claim, cited, must
     # stay green — so the gate is about the evidence and not about the word "no". The harness only
@@ -418,16 +427,34 @@ def tree_files():
 
 
 def make_copy(files):
-    """`<tmp>/<parent>/<repo>` holds the copy; every sibling of the real checkout is a symlink."""
+    """`<tmp>/<parent>/<repo>` holds the copy; every sibling of the real checkout is a symlink, but for
+    the application SDK, which is ours and copied (`B-345`)."""
     os.makedirs(SCRATCH, exist_ok=True)
     base = tempfile.mkdtemp(prefix="copy-", dir=SCRATCH)
     parent = os.path.join(base, os.path.basename(os.path.dirname(ROOT)))
     copy = os.path.join(parent, os.path.basename(ROOT))
     os.makedirs(copy)
     real_parent = os.path.dirname(ROOT)
+    core = os.path.normpath(SDK_APP).split(os.sep)[1]  # `entity-core-rust`
     for name in os.listdir(real_parent):
-        if name != os.path.basename(ROOT):
+        if name == os.path.basename(ROOT):
+            continue
+        if name != core:
             os.symlink(os.path.join(real_parent, name), os.path.join(parent, name))
+            continue
+        # ⭐ The application SDK is OURS in a sibling's tree (`B-345`): a canary must be plantable in
+        # it, and a plant never writes to the sibling. So `bindings/` is a real copy (4 MB without
+        # build output) and the rest of the sibling is symlinks, entry by entry. All of `bindings/`,
+        # not `bindings/sdk-conventions/` alone: `os.walk` does not descend a symlinked subdirectory, and
+        # enforcement-lint walks `bindings/` for the names memory cites (12-09 (f), its first run).
+        real_core = os.path.join(real_parent, name)
+        os.makedirs(os.path.join(parent, name))
+        for entry in os.listdir(real_core):
+            src_e, dst_e = os.path.join(real_core, entry), os.path.join(parent, name, entry)
+            if entry == "bindings":
+                shutil.copytree(src_e, dst_e, ignore=shutil.ignore_patterns("target", "target-*"), symlinks=True)
+            else:
+                os.symlink(src_e, dst_e)
     for rel in files:
         src, dst = os.path.join(ROOT, rel), os.path.join(copy, rel)
         os.makedirs(os.path.dirname(dst), exist_ok=True)
@@ -443,7 +470,8 @@ def make_copy(files):
 
 def inside(copy, rel):
     path = os.path.realpath(os.path.join(copy, rel))
-    if os.path.commonpath([path, os.path.realpath(copy)]) != os.path.realpath(copy):
+    homes = [os.path.realpath(copy), os.path.realpath(os.path.join(copy, SDK_APP))]
+    if not any(os.path.commonpath([path, h]) == h for h in homes):
         raise PlantError(f"`{rel}` resolves outside the copy ({path}) — a plant never writes there")
     return path
 

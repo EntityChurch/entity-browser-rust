@@ -1507,7 +1507,7 @@ impl FilesWindow {
                 // A deleted folder is pulled from nobody: its member records go
                 // with it (the share above was its other half).
                 for remote in crate::domain::files::folder_sync::members_of(peers, &self.peer_id, id) {
-                    fs.writer.remove(entity_browser_files_host::members::member_path(&self.peer_id, id, &remote));
+                    fs.writer.remove(entity_sdk_files::members::member_path(&self.peer_id, id, &remote));
                 }
                 self.cwd.borrow_mut().clear();
                 self.say_saved(peers, crate::i18n::t("files.deleted", &[("name", &label)]));
@@ -2471,7 +2471,7 @@ impl FilesWindow {
                 // Said once the stop is written, never at the click (`B-176`).
                 // Awaited, never the synchronous read: *not read yet* must not
                 // turn *Leave* into ending everyone's access (`AP96`).
-                let made_here = match entity_browser_files_host::members::origin_of_async(&_dispatch, &id).await {
+                let made_here = match entity_sdk_files::members::origin_of_async(&_dispatch, &id).await {
                     Ok(origin) => origin.is_none(),
                     Err(why) => return saying.say(FilesNotice::Error(why)),
                 };
@@ -2828,12 +2828,12 @@ pub(crate) async fn apply_folder_share(
     // person's act and no other. The member records follow the share that was
     // written, **per person** (11-29 (b)): on for *Can edit*, off for *Can view*,
     // gone with the peer.
-    let member = |remote: &str| entity_browser_files_host::members::member_path(peer_id, folder_id, remote);
+    let member = |remote: &str| entity_sdk_files::members::member_path(peer_id, folder_id, remote);
     match &decided {
         Ok(FolderShare::Publish(share)) => {
             for remote in share.grantees() {
                 if share.versions_for(remote) {
-                    writer.put(member(remote), entity_browser_files_host::members::member_entity());
+                    writer.put(member(remote), entity_sdk_files::members::member_entity());
                 } else {
                     writer.remove(member(remote));
                 }
@@ -4171,7 +4171,7 @@ mod tests {
                 .into_iter()
                 .find(|s| matches!(&s.target, crate::domain::share::ShareTarget::Prefix(p) if p.contains(&id)))
         };
-        let member = |remote: &str| peers.get_entity(&pid, &entity_browser_files_host::members::member_path(&pid, &id, remote)).is_some();
+        let member = |remote: &str| peers.get_entity(&pid, &entity_sdk_files::members::member_path(&pid, &id, remote)).is_some();
         let settle = || tokio::time::sleep(std::time::Duration::from_millis(20));
 
         apply_folder_share(&writer, &pid, &id, "Work", "add-edit", "2KPeerA", Ok(None), 10).await;
@@ -4226,7 +4226,7 @@ mod tests {
             versions: true,
             unsettled: false,
         };
-        entity_browser_files_host::members::join(&dispatch, &shared).await.expect("joined");
+        entity_sdk_files::members::join(&dispatch, &shared).await.expect("joined");
         peers.seed_write(
             &pid,
             crate::domain::files::person_files::folder_record_path(&pid, &theirs),
@@ -4300,8 +4300,8 @@ mod tests {
         let theirs = seed_person_folder(&peers, &pid, "Notes", &[("b.md", b"theirs")]);
         peers.seed_write(
             &pid,
-            entity_browser_files_host::members::member_path(&pid, &theirs, "2KPeerA"),
-            entity_browser_files_host::members::member_entity(),
+            entity_sdk_files::members::member_path(&pid, &theirs, "2KPeerA"),
+            entity_sdk_files::members::member_entity(),
         );
         let mut w = FilesWindow::new(1, pid.clone());
         w.handle_action(&event(PLACE_EVENT, Place::MyFiles.key()), &peers);

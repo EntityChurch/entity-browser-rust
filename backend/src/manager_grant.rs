@@ -153,7 +153,7 @@ fn build_manager_grant_entity(backend_pid: &str, manager_pid: &str) -> Result<En
             allowances: None,
         },
         // ⭐ **ASK B TO JOIN A FOLDER: a call, and B writes its own records**
-        // (`DESIGN-2026-11-27-s` §4, `entity_browser_files_host::join_handler`; it
+        // (`DESIGN-2026-11-27-s` §4, `entity_sdk_files::join_handler`; it
         // replaces S4.3's `system/tree` `put` here). `join` names B's member
         // records and nothing beside them, so the window can ask for a pairing
         // and cannot write anything in B's tree itself. `get` on the same
@@ -162,12 +162,12 @@ fn build_manager_grant_entity(backend_pid: &str, manager_pid: &str) -> Result<En
         // this confers no reach into anyone else's tree.
         GrantEntry {
             readable: true,
-            handlers: PathScope::new(vec![entity_browser_files_host::join_handler::PATTERN.into()]),
+            handlers: PathScope::new(vec![entity_sdk_files::join_handler::PATTERN.into()]),
             resources: PathScope::new(vec![format!(
                 "{}*",
-                entity_browser_convention::app_paths::folder_members_prefix(entity_browser_convention::app_paths::APP_ID, backend_pid)
+                entity_sdk_convention::app_paths::folder_members_prefix(entity_sdk_convention::app_paths::CONVENTION_NS, backend_pid)
             )]),
-            operations: IdScope::new(vec![entity_browser_files_host::join_handler::JOIN.into()]),
+            operations: IdScope::new(vec![entity_sdk_files::join_handler::JOIN.into()]),
             peers: None,
             constraints: None,
             allowances: None,
@@ -177,7 +177,7 @@ fn build_manager_grant_entity(backend_pid: &str, manager_pid: &str) -> Result<En
             handlers: PathScope::new(vec!["system/tree".into()]),
             resources: PathScope::new(vec![format!(
                 "{}*",
-                entity_browser_convention::app_paths::folder_members_prefix(entity_browser_convention::app_paths::APP_ID, backend_pid)
+                entity_sdk_convention::app_paths::folder_members_prefix(entity_sdk_convention::app_paths::CONVENTION_NS, backend_pid)
             )]),
             operations: IdScope::new(vec!["get".into()]),
             peers: None,
@@ -189,7 +189,7 @@ fn build_manager_grant_entity(backend_pid: &str, manager_pid: &str) -> Result<En
             handlers: PathScope::new(vec!["system/tree".into()]),
             resources: PathScope::new(vec![format!(
                 "{}*",
-                entity_browser_convention::app_paths::folder_sync_status_prefix(entity_browser_convention::app_paths::APP_ID, backend_pid)
+                entity_sdk_convention::app_paths::folder_sync_status_prefix(entity_sdk_convention::app_paths::CONVENTION_NS, backend_pid)
             )]),
             operations: IdScope::new(vec!["get".into()]),
             peers: None,
@@ -363,10 +363,10 @@ mod tests {
         assert_eq!(tree_puts, 0, "the manager holds a system/tree put on B");
         let joins: Vec<_> = grants
             .iter()
-            .filter(|g| g.handlers.include.contains(&entity_browser_files_host::join_handler::PATTERN.to_string()))
+            .filter(|g| g.handlers.include.contains(&entity_sdk_files::join_handler::PATTERN.to_string()))
             .collect();
         assert_eq!(joins.len(), 1, "one entry carries the join call");
-        assert_eq!(joins[0].operations.include, vec![entity_browser_files_host::join_handler::JOIN.to_string()]);
+        assert_eq!(joins[0].operations.include, vec![entity_sdk_files::join_handler::JOIN.to_string()]);
         assert_eq!(joins[0].resources.include, vec!["/BPID/app/entity-browser/folder-members/*".to_string()]);
     }
 

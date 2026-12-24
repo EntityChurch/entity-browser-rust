@@ -1,13 +1,13 @@
 //! **The folder loop's port over the app's `Peers` façade** — the page's side of
-//! [`entity_browser_host_port::port::HostPeer`] (`DESIGN-2026-11-27-j` §6.1).
+//! [`entity_sdk_port::port::HostPeer`] (`DESIGN-2026-11-27-j` §6.1).
 //!
 //! Each call is the `Peers` method the scheduler called before the port, so both
 //! arms answer exactly as they did: the Worker arm's `None` from
 //! `subscribe_remote_changes` is still *no doorbell here*, and its reads are
 //! still the mirror's. B does not use this; it holds a
-//! [`DirectPeer`](entity_browser_host_port::port::DirectPeer).
+//! [`DirectPeer`](entity_sdk_port::port::DirectPeer).
 
-use entity_browser_host_port::port::{HostPeer, Renewing, Ring, Subscribing, Watch};
+use entity_sdk_port::port::{HostPeer, Renewing, Ring, Subscribing, Watch};
 use entity_sdk::body_copy::HeldRead;
 
 use crate::adapters::entity::dispatch_handle::DispatchHandle;
@@ -62,8 +62,8 @@ impl HostPeer for PeersPort<'_> {
         self.peers.renew_peer(self.peer_id, remote)
     }
 
-    fn subscribe_remote(&self, remote: &str, pattern: String, ring: Ring) -> Option<Subscribing> {
-        self.peers.subscribe_remote_changes(self.peer_id, remote, pattern, ring)
+    fn subscribe_remote(&self, remote: &str, pattern: String, ring: Ring, open_only: bool) -> Option<Subscribing> {
+        self.peers.subscribe_remote_changes(self.peer_id, remote, pattern, open_only, ring)
     }
 
     /// The liveness read-model, from this peer's vantage only: on the page a
@@ -84,7 +84,7 @@ impl HostPeer for PeersPort<'_> {
     }
 
     /// The browser's `fetch`. Natively the page has none (a test hands its own source to what it drives).
-    fn bytes(&self) -> Option<std::rc::Rc<dyn entity_browser_host_port::fetch::BinSource>> {
+    fn bytes(&self) -> Option<std::rc::Rc<dyn entity_sdk_port::fetch::BinSource>> {
         #[cfg(target_arch = "wasm32")]
         return Some(std::rc::Rc::new(crate::adapters::browser::fetch_bin::FetchBinSource));
         #[cfg(not(target_arch = "wasm32"))]

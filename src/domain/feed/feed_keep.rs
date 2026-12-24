@@ -2,7 +2,7 @@
 //! forgetting what is held on *unfollow*. The legs are `feed-host::current::route`'s, the same on every
 //! host (`DESIGN-2026-12-08-j`); keeping a followed feed is `feed-host::kept::FeedKind`'s.
 
-use entity_browser_feed_host::current::{ensure_feed_current, NoDialing, PassReport};
+use entity_sdk_feed::current::{ensure_feed_current, NoDialing, PassReport};
 use entity_sdk::exchange::{Intent, LocalBoxFuture, Trigger};
 
 use crate::adapters::entity::peers::Peers;
@@ -13,7 +13,7 @@ use crate::adapters::entity::peers::Peers;
 /// undeclared, so it reads what is reachable and dials nobody. Captured now; borrows nothing.
 pub fn window_pass(peers: &Peers, me: &str, author: &str, trigger: Trigger, now: f64) -> Option<LocalBoxFuture<'static, PassReport>> {
     let dispatch = peers.dispatch_handle(me)?;
-    let legs = entity_browser_feed_host::current::route(&peers.folder_peer(me), author);
+    let legs = entity_sdk_feed::current::route(&peers.folder_peer(me), author);
     let author = author.to_string();
     Some(Box::pin(async move { ensure_feed_current(&dispatch, &author, legs, &Intent::None, trigger, &NoDialing, now).await }))
 }
@@ -30,5 +30,5 @@ pub fn has_route(peers: &Peers, me: &str, author: &str) -> bool {
 pub fn forget_held(peers: &Peers, me: &str, author: &str) -> Option<LocalBoxFuture<'static, ()>> {
     let dispatch = peers.dispatch_handle(me)?;
     let author = author.to_string();
-    Some(Box::pin(async move { entity_browser_feed_host::current::forget_held(&dispatch, &author).await }))
+    Some(Box::pin(async move { entity_sdk_feed::current::forget_held(&dispatch, &author).await }))
 }

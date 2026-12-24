@@ -1,11 +1,11 @@
 //! `file_offer` — a browser peer as the **serving** side of a file transfer.
 //!
-//! ⭐ **Its portable half is `files-host`'s** (`entity_browser_files_host::file_offer`,
+//! ⭐ **Its portable half is `files-host`'s** (`entity_sdk_files::file_offer`,
 //! `DESIGN-2026-11-27-a` slice 5), re-exported below, **with this module's full
 //! doc**. What stays here takes the app's `Peers` façade, a `WriterHandle`, a
 //! window watch, or the app's words.
 
-pub use entity_browser_files_host::file_offer::*;
+pub use entity_sdk_files::file_offer::*;
 
 #[cfg(test)] // used only by this file's tests, through `use super::*`
 use std::sync::Arc;

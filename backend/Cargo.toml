@@ -70,19 +70,19 @@ entity-sdk = { path = "../../entity-core-rust/bindings/sdk", features = [
 # ⭐ `app/files` — a file's bytes to a caller who may read its path (`B-189`).
 # The same package both browser arms install, so B serves the convention's one
 # handler and not a native twin of it (`DESIGN-2026-11-27-j` S2).
-entity-browser-files-handler = { path = "../files-handler" }
+entity-sdk-files-handler = { path = "../../entity-core-rust/bindings/sdk-conventions/files-handler" }
 # ⭐ The folder loop's package (`DESIGN-2026-11-27-j` S3): `spawn`, the seam
 # B's duty thread installs its spawner through, and since S4.2 the loop itself
 # (`KeptSync`, `ShareSync`) over `port::DirectPeer` (`folder_loop.rs`).
-entity-browser-host-port = { path = "../host-port" }
-entity-browser-files-host = { path = "../files-host" }
+entity-sdk-port = { path = "../../entity-core-rust/bindings/sdk-conventions/port" }
+entity-sdk-files = { path = "../../entity-core-rust/bindings/sdk-conventions/files" }
 # The app's tree addresses: the manager grant names the keep and status prefixes
 # (S4.3) from the one place they are spelled, not a copy.
-entity-browser-convention = { path = "../convention" }
+entity-sdk-convention = { path = "../../entity-core-rust/bindings/sdk-conventions/convention" }
 # B keeps the feeds its tree follows (B-324 4f): the duty, the pass, and reading a published tree
 # over HTTP (`native-http`: wasm never links it).
-entity-browser-peer-duties = { path = "../peer-duties" }
-entity-browser-published-host = { path = "../published-host", features = ["native-http"] }
+entity-sdk-duties = { path = "../../entity-core-rust/bindings/sdk-conventions/duties" }
+entity-sdk-published = { path = "../../entity-core-rust/bindings/sdk-conventions/published", features = ["native-http"] }
 entity-crypto = { path = "../../entity-core-rust/core/crypto" }
 # The signaling extension as a DIRECT edge — `SignalingCore` / `SignalingHandler`
 # / `signaling_seed_grants` / `Limits`, which are what mounting a node needs.
@@ -121,12 +121,15 @@ tracing-subscriber = { version = "0.3", default-features = false, features = ["s
 # crate and cannot see a `cfg(test)` item.
 entity-browser-backend = { path = ".", features = ["test-rig"] }
 # `b_keeps_a_folder`: the owner's folder, share and pass are the package's.
-entity-browser-host-port = { path = "../host-port" }
+entity-sdk-port = { path = "../../entity-core-rust/bindings/sdk-conventions/port" }
 # The feed-held reader and the roster, read by `tests/b_keeps_a_followed_feed.rs`.
-entity-browser-feed-host = { path = "../feed-host" }
-entity-browser-peer-duties = { path = "../peer-duties" }
-entity-browser-files-host = { path = "../files-host" }
-entity-browser-dispatch = { path = "../dispatch" }
+entity-sdk-feed = { path = "../../entity-core-rust/bindings/sdk-conventions/feed" }
+entity-sdk-duties = { path = "../../entity-core-rust/bindings/sdk-conventions/duties" }
+entity-sdk-files = { path = "../../entity-core-rust/bindings/sdk-conventions/files" }
+entity-sdk-dispatch = { path = "../../entity-core-rust/bindings/sdk-conventions/dispatch" }
+# `a_timer_pass_dials_nothing`: the shared duty driven on a test clock, and the port a wrapper restates.
+entity-sdk-exchange = { path = "../../entity-core-rust/bindings/sdk-conventions/exchange" }
+entity-store = { path = "../../entity-core-rust/core/store" }
 entity-sdk = { path = "../../entity-core-rust/bindings/sdk" }
 tempfile = "3"
 # manager_grant tests decode the authored policy body the way the kernel does.

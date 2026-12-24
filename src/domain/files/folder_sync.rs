@@ -2,15 +2,15 @@
 //! `APP-CONVENTION-FILES` F-11's *kept current*, as its two legs (`B-122`), on
 //! A6-1's model: one folder, the same id at every member.
 //!
-//! ⭐ **Its portable half is `files-host`'s** (`entity_browser_files_host::folder_sync`
+//! ⭐ **Its portable half is `files-host`'s** (`entity_sdk_files::folder_sync`
 //! and `::members`, `DESIGN-2026-11-27-a` slice 5), re-exported below, **with the
 //! module's full doc**. What stays here takes the app's `Peers` façade, a window
 //! watch, or the app's words.
 
-pub use entity_browser_files_host::folder_sync::*;
-pub use entity_browser_files_host::members::{join, stop_syncing, JoinRefused};
+pub use entity_sdk_files::folder_sync::*;
+pub use entity_sdk_files::members::{join, stop_syncing, JoinRefused};
 #[cfg(test)] // used only by this file's tests, through `use super::*`
-use entity_browser_files_host::members::add_member;
+use entity_sdk_files::members::add_member;
 
 #[cfg(test)] // used only by this file's tests, through `use super::*`
 use entity_hash::Hash;
@@ -22,25 +22,25 @@ use crate::domain::files::person_files;
 use crate::domain::files::person_files::{FileRecord, PullOutcome, SharedFolder};
 
 /// Every `(folder id, remote)` this peer pulls —
-/// [`entity_browser_files_host::members::list_members`] through the façade.
+/// [`entity_sdk_files::members::list_members`] through the façade.
 pub fn members(peers: &crate::adapters::entity::peers::Peers, me: &str) -> Vec<(String, String)> {
-    entity_browser_files_host::members::list_members(&peers.folder_peer(me), me)
+    entity_sdk_files::members::list_members(&peers.folder_peer(me), me)
 }
 
 /// The remotes this peer pulls `folder_id` from.
 pub fn members_of(peers: &crate::adapters::entity::peers::Peers, me: &str, folder_id: &str) -> Vec<String> {
-    entity_browser_files_host::members::members_of(&peers.folder_peer(me), me, folder_id)
+    entity_sdk_files::members::members_of(&peers.folder_peer(me), me, folder_id)
 }
 
 /// The prefix a surface subscribes so [`members`] answers on the Worker arm (`D27`).
 /// Who shared `folder_id` with this peer — `None` for one made here
-/// ([`entity_browser_files_host::members::origin_of`]).
+/// ([`entity_sdk_files::members::origin_of`]).
 pub fn origin_of(peers: &crate::adapters::entity::peers::Peers, me: &str, folder_id: &str) -> Option<String> {
-    entity_browser_files_host::members::origin_of(&peers.folder_peer(me), me, folder_id)
+    entity_sdk_files::members::origin_of(&peers.folder_peer(me), me, folder_id)
 }
 
 pub fn members_prefix(peer_id: &str) -> String {
-    entity_browser_files_host::members::members_prefix(peer_id)
+    entity_sdk_files::members::members_prefix(peer_id)
 }
 
 /// Mark `flag` whenever any folder's sync starts or ends. Dropped by itself
@@ -346,9 +346,9 @@ mod two_peer_tests {
         d.put(person_files::folder_record_path(&pid, id), person_files::Folder::labelled("Late").to_entity().unwrap()).await.expect("record");
         assert_eq!(person_files::enable_versioning(&d, id).await, person_files::VersioningState::On);
         assert_eq!(person_files::folder_head(&d, id).await, None, "control: versioning on after the write minted a version already");
-        entity_browser_files_host::folder_sync::ensure_head(&d, id).await.expect("ensure_head");
+        entity_sdk_files::folder_sync::ensure_head(&d, id).await.expect("ensure_head");
         assert!(person_files::folder_head(&d, id).await.is_some(), "still no head");
-        entity_browser_files_host::folder_sync::ensure_head(&d, id).await.expect("a head already there is fine");
+        entity_sdk_files::folder_sync::ensure_head(&d, id).await.expect("a head already there is fine");
         h.abort();
     }
 
@@ -424,7 +424,7 @@ mod two_peer_tests {
     /// retired for it (`REFERENCE-CONNECTIONS-UI` §5).
     #[tokio::test]
     async fn the_share_pass_owns_a_persons_policy_entry_whole() {
-        use entity_browser_files_host::share::{decode_policy_entry_grants, policy_entry_path};
+        use entity_sdk_files::share::{decode_policy_entry_grants, policy_entry_path};
         let registry = MemoryTransportRegistry::new();
         let (owner, pid_a, h_a) = spawn_peer_on_registry(registry.clone());
         let (follower, pid_b, h_b) = spawn_peer_on_registry(registry.clone());
@@ -634,23 +634,23 @@ mod two_peer_tests {
         let carol = "2KCarolPeer";
         let back = SharedFolder { owner: carol.into(), folder_id: made.id.clone(), label: "Pictures".into(), versions: true, unsettled: false };
 
-        entity_browser_files_host::members::join(&dispatch, &back).await.expect("the join runs");
+        entity_sdk_files::members::join(&dispatch, &back).await.expect("the join runs");
         assert_eq!(
-            entity_browser_files_host::members::origin_of_async(&dispatch, &made.id).await.expect("read"),
+            entity_sdk_files::members::origin_of_async(&dispatch, &made.id).await.expect("read"),
             None,
             "⛔ the folder made here now says Carol shared it with us"
         );
         assert_eq!(
-            entity_browser_files_host::members::members_of(&peers.folder_peer(&me), &me, &made.id),
+            entity_sdk_files::members::members_of(&peers.folder_peer(&me), &me, &made.id),
             [carol],
             "the join still adds the second road to pull from"
         );
 
         // Control: a folder that is not here yet records who shared it.
         let theirs = SharedFolder { owner: carol.into(), folder_id: person_files::mint_folder_id(), label: "Trip".into(), versions: true, unsettled: false };
-        entity_browser_files_host::members::join(&dispatch, &theirs).await.expect("the join runs");
+        entity_sdk_files::members::join(&dispatch, &theirs).await.expect("the join runs");
         assert_eq!(
-            entity_browser_files_host::members::origin_of_async(&dispatch, &theirs.folder_id).await.expect("read").as_deref(),
+            entity_sdk_files::members::origin_of_async(&dispatch, &theirs.folder_id).await.expect("read").as_deref(),
             Some(carol),
             "control arm: a joined folder records who shared it"
         );

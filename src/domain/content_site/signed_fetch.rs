@@ -2,7 +2,7 @@
 //! (`DESIGN-2026-12-07-g` §13, B-324 slice 4b) and is re-exported here; its tests stay, because
 //! they publish with this crate's projector.
 
-pub use entity_browser_published_host::signed_fetch::*;
+pub use entity_sdk_published::signed_fetch::*;
 
 // What the tests read beside the re-export: the body's own imports came with it to the package.
 #[cfg(test)]
@@ -326,6 +326,63 @@ mod tests {
             );
         }
         println!("discriminator: {} declared blob(s), each terminal when withheld and retryable when unreachable", declared.len());
+    }
+
+    /// ⛔ **A withheld entity names the node that declared it** (`B-340`;
+    /// `EXTENSION-TREE` §3.8 R3, arch `-08-t` BR-08t-1: a consumer holding only
+    /// the child cannot locate the cut). Every blob the walk fetches is
+    /// withheld in turn, and each `declared_by` must be the signed root or a
+    /// node this walk read, and its bytes must NAME the missing hash, except the
+    /// signature's body, whose cut point is the root it signs. Red when
+    /// `PumpFetcher` drops the kernel's declarer (every miss then names the
+    /// root, and the leaf's parent is a trie node).
+    #[test]
+    fn a_withheld_entity_names_the_node_that_declared_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let pin = publish_into(dir.path(), 0x3c, BODY);
+        let warm = DirSource::new(dir.path());
+        block_on(resolve_signed(&warm, &pin, KEY)).expect("resolves clean");
+        let fetched = warm.fetched.borrow().clone();
+        let hex_of = |u: &str| u.rsplit('/').next().unwrap().trim_end_matches(".bin").to_string();
+        let root_hex = fetched
+            .iter()
+            .find(|u| u.contains("system/signature/"))
+            .map(|u| hex_of(u))
+            .expect("the walk asks for the root's signature");
+        let blobs: BTreeMap<String, String> =
+            fetched.iter().filter(|u| u.contains("/content/")).map(|u| (hex_of(u), u.clone())).collect();
+        let read = |url: &str| std::fs::read(dir.path().join(url.trim_start_matches('/'))).unwrap();
+        let mut by_a_node = 0;
+        for (missing_hex, url) in &blobs {
+            let path = dir.path().join(url.trim_start_matches('/'));
+            let kept = std::fs::read(&path).unwrap();
+            std::fs::remove_file(&path).unwrap();
+            let got = block_on(resolve_signed(&DirSource::new(dir.path()), &pin, KEY));
+            std::fs::write(&path, &kept).unwrap();
+            let Err(SignedFetchError::IncompleteWalk(w)) = got else { panic!("withholding {url}: {got:?}") };
+            assert_eq!(&w.missing, missing_hex, "the cut names what was withheld");
+            assert_ne!(w.declared_by, w.missing, "{url}: an entity does not declare itself");
+            let declarer = if w.declared_by == root_hex {
+                read(&pin.layout.manifest_url)
+            } else {
+                by_a_node += 1;
+                read(blobs.get(&w.declared_by).unwrap_or_else(|| {
+                    panic!("{url}: declared by {}, neither the root nor a node this walk read", w.declared_by)
+                }))
+            };
+            // The digest, past the one-byte format code (`Hash::to_hex`).
+            let digest: Vec<u8> = (2..missing_hex.len())
+                .step_by(2)
+                .map(|i| u8::from_str_radix(&missing_hex[i..i + 2], 16).unwrap())
+                .collect();
+            let names = declarer.windows(digest.len()).any(|x| x == digest.as_slice());
+            let signature_body = w.declared_by == root_hex && !names;
+            assert!(
+                names || signature_body,
+                "{url}: its declarer {} does not name it", w.declared_by
+            );
+        }
+        assert!(by_a_node > 0, "the leaf's declarer is the trie node above it, not the root: {blobs:?}");
     }
 
     /// A tree with its trie closure stripped resolves nothing, and does so

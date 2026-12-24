@@ -159,7 +159,7 @@ impl FallbackReason {
     }
 }
 
-pub use entity_browser_feed_host::body::{BlobMiss, BodyBlob};
+pub use entity_sdk_feed::body::{BlobMiss, BodyBlob};
 
 /// Decide how to draw one entry body, for a caller holding **no resolved
 /// pointer**.

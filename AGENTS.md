@@ -99,10 +99,10 @@ must make us stronger, not weaker*).
 ## Build & test
 
 ```bash
-make test          # native suite + two NAMED members: `-p entity-browser-{backend,dispatch}`
+make test          # native suite + `-p entity-browser-backend`; `entity-sdk-*` tests are core-rust's
 make test-tauri    # ⛔⛔ ZERO TESTS since 11-26 (i) — they moved to `backend/`. It only
                    # COMPILES the excluded crate. **Never read its green as coverage.**
-make lint          # Clippy (app + backend + dispatch, all named) + UI/i18n/hygiene linters
+make lint          # Clippy (app + backend) + UI/i18n/hygiene linters
 make lint-tauri    # ⛔ clippy -D warnings for src-tauri, invisible to `make lint`
                    # (excluded) ⇒ **the shell's only gate with teeth**; catches a
                    # dropped `Fatal` (`B-130` `#[must_use]`). In `make check`.
@@ -120,7 +120,7 @@ make preview SCENARIO=federated  # a whole deployment, served + checked (B-132)
 
 ⭐ **`make help` for the rest** — release/`dist`, `site`, the `e2e-webrtc-*` legs, `csp-probe`,
 `noscript-check`, `crossimpl-*`, `registry`, `federation`, `pair-serve`, and the knobs each takes.
-**The Makefile is the only complete list** (`grep -E '^[a-z][a-z0-9_-]*:' Makefile` ⇒ 125 targets,
+**The Makefile is the only complete list** (`grep -E '^[a-z][a-z0-9_-]*:' Makefile` ⇒ 131 targets,
 against `make help`'s ~40 — hand-maintained, drifts, `AP77`). ⛔ **Not `guides/TOOLS.md`** (`B-115`:
 declared *"every make target"*, covered none of nine checked). ⚠ Some e2e targets exit
 **2 = INCONCLUSIVE**, not a pass, and `crossimpl-wb-feed-live` needs `XI_CORE_GO_REF` pinned —
@@ -227,8 +227,8 @@ one (`tools/part-map.py --check`). **What each holds and where new code goes:
   `files/{id}/` + `.folder`, `B-106`). The records, the id, F-2/F-3/F-4/F-8. ⛔ **A new place a
   file lives: `specs/MODEL-WHERE-FILES-LIVE.md` first.**
 - ⭐ `domain/files/folder_sync.rs` — **keep a shared folder on this peer** (`B-122`): `pull` + a byte pass; *kept* only off the bytes.
-- ⭐ **Both bodies, with `file_offer` and `share`, are in `files-host/`** (the loop, page and B) over
-  `convention/` (paths); the app keeps the `Peers`-bound half and re-exports (`DESIGN-27-a` slice 5).
+- ⭐⭐ **The kinds and all they stand on are core-rust `bindings/sdk-conventions/*` (`entity-sdk-*`; ours, `B-345`):**
+  files, feed, chat, port, dispatch, convention…; the app keeps the `Peers`-bound half, re-exports.
 - `domain/files/{file_kinds,user_files,kept_files}.rs` — the File Manager's legacy model. **Its
   *private* vs *shared* is a second permission system (AP57)** — three types with one body, three
   content namespaces, sharing by copy — being unwound onto grants (`B-9`, `AUDIT-2026-09-14-d-…`).
@@ -250,7 +250,7 @@ one (`tools/part-map.py --check`). **What each holds and where new code goes:
   `tokio::spawn` without creating a runtime** — a headless binary must supply process, runtime and
   signal handling, and none exists (`specs/MODEL-NATIVE-HOST-RUNTIME.md` §0).
   `tools/e2e/` + `tests/e2e_worker.rs` — Worker E2E.
-- `dispatch/` (`entity-browser-dispatch`) — the arm-agnostic dispatch floor: `DispatchHandle`,
+- `entity-sdk-dispatch` — the arm-agnostic floor: `DispatchHandle`,
   `fence`, `remote_read`, re-exported by `adapters::entity` at the old paths. ⚠ **CONTINGENT** — its
   stated purpose (hosting our duty on B) was retired by `AUDIT-2026-11-27-b`; it survives only for
   the byte leg, and `BR-25a-2` would delete even that. ⛔ **No spawner there.**
@@ -290,9 +290,9 @@ arch rules the contract. The 11-11 *"small fix is ours"* licence is scoped to `b
   table above says is **ours, just not here**. `EntitySDK`, `PeerContext`, `PeerManager`,
   `register_handler` and the `subscription` primitives live there. Likewise `entity-shell` at
   `bindings/shell/`.
-- **Don't bake app conventions into the SDK** — path namespaces (`app/entity-browser/...`),
-  persistence locations, renderer/runtime types stay here (`app_paths.rs`, `persistence.rs`). No
-  app-tier state fields on `PeerManager` or any SDK type.
+- **Don't bake this app into an SDK** — its namespace (`APP_ID`), persistence, renderer types stay
+  here (`base/app_paths.rs`). The convention SDK has only `CONVENTION_NS`, a
+  wire fact (`DESIGN-2026-12-09-f` §3). No app-tier state on SDK types.
 - **Upstream architecture docs win on overlap** with an internal doc.
   `PEER-SDK-ARM-ARCHITECTURE-REVIEW.md` is the authoritative arm model (prose arch docs on that
   topic are stale).

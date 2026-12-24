@@ -2,7 +2,7 @@
 //! live tests stay, because they drive two of this crate's peers.
 
 #[cfg(not(target_arch = "wasm32"))] // its readers here are the native publish path and tests (the page reads the held copy, B-324 4e)
-pub use entity_browser_exchange_host::tree::PeerTreeSource;
+pub use entity_sdk_exchange::tree::PeerTreeSource;
 
 // ---------------------------------------------------------------------------
 // The live gates — two real peers, one real connection, no HTTP anywhere.

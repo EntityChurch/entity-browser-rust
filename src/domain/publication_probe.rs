@@ -367,7 +367,7 @@ mod tests {
         assert_eq!(classify_key(Err(SignedFetchError::Absent)), Publishes::No);
         for e in [
             SignedFetchError::Transport("down".into()),
-            SignedFetchError::IncompleteWalk(crate::domain::content_site::signed_fetch::Withheld { missing: "cut".into(), declared_by: None, detail: "404".into() }),
+            SignedFetchError::IncompleteWalk(crate::domain::content_site::signed_fetch::Withheld { missing: "cut".into(), declared_by: "parent".into(), detail: "404".into() }),
             SignedFetchError::Verify("bad sig".into()),
             SignedFetchError::Declined("seq rollback".into()),
             SignedFetchError::Budget,
@@ -390,7 +390,7 @@ mod tests {
         let cases = [
             (SignedFetchError::Transport("x".into()), "origin", "x"),
             // A withheld closure's detail is its cut point and what the origin said.
-            (SignedFetchError::IncompleteWalk(crate::domain::content_site::signed_fetch::Withheld { missing: "x".into(), declared_by: None, detail: "404".into() }), "origin", "x: 404"),
+            (SignedFetchError::IncompleteWalk(crate::domain::content_site::signed_fetch::Withheld { missing: "x".into(), declared_by: "parent".into(), detail: "404".into() }), "origin", "x (declared by parent): 404"),
             (SignedFetchError::Verify("x".into()), "publisher", "x"),
             (SignedFetchError::Declined("x".into()), "reader", "x"),
         ];

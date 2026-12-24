@@ -9,12 +9,13 @@
 
 use std::rc::Rc;
 
-pub use entity_browser_exchange_host::declarations::*;
-pub use entity_browser_exchange_host::kept_current::{KeptKind, Status};
+pub use entity_sdk_exchange::declarations::*;
+pub use entity_sdk_exchange::kept_current::{KeptKind, Status};
+use entity_sdk_exchange::kept_current::HostPorts;
 #[cfg(test)]
-pub use entity_browser_exchange_host::kept_current::{declaration_prefixes, kept_set, KeptCurrent};
-pub use entity_browser_files_host::kept::conversation_shares;
-use entity_browser_host_port::port::HostPeer;
+pub use entity_sdk_exchange::kept_current::{declaration_prefixes, kept_set, KeptCurrent};
+pub use entity_sdk_chat::kept::conversation_shares;
+use entity_sdk_port::port::HostPeer;
 use entity_sdk::exchange::{LocalBoxFuture, Trigger};
 
 use crate::domain::apps::adoption;
@@ -28,14 +29,14 @@ pub fn app_catalog_subject(publisher: &str) -> KeptSubject {
 }
 
 /// The page's named extras: the kinds it keeps beyond the standard ones (`peer-duties`).
-pub fn page_extra_kinds() -> Vec<Rc<dyn KeptKind>> {
+pub fn page_extra_kinds() -> Vec<Rc<dyn KeptKind<HostPorts>>> {
     vec![Rc::new(AppCatalogKind)]
 }
 
 /// Every kind the page keeps: the standard ones, then its extras. (The roster composes the same.)
 #[cfg(test)]
-pub fn page_kinds() -> Vec<Rc<dyn KeptKind>> {
-    let mut kinds = entity_browser_peer_duties::standard_kinds();
+pub fn page_kinds() -> Vec<Rc<dyn KeptKind<HostPorts>>> {
+    let mut kinds = entity_sdk_duties::standard_kinds();
     kinds.extend(page_extra_kinds());
     kinds
 }
@@ -44,7 +45,7 @@ pub fn page_kinds() -> Vec<Rc<dyn KeptKind>> {
 /// HTTP cache every Apps surface already reads. Declared by each adoption.
 pub struct AppCatalogKind;
 
-impl KeptKind for AppCatalogKind {
+impl KeptKind<HostPorts> for AppCatalogKind {
     fn kind(&self) -> &'static str {
         APP_CATALOG
     }
@@ -67,7 +68,7 @@ impl KeptKind for AppCatalogKind {
         let art = ForeignArtifact::ApplicationCatalog { peer: publisher.clone() };
         // Captured now: nothing borrows the port across the await.
         let held = foreign_cache::held_hash_at(port, &art);
-        let origin = entity_browser_published_host::origins::origin_of(port, &publisher);
+        let origin = entity_sdk_published::origins::origin_of(port, &publisher);
         let writer = port.dispatch().map(|d| crate::adapters::entity::writer_handle::WriterHandle::from_dispatch(&d));
         let src = port.bytes();
         Some(Box::pin(async move {
@@ -191,8 +192,9 @@ mod tests {
     use super::*;
     use crate::adapters::entity::peers::memory_transport_tests::spawn_peer_on_registry;
     use crate::adapters::entity::peers::Peers;
-    use entity_browser_feed_host::kept::{kept_subject as feed_subject, KIND as FEED};
-    use entity_browser_files_host::kept::{conversation_subject, folder_subject, CONVERSATION, FOLDER};
+    use entity_sdk_feed::kept::{kept_subject as feed_subject, KIND as FEED};
+    use entity_sdk_chat::kept::{conversation_subject, CONVERSATION};
+    use entity_sdk_files::kept::{folder_subject, FOLDER};
 
     /// The page's kept set over its own port: every kind it keeps.
     fn page_kept_set(peers: &Peers, me: &str) -> Vec<Kept> {
@@ -202,7 +204,7 @@ mod tests {
     use crate::domain::feed::feed_follows;
     use crate::domain::files::{folder_sync, person_files};
     use crate::domain::share::{self, conversation, Share};
-    use entity_browser_files_host::members::add_member;
+    use entity_sdk_files::members::add_member;
     use entity_peer::transport::MemoryTransportRegistry;
 
     const NOW: u64 = 1_765_000_000_000;
@@ -248,7 +250,7 @@ mod tests {
         let dispatch = peers.dispatch_handle(&me).expect("routed");
         let writer = peers.writer_handle_for(&me).expect("a local writer");
         let (author, member, chat, publisher) = (other(), other(), other(), other());
-        let declarations = Declarations::new(&peers.folder_peer(&me), &declaration_prefixes(&page_kinds(), &me));
+        let declarations = Declarations::new(&peers.folder_peer(&me) as &dyn entity_sdk_port::port::HostPeer, &declaration_prefixes(&page_kinds(), &me));
         assert!(declarations.take_changed(), "the first look is a start-up pass");
 
         // A follow, a folder member, a conversation share, an adoption.
@@ -261,7 +263,7 @@ mod tests {
         // Not declarations, under the same prefixes: another type at a follow's
         // address, and a share that is not a conversation's.
         let stray = entity_entity::Entity::new("app/feed/not-a-follow", entity_ecf::to_ecf(&entity_ecf::Value::Map(vec![]))).unwrap();
-        peers.seed_write(&me, entity_browser_convention::app_paths::feed_follow_path(entity_browser_convention::app_paths::APP_ID, &me, &other()), stray);
+        peers.seed_write(&me, entity_sdk_convention::app_paths::feed_follow_path(entity_sdk_convention::app_paths::CONVENTION_NS, &me, &other()), stray);
         let folder_share = Share::folder(&me, &folder.id, "Notes", vec![share::AudienceMember::direct(other(), NOW)], NOW);
         share::publish_share(&writer, &me, &folder_share).expect("a share");
 
@@ -374,7 +376,7 @@ mod tests {
         peers.seed_write(&me, adoption::adoption_path(&me, &publisher, "calc"), adopted.to_entity());
 
         let inner = peers.folder_peer(&me);
-        let port = entity_browser_host_port::port::WithBytes { inner: &inner, bytes: Some(std::rc::Rc::new(FixtureBinSource(fx))) };
+        let port = entity_sdk_port::port::WithBytes { inner: &inner, bytes: Some(std::rc::Rc::new(FixtureBinSource(fx))) };
         let mut duty = KeptCurrent::new(&port, page_extra_kinds());
         let art = ForeignArtifact::ApplicationCatalog { peer: publisher.clone() };
         let subject = app_catalog_subject(&publisher);

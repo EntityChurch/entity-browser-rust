@@ -25,7 +25,7 @@ use entity_entity::Entity;
 use crate::adapters::entity::peers::Peers;
 
 /// The chat message entity type, per the convention (`app/chat/message`).
-pub const MESSAGE_TYPE: &str = entity_browser_convention::chat::CHAT_MESSAGE_TYPE;
+pub const MESSAGE_TYPE: &str = entity_sdk_convention::chat::CHAT_MESSAGE_TYPE;
 
 /// Upper bound on one message body (chars). A chat line is short; this only
 /// exists so a pathological multi-megabyte paste can't be hashed, stored,

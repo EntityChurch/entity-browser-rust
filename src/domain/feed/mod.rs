@@ -209,4 +209,4 @@ pub mod feed_keep;
 mod feed_current_tests;
 
 // The records moved to `feed-host` (B-324 slice 4c); every `domain::feed::` path still resolves.
-pub use entity_browser_feed_host::records::*;
+pub use entity_sdk_feed::records::*;
