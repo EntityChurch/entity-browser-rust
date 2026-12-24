@@ -1301,7 +1301,7 @@ LINT_CHECKS := ./tools/ui-lint.sh ./tools/net-lint.sh ./tools/foreign-cache-lint
   "python3 tools/build-knob-lint.py --check" "python3 tools/state-ledger-lint.py" "python3 tools/focus-read-lint.py" "python3 tools/window-logic-lint.py" "python3 tools/convention-ns-lint.py" "python3 tools/peer-folders-lint.py" "python3 tools/peers-port-ratchet.py" "python3 tools/auto-reclaim.py --self-test" "python3 tools/domain-shrink-ratchet.py" "python3 tools/handoff-ruled-order-lint.py" "python3 tools/theme-token-lint.py"
 lint: image
 	@./tools/make-recipe-lint.sh
-	$(call RUN,cargo clippy -- -D warnings && cargo clippy --tests -- -D warnings && cargo clippy --features e2e --tests -- -D warnings && $(foreach p,$(MEMBER_PKGS),cargo clippy -p $(p) --all-targets -- -D warnings &&) ./tools/run-parallel.sh $(LINT_CHECKS))
+	$(call RUN,./tools/lockfile-check.sh && cargo clippy -- -D warnings && cargo clippy --tests -- -D warnings && cargo clippy --features e2e --tests -- -D warnings && $(foreach p,$(MEMBER_PKGS),cargo clippy -p $(p) --all-targets -- -D warnings &&) ./tools/run-parallel.sh $(LINT_CHECKS))
 
 # Tier-1 fmt = autoformat (writes), in-container.
 fmt: image

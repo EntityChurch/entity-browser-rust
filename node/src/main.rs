@@ -17,7 +17,7 @@ use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::Duration;
 
-use entity_browser_backend::{app_server, backend_log, domain_build, host, persistence, Backend, Fatal};
+use entity_browser_backend::{app_server, backend_log, builds, domain_build, host, persistence, Backend, Fatal};
 
 mod embedded {
     include!(concat!(env!("OUT_DIR"), "/assets.rs"));
@@ -86,6 +86,18 @@ fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.first().map(String::as_str) == Some("build") {
         return build(&args[1..]);
+    }
+    if args.first().map(String::as_str) == Some("tree") {
+        return tree(&args[1..]);
+    }
+    // ⛔ Any other word is refused, never ignored: with no verb this binary IS B, on the shared peer store,
+    // and `entity-browser-node --help` once started it there (12-23 (h)).
+    if let Some(word) = args.first() {
+        eprintln!(
+            "entity-browser-node: unknown `{word}`. With no arguments it runs B; `build …` builds a published \
+             repository headless (`make domain-build`); `tree <dir> [--paths=a,b]` prints a directory's bundle name."
+        );
+        return ExitCode::from(2);
     }
 
     if embedded::ASSETS.is_empty() {
@@ -185,6 +197,56 @@ fn build(args: &[String]) -> ExitCode {
             ExitCode::from(1)
         }
         None => ExitCode::from(1),
+    }
+}
+
+/// ⭐ **`tree <dir> [--paths=a,b] [--scratch=<dir>]`: the bundle name a build input over those paths of
+/// `dir` is handed** (BUILD-FILE §3, `B-480`), as B versions `dir`: the value a build file's `tree` pin
+/// writes. Prints the hex on stdout. Exit `0`, `1` it could not be read, `2` the words were wrong.
+fn tree(args: &[String]) -> ExitCode {
+    const USAGE: &str = "entity-browser-node tree <dir> [--paths=a,b] [--scratch=<dir>]";
+    let (mut dir, mut paths, mut scratch) = (None, None, None);
+    for a in args {
+        match a.split_once('=') {
+            Some(("--paths", v)) => paths = Some(v.split(',').map(|p| p.trim_end_matches('/').to_string()).collect::<Vec<_>>()),
+            Some(("--scratch", v)) => scratch = Some(std::path::PathBuf::from(v)),
+            None if dir.is_none() && !a.starts_with("--") => dir = Some(std::path::PathBuf::from(a)),
+            _ => {
+                eprintln!("entity-browser-node tree: `{a}` is not a word of tree\nusage: {USAGE}");
+                return ExitCode::from(2);
+            }
+        }
+    }
+    let Some(dir) = dir else {
+        eprintln!("entity-browser-node tree: which directory?\nusage: {USAGE}");
+        return ExitCode::from(2);
+    };
+    let Some(scratch) = scratch.or_else(|| {
+        std::env::var_os("XDG_CACHE_HOME")
+            .map(std::path::PathBuf::from)
+            .or_else(|| std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".cache")))
+            .map(|c| c.join("entity-browser-node"))
+    }) else {
+        eprintln!("entity-browser-node tree: no cache directory (XDG_CACHE_HOME, HOME): give --scratch");
+        return ExitCode::from(2);
+    };
+    if let Err(e) = std::fs::create_dir_all(&scratch) {
+        eprintln!("entity-browser-node tree: {}: {e}", scratch.display());
+        return ExitCode::from(1);
+    }
+    let runtime = match tokio::runtime::Builder::new_multi_thread().enable_all().build() {
+        Ok(rt) => rt,
+        Err(e) => return refuse(&Fatal { message: format!("cannot start an async runtime: {e}") }),
+    };
+    match runtime.block_on(builds::tree_of_dir(&dir, paths.as_deref(), &scratch)) {
+        Ok(name) => {
+            println!("{}", name.to_hex());
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("entity-browser-node tree: {e}");
+            ExitCode::from(1)
+        }
     }
 }
 

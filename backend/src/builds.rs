@@ -12,7 +12,7 @@
 //!   probe's reason. A `config.toml` that still names `workload_runner = "<repository>@sha256:<digest>"`
 //!   (the old opt-in) probes on that image at start as well; it is no longer needed.
 //! - **To the manager only**, as entries in its one policy entry ([`grant_entries`]): `apply` and
-//!   `stop` for `container-stack` over B's instances, and the reads of what a build leaves — the run
+//!   `stop` for `container-stack` and ⭐ `native-stack` over B's instances, and the reads of what a build leaves — the run
 //!   records under `host/workload/`, the kept runs and build records under `app/builds/`, and the
 //!   bundles B holds as inputs (§4.2's row 1: a caller binds only a bundle it could already `get`).
 //! - ⭐ **A build's bytes, through its run** (`B-381`): `app/builds` is served beside
@@ -32,9 +32,11 @@
 //!   `entity_sdk_builds_handler::build_grants`.
 //!
 //! - ⭐ **The host fetches the images** (RUNNER §2; `entity_sdk_workload::images`): before each step of
-//!   a build the step's image is made held — held, else pulled, else built from the recipe the build
-//!   file's `[image]` names in the version. The runner itself never pulls. A machine that never ran
-//!   `make image` builds (`B-406`).
+//!   a build the step's image is made held. A foreign image is held, else pulled by digest. ⭐⭐ **An
+//!   image the build makes is a step** (BUILD-FILE §5, D3e; `B-480`): the image step runs on B's own
+//!   container engine (`native-stack`, RUNNER §3: the host as a runner, no sandbox, never hermetic),
+//!   its output an OCI layout, and every step above it runs on the digest that layout holds, whatever
+//!   it is. The runner itself never pulls. **A machine that holds no image of ours builds.**
 //!
 //! ⚠ **Which machine it acts on** (`memory/containers-and-the-host`): under `make tauri-run` B runs
 //! inside the build image, which has no podman, so the probe fails and B serves and refuses;
@@ -103,7 +105,10 @@ async fn install_with(
     time_ms: Option<u64>,
 ) -> Result<Served, String> {
     std::fs::create_dir_all(&scratch).map_err(|e| format!("builds: {}: {e}", scratch.display()))?;
-    let supervisor = Supervisor::new(ctx, driver.clone(), scratch);
+    // ⭐ The host as a runner too (RUNNER §3): what a build's image step runs on, the engine B runs
+    // every other step on. Probed on the first image step, as podman is on the first step's image.
+    let native: Arc<dyn Driver> = Arc::new(entity_sdk_workload::native::NativeDriver::new());
+    let supervisor = Supervisor::with_drivers(ctx, vec![driver.clone(), native], scratch);
     supervisor.probe_on_first_apply(ceilings.clone(), time_ms);
     let registered = entity_sdk_workload::install_on(ctx, supervisor.clone()).await?;
     let bytes = entity_sdk_builds_handler::install_with_images(ctx, ctx.peer_id(), images)
@@ -153,7 +158,8 @@ pub async fn probe(served: &Served) -> Result<(), String> {
 }
 
 /// **The manager's entries for builds.** One per handler (K-24: a handshake mint drops an entry no
-/// single advertised entry covers): `apply` and `stop` naming `container-stack`, with
+/// single advertised entry covers): `apply` and `stop` naming `container-stack` and `native-stack`
+/// (a build's image step runs as the host, RUNNER §3: the manager already governs B), with
 /// `allowances.reach` so a step that asks for the network is given it; `get` over what a
 /// build leaves and the bundles held as inputs; `subscribe` over the run records, so a window
 /// watches a run rather than polling it; `get-request` on `app/builds` over the kept runs, for
@@ -164,7 +170,10 @@ pub fn grant_entries(backend_pid: &str) -> Vec<GrantEntry> {
     let mut allowances = BTreeMap::new();
     allowances.insert(
         "payload_kinds".to_string(),
-        Value::Array(vec![Value::Text(entity_sdk_workload::records::KIND_CONTAINER_STACK.to_string())]),
+        Value::Array(vec![
+            Value::Text(entity_sdk_workload::records::KIND_CONTAINER_STACK.to_string()),
+            Value::Text(entity_sdk_workload::records::KIND_NATIVE_STACK.to_string()),
+        ]),
     );
     // A build step that says `network = true` is given the network (B-381; WORKLOAD Am. 12 §20:
     // `allowances.reach` is APPLICATION §7's map, and the runner serves `connect: "any"`).
@@ -200,6 +209,38 @@ pub fn grant_entries(backend_pid: &str) -> Vec<GrantEntry> {
     .into_iter()
     .chain(entity_sdk_builds_handler::build_grants(backend_pid, None))
     .collect()
+}
+
+/// ⭐ **Hold what a build input hands its step** (BUILD-FILE §3): the version's files over its `paths`,
+/// read back from B's own store and checked against the name the build hands
+/// (`entity_sdk_repos::build::source_files`). Idempotent.
+pub async fn hold_source(ctx: &Arc<PeerContext>, source: &entity_sdk_repos::build::Source) -> Result<(), String> {
+    let dispatch = entity_sdk_dispatch::dispatch_handle::DispatchHandle::Direct(ctx.clone());
+    let entries = entity_sdk_repos::build::source_files(&dispatch, source)
+        .await
+        .map_err(|e| format!("builds: input {}: {e}", source.repo.as_str()))?;
+    let bundle = entity_sdk_workload::bundle::Bundle { name: source.bundle, entries, report: Vec::new() };
+    entity_sdk_workload::bundle::hold(ctx, &bundle).await
+}
+
+/// ⭐ **The tree a build input over `paths` of `dir` is handed** (BUILD-FILE §3, `B-480`): `dir` staged as B
+/// versions it (`entity_sdk_repos::dir::stage`: as its git sees it, else every file), lifted on a
+/// throwaway peer, narrowed to `paths` and named. The number a build file's `tree` pin writes, so a pin
+/// is computed by the reading B does, never by a second rule. `scratch` holds the staged copy, removed after.
+pub async fn tree_of_dir(dir: &std::path::Path, paths: Option<&[String]>, scratch: &std::path::Path) -> Result<Hash, String> {
+    let staged = scratch.join("tree-stage");
+    let (from, to) = (dir.to_path_buf(), staged.clone());
+    tokio::task::spawn_blocking(move || entity_sdk_repos::dir::stage(&from, &to))
+        .await
+        .map_err(|e| format!("staging {}: {e}", dir.display()))?
+        .map_err(|e| format!("staging {}: {e}", dir.display()))?;
+    let ctx = entity_sdk::PeerContextBuilder::new()
+        .keypair(entity_crypto::Keypair::generate())
+        .build()
+        .map_err(|e| format!("a peer to lift on: {e}"))?;
+    let lifted = entity_sdk_workload::bundle::lift_dir(&ctx, &staged).await;
+    let _ = std::fs::remove_dir_all(&staged);
+    entity_sdk_repos::build::tree_name(&lifted?.entries, paths)
 }
 
 /// ⭐ **Hold `version`'s files as a bundle on this peer** (FILE-BUNDLE §2.3), so a build may name it

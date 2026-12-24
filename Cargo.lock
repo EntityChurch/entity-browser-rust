@@ -1913,6 +1913,8 @@ dependencies = [
  "entity-sdk-file-bundle",
  "entity-store",
  "entity-types",
+ "serde_json",
+ "sha2",
  "tokio",
  "toml",
  "tracing",

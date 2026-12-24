@@ -174,7 +174,7 @@ pub struct Bridges<'a> {
 ///   reads of its processes ([`crate::terminal::grant_entries`]). Not delegable on purpose — no
 ///   profile `backend_auth` offers confers it.
 /// - **builds**, only when B serves `host/workload` (`builds`, arch `-15-q`): `apply` and `stop` for
-///   `container-stack`, and the reads of what a build leaves ([`crate::builds::grant_entries`]). Not
+///   `container-stack` and `native-stack` (a build's image step, on B's engine), and the reads of what a build leaves ([`crate::builds::grant_entries`]). Not
 ///   delegable, as the terminal is not.
 pub(crate) fn manager_grants(backend_pid: &str, bridges: Bridges<'_>) -> Vec<GrantEntry> {
     let scoped = |p: &str| format!("/{}/{}", backend_pid, p);
@@ -612,10 +612,10 @@ mod tests {
     }
 
     /// BR-15q-1: no build is granted unless B serves `host/workload`; when it does, ONE entry starts and
-    /// stops `container-stack` jobs (WL-1: the kind on the entry that authorizes), and the reads are
+    /// stops `container-stack` and `native-stack` jobs (WL-1: the kinds on the entry that authorizes), and the reads are
     /// what a build leaves and the bundles held as inputs (§4.2 row 1), never anything wider.
     #[test]
-    fn builds_are_granted_only_when_served_and_name_their_one_kind() {
+    fn builds_are_granted_only_when_served_and_name_their_kinds() {
         let off = decode_grants(&build_manager_grant_entity("BPID", "SPID", Bridges::default()).unwrap());
         let workload = entity_sdk_workload::PATTERN.to_string();
         assert!(!off.iter().any(|g| g.handlers.include.contains(&workload)), "a B serving no builds grants none");
@@ -625,7 +625,11 @@ mod tests {
         assert_eq!(apply.len(), 1);
         assert_eq!(apply[0].resources.include, vec!["/BPID/host/workload/*".to_string()]);
         let kinds = apply[0].allowances.as_ref().and_then(|a| a.get("payload_kinds")).cloned();
-        assert_eq!(kinds, Some(Value::Array(vec![Value::Text("container-stack".into())])));
+        assert_eq!(
+            kinds,
+            Some(Value::Array(vec![Value::Text("container-stack".into()), Value::Text("native-stack".into())])),
+            "a container step, and a build's image step on B's own engine (RUNNER §3, BUILD-FILE D3e)"
+        );
         let reach = apply[0].allowances.as_ref().and_then(|a| a.get("reach")).cloned();
         assert_eq!(
             reach,

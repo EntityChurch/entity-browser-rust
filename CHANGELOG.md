@@ -12,8 +12,21 @@ downloading the artifact.
 
 ## [Unreleased]
 
+### Added
+
+- **The desktop's Windows installer is built from this repository's build file**, beside the Linux AppImage,
+  in a chain of its own: a Windows failure never stops the Linux build, nor the other way, and
+  `entity-browser-node build --steps=windows` builds one platform. Microsoft's CRT and Windows SDK are taken
+  at pinned versions and checked against one digest.
+- **The build names exactly which entity-core-rust it builds with**, by the contents of the paths it
+  compiles, so a builder holding any other core refuses instead of building something else.
+  `entity-browser-node tree <dir> --paths=…` prints the value.
+
 ### Fixed
 
+- **A gallery picture opens in the zoom viewer on a site read over the web.** A thumbnail links its
+  whole picture, and that picture was never fetched with the page, so clicking it tried to open a page
+  that does not exist. The pictures a page links are now fetched with it.
 - **Reading code in Repositories on a phone.** Line numbers no longer jump while you
   scroll sideways on a touch screen or a narrow window, and a new **Wrap lines**
   button beside the file's name wraps long lines instead, remembered for every

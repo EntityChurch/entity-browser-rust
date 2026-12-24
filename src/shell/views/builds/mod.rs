@@ -1665,6 +1665,9 @@ mod tests {
             state,
             why: None,
             steps: vec![step("deps", StepState::Ran), step("app", StepState::Pending)],
+            asked: None,
+            plans: Default::default(),
+            plan_runs: Default::default(),
         };
         let mut s = State {
             runner: Load::Ready(None),
@@ -1727,6 +1730,9 @@ mod tests {
             state,
             why: None,
             steps: vec![Step { step: "app".into(), state: StepState::Running, run: Some("app".into()), why: None }],
+            asked: None,
+            plans: Default::default(),
+            plan_runs: Default::default(),
         };
         assert_eq!(named_run(Some(&b(Walk::Walking)), &rows).map(|r| r.at.as_str()), Some("app"));
         assert!(named_run(Some(&b(Walk::Ended)), &rows).is_none());

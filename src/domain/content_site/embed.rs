@@ -43,12 +43,14 @@
 //! Routed; not repaired here, because the repair is a design question about
 //! whether SITE's asset model becomes `Embed` entities.
 
-// The markdown → embed lowering is `ingest`'s (native-only); its four items carry that gate.
+// The markdown → embed lowering is `ingest`'s (native-only); its items carry that gate. Reading which pictures a
+// page links ([`linked_picture_refs`]) is every reader's, so the parser and its options are not gated.
 
 use std::ops::Range;
 
 #[cfg(not(target_arch = "wasm32"))]
-use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
+use pulldown_cmark::TagEnd;
+use pulldown_cmark::{Event, Options, Parser, Tag};
 
 /// One embedded asset — the L5 understanding of an image/figure/media node.
 /// Today only images are produced; the type generalizes (a `media_type`
@@ -64,7 +66,6 @@ pub struct Embed {
 
 /// The markdown options the site renderer uses — kept in sync with
 /// [`super::render::markdown_to_html`] so offset spans match what is rendered.
-#[cfg(not(target_arch = "wasm32"))]
 fn md_options() -> Options {
     Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS
 }
@@ -123,6 +124,27 @@ pub fn embed_refs(body: &str) -> Vec<String> {
         .into_iter()
         .map(|e| e.reference)
         .filter(|r| !r.is_empty() && seen.insert(r.clone()))
+        .collect()
+}
+
+/// ⭐ **The pictures `body` LINKS to, by reference** (meta `-23-l` MB-23l-1; `B-471`): a gallery thumbnail
+/// links its whole picture, `[::embed[…]{ref=assets/figures/a.png}](assets/figures/b.png)`, and the zoom
+/// viewer opens `b.png` only when the reader holds it. [`embed_refs`] names what a page embeds; this names
+/// the site-local picture links beside them, so a reader fetching a page over HTTP fetches them too, and
+/// a link to any other file (a PDF, a page) is left to its road. De-duplicated, order preserved.
+pub fn linked_picture_refs(body: &str) -> Vec<String> {
+    const PICTURES: [&str; 8] = ["png", "jpg", "jpeg", "gif", "webp", "svg", "avif", "bmp"];
+    let mut seen = std::collections::HashSet::new();
+    Parser::new_ext(body, md_options())
+        .filter_map(|event| match event {
+            Event::Start(Tag::Link { dest_url, .. }) => Some(dest_url.to_string()),
+            _ => None,
+        })
+        .filter(|r| {
+            let ext = r.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase()).unwrap_or_default();
+            PICTURES.contains(&ext.as_str()) && super::paths::asset_name_from_ref(r).is_some()
+        })
+        .filter(|r| seen.insert(r.clone()))
         .collect()
 }
 
@@ -294,6 +316,16 @@ mod tests {
         let stored = markdown_to_embed(body);
         let rendered_md = embed_to_markdown_image(&stored);
         assert_eq!(rendered_md, "![alt text](assets/figures/y.png)");
+    }
+
+    /// meta `-23-l`: a gallery's thumbnail links its whole picture; that link is named, a link to a page or to
+    /// another site's picture is not. Falsify: return every link ⇒ `guide` and the external URL are named, RED.
+    #[test]
+    fn a_page_names_the_pictures_it_links() {
+        let body = "[::embed[thumb]{ref=assets/figures/t.png}](assets/figures/full.png)\n\
+                    [again](assets/figures/full.png) · [a page](guide) · [a paper](assets/papers/a.pdf) · \
+                    [elsewhere](https://example.org/x.png) · [up](../assets/x.png)";
+        assert_eq!(linked_picture_refs(body), vec!["assets/figures/full.png".to_string()]);
     }
 
     #[test]

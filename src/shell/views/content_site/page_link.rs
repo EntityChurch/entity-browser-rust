@@ -277,6 +277,17 @@ mod tests {
         assert_eq!(decide(&href, &at("https://entitycoreprotocol.org"), &walked), Follow::Out);
     }
 
+    /// Arch `-23-e` BR-23e-1 (LR-7 Am. 2): a `via` hint never makes a base known. The carried reference names
+    /// `far.example` as its own origin and the link is at `far.example`; with no row for that peer, it leaves.
+    #[test]
+    fn a_via_hint_in_the_carried_reference_never_makes_its_base_known() {
+        let href = format!("https://far.example/?open=entity+ref://{EC}/app/repos?via=origin:https://far.example");
+        assert_eq!(decide(&href, &at("https://entitysystem.org"), &walked), Follow::Out);
+        // The same link, once the reader holds that base for that peer, is followed.
+        let held = |peer: &str| (peer == EC).then(|| "https://far.example".to_string());
+        assert_eq!(windows(&decide(&href, &at("https://entitysystem.org"), &held)).len(), 1);
+    }
+
     #[test]
     fn never_by_shape_at_another_base() {
         let here = at("https://entitysystem.org");

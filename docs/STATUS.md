@@ -105,8 +105,8 @@ profile is stored in one IndexedDB database, which is a one-way conversion.
     other devices that keep it too.
   - **A sync that never finishes gives up after 10 minutes**, so the next one can run. The cause of the
     rare sync that never finishes has not been found.
-  - **Folder sync has been checked only between copies of this app.** Another program that reads the
-    same files convention has not been tested against it.
+  - **Folder sync has been checked against one other program:** Workbench Go, one folder kept in both
+    directions between its shell and this app's desktop peer. No other program has been checked.
   - *Not checked for this version:* whether the experimental `?worker=1` mode still notices a change on
     a 30-second timer rather than at once.
   - **No longer limits:** many saves while two devices are apart no longer turn every changed file into

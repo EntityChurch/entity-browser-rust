@@ -1184,8 +1184,10 @@ pub async fn resolve_closure_with(
         // two-hop bytes, so the cache write-through can land them in MY store where
         // the renderer's resolver reads them. Site-local refs only
         // (`asset_name_from_ref` gates external/escaping refs). Best-effort.
+        // ⭐ And each picture it LINKS (meta `-23-l`): a gallery thumbnail's whole picture, which the zoom
+        // viewer opens only when held here; an embed alone left every gallery link dead on an HTTP domain.
         let mut names: Vec<String> = Vec::new();
-        for reference in super::embed::embed_refs(&page.body) {
+        for reference in super::embed::embed_refs(&page.body).into_iter().chain(super::embed::linked_picture_refs(&page.body)) {
             if let Some(name) = super::paths::asset_name_from_ref(&reference) {
                 if !names.contains(&name) {
                     names.push(name);

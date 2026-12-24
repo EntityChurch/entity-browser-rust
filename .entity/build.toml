@@ -1,26 +1,60 @@
-# What B runs to build this repository (`B-381`, `entity_sdk_workload::manifest`): its Linux desktop as
-# an AppImage, in two steps on our own build image (`make image`, the one `make host-run` builds):
-#   deps  given the network: the crates both lockfiles name and the tools trunk and Tauri download,
-#         each checked against what this repository pins (`tools/build-on-b/fetch.sh`)
-#   app   no network: the compile and the AppImage, from `deps`' output (`tools/build-on-b/build.sh`)
-# A step whose stack and inputs match a run that already succeeded is not run again. Each step's `src`
-# is the version being built; `core` is whatever version of entity-core-rust B holds (`make host-run
-# REPOS=". ../entity-core-rust"`), recorded in the run.
+# What B runs to build this repository (`B-381`, `B-480`, `entity_sdk_workload::manifest`): its Linux desktop
+# as an AppImage and its Windows desktop as an installer, in two chains on our own build image, which the
+# first step builds from `Dockerfile` (the one `make image` builds). A failure in one chain never stops the
+# other (BUILD-FILE 17.3), and `entity-browser-node build --steps=windows` builds one platform and what it
+# reads (17.4).
+#   image         given the network, on the host's engine: the build image, from `Dockerfile` (`build-image.sh`)
+#   deps          given the network: the crates both lockfiles name and the tools trunk and Tauri's AppImage
+#                 bundler download, each checked against what this repository pins (`fetch.sh`, `SHA256SUMS`)
+#   app           no network: the compile and the AppImage, from `deps`' output (`build.sh`)
+#   deps-windows  given the network: the crates, trunk's tool, Tauri's NSIS plugin, and Microsoft's CRT and
+#                 Windows SDK at pinned versions, each checked (`fetch-windows.sh`, `SHA256SUMS-windows`)
+#   windows       no network: the cross-compile and the NSIS `_setup.exe`, from `deps-windows`' output
+#                 (`build-windows.sh`; meta `-23-o`)
+# A step whose stack and inputs match a run that already succeeded is not run again. Each step's `src` is the
+# version being built.
 #
-# The image is named by its OCI manifest digest, the one `make image` built from `Dockerfile` here. The
-# runner never pulls (`--pull=never`); B, the host, fetches first (`B-406`): the digest if its podman holds
-# it, else the image built from this version's `Dockerfile` (`[image]`), which on another machine may come
-# out under another digest. The run records the one it ran on.
+# ⭐ `core` is PINNED BY ITS CONTENTS (BUILD-FILE §3): `tree` is the bundle name of entity-core-rust's files
+# at `paths`, so a host holding any version with those files there builds it (the dev pin and the published
+# release differ only in docs), and a host holding another core refuses, naming the tree. It is the core
+# `tools/core-rust.pin` names: after `make core-bump`, `make test` fails naming the new value
+# (`backend/tests/the_build_file_pins_the_core_we_build_against.rs`; `entity-browser-node tree`).
+#
+# ⭐ What it DELIVERS (BUILD-FILE D9): the AppImage and the installer, each its own target with its own plan
+# (D4a), so a change to one platform's chain never moves the other's plan hash. Which of them ship in a
+# release is the publisher's act, never this file's (17.5).
+#
+# ⭐ The build environment is BUILT BY THIS FILE (BUILD-FILE D3e, §5): `image` runs `Dockerfile` through the
+# container engine the host already runs builds on (`native`: the host's own podman; no builder image) and
+# writes it as an OCI layout, and every other step runs on `{ step = "image", output = "out" }`. No digest is
+# written anywhere: each host builds the image, its run records the digest it made, and the steps above run on
+# that one. `image` reads only `Dockerfile` and its script, so it is built again only when they move.
+
+[steps.image]
+command = ["sh", "ctx/tools/build-on-b/build-image.sh"]
+network = true
+
+[steps.image.environment]
+native = "x86_64-linux"
+
+[steps.image.mounts.ctx]
+dir = "in"
+at = "ctx"
+
+[steps.image.mounts.out]
+dir = "out"
+at = "out"
+
+[steps.image.inputs.ctx]
+paths = ["Dockerfile", "tools/build-on-b/build-image.sh"]
 
 [steps.deps]
 command = ["sh", "/in/src/tools/build-on-b/fetch.sh"]
 network = true
 
 [steps.deps.environment.container]
-oci = "sha256:790a10b1b100c07264a3b23ffc46ba54cd77e7a52a4c8c9ed462815e761d7703"
-
-[steps.deps.image]
-containerfile = "Dockerfile"
+step = "image"
+output = "out"
 
 [steps.deps.mounts.src]
 dir = "in"
@@ -36,15 +70,15 @@ at = "/out"
 
 [steps.deps.inputs.core]
 repository = "entity-core-rust"
+tree = "0014639cd0608d42d3120cefc4cd207d8a42b92b975a95018825778d3d8ef7dcd2"
+paths = ["Cargo.toml", "bindings", "core", "extensions"]
 
 [steps.app]
 command = ["sh", "/in/src/tools/build-on-b/build.sh"]
 
 [steps.app.environment.container]
-oci = "sha256:790a10b1b100c07264a3b23ffc46ba54cd77e7a52a4c8c9ed462815e761d7703"
-
-[steps.app.image]
-containerfile = "Dockerfile"
+step = "image"
+output = "out"
 
 [steps.app.mounts.src]
 dir = "in"
@@ -64,6 +98,70 @@ at = "/out"
 
 [steps.app.inputs.core]
 repository = "entity-core-rust"
+tree = "0014639cd0608d42d3120cefc4cd207d8a42b92b975a95018825778d3d8ef7dcd2"
+paths = ["Cargo.toml", "bindings", "core", "extensions"]
 
 [steps.app.inputs.deps]
 step = "deps"
+
+[steps.deps-windows]
+command = ["sh", "/in/src/tools/build-on-b/fetch-windows.sh"]
+network = true
+
+[steps.deps-windows.environment.container]
+step = "image"
+output = "out"
+
+[steps.deps-windows.mounts.src]
+dir = "in"
+at = "/in/src"
+
+[steps.deps-windows.mounts.core]
+dir = "in"
+at = "/in/core"
+
+[steps.deps-windows.mounts.out]
+dir = "out"
+at = "/out"
+
+[steps.deps-windows.inputs.core]
+repository = "entity-core-rust"
+tree = "0014639cd0608d42d3120cefc4cd207d8a42b92b975a95018825778d3d8ef7dcd2"
+paths = ["Cargo.toml", "bindings", "core", "extensions"]
+
+[steps.windows]
+command = ["sh", "/in/src/tools/build-on-b/build-windows.sh"]
+
+[steps.windows.environment.container]
+step = "image"
+output = "out"
+
+[steps.windows.mounts.src]
+dir = "in"
+at = "/in/src"
+
+[steps.windows.mounts.core]
+dir = "in"
+at = "/in/core"
+
+[steps.windows.mounts.deps]
+dir = "in"
+at = "/in/deps"
+
+[steps.windows.mounts.out]
+dir = "out"
+at = "/out"
+
+[steps.windows.inputs.core]
+repository = "entity-core-rust"
+tree = "0014639cd0608d42d3120cefc4cd207d8a42b92b975a95018825778d3d8ef7dcd2"
+paths = ["Cargo.toml", "bindings", "core", "extensions"]
+
+[steps.windows.inputs.deps]
+step = "deps-windows"
+
+[deliver.linux-appimage]
+step = "app"
+
+[deliver.windows-installer]
+step = "windows"

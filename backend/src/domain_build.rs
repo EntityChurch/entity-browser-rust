@@ -27,6 +27,7 @@
 //! `publisher_repos::default_root`'s in the app crate, restated here: one fact, two spellings, pinned
 //! together by `the_store_is_publishs`.
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -59,30 +60,41 @@ pub struct Ask {
     pub author: String,
     pub repo: RepoId,
     pub version: Option<Hash>,
-    /// Where each step's outputs are written as plain files when the build ends ([`save_outputs`]).
+    /// Where each step's log is written whatever the build came to ([`save_logs`]), and its delivered outputs as
+    /// plain files when it ends ([`save_outputs`]).
     pub out: Option<PathBuf>,
     /// The build's scratch — its runs and image contexts — given with `--scratch`; else [`scratch_for`]'s
     /// default under the user's cache. ⛔ Never inside `data` (meta `-21-h` MB-18a-3: the domain's key
     /// directory holds keys and the store, not a multi-gigabyte build).
     pub scratch: Option<PathBuf>,
+    /// ⭐ The steps asked (BUILD-FILE 17.4), `--steps=a,b`: those and every step they read; `None`, every step.
+    pub steps: Option<Vec<String>>,
 }
 
 /// The words `entity-browser-node build` takes.
 pub const USAGE: &str = "entity-browser-node build --origin=<code host's https origin> --author=<its peer id> \
 --repo=<repository id> [--version=<its hex, as the Builds window shows it>] [--data=<the domain's data directory>, else ENTITY_DATA_DIR] [--out=<a directory for the outputs as files>] \
-[--scratch=<the build's scratch, else ${XDG_CACHE_HOME:-~/.cache}/entity-publish/<domain>>]";
+[--scratch=<the build's scratch, else ${XDG_CACHE_HOME:-~/.cache}/entity-publish/<domain>>] \
+[--steps=<step,step: those and what they read, else every step>]";
 
 impl Ask {
     /// `args` after the verb. Every flag is `--name=value`; an unknown one is refused, never ignored.
     pub fn parse(args: &[String]) -> Result<Ask, String> {
         let (mut data, mut origin, mut author, mut repo, mut version, mut out) = (None, None, None, None, None, None);
-        let mut scratch = None;
+        let (mut scratch, mut steps) = (None, None);
         for a in args {
             let (k, v) = a.split_once('=').ok_or_else(|| format!("`{a}`: every flag is --name=value"))?;
             match k {
                 "--data" => data = Some(PathBuf::from(v)),
                 "--out" => out = Some(PathBuf::from(v)),
                 "--scratch" => scratch = Some(PathBuf::from(v)),
+                "--steps" => {
+                    let names: Vec<String> = v.split(',').filter(|s| !s.is_empty()).map(str::to_string).collect();
+                    if names.is_empty() {
+                        return Err("--steps names no step".into());
+                    }
+                    steps = Some(names)
+                }
                 "--origin" => origin = Some(v.trim_end_matches('/').to_string()),
                 "--author" => author = Some(v.to_string()),
                 "--repo" => repo = Some(RepoId::new(v).map_err(|e| format!("--repo `{v}`: {e}"))?),
@@ -101,6 +113,7 @@ impl Ask {
             version,
             out,
             scratch,
+            steps,
         })
     }
 }
@@ -180,21 +193,39 @@ pub async fn run(ask: &Ask, progress: &dyn Fn(&str)) -> Result<Started, String> 
     // Idempotent, so a kept repository's build is unchanged.
     crate::builds::hold_version(&ctx, &version).await?;
     let dispatch = DispatchHandle::Direct(ctx.clone());
-    for line in hold_inputs(&ctx, &dispatch, &me, &ask.author, &repo, &version).await? {
+    let (said, delivered) = hold_inputs(&ctx, &dispatch, &me, &ask.author, &repo, &version).await?;
+    for line in said {
         progress(&line);
     }
 
     // Built here, from the copy held at the code host's address: `build` names the record's absolute
     // path, files the build under its `{H}`, and holds the version as a bundle itself (`B-408`; Am. 6).
     let key = entity_sdk_process::client::fresh_key("domain-build");
-    let started = entity_sdk_builds_handler::build(&dispatch, &me, &ask.author, &repo, &version, &key)
-        .await
+    let started =
+        entity_sdk_builds_handler::build_steps(&dispatch, &me, &ask.author, &repo, &version, &key, ask.steps.as_deref())
+            .await
         .map_err(|e| format!("build {} at {}: {e}", repo.id.as_str(), version.to_hex()))?;
     progress(&format!("build {} started: {} at {}", started.id, repo.id.as_str(), version.to_hex()));
+    // ⭐ Each target's plan, by hash, before any step is followed (BUILD-FILE D4: the plan is computed with no
+    // step run): the number another builder of this file at these pins computes too.
+    for (target, plan) in &started.plans {
+        let target = if target.is_empty() { "(the whole file)" } else { target.as_str() };
+        progress(&format!("plan {target}: {}", plan.to_hex()));
+    }
     let ended = follow(&dispatch, &me, started, progress).await?;
-    if let (Some(out), State::Ended) = (&ask.out, ended.state) {
-        for line in save_outputs(&dispatch, &me, &ended, out).await? {
+    for (target, at) in &ended.plan_runs {
+        progress(&format!("plan run {}: {at}", if target.is_empty() { "(the whole file)" } else { target }));
+    }
+    // ⭐ Every step's log whatever the build came to (12-23 (h)): a failed release build wrote nothing here, so
+    // the one file its operator needed, the failed step's console, was readable only through the store.
+    if let Some(out) = &ask.out {
+        for line in save_logs(&dispatch, &me, &ended, out).await? {
             progress(&line);
+        }
+        if ended.state == State::Ended {
+            for line in save_outputs(&dispatch, &me, &ended, delivered.as_ref(), out).await? {
+                progress(&line);
+            }
         }
     }
     drop(served);
@@ -209,6 +240,9 @@ pub async fn run(ask: &Ask, progress: &dyn Fn(&str)) -> Result<Started, String> 
 ///
 /// ⚠ `Prepared::others` is one source per mount NAME: two steps that bind one mount name to two
 /// different repositories hold only the first. No build file of ours does.
+///
+/// ⭐ Answers too **the steps the file delivers** (`[deliver]`, BUILD-FILE D9), the ones whose outputs
+/// [`save_outputs`] writes; `None` when it names none.
 async fn hold_inputs(
     ctx: &Arc<PeerContext>,
     dispatch: &DispatchHandle,
@@ -216,37 +250,70 @@ async fn hold_inputs(
     publisher: &str,
     repo: &Repo,
     version: &Hash,
-) -> Result<Vec<String>, String> {
+) -> Result<(Vec<String>, Option<BTreeSet<String>>), String> {
     let prepared = entity_sdk_repos::build::prepare_of(dispatch, me, publisher, repo, version)
         .await
         .map_err(|e| format!("build {} at {}: {e}", repo.id.as_str(), version.to_hex()))?;
+    let delivered: BTreeSet<String> = prepared
+        .plans()
+        .map_err(|e| format!("the plans of {}: {e}", repo.id.as_str()))?
+        .into_values()
+        .filter_map(|p| p.deliver.map(|d| d.step))
+        .collect();
     let mut said = Vec::new();
     for (mount, source) in prepared.others() {
-        crate::builds::hold_version(ctx, &source.version).await?;
-        said.push(format!("held input `{mount}`: {} at {}", source.repo.as_str(), source.version.to_hex()));
+        // ⭐ As the tree its pin hands (BUILD-FILE §3): over `paths`, a tree of its own, which no version is.
+        crate::builds::hold_source(ctx, source).await?;
+        said.push(format!(
+            "held input `{mount}`: {} at {} as tree {}",
+            source.repo.as_str(),
+            source.version.to_hex(),
+            source.bundle.to_hex()
+        ));
     }
-    Ok(said)
+    Ok((said, (!delivered.is_empty()).then_some(delivered)))
 }
 
-/// ⭐ **Every output of an ended build, as plain files under `out`** (meta BR-18d-3: the AppImage as
-/// one file). `{out}/{step}/{output}/{path}`, or `{out}/{step}/{output}` for an output that is one
-/// file, each beside a `.sha256` in `sha256sum`'s form; each step's log at `{out}/logs/{step}.log`. Read through the run the host kept, as the
-/// Builds window's Save reads it (`run_bytes`), so the file IS the output the `build-provenance`
-/// attests, byte for byte. Answers a line per file.
-async fn save_outputs(dispatch: &DispatchHandle, me: &str, ended: &Started, out: &Path) -> Result<Vec<String>, String> {
+/// **Each step's log at `{out}/logs/{step}.log`**, for a build that ended or failed: a step that never ran has
+/// none. ⚠ Apart from the outputs (meta BR-18d-5): it is the step's console and the driver's own lines, and a
+/// driver line can name a host path. Never in a publish until a leak gate read it.
+async fn save_logs(dispatch: &DispatchHandle, me: &str, ended: &Started, out: &Path) -> Result<Vec<String>, String> {
     let mut said = Vec::new();
     for step in &ended.steps {
         let Some(run_at) = step.run.as_deref() else { continue };
         let run = entity_sdk_workload::client::read_run(dispatch, me, run_at).await.map_err(|e| format!("{run_at}: {e}"))?;
-        // ⚠ The log apart from the outputs (meta BR-18d-5): it is the step's console and the driver's
-        // own lines, and a driver line can name a host path. Never in a publish until a leak gate read it.
-        if let Some(log) = &run.log {
-            let bytes = entity_sdk_builds_handler::run_bytes(dispatch, me, run_at, &run, log)
-                .await
-                .map_err(|e| format!("the log of step {}: {e:?}", step.step))?;
-            let at = out.join("logs").join(format!("{}.log", step.step));
-            write_file(&at, &bytes, false)?;
-            said.push(format!("saved {} ({} bytes): the step's log, NOT for publishing unread", at.display(), bytes.len()));
+        let Some(log) = &run.log else { continue };
+        let bytes = entity_sdk_builds_handler::run_bytes(dispatch, me, run_at, &run, log)
+            .await
+            .map_err(|e| format!("the log of step {}: {e:?}", step.step))?;
+        let at = out.join("logs").join(format!("{}.log", step.step));
+        write_file(&at, &bytes, false)?;
+        said.push(format!("saved {} ({} bytes): the step's log, NOT for publishing unread", at.display(), bytes.len()));
+    }
+    Ok(said)
+}
+
+/// ⭐ **What an ended build delivers, as plain files under `out`** (meta BR-18d-3: the AppImage as
+/// one file): the outputs of each step in `delivered` (`[deliver]`), or of every step when the file names
+/// none. ⛔ Never every step's of a file that delivers: a release build's `image`, `deps` and
+/// `deps-windows` are its build image and toolchains, 86,179 files written out for two downloads. `{out}/{step}/{output}/{path}`, or `{out}/{step}/{output}` for an output that is one
+/// file, each beside a `.sha256` in `sha256sum`'s form; the logs are [`save_logs`]'s. Read through the run the host kept, as the
+/// Builds window's Save reads it (`run_bytes`), so the file IS the output the `build-provenance`
+/// attests, byte for byte. Answers a line per file.
+async fn save_outputs(
+    dispatch: &DispatchHandle,
+    me: &str,
+    ended: &Started,
+    delivered: Option<&BTreeSet<String>>,
+    out: &Path,
+) -> Result<Vec<String>, String> {
+    let mut said = Vec::new();
+    for step in &ended.steps {
+        let Some(run_at) = step.run.as_deref() else { continue };
+        let run = entity_sdk_workload::client::read_run(dispatch, me, run_at).await.map_err(|e| format!("{run_at}: {e}"))?;
+        if delivered.is_some_and(|d| !d.contains(&step.step)) {
+            said.push(format!("step {}: delivers nothing, so its outputs stay in the store", step.step));
+            continue;
         }
         for (name, output) in &run.outputs {
             let files = entity_sdk_workload::client::held_files(dispatch, me, output)
@@ -468,6 +535,10 @@ mod tests {
         let v = Hash::compute("t", b"x");
         let ok = Ask::parse(&args(&["--data=/d", "--origin=o", "--author=P", "--repo=r", &format!("--version={}", v.to_hex())]));
         assert_eq!(ok.unwrap().version, Some(v));
+        let base = ["--data=/d", "--origin=o", "--author=P", "--repo=r"];
+        let steps = Ask::parse(&args(&[&base[..], &["--steps=windows,app"][..]].concat())).unwrap().steps;
+        assert_eq!(steps, Some(vec!["windows".to_string(), "app".to_string()]));
+        assert!(Ask::parse(&args(&[&base[..], &["--steps="][..]].concat())).unwrap_err().contains("no step"));
     }
 
     /// meta `-22-b` BR-22b-1: a build file that names a second repository has it held before the
@@ -529,7 +600,8 @@ repository = "core-lib"
 
         let held = || entity_sdk_workload::client::held_files(&dispatch, &me, &core_made.bundle);
         assert!(held().await.expect("reads").is_none(), "nothing holds the input before the build");
-        let said = hold_inputs(&ctx, &dispatch, &me, &me, &app, &app_made.committed.version).await.expect("held");
+        let (said, delivered) = hold_inputs(&ctx, &dispatch, &me, &me, &app, &app_made.committed.version).await.expect("held");
+        assert_eq!(delivered, None, "a file with no `[deliver]` saves every step's outputs");
         assert_eq!(said.len(), 1, "{said:?}");
         assert!(said[0].contains("`core`") && said[0].contains("core-lib"), "{said:?}");
         assert!(held().await.expect("reads").is_some(), "the input the step binds is held");

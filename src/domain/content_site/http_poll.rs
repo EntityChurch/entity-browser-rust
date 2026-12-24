@@ -588,6 +588,42 @@ mod tests {
         assert_eq!(rp.assets[0].1.inline_bytes(), Some(&b"<svg/>"[..]));
     }
 
+    /// ⭐ meta `-23-l` MB-23l-2: **a picture a page only LINKS is fetched from the origin with the page**, so
+    /// the zoom viewer has it on a domain the reader reaches over HTTP. The fixture holds nothing locally: every
+    /// byte comes through the origin's `.bin` routes. Falsify: drop `linked_picture_refs` from the walk ⇒
+    /// one asset (the thumbnail), RED — what shipped in 0.12.0's `c48c2c65`, measured live by meta.
+    #[test]
+    fn a_picture_the_page_links_is_fetched_with_it_over_http() {
+        use crate::base::site_format::SiteAsset;
+        let origin = "http://gallery.example";
+        let (peer, site) = ("PEERG", "gallery");
+        let mut fx = PublishedFixture::new(origin);
+        fx.publish(
+            &format!("{peer}/sites/{site}/manifest.bin"),
+            &SiteManifest::new("gallery", "Gallery", "index", vec![]).to_entity(),
+        );
+        fx.publish(
+            &format!("{peer}/sites/{site}/pages/index.bin"),
+            &SitePage::markdown(
+                "Six looks",
+                "[::embed[Terminal]{ref=assets/figures/t.png}](assets/figures/full.png) · [a page](other)",
+            )
+            .to_entity(),
+        );
+        for name in ["t.png", "full.png"] {
+            fx.publish(
+                &format!("{peer}/sites/{site}/assets/figures/{name}.bin"),
+                &SiteAsset::inline("image/png", name.as_bytes().to_vec()).to_entity(),
+            );
+        }
+        let src = FixtureBinSource(fx);
+        let loc = Location { peer_id: Some(peer.into()), site_id: site.into(), page: String::new() };
+        let rp = block_on(resolve_closure_via(&src, origin, &loc)).expect("resolves");
+        let mut names: Vec<&str> = rp.assets.iter().map(|(n, _)| n.as_str()).collect();
+        names.sort();
+        assert_eq!(names, vec!["figures/full.png", "figures/t.png"], "the linked picture came with the page");
+    }
+
     #[test]
     fn async_closure_missing_embed_asset_is_skipped_not_fatal() {
         let origin = "http://labs.example";
