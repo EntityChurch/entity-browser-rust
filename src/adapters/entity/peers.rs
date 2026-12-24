@@ -127,11 +127,12 @@ pub type MaintainPeerFuture<'a> = std::pin::Pin<
 /// Lives here rather than in `app.rs` because `Peers::maintain_peer` is now the
 /// single place that issues the op — see its doc for why that consolidation is
 /// load-bearing.
-fn maintain_request_entity(peer_id: &str, address: &str) -> Entity {
-    let data = entity_ecf::to_ecf(&entity_ecf::Value::Map(vec![
-        (entity_ecf::text("peer_id"), entity_ecf::text(peer_id)),
-        (entity_ecf::text("address"), entity_ecf::text(address)),
-    ]));
+fn maintain_request_entity(peer_id: &str, address: Option<&str>) -> Entity {
+    let mut fields = vec![(entity_ecf::text("peer_id"), entity_ecf::text(peer_id))];
+    if let Some(address) = address {
+        fields.push((entity_ecf::text("address"), entity_ecf::text(address)));
+    }
+    let data = entity_ecf::to_ecf(&entity_ecf::Value::Map(fields));
     Entity::new(entity_network::TYPE_MAINTAIN_REQUEST, data)
         .expect("maintain-request entity construction is infallible")
 }
@@ -2869,11 +2870,42 @@ impl Peers {
         // post-handshake writes (the R6 held-session cap, the §3.13 `active` connection entity, the
         // Amendment 12 §A3 `system/peer/status=connected` write, §5 keepalive;
         // `FINDING-2026-08-10-app-connect-bypasses-kernel-liveness`).
+        // One dial per address at a time is the kernel's (`connect_and_pool` single-flights by
+        // address, core-rust `30e0e997`, `K-88`), so a second road here joins the first.
         let connect = handle.connect_to(address.clone());
         let dialed = address.clone();
         let inner: ConnectPeerFuture<'static> =
             Box::pin(async move { connect.await.map_err(|e| format!("Connect to {dialed} failed: {e}")) });
         publishing_transport_profile(inner, Some(handle), peer_id.to_string(), address)
+    }
+
+    /// ⛔ **Reach a peer we already know, through the kernel's per-peer gate** (`K-88`, 12-15 (a)).
+    ///
+    /// [`Self::connect_peer`] dials an ADDRESS, and the kernel's single-flight gate is keyed by peer
+    /// id, so a dial by address races every request that establishes on its own. The operator's
+    /// desktop run 12-15 still opened two sessions to B at boot: the connector's dial and the backend
+    /// drain's maintain coalesced, and a plain request (the site-origin mirror's
+    /// write to B) opened the second through the lazy road. When the address is the route this peer
+    /// already published for `remote` (`transport_profiles::address_for`), a cheap request goes
+    /// through that lazy road instead, and every road joins one gate. Otherwise: a dial by address.
+    pub fn connect_known_peer(&self, local: &str, remote: &str, address: String) -> ConnectPeerFuture<'static> {
+        if crate::adapters::connectivity::transport_profiles::address_for(self, local, remote).as_deref()
+            != Some(address.as_str())
+        {
+            return self.connect_peer(local, address);
+        }
+        let Some(handle) = self.dispatch_handle(local) else {
+            let m = format!("connect_known_peer: peer {local} not found");
+            return Box::pin(async move { Err(m) });
+        };
+        let reached = handle.execute(
+            format!("entity://{remote}/system/tree"),
+            "get".to_string(),
+            entity_sdk_dispatch::remote_read::empty_params(),
+            entity_sdk_dispatch::remote_read::resource_opts(&format!("/{remote}/system/peer/status/")),
+        );
+        let remote = remote.to_string();
+        Box::pin(async move { reached.await.map(|_| remote).map_err(|e| e.to_string()) })
     }
 
     /// ⭐ **Tell me when `remote`'s tree changes under `pattern`** — a remote
@@ -3048,11 +3080,16 @@ impl Peers {
         // that is the one namespace `read_connections` reads — a row written
         // under the dialing local peer would be invisible to every picker.
         let connections = crate::adapters::connectivity::connections::ConnectionsWriter::new(self);
+        // ⛔ The route already published: no address, so the network extension establishes through
+        // the kernel's per-peer gate (`ensure_connected` → `get_or_connect`), the one every request
+        // to the peer joins; an address dials past it (`connect_known_peer`, `K-88`).
+        let known = crate::adapters::connectivity::transport_profiles::address_for(self, local_pid, remote_pid).as_deref()
+            == Some(address);
         let fut = self.execute(
             local_pid,
             format!("/{local_pid}/system/network"),
             "maintain-peer".to_string(),
-            maintain_request_entity(remote_pid, address),
+            maintain_request_entity(remote_pid, (!known).then_some(address)),
             entity_handler::ExecuteOptions::default(),
         );
         let local = local_pid.to_string();
@@ -5000,11 +5037,11 @@ pub(crate) mod memory_transport_tests {
     }
 
     /// **THE TRANSFER PROOF** — one peer offers a file, another pulls it back
-    /// byte for byte over a real connection, with **no `local/files` anywhere**.
+    /// byte for byte over a real connection, with **no `host/filesystem` anywhere**.
     ///
     /// This is the claim `file_offer` exists to make: the serving side of a
     /// transfer is not native-only. Until now every transfer op targeted
-    /// `entity://{peer}/local/files`, whose handler is
+    /// `entity://{peer}/host/filesystem`, whose handler is
     /// `#![cfg(not(target_arch = "wasm32"))]` and mounted by the Tauri backend —
     /// so two browsers had nobody to receive. The counterpart here is
     /// `system/content` + an offer manifest in our own app namespace, both of
@@ -5216,7 +5253,7 @@ pub(crate) mod memory_transport_tests {
 
         let offer = file_offer::offer_file(&dispatch_a, "report.bin", &raw)
             .await
-            .expect("A must be able to offer a file with no local/files handler");
+            .expect("A must be able to offer a file with no host/filesystem handler");
 
         // ⛔ The grant, and then a RE-DIAL. See `author_offer_policy`: nothing
         // in the product authors this yet (`B-101`), and a policy authored
@@ -6570,7 +6607,7 @@ mod put_if_absent_tests {
 //
 // Drives the REAL app router (`Peers::connect_peer` / `execute` /
 // `reconnect_peer`) over a real WebSocket against a backend B with a real
-// `local/files` share, and PRINTS the actual browse error at each stage.
+// `host/filesystem` share, and PRINTS the actual browse error at each stage.
 // It answers the audit's single most important untraced value (§1 CANNOT-
 // say): is the browse failure a capability 403 (`Ok(status=403)`) or a
 // transport error over a dead pooled connection (`Err`)?
@@ -6603,7 +6640,7 @@ mod connect_browse_stale_repro {
     }
 
     /// Stand up backend B on a real WS listener with a writable
-    /// `local/files/shared` root seeded with `welcome.txt`.
+    /// `host/filesystem/shared` root seeded with `welcome.txt`.
     /// `debug_open_grants = true` — the shipped desktop backend's posture
     /// (open by default unless `ENTITY_BROWSER_ENFORCE`), so a browse failure
     /// here is NOT a capability gate. Returns `(shared_b, pid_b, ws_addr, task)`.
@@ -6625,7 +6662,6 @@ mod connect_browse_stale_repro {
             .add_root_async(
                 "shared",
                 RootConfigData {
-                    prefix: "local/files/shared/".to_string(),
                     filesystem_root: tmp.path().to_string_lossy().into_owned(),
                     read_only: false,
                     ..Default::default()
@@ -6644,7 +6680,7 @@ mod connect_browse_stale_repro {
     }
 
     /// The EXACT browse the File Transfer window drives (`file_transfer/mod.rs`
-    /// `load_dir` → `ops::execute` → `Peers::execute`): a `local/files:list` on
+    /// `load_dir` → `ops::execute` → `Peers::execute`): a `host/filesystem:list` on
     /// B's share root, `entity://{pid_b}/…`, from the LOCAL frontend through its
     /// pooled connection. Returns the router's raw `Result` (Err=transport,
     /// Ok(status)=capability), wrapped in a timeout so a dead conn can't hang.
@@ -6656,7 +6692,7 @@ mod connect_browse_stale_repro {
     ) -> Result<Result<entity_handler::HandlerResult, String>, tokio::time::error::Elapsed> {
         let opts = ExecuteOptions {
             resource: Some(ResourceTarget {
-                targets: vec![format!("/{}/local/files/shared/", pid_b)],
+                targets: vec![format!("/{}/host/filesystem/shared/", pid_b)],
                 exclude: vec![],
             }),
             ..Default::default()
@@ -6780,7 +6816,7 @@ mod connect_browse_stale_repro {
                 handler_uri: crate::domain::files::local_files::handler_uri(pid_b),
                 operation: "list".to_string(),
                 params: None,
-                resource: Some(format!("/{}/local/files/shared/", pid_b)),
+                resource: Some(format!("/{}/host/filesystem/shared/", pid_b)),
             },
         );
         tokio::time::timeout(Duration::from_secs(5), fut)

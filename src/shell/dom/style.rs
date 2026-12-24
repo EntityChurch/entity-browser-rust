@@ -93,6 +93,38 @@ select optgroup {
     margin: 12px 8px 4px;
 }
 .fm-main { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+/* A tree beside a pane, an editor's shape (Repositories): both fill the window's height and scroll
+   on their own, so a long file or a deep tree never scrolls the window. */
+.fm-split {
+    display: grid;
+    grid-template-columns: minmax(160px, 26%) minmax(0, 1fr);
+    gap: 8px;
+    flex: 1 1 auto;
+    min-height: 0;
+}
+.fm-tree {
+    display: flex;
+    flex-direction: column;
+    overflow: auto;
+    min-height: 0;
+    border-inline-end: 1px solid var(--border, #333);
+    padding-inline-end: 4px;
+    font-size: 13px;
+}
+.fm-tree .btn-plain {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    width: 100%;
+    padding-block: 3px;
+    padding-inline-end: 6px;
+    white-space: nowrap;
+}
+.fm-tree .btn-plain[aria-pressed="true"] { background: var(--selected-bg, #2a3a5e); color: var(--text, #e0e0e0); }
+.fm-tree-mark { display: inline-block; width: 10px; flex: 0 0 auto; color: var(--text-dim, #888); }
+.fm-tree-name { overflow: hidden; text-overflow: ellipsis; }
+.fm-pane { display: flex; flex-direction: column; gap: 6px; min-width: 0; min-height: 0; }
+.fm-pane-path { font-size: 12px; color: var(--text-muted, #aaa); overflow-wrap: anywhere; }
 .fm-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 .fm-toolbar .fm-spacer { flex: 1 1 auto; }
 .fm-tool-icon, .fm-icon { display: inline-flex; flex: 0 0 auto; }
@@ -178,6 +210,8 @@ select optgroup {
 .fm-wrap[data-drop-over] .fm-main { outline: 2px dashed var(--accent, #7aa2f7); outline-offset: 4px; }
 @container (max-width: NARROW_CONTENT) {
     .fm { grid-template-columns: 1fr; }
+    .fm-split { grid-template-columns: 1fr; grid-template-rows: minmax(120px, 35%) minmax(0, 1fr); }
+    .fm-tree { border-inline-end: none; border-bottom: 1px solid var(--border, #333); padding: 0 0 4px; }
     .fm-side { flex-direction: row; flex-wrap: wrap; border-inline-end: none; border-bottom: 1px solid var(--border, #333); padding: 0 0 6px; }
     .fm-side .btn-plain { width: auto; }
     .fm-side-group { display: none; }

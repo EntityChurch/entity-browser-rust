@@ -129,7 +129,7 @@ pub struct GrantView {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GrantProfile {
-    /// Pull-only: `local/files` `list`+`read` on B's `shared` subtree. This is
+    /// Pull-only: `host/filesystem` `list`+`read` on B's `shared` subtree. This is
     /// the scope proven end-to-end in `tests/authorize_gate.rs`.
     FileTransfer,
     /// Two-way: adds `write`+`delete` on the same subtree.
@@ -205,12 +205,17 @@ impl GrantProfile {
     /// `backend_pid`. Four dimensions must all match per grant
     /// (`core/capability §5.4`).
     fn grants(&self, backend_pid: &str) -> Vec<GrantEntry> {
-        let share = format!("/{}/local/files/shared/*", backend_pid);
+        // ⛔ HOST-FILESYSTEM §7.1 + core §5.4: the root and what is under it, both named.
+        let root = format!("{}/shared/", entity_local_files::HANDLER_PATTERN); // §2.5: a root's prefix is its name's
+        let share = vec![
+            format!("/{backend_pid}/{}", root.trim_end_matches('/')),
+            format!("/{backend_pid}/{root}*"),
+        ];
         match self {
             GrantProfile::FileTransfer => vec![GrantEntry {
                 readable: true,
-                handlers: PathScope::new(vec!["local/files".into()]),
-                resources: PathScope::new(vec![share]),
+                handlers: PathScope::new(vec![entity_local_files::HANDLER_PATTERN.into()]),
+                resources: PathScope::new(share.clone()),
                 operations: IdScope::new(vec!["list".into(), "read".into()]),
                 peers: None,
                 constraints: None,
@@ -218,8 +223,8 @@ impl GrantProfile {
             }],
             GrantProfile::FileTransferRw => vec![GrantEntry {
                 readable: true,
-                handlers: PathScope::new(vec!["local/files".into()]),
-                resources: PathScope::new(vec![share]),
+                handlers: PathScope::new(vec![entity_local_files::HANDLER_PATTERN.into()]),
+                resources: PathScope::new(share),
                 operations: IdScope::new(vec![
                     "list".into(),
                     "read".into(),
@@ -589,11 +594,15 @@ mod tests {
         let grants = GrantProfile::FileTransfer.grants("BPID");
         assert_eq!(grants.len(), 1);
         let g = &grants[0];
-        assert!(g.handlers.include.contains(&"local/files".to_string()));
+        assert!(g.handlers.include.contains(&"host/filesystem".to_string()));
         assert!(g
             .resources
             .include
-            .contains(&"/BPID/local/files/shared/*".to_string()));
+            .contains(&"/BPID/host/filesystem/shared/*".to_string()));
+        assert!(
+            g.resources.include.contains(&"/BPID/host/filesystem/shared".to_string()),
+            "core §5.4: `r/*` does not cover `r`, so a list of the root needs the root named"
+        );
         assert!(g.operations.include.contains(&"list".to_string()));
         assert!(g.operations.include.contains(&"read".to_string()));
         assert!(!g.operations.include.contains(&"write".to_string()));
@@ -624,8 +633,8 @@ mod tests {
     /// the configurer's presented capability (`scope_exceeds_authority`). The
     /// manager's presented scope is seeded by
     /// `src-tauri/src/manager_grant.rs::build_manager_grant_entity`, whose
-    /// delegable entry is `local/files` × `list|read|write|delete` over
-    /// `/{B}/local/files/shared/*`.
+    /// delegable entry is `host/filesystem` × `list|read|write|delete` over
+    /// `/{B}/host/filesystem/shared/*`.
     ///
     /// ⚠ **Restated here rather than imported, and that is structural**: the
     /// seed lives in `entity-browser-tauri`, this crate has no `[lib]` target,
@@ -641,8 +650,8 @@ mod tests {
     #[test]
     fn the_offered_profiles_confer_nothing_the_manager_does_not_hold() {
         // The manager's delegable entry, as seeded.
-        let held_handler = "local/files";
-        let held_resource = "/BPID/local/files/shared/*";
+        let held_handler = "host/filesystem";
+        let held_resources = ["/BPID/host/filesystem/shared", "/BPID/host/filesystem/shared/*"];
         let held_ops = ["list", "read", "write", "delete"];
 
         for token in ["file-transfer", "file-transfer-rw"] {
@@ -657,8 +666,8 @@ mod tests {
                     );
                 }
                 for r in &g.resources.include {
-                    assert_eq!(
-                        r, held_resource,
+                    assert!(
+                        held_resources.contains(&r.as_str()),
                         "profile '{token}' confers resource {r:?}, outside the manager's held \
                          scope — see `manager_grant.rs`'s delegable entry."
                     );

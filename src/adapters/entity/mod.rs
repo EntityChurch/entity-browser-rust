@@ -31,6 +31,7 @@ pub mod composition;
 pub mod folder_peer;
 pub mod ops;
 pub mod peers;
+/// One dial per peer and address at a time (`K-88`): `Peers::connect_peer` joins one in flight.
 /// ⭐ The port's write side (`B-345` phase 2): `rewrite`, `seed_write`, … over any `HostPeer`.
 pub mod port_write;
 #[cfg(target_arch = "wasm32")]

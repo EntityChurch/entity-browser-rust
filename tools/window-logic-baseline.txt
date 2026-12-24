@@ -120,6 +120,7 @@ src/shell/views/peer_connections/mod.rs handle 1
 src/shell/views/peer_connections/mod.rs spawn 1
 src/shell/views/peer_connections/mod.rs spawn-via 4
 src/shell/views/peer_connections/mod.rs spawner-def 2
+src/shell/views/peer_connections/model.rs handle 1
 src/shell/views/peer_connections/model.rs spawn-via 1
 src/shell/views/peer_connections/model.rs spawner-def 1
 src/shell/views/peer_connections/model.rs write 1
@@ -130,6 +131,8 @@ src/shell/views/query_console/model.rs spawner-def 1
 src/shell/views/query_console/model.rs write 1
 src/shell/views/registry_browser/model.rs dispatch 1
 src/shell/views/registry_browser/model.rs spawn-via 2
+# RAISED BY HAND 12-14 (g), `B-374`: one `.dispatch_handle(` (`ReposWindow::road`) feeding `act(entity_sdk_repos::…)`, the SDK op the `repo` verb calls (AGENTS.md: the window calls it directly).
+src/shell/views/repos/mod.rs dispatch 1
 src/shell/views/sharing/mod.rs dispatch 1
 src/shell/views/sharing/mod.rs remove 1
 src/shell/views/shell/binding.rs dispatch 1

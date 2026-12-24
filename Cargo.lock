@@ -721,6 +721,7 @@ dependencies = [
  "entity-entity",
  "entity-handler",
  "entity-hash",
+ "entity-local-files",
  "entity-peer",
  "entity-sdk",
  "entity-sdk-append-log",
@@ -736,6 +737,7 @@ dependencies = [
  "entity-sdk-port",
  "entity-sdk-process",
  "entity-sdk-published",
+ "entity-sdk-repos",
  "entity-shell",
  "entity-shell-port",
  "entity-signaling",
@@ -756,11 +758,13 @@ version = "0.11.0"
 dependencies = [
  "ciborium",
  "entity-capability",
+ "entity-crypto",
  "entity-ecf",
  "entity-entity",
  "entity-handler",
  "entity-sdk-convention",
  "entity-sdk-dispatch",
+ "entity-types",
 ]
 
 [[package]]
@@ -801,6 +805,7 @@ dependencies = [
  "entity-sdk-program",
  "entity-sdk-published",
  "entity-sdk-records",
+ "entity-sdk-repos",
  "entity-sdk-site",
  "entity-shell",
  "entity-shell-port",
@@ -1162,11 +1167,15 @@ dependencies = [
  "entity-store",
  "entity-types",
  "glob",
+ "libc",
  "mime_guess",
  "notify",
+ "rand 0.8.6",
+ "sha2",
  "thiserror 2.0.18",
  "tokio",
  "tracing",
+ "unicode-normalization",
 ]
 
 [[package]]
@@ -1585,6 +1594,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "entity-sdk-file-bundle"
+version = "0.11.0"
+dependencies = [
+ "entity-entity",
+ "entity-hash",
+ "entity-local-files",
+ "entity-tree",
+]
+
+[[package]]
 name = "entity-sdk-files"
 version = "0.11.0"
 dependencies = [
@@ -1714,6 +1733,32 @@ dependencies = [
 ]
 
 [[package]]
+name = "entity-sdk-repos"
+version = "0.11.0"
+dependencies = [
+ "ciborium",
+ "entity-capability",
+ "entity-content",
+ "entity-crypto",
+ "entity-ecf",
+ "entity-entity",
+ "entity-handler",
+ "entity-hash",
+ "entity-local-files",
+ "entity-revision",
+ "entity-sdk",
+ "entity-sdk-content-handler",
+ "entity-sdk-dispatch",
+ "entity-sdk-exchange",
+ "entity-sdk-file-bundle",
+ "entity-sdk-records",
+ "entity-sdk-workload",
+ "entity-store",
+ "entity-tree",
+ "entity-types",
+]
+
+[[package]]
 name = "entity-sdk-site"
 version = "0.11.0"
 dependencies = [
@@ -1724,6 +1769,29 @@ dependencies = [
  "entity-hash",
  "entity-sdk-files",
  "entity-sdk-records",
+]
+
+[[package]]
+name = "entity-sdk-workload"
+version = "0.11.0"
+dependencies = [
+ "async-trait",
+ "ciborium",
+ "entity-attestation",
+ "entity-capability",
+ "entity-content",
+ "entity-crypto",
+ "entity-ecf",
+ "entity-entity",
+ "entity-handler",
+ "entity-hash",
+ "entity-local-files",
+ "entity-sdk",
+ "entity-sdk-file-bundle",
+ "entity-store",
+ "entity-types",
+ "tokio",
+ "tracing",
 ]
 
 [[package]]
@@ -1747,6 +1815,11 @@ name = "entity-shell"
 version = "0.11.0"
 dependencies = [
  "ciborium",
+ "entity-hash",
+ "entity-local-files",
+ "entity-sdk-dispatch",
+ "entity-sdk-process",
+ "entity-sdk-repos",
  "tokio",
 ]
 
@@ -1762,7 +1835,6 @@ dependencies = [
  "entity-sdk",
  "entity-sdk-dispatch",
  "entity-sdk-port",
- "entity-sdk-process",
  "entity-shell",
  "serde_json",
 ]

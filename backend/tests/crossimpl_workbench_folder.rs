@@ -537,8 +537,8 @@ async fn crossimpl_what_workbench_go_reaches_on_b_ungranted_and_as_its_manager()
         ("who holds a grant", "ls @r/system/capability/policy".into()),
         ("what R configures", "ls @r/system/config".into()),
         ("the host track", "ls @r/host".into()),
-        ("the shared folder, as tree paths", "ls @r/local/files/shared".into()),
-        ("the shared folder, by its own handler", format!("exec local/files list /{r_pid}/local/files/shared/")),
+        ("the shared folder, as tree paths", "ls @r/host/filesystem/shared".into()),
+        ("the shared folder, by its own handler", format!("exec host/filesystem list /{r_pid}/host/filesystem/shared/")),
     ];
     let mut answers: Vec<(&str, &str, String)> = Vec::new();
     for (posture, manager) in [("ungranted", String::new()), ("manager", w_pid.clone())] {

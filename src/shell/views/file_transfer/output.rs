@@ -1,8 +1,8 @@
 //! Renderer-neutral output for the File Transfer window.
 //!
 //! Slice 0 (DESIGN-CROSS-DEVICE-FILE-TRANSFER §7): the window dispatches
-//! `local/files` list/read against a connected remote peer's exposed
-//! `local/files/shared/` root and surfaces the results. Dynamic browsing,
+//! `host/filesystem` list/read against a connected remote peer's exposed
+//! `host/filesystem/shared/` root and surfaces the results. Dynamic browsing,
 //! byte-level Save-As, and the reverse (push) direction are later phases.
 
 use crate::shell::views::EventEntry;
@@ -10,7 +10,7 @@ use crate::shell::views::EventEntry;
 #[derive(Debug, Clone)]
 pub struct FileTransferOutput {
     /// The bound local peer the execute dispatches originate from. A
-    /// remote target is reached as `entity://{target}/local/files` through
+    /// remote target is reached as `entity://{target}/host/filesystem` through
     /// this peer's connection pool — never via the local peer registry
     /// (remote peers aren't registered locally).
     pub peer_id: String,
@@ -42,7 +42,7 @@ pub struct FileTransferOutput {
     /// True while the root list is in flight.
     pub root_loading: bool,
     /// **How** to pull the selected file — resolved in the model, carried
-    /// verbatim by the DOM. `Share` for a file in a native peer's `local/files`
+    /// verbatim by the DOM. `Share` for a file in a native peer's `host/filesystem`
     /// mount, `Offer` for one a browser peer published as hash-addressed
     /// content. The window renders one Pull button either way, and knows
     /// nothing about which kind of peer it is talking to.
@@ -159,7 +159,7 @@ pub struct FileRow {
     pub loading: bool,
     pub selected: bool,
     pub size: Option<u64>,
-    /// Full tree path (`local/files/shared/…`) for a file pull.
+    /// Full tree path (`host/filesystem/shared/…`) for a file pull.
     pub full_path: String,
 }
 

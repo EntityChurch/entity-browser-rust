@@ -74,6 +74,9 @@ caps.local.mk
 # default every future one to committable, which is how a 2026-08-21 fix swept in
 # 18,408 files (see the dist- note above).
 target*-pin-*
+# The LIVE sibling's build dirs (`CORE_RUST_REF=live`, 2026-12-14 (c)): `target/` belongs to the committed
+# pin, so a build of whatever core-rust has on disk gets its own root. Un-anchored for the same three reasons.
+target*-live
 # `TAURI_HOME` is a documented knob, so the profile dir is NOT always
 # `.tauri-home` — a per-arm profile (`make tauri-run TAURI_HOME=.tauri-home-b107-open`,
 # which is how `B-107` was measured) landed a whole untracked desktop profile in

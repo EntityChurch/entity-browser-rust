@@ -1,6 +1,6 @@
 //! `ops::download` — materialize a pulled file onto the local device.
 //!
-//! A `local/files:read` returns the file entity plus an `included` map
+//! A `host/filesystem:read` returns the file entity plus an `included` map
 //! carrying the content blob and (for small files) its chunks
 //! (DOMAIN-LOCAL-FILES §4.1 / build_included). This module reassembles the
 //! bytes from that map and hands them to the browser as a download — the
@@ -20,7 +20,7 @@ use entity_store::MemoryContentStore;
 
 use crate::adapters::storage::blob;
 
-/// Reassemble the file bytes from a `local/files:read` result, without saving
+/// Reassemble the file bytes from a `host/filesystem:read` result, without saving
 /// them anywhere: the caller downloads them ([`save_bytes`]) or keeps them in My
 /// files.
 pub fn materialize(result: &HandlerResult) -> Result<Vec<u8>, String> {
@@ -54,7 +54,7 @@ pub fn materialize(result: &HandlerResult) -> Result<Vec<u8>, String> {
 /// Hand already-reassembled `bytes` to the browser as a download. The public
 /// entry point for a pull that did its own reassembly — a `system/content`
 /// closure walk (`file_offer::pull_offer`) returns bytes, not a `HandlerResult`,
-/// so it needs the save half without the `local/files` half.
+/// so it needs the save half without the `host/filesystem` half.
 pub fn save_bytes(filename: &str, bytes: &[u8]) -> Result<(), String> {
     let mut parts = Parts::new();
     parts.push(bytes);

@@ -12,7 +12,7 @@
 //!      derivation depends on (`peer_auth.rs` contract, design §2.0): `session/*`
 //!      and `policy/*` share the hex key space; the app's base58 ids do not.
 //!   2. **`unauthorized_denied_then_policy_grant_allows`** — with
-//!      `debug_open_grants` OFF, A is DENIED `local/files` until a policy grant
+//!      `debug_open_grants` OFF, A is DENIED `host/filesystem` until a policy grant
 //!      for A is authored on B; after A re-handshakes, it is ALLOWED. The whole
 //!      gate end to end (the enforcement steps 2 seeds and step 7 turns on).
 //!   3. **`manager_authorizes_device_end_to_end`** — the **S-manager edge**, the
@@ -50,14 +50,14 @@ fn empty_params() -> Entity {
 }
 
 /// A file-transfer policy grant for `grantee` over B's `shared` root: the
-/// `local/files` handler, `list`+`read`, on B's share subtree. Body shape is
+/// `host/filesystem` handler, `list`+`read`, on B's share subtree. Body shape is
 /// what `decode_policy_grants_at` reads (`grants` array) + the `peer_pattern` the
 /// `configure` writer needs.
 fn file_transfer_policy(pid_b: &str, grantee: &str) -> Entity {
     let grant = GrantEntry {
         readable: true,
-        handlers: PathScope::new(vec!["local/files".into()]),
-        resources: PathScope::new(vec![format!("/{}/local/files/shared/*", pid_b)]),
+        handlers: PathScope::new(vec!["host/filesystem".into()]),
+        resources: PathScope::new(vec![format!("/{}/host/filesystem/shared/*", pid_b)]),
         operations: IdScope::new(vec!["list".into(), "read".into()]),
         peers: None,
         constraints: None,
@@ -111,7 +111,6 @@ async fn build_backend(debug_open: bool) -> (Arc<PeerShared>, String, String, te
         .add_root_async(
             "shared",
             RootConfigData {
-                prefix: "local/files/shared/".to_string(),
                 filesystem_root: tmp.path().to_string_lossy().into_owned(),
                 read_only: false,
                 ..Default::default()
@@ -173,7 +172,7 @@ async fn dial(shared_a: &Arc<PeerShared>, addr: &str) -> String {
     pid
 }
 
-/// Probe `local/files:list` on B's share from A. Returns the status, or `None`
+/// Probe `host/filesystem:list` on B's share from A. Returns the status, or `None`
 /// when dispatch itself denied (capability failure surfaced as an error).
 async fn probe_list(shared_a: &Arc<PeerShared>, pid_b: &str) -> Option<u32> {
     let execute_fn = entity_peer::connection::make_execute_fn(
@@ -186,13 +185,13 @@ async fn probe_list(shared_a: &Arc<PeerShared>, pid_b: &str) -> Option<u32> {
     );
     let opts = ExecuteOptions {
         resource: Some(ResourceTarget {
-            targets: vec![format!("/{}/local/files/shared/", pid_b)],
+            targets: vec![format!("/{}/host/filesystem/shared/", pid_b)],
             exclude: vec![],
         }),
         ..Default::default()
     };
     match execute_fn(
-        format!("entity://{}/local/files", pid_b),
+        format!("entity://{}/host/filesystem", pid_b),
         "list".to_string(),
         empty_params(),
         opts,
@@ -264,7 +263,7 @@ async fn grant_before_handshake_confers(key: GranteeKey) {
     assert_eq!(
         status,
         Some(200),
-        "a {:?}-keyed grant authored before handshake must confer local/files",
+        "a {:?}-keyed grant authored before handshake must confer host/filesystem",
         key
     );
 }
@@ -278,7 +277,7 @@ enum GranteeKey {
     Base58,
 }
 
-// An unauthorized peer (locked-down B, no policy) must be denied local/files.
+// An unauthorized peer (locked-down B, no policy) must be denied host/filesystem.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn unauthorized_peer_denied() {
     let (_shared_b, pid_b, addr, _tmp) = build_backend(false).await;
@@ -450,7 +449,7 @@ fn manager_grant_policy(pid_b: &str, grantee: &str) -> Entity {
         //
         // `entity-core-rust` revision 14's **S-15 rule 1**: *"a policy entry may
         // not grant more than the configurer's presented capability."* Without
-        // this, S holds `configure` but no `local/files` scope, so authoring a
+        // this, S holds `configure` but no `host/filesystem` scope, so authoring a
         // file-transfer grant for D exceeds S's own authority and the kernel
         // answers `403 scope_exceeds_authority` — which is exactly what `B-33`
         // measured when the kernel moved to revision 14.
@@ -460,8 +459,8 @@ fn manager_grant_policy(pid_b: &str, grantee: &str) -> Entity {
         // the two drift, this gate measures a manager that does not exist.
         GrantEntry {
             readable: true,
-            handlers: PathScope::new(vec!["local/files".into()]),
-            resources: PathScope::new(vec![scoped("local/files/shared/*")]),
+            handlers: PathScope::new(vec!["host/filesystem".into()]),
+            resources: PathScope::new(vec![scoped("host/filesystem/shared/*")]),
             operations: IdScope::new(vec![
                 "list".into(),
                 "read".into(),
@@ -621,10 +620,10 @@ async fn manager_authorizes_device_end_to_end() {
     let list = exec(
         &shared_d,
         &pid_b,
-        "local/files",
+        "host/filesystem",
         "list",
         empty_params(),
-        Some(format!("/{}/local/files/shared/", pid_b)),
+        Some(format!("/{}/host/filesystem/shared/", pid_b)),
     )
     .await
     .expect("list dispatches");
@@ -636,10 +635,10 @@ async fn manager_authorizes_device_end_to_end() {
     let read = exec(
         &shared_d,
         &pid_b,
-        "local/files",
+        "host/filesystem",
         "read",
         empty_params(),
-        Some(format!("/{}/local/files/shared/{}", pid_b, SEED_NAME)),
+        Some(format!("/{}/host/filesystem/shared/{}", pid_b, SEED_NAME)),
     )
     .await
     .expect("read dispatches");

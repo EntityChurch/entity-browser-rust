@@ -22,3 +22,6 @@ ciborium = "0.2"
 entity-sdk-dispatch = { path = "../../entity-core-rust/bindings/sdk-conventions/dispatch" }
 entity-handler = { path = "../../entity-core-rust/core/handler" }
 entity-capability = { path = "../../entity-core-rust/core/capability" }
+# *Give full access* (`access`): the policy entry's type and the key a peer's entry is filed under.
+entity-types = { path = "../../entity-core-rust/core/types" }
+entity-crypto = { path = "../../entity-core-rust/core/crypto" }

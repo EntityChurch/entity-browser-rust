@@ -30,6 +30,45 @@ use entity_entity::Entity;
 use entity_sdk::PeerContext;
 use entity_types::TYPE_CAP_POLICY_ENTRY;
 
+/// Where B versions the repositories it holds: the `repo create` verb's default prefix root
+/// (`entity_shell::verbs::repo::DEFAULT_PREFIX`), so a repository made on B is under it.
+pub const REPOS_ROOT: &str = "src/";
+
+/// ⭐ **The manager reads B's repositories** (`B-374`): what `entity_sdk_repos::serve::read_grants`
+/// names for one repository, for every repository B versions under [`REPOS_ROOT`] — the records
+/// under `app/repos/`, the files, the history (`system/revision` `fetch` + `fetch-entities`) and a
+/// file's bytes (`app/repos` `get-request`). ⚠ The refs live at `system/revision/{hash of the
+/// prefix}/…`, which no static scope can name per repository, so `get` covers B's revision refs
+/// and signatures as a whole: the manager reads which version each of B's prefixes is at, never
+/// what a prefix outside the root holds. Not delegable: no `backend_auth` profile confers it.
+fn repos_entries(backend_pid: &str) -> Vec<GrantEntry> {
+    let scoped = |p: &str| format!("/{backend_pid}/{p}");
+    let root = scoped(&format!("{REPOS_ROOT}*"));
+    let entry = |handler: &str, resources: Vec<String>, ops: &[&str]| GrantEntry {
+        readable: true,
+        handlers: PathScope::new(vec![handler.to_string()]),
+        resources: PathScope::new(resources),
+        operations: IdScope::new(ops.iter().map(|o| o.to_string()).collect()),
+        peers: None,
+        constraints: None,
+        allowances: None,
+    };
+    vec![
+        entry(
+            "system/tree",
+            vec![scoped(&format!("{}/*", entity_sdk_repos::records::repos_key())), root.clone()],
+            &["get", "list"],
+        ),
+        entry(
+            "system/tree",
+            vec![scoped("system/revision/*"), scoped("system/signature/*")],
+            &["get"],
+        ),
+        entry("system/revision", vec![root.clone()], &["fetch", "fetch-entities"]),
+        entry(entity_sdk_repos::serve::PATTERN, vec![root], &[entity_sdk_repos::serve::GET_REQUEST]),
+    ]
+}
+
 /// Build the manager-capability policy entity granting `manager_pid` (S) the
 /// scope it needs over `backend_pid` (B): read + subscribe on B's observability
 /// paths, and author per-peer grants via the capability handler.
@@ -45,8 +84,8 @@ use entity_types::TYPE_CAP_POLICY_ENTRY;
 ///   but the manager role owns this scope).
 /// - **author** — handler `system/capability`, op `configure`, over
 ///   `system/capability/policy/*` (the validated grant-authoring API).
-/// - **delegable** — handler `local/files`, ops `list`/`read`/`write`/`delete`
-///   over B's `local/files/shared/*`. ⭐ **Not scope S uses itself: scope S must
+/// - **delegable** — handler `host/filesystem`, ops `list`/`read`/`write`/`delete`
+///   over B's `host/filesystem/shared/*`. ⭐ **Not scope S uses itself: scope S must
 ///   HOLD in order to CONFER.** `entity-core-rust` revision 14's **S-15 rule 1**
 ///   refuses an entry broader than the configurer's presented capability, so the
 ///   authoring right above is inert without this (`B-33` — every authorize
@@ -124,7 +163,7 @@ fn build_manager_grant_entity(backend_pid: &str, manager_pid: &str, terminal: Op
         // > is bounded by, so this one outlives the request that wrote it"*
         //
         // (`code = scope_exceeds_authority`.) The three entries above let S
-        // *author* grants but gave it no `local/files` scope at all, while
+        // *author* grants but gave it no `host/filesystem` scope at all, while
         // `handle_authorize_peer` authors exactly that — so every authorize
         // returned **403**. The right fix is not to widen `configure`: it is to
         // make the manager's presented scope **cover what it confers**, which is
@@ -133,7 +172,7 @@ fn build_manager_grant_entity(backend_pid: &str, manager_pid: &str, terminal: Op
         //
         // **This is the UNION of the two profiles the UI offers** —
         // `GrantProfile::FileTransfer` (`list`+`read`) and `FileTransferRw`
-        // (+`write`+`delete`), both over `local/files` on B's `shared` subtree
+        // (+`write`+`delete`), both over `host/filesystem` on B's `shared` subtree
         // (`src/adapters/desktop/backend_auth.rs::grants`). It is deliberately **not** wider:
         // the same subtree, the same handler, and `peers` absent.
         //
@@ -149,7 +188,7 @@ fn build_manager_grant_entity(backend_pid: &str, manager_pid: &str, terminal: Op
         // regression to fix by widening this entry.
         GrantEntry {
             readable: true,
-            handlers: PathScope::new(vec!["local/files".into()]),
+            handlers: PathScope::new(vec![entity_peer::local_files::HANDLER_PATTERN.into()]),
             // ⭐ DERIVED from the mount, not restated (`B-89`). This is the
             // grant that AUTHORIZES the read, so a mount that moved without it
             // leaves the backend serving a subtree nobody is granted — and the
@@ -159,7 +198,12 @@ fn build_manager_grant_entity(backend_pid: &str, manager_pid: &str, terminal: Op
             // gate. (The browser's own copy is a different crate and genuinely
             // cannot import it — that pair is what
             // `tools/share-prefix-check.py` is for.)
-            resources: PathScope::new(vec![scoped(&format!("{}*", crate::SHARE_PREFIX))]),
+            // ⛔ HOST-FILESYSTEM §7.1 + core §5.4: the root and what is under it, both named —
+            // `r/*` does not cover `r`, and a wildcard reaches no root.
+            resources: PathScope::new(vec![
+                scoped(crate::SHARE_PREFIX.trim_end_matches('/')),
+                scoped(&format!("{}*", crate::SHARE_PREFIX)),
+            ]),
             operations: IdScope::new(vec![
                 "list".into(),
                 "read".into(),
@@ -216,6 +260,7 @@ fn build_manager_grant_entity(backend_pid: &str, manager_pid: &str, terminal: Op
         },
     ];
 
+    grants.extend(repos_entries(backend_pid));
     if let Some(program) = terminal {
         grants.extend(crate::terminal::grant_entries(backend_pid, program));
     }
@@ -368,7 +413,27 @@ mod tests {
     fn grants_round_trip_through_kernel_decoder() {
         let e = build_manager_grant_entity("BPID", "SPID", None).unwrap();
         let grants = decode_grants(&e);
-        assert_eq!(grants.len(), 8, "read, subscribe, author, B's settings, delegable, ask-to-join, members read-back, join status");
+        assert_eq!(
+            grants.len(),
+            12,
+            "read, subscribe, author, B's settings, delegable, ask-to-join, members read-back, join status, \
+             and the four repository reads"
+        );
+    }
+
+    /// `B-374`: the manager reads B's repositories under [`REPOS_ROOT`], and only there: the files,
+    /// the history and the bytes name the root, and nothing it reads is delegable.
+    #[test]
+    fn the_repository_reads_name_the_root_and_nothing_beside_it() {
+        let grants = decode_grants(&build_manager_grant_entity("BPID", "SPID", None).unwrap());
+        let root = format!("/BPID/{REPOS_ROOT}*");
+        for handler in ["system/revision", entity_sdk_repos::serve::PATTERN] {
+            let g = grants
+                .iter()
+                .find(|g| g.handlers.include.contains(&handler.to_string()))
+                .unwrap_or_else(|| panic!("no {handler} entry"));
+            assert_eq!(g.resources.include, vec![root.clone()], "{handler}");
+        }
     }
 
     /// `B-375`: no terminal is granted unless B serves one; when it does, ONE `host/process` entry
@@ -463,9 +528,11 @@ mod tests {
         // The union of `GrantProfile::FileTransfer` and `FileTransferRw` — the
         // two tokens `dom/system_overview.rs`'s picker offers. `Trusted` is
         // excluded by design (see the delegable entry's comment).
-        let required_handler = "local/files";
-        let required_resource = "/BPID/local/files/shared/*";
-        for op in ["list", "read", "write", "delete"] {
+        let required_handler = "host/filesystem";
+        for (op, required_resource) in ["list", "read", "write", "delete"]
+            .into_iter()
+            .flat_map(|op| ["/BPID/host/filesystem/shared", "/BPID/host/filesystem/shared/*"].map(|r| (op, r)))
+        {
             assert!(
                 held.iter().any(|g| {
                     g.handlers.include.contains(&required_handler.to_string())

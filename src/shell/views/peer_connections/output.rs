@@ -63,6 +63,8 @@ pub struct PeerConnectionsOutput {
     pub name_form: Option<NameForm>,
     /// After naming a peer in order to share with it: the next step, said once.
     pub share_next: Option<ShareNext>,
+    /// Where the last *Give full access* press has got to.
+    pub full_access: Option<FullAccess>,
     /// Is Setup unfolded? Decided once per window, then only by the person
     /// (`PeerConnectionsModel`'s folds).
     pub setup_open: bool,
@@ -96,6 +98,8 @@ pub enum RowGroup {
 pub struct RequestRow {
     /// The key the desktop reports the connection under; what Ignore records.
     pub key: String,
+    /// The native peer it connected to: the peer *Give full access* writes the grant on.
+    pub host: String,
     /// Its peer id, once the desktop's session record has been read. Until then
     /// the row cannot be named or shared with, and says it is checking.
     pub remote_pid: Option<String>,
@@ -118,6 +122,14 @@ pub struct NameForm {
     pub then_share: bool,
     /// The last press was refused because the name was empty.
     pub refused: bool,
+}
+
+/// A *Give full access* press (operator 12-15), by the peer it was for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FullAccess {
+    Giving(String),
+    Given(String),
+    Failed(String, String),
 }
 
 /// The step after naming a peer to share with it.
@@ -180,6 +192,11 @@ pub struct KnownPeer {
     pub group: RowGroup,
     /// Connected to this desktop with nothing shared with it (§5's words).
     pub sees_nothing: bool,
+    /// ⭐ **The managed peer (B) this peer has connected to**, by B's own session records, so
+    /// *Give full access* is offered on its row and not only on a Request (operator 12-15 (b): a
+    /// browser already on the list, reached or named, had no button anywhere). `None` when it has
+    /// never connected to a peer this app manages.
+    pub full_access_host: Option<String>,
 }
 
 /// One row of the connector registry.

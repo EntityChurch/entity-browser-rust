@@ -2,7 +2,7 @@
 //! connect → list → pull(read) → upload(write) — against a real backend peer
 //! over a real WebSocket, exactly as `src/shell/dom/file_transfer.rs` drives it
 //! (`Action::Execute` list, `Action::DownloadFile` read, `Action::UploadFile`
-//! write, all as `entity://{target}/local/files` ops). This is the thing the
+//! write, all as `entity://{target}/host/filesystem` ops). This is the thing the
 //! unit tests could not prove: that a file actually moves.
 //!
 //! Two postures, both asserted:
@@ -40,20 +40,20 @@ fn empty_params() -> Entity {
     Entity::new("system/empty", entity_ecf::to_ecf(&entity_ecf::Value::Null)).unwrap()
 }
 
-/// The exact upload body the app sends (`local/files/write-request`, `bytes`).
+/// The exact upload body the app sends (`host/filesystem/write-request`, `bytes`).
 fn write_params(bytes: &[u8]) -> Entity {
     let data = entity_ecf::to_ecf(&entity_ecf::cbor_map! {
         "bytes" => entity_ecf::Value::Bytes(bytes.to_vec())
     });
-    Entity::new("local/files/write-request", data).unwrap()
+    Entity::new("host/filesystem/write-request", data).unwrap()
 }
 
 /// A file-transfer policy grant (`list`+`read` on B's share) keyed by `grantee`.
 fn file_transfer_policy(pid_b: &str, grantee: &str) -> Entity {
     let grant = GrantEntry {
         readable: true,
-        handlers: PathScope::new(vec!["local/files".into()]),
-        resources: PathScope::new(vec![format!("/{}/local/files/shared/*", pid_b)]),
+        handlers: PathScope::new(vec!["host/filesystem".into()]),
+        resources: PathScope::new(vec![format!("/{}/host/filesystem/shared/*", pid_b)]),
         operations: IdScope::new(vec!["list".into(), "read".into()]),
         peers: None,
         constraints: None,
@@ -93,7 +93,6 @@ async fn build_backend(
         .add_root_async(
             "shared",
             RootConfigData {
-                prefix: "local/files/shared/".to_string(),
                 filesystem_root: tmp.path().to_string_lossy().into_owned(),
                 read_only: false,
                 ..Default::default()
@@ -203,10 +202,10 @@ async fn file_transfer_round_trip_debug_open() {
 
     // --- LIST (the "List shared files" button) ---
     let list = exec(
-        format!("entity://{}/local/files", pid_b),
+        format!("entity://{}/host/filesystem", pid_b),
         "list".into(),
         empty_params(),
-        resource(&format!("/{}/local/files/shared/", pid_b)),
+        resource(&format!("/{}/host/filesystem/shared/", pid_b)),
     )
     .await
     .expect("list dispatches");
@@ -219,10 +218,10 @@ async fn file_transfer_round_trip_debug_open() {
 
     // --- READ / PULL (the "Pull file" button → Action::DownloadFile) ---
     let read = exec(
-        format!("entity://{}/local/files", pid_b),
+        format!("entity://{}/host/filesystem", pid_b),
         "read".into(),
         empty_params(),
-        resource(&format!("/{}/local/files/shared/{}", pid_b, SEED_NAME)),
+        resource(&format!("/{}/host/filesystem/shared/{}", pid_b, SEED_NAME)),
     )
     .await
     .expect("read dispatches");
@@ -240,10 +239,10 @@ async fn file_transfer_round_trip_debug_open() {
     // --- WRITE / UPLOAD (the "Upload a file" picker → Action::UploadFile) ---
     let uploaded = b"pushed from the client";
     let write = exec(
-        format!("entity://{}/local/files", pid_b),
+        format!("entity://{}/host/filesystem", pid_b),
         "write".into(),
         write_params(uploaded),
-        resource(&format!("/{}/local/files/shared/pushed.txt", pid_b)),
+        resource(&format!("/{}/host/filesystem/shared/pushed.txt", pid_b)),
     )
     .await
     .expect("write dispatches");
@@ -277,10 +276,10 @@ async fn file_transfer_tree_listing_is_nested_and_shaped() {
     // Root listing: the file, the sub-directory, and the field names + dir type
     // the app decodes must all be present in the real handler output.
     let root = exec(
-        format!("entity://{}/local/files", pid_b),
+        format!("entity://{}/host/filesystem", pid_b),
         "list".into(),
         empty_params(),
-        resource(&format!("/{}/local/files/shared/", pid_b)),
+        resource(&format!("/{}/host/filesystem/shared/", pid_b)),
     )
     .await
     .expect("root list dispatches");
@@ -292,10 +291,10 @@ async fn file_transfer_tree_listing_is_nested_and_shaped() {
 
     // Listing the sub-directory returns *its* child — the lazy per-dir expand.
     let sub = exec(
-        format!("entity://{}/local/files", pid_b),
+        format!("entity://{}/host/filesystem", pid_b),
         "list".into(),
         empty_params(),
-        resource(&format!("/{}/local/files/shared/docs/", pid_b)),
+        resource(&format!("/{}/host/filesystem/shared/docs/", pid_b)),
     )
     .await
     .expect("subdir list dispatches");
@@ -330,10 +329,10 @@ async fn file_transfer_reads_work_under_authored_grant() {
     let exec = execute_fn_for(&shared_a);
 
     let list = exec(
-        format!("entity://{}/local/files", pid_b),
+        format!("entity://{}/host/filesystem", pid_b),
         "list".into(),
         empty_params(),
-        resource(&format!("/{}/local/files/shared/", pid_b)),
+        resource(&format!("/{}/host/filesystem/shared/", pid_b)),
     )
     .await
     .expect("list dispatches");
@@ -341,10 +340,10 @@ async fn file_transfer_reads_work_under_authored_grant() {
     assert!(String::from_utf8_lossy(&list.result.data).contains(SEED_NAME));
 
     let read = exec(
-        format!("entity://{}/local/files", pid_b),
+        format!("entity://{}/host/filesystem", pid_b),
         "read".into(),
         empty_params(),
-        resource(&format!("/{}/local/files/shared/{}", pid_b, SEED_NAME)),
+        resource(&format!("/{}/host/filesystem/shared/{}", pid_b, SEED_NAME)),
     )
     .await
     .expect("read dispatches");
@@ -363,10 +362,10 @@ async fn file_transfer_denied_without_grant() {
     let exec = execute_fn_for(&shared_a);
 
     let status = exec(
-        format!("entity://{}/local/files", pid_b),
+        format!("entity://{}/host/filesystem", pid_b),
         "list".into(),
         empty_params(),
-        resource(&format!("/{}/local/files/shared/", pid_b)),
+        resource(&format!("/{}/host/filesystem/shared/", pid_b)),
     )
     .await
     .map(|r| r.status)

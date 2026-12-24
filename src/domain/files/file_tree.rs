@@ -336,8 +336,8 @@ fn sort_folder(folder: &mut Folder) {
     }
 }
 
-/// Emit a folder as a `local/files/directory` entity (§2.2) with a
-/// `local/files/directory/entry` per child (§2.3) — **the spec's noun, spoken
+/// Emit a folder as a `host/filesystem/directory` entity (§2.2) with a
+/// `host/filesystem/directory/entry` per child (§2.3) — **the spec's noun, spoken
 /// by this host for the first time** (`B-75` increment 1 made it spellable;
 /// this is the first thing that says it).
 ///
@@ -351,7 +351,7 @@ fn sort_folder(folder: &mut Folder) {
 /// `{slot}:/{path}` means — deliberately **not** a `/{peer}/…` tree path: an
 /// app learns nothing about where the folder actually is (`DESIGN-2026-11-05-c`
 /// §3, sentence 3).
-#[cfg_attr(not(test), allow(dead_code))] // the local/files projection; only tests call it today
+#[cfg_attr(not(test), allow(dead_code))] // the host/filesystem projection; only tests call it today
 pub fn as_directory(folder: &Folder) -> crate::domain::files::local_files::DirectoryData {
     use crate::domain::files::local_files::DirectoryEntryData;
 
@@ -390,11 +390,11 @@ pub fn as_directory(folder: &Folder) -> crate::domain::files::local_files::Direc
     crate::domain::files::local_files::DirectoryData {
         path: folder.path.clone(),
         children,
-        modified_at: None,
+        ..Default::default()
     }
 }
 
-/// §2.3's `entry_type` for a directory — the spelling the `local/files` handler
+/// §2.3's `entry_type` for a directory — the spelling the `host/filesystem` handler
 /// writes and `views::file_transfer::model::decode_listing` already matches on.
 pub const ENTRY_DIRECTORY: &str = "directory";
 /// §2.3's `entry_type` for a file.
@@ -685,7 +685,7 @@ mod tests {
         );
     }
 
-    /// ⭐ The first thing in this tree to speak `local/files/directory`, and it
+    /// ⭐ The first thing in this tree to speak `host/filesystem/directory`, and it
     /// round-trips through the vocabulary's own encoder.
     #[test]
     fn a_folder_projects_onto_the_spec_directory_noun() {

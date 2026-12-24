@@ -14,7 +14,7 @@ use crate::shell::dom::morph;
 use crate::shell::dom::theme;
 use crate::shell::dom::util::{self, DomCtx};
 use crate::shell::views::peer_connections::model::generate_qr_svg;
-use crate::shell::views::peer_connections::output::{KnownPeer, PeerConnectionsOutput, RequestRow, RowGroup};
+use crate::shell::views::peer_connections::output::{FullAccess, KnownPeer, PeerConnectionsOutput, RequestRow, RowGroup};
 
 use web_sys::Element;
 
@@ -140,12 +140,31 @@ fn render_share_next(parent: &Element, output: &PeerConnectionsOutput, ctx: &Dom
 /// desktop and sees nothing. Two acts, and neither is *allow*: **Share…**, which
 /// asks for a name first, and **Ignore**. Hidden when there is nobody.
 fn render_requests(parent: &Element, output: &PeerConnectionsOutput, ctx: &DomCtx) {
-    if output.requests.is_empty() && output.requests_error.is_none() {
+    if output.requests.is_empty() && output.requests_error.is_none() && output.full_access.is_none() {
         return;
     }
     let card = components::card(&crate::i18n::t("peerconn.requests", &[]));
     card.set_attribute("data-key", "pc-peerconn.requests").ok();
     card.set_attribute("data-field", "requests").ok();
+    // Said here and not on the row: once given, the peer sees something and leaves the Requests.
+    if let Some(f) = &output.full_access {
+        let (el, done) = match f {
+            FullAccess::Giving(p) => (components::loading(&crate::i18n::t("peerconn.full_access_giving", &[("peer", &crate::shell::views::short_pid(p))])), false),
+            FullAccess::Given(p) => (components::success(&crate::i18n::t("peerconn.full_access_given", &[("peer", &crate::shell::views::short_pid(p))])), true),
+            FullAccess::Failed(p, why) => (
+                components::error(&crate::i18n::t("peerconn.full_access_failed", &[("peer", &crate::shell::views::short_pid(p)), ("why", why)])),
+                true,
+            ),
+        };
+        el.set_attribute("data-field", "full-access-notice").ok();
+        el.set_attribute("data-key", "pc-full-access-notice").ok();
+        util::append(&card, &el);
+        if done {
+            let close = components::button(ctx, &crate::i18n::t("btn.dismiss", &[]), components::ButtonKind::Small, "full_access_close");
+            close.set_attribute("data-key", "pc-full-access-close").ok();
+            util::append(&card, &close);
+        }
+    }
     if let Some(err) = &output.requests_error {
         // An unreadable list is not an empty one: said, with the reason dim.
         util::append(&card, &components::error(&crate::i18n::t("sysoverview.devices_error", &[])));
@@ -203,6 +222,19 @@ fn request_table(parent: &Element, rows: &[RequestRow], status_key: &str, field:
             let share = components::button_value(ctx, &crate::i18n::t("peerconn.share", &[]), components::ButtonKind::Primary, "share_open", pid);
             share.set_attribute("data-field", &format!("{field}-share")).ok();
             util::append(&acts, &share);
+        }
+        // ⭐ The one button (operator 12-15): what this window holds on that native peer, given whole.
+        if let Some(pid) = &r.remote_pid {
+            let full = components::button_value(
+                ctx,
+                &crate::i18n::t("peerconn.full_access", &[]),
+                components::ButtonKind::Secondary,
+                "full_access",
+                &format!("{}\u{1f}{pid}", r.host),
+            );
+            full.set_attribute("data-field", &format!("{field}-full-access")).ok();
+            full.set_attribute("title", &crate::i18n::t("peerconn.full_access_hint", &[])).ok();
+            util::append(&acts, &full);
         }
         let ignore = components::button_value(ctx, &crate::i18n::t("peerconn.ignore", &[]), components::ButtonKind::Secondary, "ignore", &r.key);
         ignore.set_attribute("data-field", &format!("{field}-ignore")).ok();
@@ -490,6 +522,20 @@ fn rows_table(card: &Element, rows: &[&KnownPeer], output: &PeerConnectionsOutpu
                 let share = components::button_value(ctx, &crate::i18n::t("peerconn.share", &[]), components::ButtonKind::Secondary, "share_open", &kp.remote_pid);
                 share.set_attribute("data-field", "row-share").ok();
                 util::append(&wrap, &share);
+            }
+            // ⭐ The same one button a Request carries, on any row whose peer has connected to a
+            // native peer this app manages (operator 12-15 (b)).
+            if let Some(host) = &kp.full_access_host {
+                let full = components::button_value(
+                    ctx,
+                    &crate::i18n::t("peerconn.full_access", &[]),
+                    components::ButtonKind::Secondary,
+                    "full_access",
+                    &format!("{host}\u{1f}{}", kp.remote_pid),
+                );
+                full.set_attribute("data-field", "row-full-access").ok();
+                full.set_attribute("title", &crate::i18n::t("peerconn.full_access_hint", &[])).ok();
+                util::append(&wrap, &full);
             }
             if kp.forgettable {
                 let btn = components::button_action(

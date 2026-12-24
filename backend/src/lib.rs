@@ -78,6 +78,8 @@ pub mod host;
 pub mod host_settings;
 /// `host/process` for the manager's terminal pane, served only when the person asks (`B-375`).
 pub mod terminal;
+/// Directories this host versions as repositories on B at start (`B-374`, `ENTITY_BROWSER_REPOS`).
+mod repos_at_start;
 
 pub use host::{Backend, Fatal};
 
@@ -139,13 +141,13 @@ pub fn connectable_host(addr: std::net::SocketAddr) -> String {
 
 /// Tree prefix the backend peer exposes its shared filesystem root at.
 /// A connected peer (e.g. a paired phone) lists/reads under
-/// `entity://{backend}/local/files/shared/…`. See
+/// `entity://{backend}/host/filesystem/shared/…`. See
 /// `docs/architecture/reviews/DESIGN-CROSS-DEVICE-FILE-TRANSFER.md` §7.
 ///
 /// ⭐ **THIS ONE IS AUTHORITATIVE** — it is the path actually mounted. Two other
 /// declarations have to follow it and no compiler can make them: the browser's
 /// `src/domain/files/local_files.rs::SHARE_PREFIX`, and the
-/// `local/files/shared/*` resource scope in `manager_grant.rs`, which is the
+/// `host/filesystem/shared/*` resource scope in `manager_grant.rs`, which is the
 /// capability that *authorizes* the read. `tools/share-prefix-check.py` in
 /// `make lint` compares all three (`B-89`).
 /// **If you move this, move those in the same commit.**
@@ -157,7 +159,7 @@ pub fn connectable_host(addr: std::net::SocketAddr) -> String {
 /// what it exports), and this crate is native-only while that one is
 /// wasm-primary. Three declarations with a lint over them is still the right
 /// answer; the false reason for it is not.
-pub const SHARE_PREFIX: &str = "local/files/shared/";
+pub const SHARE_PREFIX: &str = "host/filesystem/shared/";
 
 /// Label of the canonical, auto-provisioned system backend peer (B). Exactly
 /// one exists per install; it is created idempotently at boot, is un-deletable
@@ -184,7 +186,7 @@ pub fn ensure_share_root() -> Option<PathBuf> {
     let welcome = dir.join("welcome.txt");
     if !welcome.exists() {
         let body = "Hello from Tori-native! This file crossed the network as \
-                    entities — a local/files entity + a content blob/chunks — \
+                    entities — a host/filesystem entity + a content blob/chunks — \
                     with no USB and no cloud.\n";
         if let Err(e) = std::fs::write(&welcome, body) {
             log::warn!("share root: seed welcome.txt failed: {}", e);

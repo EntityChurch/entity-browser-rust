@@ -43,7 +43,11 @@ first), in two populations:
 `path::verb(…)`; `async [move] { path::verb(…).await }` and nothing else in the block; or a
 name bound by `let`/`Some(name) =` to such a call. `path` must resolve — through the file's
 `use` lines — to `crate::domain::` or to a workspace member library (`entity_browser_*`,
-DERIVED from `Cargo.toml`'s `members`). An inline block, a closure, a local function or a
+DERIVED from `Cargo.toml`'s `members`), or — since 12-14 (g) — to an `entity-sdk-*` crate this
+package depends on (DERIVED from `Cargo.toml`'s `[dependencies]`): AGENTS.md's *a feature is a
+typed op in an `entity-sdk-*` crate, which the window calls DIRECTLY* (`B-378`), the same op the
+shell verb calls. Before that, only a member could be `act`'s verb, and the rule's own road was
+red (`B-374`'s Repositories window). An inline block, a closure, a local function or a
 `super::`/`self::` path is the window doing the work and wearing `act` as a costume.
 
 *The domain* — `src/domain/`:
@@ -118,7 +122,17 @@ def members():
     return names
 
 
-SHARED = members()
+def sdk_crates():
+    """The `entity-sdk-*` crates this package depends on — the SDK ops a window calls directly
+    (AGENTS.md, `B-378`). Derived from `[dependencies]`, never listed (AP77)."""
+    with open(os.path.join(ROOT, "Cargo.toml")) as f:
+        text = f.read()
+    m = re.search(r"^\[dependencies\]\n(.*?)(?=^\[)", text, re.M | re.S)
+    body = m.group(1) if m else ""
+    return {n.replace("-", "_") for n in re.findall(r"^(entity-sdk-[a-z0-9-]+)\s*=", body, re.M)}
+
+
+SHARED = members() | sdk_crates()
 
 
 def close(src, i):

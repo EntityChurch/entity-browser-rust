@@ -188,11 +188,16 @@ endif
 # and finds the pinned bytes there. Nothing in `Cargo.toml` changes, nothing is
 # symlinked, and the sibling's git is never written to.
 #
-# **Unset is the default and the default is UNCHANGED: the live sibling.** That
-# is deliberate — always-live means always-latest, which is what you want while
-# two seats iterate together, and a pin you have to remember to move is a pin
-# that goes stale. Pinning is per-invocation, so neither mode is a standing
-# commitment.
+# ⭐ **THE DEFAULT IS THE COMMITTED PIN, `tools/core-rust.pin` (the operator, 2026-12-14 (c)).** It used to
+# be the live sibling, on the reasoning *"always-live means always-latest; a pin you must remember to move
+# goes stale."* What live actually cost, measured in one session: lint red twice on a core-rust commit that
+# changed nothing of ours, a whole prior session pinned by hand because their checkout was mid-edit, the
+# operator asked to `git fetch` for us, and 30 GB of `target-pin-<sha>` per hand pin. So the pair is now
+# a commit of OURS, moved on purpose: `make core-bump` (session start, and after every landing in their
+# tree), which shows what moved and rewrites the file; every pinned build says how far the pin trails
+# their `dev`, so it is never stale silently. `CORE_RUST_REF=<ref>` still pins one invocation to another
+# commit (its own target dir, as before); `CORE_RUST_REF=live` builds whatever is on disk next door, in
+# `target-live/`.
 #
 # **NATIVE=1 CANNOT HONOUR A PIN AND MUST SAY SO.** The native runner does not
 # go through a container, so there is no mount to overlay and the build would
@@ -202,6 +207,19 @@ endif
 # `$(shell)` captures stdout only, so `core-pin.sh`'s diagnostics reach the
 # terminal; an empty result means it refused, and that MUST be fatal here rather
 # than falling through to an unpinned build with a pin on the command line.
+CORE_RUST_PIN_FILE := tools/core-rust.pin
+CORE_PIN_DEFAULT :=
+ifeq ($(origin CORE_RUST_REF),undefined)
+ifeq ($(NATIVE),1)
+$(warning NATIVE=1 builds the LIVE entity-core-rust checkout, not $(CORE_RUST_PIN_FILE) — there is no container mount to pin on the host)
+else ifeq ($(filter core-bump,$(MAKECMDGOALS)),)
+CORE_RUST_REF := $(strip $(shell cat $(CORE_RUST_PIN_FILE) 2>/dev/null))
+CORE_PIN_DEFAULT := 1
+endif
+endif
+ifeq ($(CORE_RUST_REF),live)
+override CORE_RUST_REF :=
+endif
 CORE_RUST_REF ?=
 # CORE_RUST_PATCH — OUR patch to THEIR `bindings/`, compiled without writing to
 # their tree. `tools/core-pin.sh`'s header carries the whole rationale; the two
@@ -227,7 +245,7 @@ endif
 # sha is `$(notdir)` of the path — asking `--resolve` separately would be a
 # second expression of the same resolution (C15) and, on a bad ref, would print
 # the refusal twice.
-CORE_PIN_DIR := $(shell ./tools/core-pin.sh --ensure)
+CORE_PIN_DIR := $(shell CORE_RUST_REF=$(CORE_RUST_REF) CORE_PIN_DEFAULT=$(CORE_PIN_DEFAULT) ./tools/core-pin.sh --ensure)
 ifeq ($(CORE_PIN_DIR),)
 $(error core-pin refused CORE_RUST_REF=$(CORE_RUST_REF) — see the message above)
 endif
@@ -254,7 +272,19 @@ CORE_PIN_SHA := $(notdir $(CORE_PIN_DIR))
 # with the unpatched commit is the same mtime-vs-artifact hazard this block
 # exists for, one level up.
 CORE_PIN_TAG := $(shell printf '%s' '$(CORE_PIN_SHA)' | awk -F+ '{printf "%s", substr($$1,1,7); if (NF>1) printf "+%s", substr($$2,1,8)}')
+# ⭐ EXCEPT the committed pin, unpatched: it builds in the plain `target/`, ONE dir however often it moves.
+# The hazard above is closed differently there — `core-pin.sh` stamps the export's files NOW whenever the
+# committed pin changes (`claim_default`), so every source is newer than every artifact in that dir and
+# cargo rebuilds. The live sibling, the only other writer that dir ever had, now builds in `target-live/`.
+ifeq ($(CORE_PIN_DEFAULT),1)
+ifeq ($(CORE_RUST_PATCH),)
+CORE_PIN_SUFFIX :=
+else
 CORE_PIN_SUFFIX := -pin-$(CORE_PIN_TAG)
+endif
+else
+CORE_PIN_SUFFIX := -pin-$(CORE_PIN_TAG)
+endif
 # `:ro` is a real guarantee, not decoration: the pinned kernel is an artifact of
 # a commit and nothing in a build has any business writing into it. Our own
 # CARGO_TARGET_DIR is elsewhere, so cargo never wants to.
@@ -264,6 +294,10 @@ CORE_PIN_MOUNT := -v $(CORE_PIN_DIR):$(CONTAINER_SRC_ROOT)/entity-core-rust:ro
 # has no `.git` and stamp `unknown` — weaker provenance from the stronger build.
 CORE_PIN_ENV := -e ENTITY_CORE_PIN=$(CORE_PIN_SHA)
 export ENTITY_CORE_PIN := $(CORE_PIN_SHA)
+else ifneq ($(NATIVE),1)
+# The live sibling (`CORE_RUST_REF=live`): its own build dir, so it and the committed pin never share
+# artifacts across each other's clocks.
+CORE_PIN_SUFFIX := -live
 endif
 
 # Cargo's build dir for the CURRENT invocation, pin-scoped when a pin is active.
@@ -281,9 +315,14 @@ CARGO_TARGET = $(TARGET_DIR)$(CORE_PIN_SUFFIX)
 # UNPINNED build was last made (measured: an 11-16 binary beside a fresh pin).
 TAURI_BIN = ./src-tauri/$(CARGO_TARGET)/debug/entity-browser-tauri
 
-.PHONY: core-pin core-pin-clean core-pin-clean-builds prune-incremental prune-superseded reclaim
+.PHONY: core-pin core-bump core-pin-clean core-pin-clean-builds prune-incremental prune-superseded reclaim
 core-pin:
 	@./tools/core-pin.sh
+
+# Move tools/core-rust.pin to core-rust's `dev` (or BUMP_TO=<ref>): fetch into our mirror, show what moved,
+# rewrite the file. Session start and after every landing in their tree; then the gates, then commit it.
+core-bump:
+	@BUMP_TO=$(BUMP_TO) ./tools/core-pin.sh --bump
 
 core-pin-clean:
 	@./tools/core-pin.sh --prune
@@ -432,6 +471,7 @@ help:
 	@echo "                         SHARE_DIR=<dir> shares a host folder over local/files"
 	@echo "    tauri-apps-run       the desktop with the entity-apps baked in (FRESH=1: clean"
 	@echo "                         profile; APPS_SRC=<dist>, APPS_EXCLUDE= the VM apps)"
+	@echo "                         REPOS=\"<dir> …\": B versions each as a repository at start"
 	@echo "    host-run             run the container-built binary NATIVE (mutable hosts only)"
 	@echo "    appimage             portable self-contained AppImage (single bundle)"
 	@echo "  dist (ADR-0023 Mode 1 — the shippable artifacts):"
@@ -444,9 +484,13 @@ help:
 	@echo "  the build PAIR (this crate links entity-core-rust by path dep):"
 	@echo "    build-pair           which two commits is this build made of — and is"
 	@echo "                         the dist on disk actually made of them?"
-	@echo "    CORE_RUST_REF=<ref>  BUILD that kernel commit — exported with git"
-	@echo "                         archive and mounted over the sibling path, so a"
-	@echo "                         seat working in entity-core-rust cannot reach it."
+	@echo "    tools/core-rust.pin  the kernel commit EVERY verb builds by default —"
+	@echo "                         exported with git archive and mounted over the"
+	@echo "                         sibling path, so the other seat's work cannot reach it."
+	@echo "    core-bump [BUMP_TO=] move the pin to core-rust dev: shows what moved,"
+	@echo "                         rewrites the file; then gate and commit it."
+	@echo "    CORE_RUST_REF=<ref>  build another commit, this invocation only;"
+	@echo "                         CORE_RUST_REF=live builds the checkout on disk."
 	@echo "    CORE_RUST_PATCH=<f>  apply OUR patch to THEIR bindings/ on top of that"
 	@echo "                         export (tools/core-patches/README.md). Needs a REF."
 	@echo "    test-core-pin        run a pinned crate's own tests  (CRATE=, T=)"
@@ -706,6 +750,17 @@ TAURI_RUN_ENV = $(foreach v,\
   ENTITY_BROWSER_APP_PORT ENTITY_BROWSER_PEER_PORT,\
   $(if $($(v)),-e $(v)=$($(v)),))
 
+# REPOS="<dir> <dir>…" — host directories B versions as repositories at start (`B-374`, backend
+# `repos_at_start`): each is mounted read-only at /repos-src/<its name>, staged as its git sees it
+# (tracked + untracked-not-ignored; a non-git directory without .git/target/node_modules) and kept in
+# step with B's repository of that name under `src/`: created the first time, a new version when
+# its files changed, nothing on a restart with nothing changed. The Repositories window reads them
+# from the native peer.
+#   make tauri-apps-run APPS_SRC=../entity-apps/dist REPOS="../entity-apps ../entity-core-rust"
+REPOS ?=
+$(foreach d,$(REPOS),$(if $(wildcard $(d)/.),,$(error REPOS: $(d) is not a directory)))
+_repos_run = $(if $(strip $(REPOS)),-e ENTITY_BROWSER_REPOS=/repos-src $(foreach d,$(REPOS),-v $(abspath $(wildcard $(d))):/repos-src/$(notdir $(abspath $(wildcard $(d)))):ro),)
+
 # Launch a WebKitGTK/GTK binary ($(1)) from INSIDE the image onto the host's
 # display — so `make tauri-run` needs only make + podman, NOT a host webkit or
 # a host toolchain (webkit2gtk lives in the image; the build already links it).
@@ -738,7 +793,7 @@ define RUN_GUI
 	podman run --rm $(PODMAN_RUN_CAPS) --userns=keep-id --security-opt label=disable \
 	  $$disp $$dri --net=host \
 	  -e WEBKIT_DISABLE_DMABUF_RENDERER=1 -e WEBKIT_DISABLE_COMPOSITING_MODE=1 \
-	  $(TAURI_RUN_ENV) \
+	  $(TAURI_RUN_ENV) $(_repos_run) \
 	  $(if $(HOST_HOME),\
 	    -e HOME=$(HOME) -e XDG_CACHE_HOME=$(HOME)/.cache -v $(HOME):$(HOME),\
 	    -e HOME=/tmp/tauri-home -e XDG_CACHE_HOME=/tmp/tauri-home/.cache -v $(CURDIR)/$(TAURI_HOME):/tmp/tauri-home $(if $(SHARE_DIR),-v $(abspath $(SHARE_DIR)):/tmp/tauri-home/.entity/tori-share,)) \
@@ -1215,7 +1270,7 @@ LINT_CHECKS := ./tools/ui-lint.sh ./tools/net-lint.sh ./tools/foreign-cache-lint
   "python3 tools/memory-index-check.py" "python3 tools/ref-lint.py" "python3 tools/rustlex.py" "python3 tools/new-window.py --check" \
   "python3 tools/lint-canaries.py" "python3 tools/package-export-lint.py" "python3 tools/substrate-claim-lint.py" \
   "python3 tools/derive-substrate-ops.py --check" "python3 tools/backlog-status.py --check" \
-  "python3 tools/build-knob-lint.py --check" "python3 tools/state-ledger-lint.py" "python3 tools/focus-read-lint.py" "python3 tools/window-logic-lint.py" "python3 tools/convention-ns-lint.py" "python3 tools/peer-folders-lint.py" "python3 tools/peers-port-ratchet.py" "python3 tools/domain-shrink-ratchet.py"
+  "python3 tools/build-knob-lint.py --check" "python3 tools/state-ledger-lint.py" "python3 tools/focus-read-lint.py" "python3 tools/window-logic-lint.py" "python3 tools/convention-ns-lint.py" "python3 tools/peer-folders-lint.py" "python3 tools/peers-port-ratchet.py" "python3 tools/domain-shrink-ratchet.py" "python3 tools/handoff-ruled-order-lint.py"
 lint: image
 	$(call RUN,cargo clippy -- -D warnings && cargo clippy --tests -- -D warnings && cargo clippy --features e2e --tests -- -D warnings && $(foreach p,$(MEMBER_PKGS),cargo clippy -p $(p) --all-targets -- -D warnings &&) ./tools/run-parallel.sh $(LINT_CHECKS))
 
@@ -3640,8 +3695,8 @@ build-pair:
 site-dist:
 	@echo "==> the build PAIR — a release artifact is (our commit, entity-core-rust commit)"
 	@echo "    We link the kernel by path dependency with no cross-repo lockfile, so a"
-	@echo "    local build takes whatever sibling checkout is on disk. CORE_RUST_REF=<ref>"
-	@echo "    now BUILDS that commit — exported with git archive and mounted over the"
+	@echo "    local build takes tools/core-rust.pin (or CORE_RUST_REF=<ref>) and BUILDS"
+	@echo "    that commit — exported with git archive and mounted over the"
 	@echo "    sibling path, so the checkout's state cannot reach the artifact at all."
 	@echo "    ALLOW_DIRTY=1 waives a dirty tree of OURS; a pin needs no waiver."
 	$(check_build_pair)

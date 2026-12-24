@@ -487,6 +487,16 @@ pub const MONITOR_DRAWER: &str = "margin:14px 0 0;display:flex;flex-direction:co
 pub const TERM_BODY: &str = "display:flex;flex-direction:column;height:100%;min-height:240px;gap:6px;padding:8px;\
     box-sizing:border-box";
 
+/// The repository file viewer (`dom::codemirror`): the rest of the pane's height, which CodeMirror
+/// fills, so a long file scrolls inside it and never the window (operator 12-15 (b): a fixed
+/// height clipped it short of the window).
+pub const CODE_VIEW: &str = "flex:1 1 auto;min-height:200px;overflow:hidden;\
+    border:1px solid var(--border,#333);border-radius:6px";
+
+/// The Repositories window's body: the toolbar above, the tree and the file filling the rest.
+pub const REPOS_BODY: &str = "display:flex;flex-direction:column;height:100%;min-height:360px;gap:8px;\
+    padding:8px 12px;box-sizing:border-box";
+
 /// The screen's frame: the space xterm fills (`dom::xterm`), on the terminal's background.
 pub const TERM_SCREEN: &str = "flex:1;min-height:0;overflow:hidden;outline:none;\
     background:var(--term-bg,#0a0a12);border:1px solid var(--border,#333);border-radius:4px;padding:4px";

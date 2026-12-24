@@ -102,6 +102,8 @@ struct BackendPeerRuntime {
     _files_handler: entity_sdk::register_handler::RegisteredHandler,
     /// `app/feed`: a long post's body, served on the post's own path (`B-364`).
     _feed_handler: entity_sdk::register_handler::RegisteredHandler,
+    /// `app/repos`: a repository file's bytes, served on the file's own path (`B-374`).
+    _repos_handler: entity_sdk::register_handler::RegisteredHandler,
     /// `app/folder-sync`, the join call (`entity_sdk_files::join_handler`). Held as
     /// `app/files` is, for the same reason.
     _join_handler: entity_sdk::register_handler::RegisteredHandler,
@@ -710,6 +712,11 @@ async fn start_backend_peer(
     let feed_handler = entity_sdk_feed_handler::install_on(&ctx, &peer_id)
         .await
         .map_err(|e| format!("Failed to install app/feed on the backend peer: {e}"))?;
+    // `app/repos` beside them, for the same reason: a repository B holds serves a file's bytes to
+    // whoever may read the file (`B-374`).
+    let repos_handler = entity_sdk_repos::serve::install_on(&ctx, &peer_id)
+        .await
+        .map_err(|e| format!("Failed to install app/repos on the backend peer: {e}"))?;
     // `app/folder-sync`, for the same reason and in the same place: the call a
     // peer makes to ask B to join a folder (`entity_sdk_files::join_handler`).
     let join_handler = entity_sdk_files::join_handler::install_on(&ctx)
@@ -748,6 +755,11 @@ async fn start_backend_peer(
     crate::folder_loop::start(&duty, ctx.clone())
         .map_err(|_| "Failed to start the backend folder loop: the duty thread is gone".to_string())?;
 
+    // `B-374`: the directories this host was started to version (`ENTITY_BROWSER_REPOS`), kept in
+    // step with B's repositories of the same names, on a task of their own. After the manager's
+    // grant, so a window that opens meanwhile reads whatever has landed.
+    crate::repos_at_start::spawn(ctx.clone());
+
     // `B-373` half 2: the files of B's own folders stored before CONTENT v3.9 are placed again,
     // on the duty thread beside the folder loop, as any edit. **Every start-up, no marker:**
     // idempotent, and a converted B reads one blob entity per file from its own SQLite and
@@ -781,7 +793,6 @@ async fn start_backend_peer(
     let share_dir = ensure_share_root();
     if let Some(share_dir) = share_dir {
         let cfg = entity_peer::local_files::RootConfigData {
-            prefix: SHARE_PREFIX.to_string(),
             filesystem_root: share_dir.to_string_lossy().into_owned(),
             // The root is writable at the handler level so a paired peer CAN
             // pull (read) and push (write). **Which of those a given device may
@@ -890,6 +901,7 @@ async fn start_backend_peer(
             duty,
             _files_handler: files_handler,
             _feed_handler: feed_handler,
+            _repos_handler: repos_handler,
             _join_handler: join_handler,
             _settings_handler: settings_handler,
             terminal,
@@ -1142,9 +1154,9 @@ fn delete_backend_peer(
 
 
 /// The backend's shared-files directory on disk — the real filesystem location
-/// behind the `local/files/shared/` tree prefix a paired device browses. Shown
+/// behind the `host/filesystem/shared/` tree prefix a paired device browses. Shown
 /// in the System Backend window so the operator knows *where* shared files land
-/// (answers "what is local/files/shared"). System-level, not per-peer.
+/// (answers "what is host/filesystem/shared"). System-level, not per-peer.
 pub fn system_backend_share_path() -> Option<String> {
     ensure_share_root().map(|p| p.to_string_lossy().into_owned())
 }

@@ -405,7 +405,7 @@ mod two_peer_tests {
     /// | after | the entry's handlers |
     /// |---|---|
     /// | Share | `app/files`, `system/revision`, `system/subscription`, `system/tree` |
-    /// | the card's Authorize | `local/files` only: **the share's grants gone** |
+    /// | the card's Authorize | `host/filesystem` only: **the share's grants gone** |
     /// | the next share pass | the share's again: **the card's gone**, its tokens revoked |
     ///
     /// ⇒ **The share reconcile is the one writer of a person's policy entry**,
@@ -2039,7 +2039,7 @@ mod two_peer_tests {
     /// process that restarts (the store is asserted on disk, not re-opened);
     /// the window being closed as opposed to absent; `src-tauri` itself, which
     /// still builds B with `PeerBuilder`; and the bytes reaching the person's
-    /// **disk**, which is `local/files` and E3.
+    /// **disk**, which is `host/filesystem` and E3.
     #[tokio::test]
     async fn the_native_durable_peer_keeps_a_folder_by_running_its_own_loop() {
         let registry = MemoryTransportRegistry::new();

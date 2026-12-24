@@ -17,7 +17,7 @@ use crate::adapters::desktop::peer_display::PeerDisplay;
 use crate::shell::windowing::window::WindowId;
 
 use super::output::{
-    BackendPeer, BoundPeerInfo, KnownPeer, NameForm, PeerConnectionsOutput, RequestRow, RowGroup, ShareNext,
+    BackendPeer, BoundPeerInfo, KnownPeer, NameForm, PeerConnectionsOutput, FullAccess, RequestRow, RowGroup, ShareNext,
 };
 
 /// §2's label, first that exists: the name the person gave → the label the
@@ -186,6 +186,8 @@ pub struct PeerConnectionsModel {
     name_form: Arc<Mutex<Option<NameAsk>>>,
     /// The peer just named to be shared with, while its next step is shown.
     share_next: Arc<Mutex<Option<String>>>,
+    /// The last *Give full access* press. In memory: what B grants is B's record, not this.
+    full_access: Arc<Mutex<Option<FullAccess>>>,
     /// What is folded. One slot for every fold, so a new one is a field here
     /// and not a seventh `Arc<Mutex<…>>` on the model (11-30 (h) §5).
     folds: Arc<Mutex<Folds>>,
@@ -299,6 +301,7 @@ impl PeerConnectionsModel {
             find: Arc::new(Mutex::new(None)),
             name_form: Arc::new(Mutex::new(None)),
             share_next: Arc::new(Mutex::new(None)),
+            full_access: Arc::new(Mutex::new(None)),
             folds: Arc::new(Mutex::new(Folds::default())),
             hydrated: Arc::new(AtomicBool::new(false)),
         }
@@ -467,6 +470,7 @@ impl PeerConnectionsModel {
                 name: None,
                 group: RowGroup::NotNamed,
                 sees_nothing: false,
+                full_access_host: None,
             })
             .collect();
 
@@ -526,6 +530,7 @@ impl PeerConnectionsModel {
                 name: None,
                 group: RowGroup::NotNamed,
                 sees_nothing: false,
+                full_access_host: None,
             });
         }
         // A registry row for the desktop's own peer is the same peer: native,
@@ -548,6 +553,8 @@ impl PeerConnectionsModel {
         let mut earlier = Vec::new();
         let mut requests_error = None;
         let mut sees_nothing: Vec<String> = Vec::new();
+        // Every peer B has a session record for, pending or not: whom a full grant can be given to.
+        let mut on_host: Vec<(String, String)> = Vec::new();
         for managed in crate::adapters::desktop::device_authorizations::managed_peers(peers, &sys) {
             let path = crate::app_paths::backend_auth_entry_path(crate::app_paths::APP_ID, &sys, &managed);
             let Some(obs) = peers
@@ -560,6 +567,7 @@ impl PeerConnectionsModel {
                 requests_error = obs.error.clone();
             }
             sees_nothing.extend(obs.pending().filter_map(|r| r.remote_pid.clone()));
+            on_host.extend(obs.rows.iter().filter_map(|r| r.remote_pid.clone().map(|pid| (pid, managed.clone()))));
             let as_row = |r: crate::adapters::desktop::peer_auth::PeerAuthRow| RequestRow {
                 label: r
                     .remote_pid
@@ -567,6 +575,7 @@ impl PeerConnectionsModel {
                     .map(|pid| row_label(None, None, pid))
                     .unwrap_or_else(|| crate::i18n::t("peerconn.request_checking", &[])),
                 key: r.peer_id,
+                host: managed.clone(),
                 remote_pid: r.remote_pid,
             };
             requests.extend(crate::adapters::desktop::device_authorizations::requests(peers, &sys, &managed).into_iter().map(as_row));
@@ -588,6 +597,9 @@ impl PeerConnectionsModel {
             kp.display = row_label(kp.name.as_deref(), declared.as_deref(), &kp.remote_pid);
             kp.group = group_of(kp.name.as_deref(), own_desktop);
             kp.sees_nothing = sees_nothing.contains(&kp.remote_pid);
+            kp.full_access_host = (!own_desktop)
+                .then(|| on_host.iter().find(|(pid, _)| *pid == kp.remote_pid).map(|(_, host)| host.clone()))
+                .flatten();
         }
         // A request is shown once, in Requests; a saved-but-unnamed row for the
         // same peer would be the same peer twice.
@@ -713,7 +725,37 @@ impl PeerConnectionsModel {
                 name: crate::shell::views::display_name(peers, &peer),
                 peer,
             }),
+            full_access: self.full_access.lock().unwrap().clone(),
         }
+    }
+
+    /// ⭐ **Give the peer of a Requests row what this window holds on its native peer**
+    /// (`entity_browser_host_settings::access`). `value` is `"{host}\x1f{peer}"`. `dirty` redraws on the
+    /// answer.
+    pub fn give_full_access(&self, peers: &Peers, value: &str, dirty: crate::adapters::entity::window_watch::DirtyFlag) {
+        let Some((host, peer)) = value.split_once('\u{1f}') else { return };
+        // The system peer's handle: the peer B's manager grant names.
+        let Some(d) = peers.primary_dispatch_handle() else { return };
+        let me = d.local_peer_id();
+        *self.full_access.lock().unwrap() = Some(FullAccess::Giving(peer.to_string()));
+        let (host, slot, given, peer) = (host.to_string(), self.full_access.clone(), peer.to_string(), peer.to_string());
+        crate::shell::windowing::act::act(
+            async move { entity_browser_host_settings::access::give_full_access(&d, &host, &me, &given).await },
+            move |r| {
+                if let Err(why) = &r {
+                    tracing::warn!(peer = %peer, error = %why, "full access: not given");
+                }
+                *slot.lock().unwrap() = Some(match r {
+                    Ok(()) => FullAccess::Given(peer),
+                    Err(why) => FullAccess::Failed(peer, why),
+                });
+                dirty.mark();
+            },
+        );
+    }
+
+    pub fn close_full_access(&self) {
+        *self.full_access.lock().unwrap() = None;
     }
 
     // -- Name it, share, ignore (`REFERENCE-CONNECTIONS-UI` §5, Q7) --

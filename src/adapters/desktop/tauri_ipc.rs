@@ -184,7 +184,7 @@ pub async fn set_system_backend_enabled(
     BackendPeerInfo::from_js(&result).ok_or("invalid set_system_backend_enabled response".into())
 }
 
-/// The backend's shared-files directory on disk (behind the `local/files/shared/`
+/// The backend's shared-files directory on disk (behind the `host/filesystem/shared/`
 /// tree prefix). Shown in the System Backend window so the operator knows where
 /// shared files actually live. `None` if the share root couldn't be resolved.
 pub async fn system_backend_share_path() -> Result<Option<String>, String> {

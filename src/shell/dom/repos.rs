@@ -1,0 +1,335 @@
+//! The Repositories window's drawing (`crate::shell::views::repos`), with the file manager's atoms
+//! (`B-131`; operator 12-15: *"use the same file components"*) in **an editor's shape** (operator
+//! 12-15 (b)): with no repository open, the list of them across the window; with one open, one bar
+//! (whose · which repository · which version · Refresh) above **a split**, the folders as a tree on
+//! the left (`components::fm_tree_node`) and the file open on the right, filling the window's
+//! height.
+
+use std::cell::RefCell;
+use std::rc::Rc;
+
+use entity_sdk_repos::commit::CommitRead;
+use entity_sdk_repos::records::CatalogRow;
+use wasm_bindgen::closure::Closure;
+use wasm_bindgen::JsCast;
+use web_sys::Element;
+
+use crate::base::file_types::{group_of, Group};
+use crate::i18n::t;
+use crate::shell::dom::codemirror::CodeView;
+use crate::shell::dom::components::{self, ButtonKind};
+use crate::shell::dom::{theme, util, DomCtx};
+use crate::shell::views::repos::{
+    Load, Opened, Shown, State, Whose, FILE_EVENT, FOLDER_EVENT, OPEN_EVENT, REFRESH_EVENT, VERSION_EVENT,
+    WHOSE_EVENT,
+};
+
+/// The key the viewer's kept frame carries: one viewer per window, whatever it shows.
+const VIEWER_KEY: &str = "repos-viewer"; // i18n-ignore — a key
+
+/// The file viewer, kept by the window across redraws: the frame the morph leaves alone ([`KEEP`]),
+/// the editor in it, and what re-measures the editor when the frame changes size.
+///
+/// [`KEEP`]: crate::shell::dom::morph::KEEP
+pub struct Viewer {
+    frame: Element,
+    code: CodeView,
+    observer: Option<web_sys::ResizeObserver>,
+    _on_resize: Closure<dyn FnMut()>,
+}
+
+impl Viewer {
+    fn new() -> Result<Viewer, String> {
+        let code = CodeView::new()?;
+        let frame = util::create_element("div");
+        util::set_attr(&frame, "style", theme::CODE_VIEW);
+        util::set_attr(&frame, "data-field", "repos-viewer");
+        util::set_attr(&frame, "data-key", VIEWER_KEY);
+        util::set_attr(&frame, crate::shell::dom::morph::KEEP, "");
+        util::append(&frame, &code.element());
+        let refresh = code.refresher();
+        let on_resize = Closure::wrap(Box::new(move || refresh()) as Box<dyn FnMut()>);
+        let observer = web_sys::ResizeObserver::new(on_resize.as_ref().unchecked_ref()).ok();
+        if let Some(o) = &observer {
+            o.observe(&frame);
+        }
+        Ok(Viewer { frame, code, observer, _on_resize: on_resize })
+    }
+}
+
+impl Drop for Viewer {
+    fn drop(&mut self) {
+        if let Some(o) = &self.observer {
+            o.disconnect();
+        }
+    }
+}
+
+/// The first 12 characters of an id or a hash, as every window shortens one.
+fn short(id: &str) -> String {
+    id.chars().take(12).collect()
+}
+
+pub fn render(
+    container: &Element,
+    ctx: &DomCtx,
+    state: &State,
+    whose: &[(String, Whose)],
+    viewer: &Rc<RefCell<Option<Viewer>>>,
+) {
+    util::clear_children(container);
+    let body = util::create_element_with_class("div", "fm-wrap");
+    util::set_attr(&body, "style", theme::REPOS_BODY);
+    util::set_attr(&body, "data-field", "repos");
+    let bar = util::create_element_with_class("div", "fm-toolbar");
+    util::append(&bar, &whose_pick(ctx, state, whose));
+    match &state.opened {
+        None => {
+            util::append(&body, &bar);
+            catalog(&body, ctx, state);
+        }
+        Some(o) => {
+            util::append(&bar, &repo_pick(ctx, state, o));
+            if matches!(o.repo, Load::Ready(_)) {
+                util::append(&bar, &version_pick(ctx, o));
+            }
+            let spacer = util::create_element_with_class("span", "fm-spacer");
+            util::append(&bar, &spacer);
+            util::append(&bar, &components::button(ctx, &t("btn.refresh", &[]), ButtonKind::Secondary, REFRESH_EVENT));
+            util::append(&body, &bar);
+            opened(&body, ctx, o, viewer);
+        }
+    }
+    util::append(container, &body);
+}
+
+/// Whose repositories: this device, the native peers it manages, the peers it is connected to.
+fn whose_pick(ctx: &DomCtx, state: &State, whose: &[(String, Whose)]) -> Element {
+    let labels: Vec<(String, String)> = whose
+        .iter()
+        .map(|(pid, w)| {
+            let label = match w {
+                Whose::ThisDevice => t("sysoverview.card_device", &[]),
+                Whose::NativePeer => t("repos.native_peer", &[("peer", &short(pid))]),
+                Whose::Connected => t("repos.connected_peer", &[("peer", &short(pid))]),
+            };
+            (pid.clone(), label)
+        })
+        .collect();
+    let options: Vec<(&str, &str)> = labels.iter().map(|(p, l)| (p.as_str(), l.as_str())).collect();
+    let pick = components::select(ctx, &options, &state.whose, WHOSE_EVENT);
+    util::set_attr(&pick, "aria-label", &t("repos.whose", &[]));
+    util::set_attr(&pick, "data-field", "repos-whose");
+    pick
+}
+
+/// The repository open, and the others to switch to; the first choice goes back to the list.
+fn repo_pick(ctx: &DomCtx, state: &State, o: &Opened) -> Element {
+    let mut options: Vec<(String, String)> = vec![(String::new(), t("repos.all", &[]))];
+    if let Load::Ready(Some(rows)) = &state.catalog {
+        for row in rows {
+            if let CatalogRow::Entry(e) = row {
+                options.push((e.id.as_str().to_string(), e.name.clone().unwrap_or_else(|| e.id.as_str().to_string())));
+            }
+        }
+    }
+    if !options.iter().any(|(v, _)| v == o.id.as_str()) {
+        options.push((o.id.as_str().to_string(), o.id.as_str().to_string()));
+    }
+    let refs: Vec<(&str, &str)> = options.iter().map(|(v, l)| (v.as_str(), l.as_str())).collect();
+    let pick = components::select(ctx, &refs, o.id.as_str(), OPEN_EVENT);
+    util::set_attr(&pick, "aria-label", &t("window.repositories", &[]));
+    util::set_attr(&pick, "data-field", "repos-repo");
+    pick
+}
+
+/// No repository open: the list of them, across the window, each with its description.
+fn catalog(body: &Element, ctx: &DomCtx, state: &State) {
+    let rows = match &state.catalog {
+        Load::Loading => return util::append(body, &components::loading(&t("status.loading", &[]))),
+        Load::Failed(why) => return util::append(body, &components::error(&t("repos.unreadable", &[("why", why)]))),
+        Load::Ready(None) => return util::append(body, &components::empty(&t("repos.none", &[]))),
+        Load::Ready(Some(rows)) if rows.is_empty() => return util::append(body, &components::empty(&t("repos.none", &[]))),
+        Load::Ready(Some(rows)) => rows,
+    };
+    let (list, tbody) = components::file_list(&t("files.col_name", &[]), &[]);
+    util::set_attr(&list, "data-key", "repos-catalog");
+    util::set_attr(&list, "data-field", "repos-catalog");
+    for row in rows {
+        match row {
+            CatalogRow::Entry(e) => {
+                let row = components::file_row(
+                    ctx,
+                    components::FileRow {
+                        group: Group::Folder,
+                        name: e.name.as_deref().unwrap_or(e.id.as_str()),
+                        detail: e.description.as_deref(),
+                        cells: vec![],
+                        open: Some((OPEN_EVENT, e.id.as_str())),
+                        actions: None,
+                    },
+                );
+                util::set_attr(&row.tr, "data-key", &format!("r|{}", e.id.as_str()));
+                util::set_attr(&row.tr, "data-field", "repos-row");
+                util::append(&tbody, &row.tr);
+            }
+            CatalogRow::Duplicated { id } => util::append(
+                body,
+                &components::hint_line(&format!("{id}: {}", t("repos.listed_twice", &[]))), // i18n-ignore — an id beside its sentence
+            ),
+            _ => util::append(body, &components::hint_line(&t("repos.row_unreadable", &[]))),
+        }
+    }
+    util::append(body, &list);
+}
+
+/// The open repository: the tree beside the file.
+fn opened(body: &Element, ctx: &DomCtx, o: &Opened, viewer: &Rc<RefCell<Option<Viewer>>>) {
+    match &o.repo {
+        Load::Failed(why) if why.is_empty() => return util::append(body, &components::empty(&t("repos.gone", &[]))),
+        Load::Failed(why) => return util::append(body, &components::error(&t("repos.unreadable", &[("why", why)]))),
+        Load::Loading => return util::append(body, &components::loading(&t("status.loading", &[]))),
+        Load::Ready(_) => {}
+    }
+    if o.version.is_none() {
+        if !matches!(o.log, Load::Loading) {
+            util::append(body, &components::empty(&t("repos.no_files", &[])));
+        }
+        return;
+    }
+    let split = util::create_element_with_class("div", "fm-split");
+    util::set_attr(&split, "data-key", "repos-split");
+    let tree = util::create_element_with_class("nav", "fm-tree");
+    util::set_attr(&tree, "aria-label", &t("repos.files", &[]));
+    util::set_attr(&tree, "data-field", "repos-tree");
+    util::set_attr(&tree, "data-key", "repos-tree");
+    let open_file = o.file.as_ref().map(|(rel, _)| rel.as_str());
+    folder(&tree, ctx, o, "", 0, open_file);
+    util::append(&split, &tree);
+
+    let pane = util::create_element_with_class("div", "fm-pane");
+    util::set_attr(&pane, "data-key", "repos-pane");
+    match &o.file {
+        None => util::append(&pane, &components::hint_line(&t("repos.pick_file", &[]))),
+        Some((rel, shown)) => {
+            let path = util::create_element_with_class("div", "fm-pane-path");
+            util::set_text(&path, rel);
+            util::set_attr(&path, "data-field", "repos-path");
+            util::append(&pane, &path);
+            let key = format!("{}:{rel}", o.version.map(|h| h.to_hex()).unwrap_or_default());
+            file(&pane, &key, rel, shown, viewer);
+        }
+    }
+    util::append(&split, &pane);
+    util::append(body, &split);
+}
+
+/// One folder's children in the tree at `depth`, each open folder's own beneath it, as far as read.
+fn folder(tree: &Element, ctx: &DomCtx, o: &Opened, at: &str, depth: usize, open_file: Option<&str>) {
+    let children = match o.folders.get(at) {
+        None | Some(Load::Loading) => return util::append(tree, &components::loading(&t("status.loading", &[]))),
+        Some(Load::Failed(why)) => return util::append(tree, &components::error(&t("repos.unreadable", &[("why", why)]))),
+        Some(Load::Ready(c)) if c.is_empty() && at.is_empty() => {
+            return util::append(tree, &components::empty(&t("repos.no_files", &[])))
+        }
+        Some(Load::Ready(c)) => c,
+    };
+    for c in children {
+        let path = format!("{at}{}", c.name);
+        if c.folder {
+            let dir = format!("{path}/");
+            let open = o.expanded.contains(&dir);
+            let node = components::fm_tree_node(ctx, &c.name, depth, Group::Folder, Some(open), false, FOLDER_EVENT, &dir);
+            util::set_attr(&node, "data-key", &format!("d|{dir}"));
+            util::set_attr(&node, "data-field", "repos-folder-row");
+            util::append(tree, &node);
+            if open {
+                folder(tree, ctx, o, &dir, depth + 1, open_file);
+            }
+        } else {
+            let node = components::fm_tree_node(ctx, &c.name, depth, group_of(&c.name), None, open_file == Some(path.as_str()), FILE_EVENT, &path);
+            util::set_attr(&node, "data-key", &format!("f|{path}"));
+            util::set_attr(&node, "data-field", "repos-file-row");
+            util::append(tree, &node);
+        }
+    }
+}
+
+/// The versions, newest first: the head, then the log's, each with who made it and its message.
+fn version_pick(ctx: &DomCtx, o: &Opened) -> Element {
+    let mut options: Vec<(String, String)> = Vec::new();
+    if let (Load::Ready(r), Some(head)) = (&o.repo, o.head) {
+        options.push((
+            head.to_hex(),
+            t("repos.head", &[("branch", r.default_branch.as_str()), ("version", &short(&head.to_hex()))]),
+        ));
+    }
+    if let Load::Ready(Some(log)) = &o.log {
+        for e in &log.entries {
+            let (who, message) = match &e.commit {
+                Some(CommitRead::Attributed(c)) => (short(&c.author), c.message.clone().unwrap_or_default()),
+                Some(CommitRead::Unattributed(c, _)) => (t("repos.unattributed", &[]), c.message.clone().unwrap_or_default()),
+                Some(CommitRead::Refused(_)) => (t("repos.refused", &[]), String::new()),
+                None => (t("repos.no_record", &[]), String::new()),
+            };
+            // A version's short hash, who made it and its message: nothing here for a locale to say.
+            let label = [short(&e.version.to_hex()), who, message]
+                .into_iter()
+                .filter(|p| !p.is_empty())
+                .collect::<Vec<_>>()
+                .join(" · "); // i18n-ignore — three facts joined
+            match options.iter_mut().find(|(v, _)| *v == e.version.to_hex()) {
+                // The head is in the log too: one row, said both ways.
+                Some((_, shown)) => *shown = format!("{shown} · {label}"), // i18n-ignore — two catalog phrases joined
+                None => options.push((e.version.to_hex(), label)),
+            }
+        }
+    }
+    let selected = o.version.map(|v| v.to_hex()).unwrap_or_default();
+    let refs: Vec<(&str, &str)> = options.iter().map(|(v, l)| (v.as_str(), l.as_str())).collect();
+    let pick = components::select(ctx, &refs, &selected, VERSION_EVENT);
+    util::set_attr(&pick, "aria-label", &t("apps.f_version", &[]));
+    // go `-15-c` G-15c-2: the versions begin where this peer first saw the folder, not at its git history.
+    util::set_attr(&pick, "title", &t("repos.history_note", &[]));
+    util::set_attr(&pick, "data-field", "repos-version");
+    pick
+}
+
+/// The file open: its words when it is not text, else the viewer.
+fn file(main: &Element, key: &str, rel: &str, shown: &Load<Shown>, viewer: &Rc<RefCell<Option<Viewer>>>) {
+    let text = match shown {
+        Load::Loading => return util::append(main, &components::loading(&t("status.loading", &[]))),
+        Load::Failed(why) if why.is_empty() => return util::append(main, &components::empty(&t("repos.gone_file", &[]))),
+        Load::Failed(why) => return util::append(main, &components::error(&t("repos.unreadable", &[("why", why)]))),
+        Load::Ready(Shown::Binary(n)) => {
+            return util::append(main, &components::notice(&t("repos.binary", &[("bytes", &n.to_string())])))
+        }
+        Load::Ready(Shown::TooLarge(n)) => {
+            return util::append(main, &components::notice(&t("repos.too_large", &[("bytes", &n.to_string())])))
+        }
+        Load::Ready(Shown::Link(target)) => {
+            return util::append(main, &components::notice(&t("repos.kind_link", &[("target", target)])))
+        }
+        Load::Ready(Shown::Text(text)) => text,
+    };
+    let mut held = viewer.borrow_mut();
+    if held.is_none() {
+        match Viewer::new() {
+            Ok(v) => *held = Some(v),
+            Err(why) => return util::append(main, &components::error(&t("repos.viewer_failed", &[("why", &why)]))),
+        }
+    }
+    let v = held.as_mut().expect("just set");
+    let name = rel.rsplit('/').next().unwrap_or(rel);
+    v.code.show(key, name, text);
+    if v.frame.is_connected() {
+        // On the page already: an empty kept twin, which the redraw leaves as the live one is.
+        let twin = util::create_element("div");
+        util::set_attr(&twin, "data-key", VIEWER_KEY);
+        util::set_attr(&twin, crate::shell::dom::morph::KEEP, "");
+        util::append(main, &twin);
+    } else {
+        util::append(main, &v.frame);
+        v.code.placed();
+    }
+}

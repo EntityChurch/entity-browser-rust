@@ -1528,7 +1528,8 @@ pub fn reach_node(
     let dial = if believed_connected {
         None
     } else {
-        Some(peers.connect_peer(local_peer_id, c.node_addr.clone()))
+        // Through the kernel's per-peer gate when the route is known (`K-88`).
+        Some(peers.connect_known_peer(local_peer_id, &c.node_peer_id, c.node_addr.clone()))
     };
     let node = c.node_peer_id.clone();
     let addr = c.node_addr.clone();

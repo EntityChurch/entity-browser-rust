@@ -110,7 +110,6 @@ async fn build_backend_with_hooks() -> (
         .add_root_async(
             "shared",
             RootConfigData {
-                prefix: "local/files/shared/".to_string(),
                 filesystem_root: tmp.path().to_string_lossy().into_owned(),
                 read_only: false,
                 ..Default::default()
@@ -174,13 +173,13 @@ async fn probe_list(shared_a: &Arc<PeerShared>, pid_b: &str) -> Option<u32> {
     );
     let opts = ExecuteOptions {
         resource: Some(entity_capability::ResourceTarget {
-            targets: vec![format!("/{}/local/files/shared/", pid_b)],
+            targets: vec![format!("/{}/host/filesystem/shared/", pid_b)],
             exclude: vec![],
         }),
         ..Default::default()
     };
     match execute_fn(
-        format!("entity://{}/local/files", pid_b),
+        format!("entity://{}/host/filesystem", pid_b),
         "list".to_string(),
         empty_params(),
         opts,
@@ -192,7 +191,7 @@ async fn probe_list(shared_a: &Arc<PeerShared>, pid_b: &str) -> Option<u32> {
     }
 }
 
-/// The load-bearing test: a live inbound `local/files:list` from A produces a
+/// The load-bearing test: a live inbound `host/filesystem:list` from A produces a
 /// correlated access row on B carrying A's authenticated PeerID (the "who"), the
 /// target URI, the operation, and the real status.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -206,11 +205,11 @@ async fn inbound_execute_produces_correlated_access_row_with_caller() {
     assert_eq!(status, Some(200), "open-grants inbound list should be allowed");
 
     let rows = corr.lock().unwrap().rows.clone();
-    // Exactly the row the inbound log would show: who (A), what (B's local/files
+    // Exactly the row the inbound log would show: who (A), what (B's host/filesystem
     // target), the op, and the outcome — all from REAL kernel hook events.
     let hit = rows
         .iter()
-        .find(|r| r.operation == "list" && r.target_uri.contains("local/files"))
+        .find(|r| r.operation == "list" && r.target_uri.contains("host/filesystem"))
         .unwrap_or_else(|| panic!("no correlated list row; captured rows = {rows:?}"));
     assert_eq!(hit.caller, pid_a, "the row must carry A's authenticated PeerID (the who)");
     assert_eq!(hit.status, 200, "the outcome must be the real handler status");

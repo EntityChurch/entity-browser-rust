@@ -103,10 +103,14 @@ async fn a_shell_is_started_typed_into_followed_and_hung_up_through_the_client()
 
     // --- start, through the client -------------------------------------------------------------
     let refused = client::spawn_terminal(&d, &b, "/bin/cat", 80, 24, Some(60_000), "cli-0").await;
-    assert!(refused.as_ref().is_err_and(|why| why.starts_with("403")), "a program the grant does not name: {refused:?}");
+    assert!(
+        refused.as_ref().is_err_and(|e| (e.status(), e.code()) == (Some(403), Some("capability_denied"))),
+        "a program the grant does not name, refused typed: {refused:?}"
+    );
     let answer = client::spawn_terminal(&d, &b, &program, 80, 24, Some(60_000), "cli-1").await.expect("the shell starts");
     let at = client::record_path(&b, &answer.record.id);
-    assert_eq!(answer.log, format!("{at}/output"));
+    // Process Am. 8 19.1: the log is its own subtree, never beneath the record.
+    assert_eq!(Some(answer.log.clone()), entity_sdk_process::client::output_log(&at));
     let again = client::spawn_terminal(&d, &b, &program, 80, 24, Some(60_000), "cli-1").await.expect("a repeat answers");
     assert_eq!(again.record.id, answer.record.id, "the same key starts nothing new (13.1)");
 

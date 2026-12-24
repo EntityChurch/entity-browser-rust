@@ -48,7 +48,7 @@ fn write_params(bytes: &[u8]) -> Entity {
     let data = entity_ecf::to_ecf(&entity_ecf::cbor_map! {
         "bytes" => entity_ecf::Value::Bytes(bytes.to_vec())
     });
-    Entity::new("local/files/write-request", data).unwrap()
+    Entity::new("host/filesystem/write-request", data).unwrap()
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -79,7 +79,6 @@ async fn write_persists_with_engines_running() {
         .add_root_async(
             "shared",
             RootConfigData {
-                prefix: "local/files/shared/".to_string(),
                 filesystem_root: tmp.path().to_string_lossy().into_owned(),
                 read_only: false,
                 ..Default::default()
@@ -89,7 +88,7 @@ async fn write_persists_with_engines_running() {
         .expect("add root");
 
     // Fully-qualified resource, like the wire path delivers it.
-    let target = format!("/{}/local/files/shared/hello.txt", pid);
+    let target = format!("/{}/host/filesystem/shared/hello.txt", pid);
     let opts = ExecuteOptions {
         resource: Some(ResourceTarget {
             targets: vec![target],
@@ -99,7 +98,7 @@ async fn write_persists_with_engines_running() {
     };
 
     let res = peer
-        .execute_with_options("local/files", "write", write_params(b"hello upload"), opts)
+        .execute_with_options("host/filesystem", "write", write_params(b"hello upload"), opts)
         .await
         .expect("write dispatches");
     assert_eq!(res.status, 200, "write should return 200, got {}", res.status);
@@ -156,7 +155,6 @@ async fn write_then_watcher_debounce_does_not_delete() {
         .add_root_async(
             "shared",
             RootConfigData {
-                prefix: "local/files/shared/".to_string(),
                 filesystem_root: tmp.path().to_string_lossy().into_owned(),
                 read_only: false,
                 ..Default::default()
@@ -175,13 +173,13 @@ async fn write_then_watcher_debounce_does_not_delete() {
     // Let the watcher's initial scan settle before we write.
     tokio::time::sleep(Duration::from_millis(400)).await;
 
-    let target = format!("/{}/local/files/shared/hello.txt", pid);
+    let target = format!("/{}/host/filesystem/shared/hello.txt", pid);
     let opts = ExecuteOptions {
         resource: Some(ResourceTarget { targets: vec![target], exclude: vec![] }),
         ..Default::default()
     };
     let res = peer
-        .execute_with_options("local/files", "write", write_params(b"hello upload"), opts)
+        .execute_with_options("host/filesystem", "write", write_params(b"hello upload"), opts)
         .await
         .expect("write dispatches");
     assert_eq!(res.status, 200, "write should return 200, got {}", res.status);
@@ -205,7 +203,7 @@ async fn write_then_watcher_debounce_does_not_delete() {
 }
 
 /// The faithful reproduction of the phone→backend path: peer A writes to peer
-/// B's `local/files` over a (memory) wire. Single-peer persists (test above),
+/// B's `host/filesystem` over a (memory) wire. Single-peer persists (test above),
 /// so the delete is cross-peer specific.
 ///
 /// The earlier `#[ignore]` was a workaround for Bug B, NOT a limitation of the
@@ -253,7 +251,7 @@ async fn run_cross_peer_write(backend_sqlite: bool, real_ws: bool) {
         WebSocketConnector, WebSocketListener,
     };
 
-    // --- Peer B (backend): writable local/files root + listener ---
+    // --- Peer B (backend): writable host/filesystem root + listener ---
     let tmp = tempfile::tempdir().unwrap();      // the shared FS root
     let db_dir = tempfile::tempdir().unwrap();   // SQLite tree store (if enabled)
     let registry = MemoryTransportRegistry::new();
@@ -280,7 +278,6 @@ async fn run_cross_peer_write(backend_sqlite: bool, real_ws: bool) {
         .add_root_async(
             "shared",
             RootConfigData {
-                prefix: "local/files/shared/".to_string(),
                 filesystem_root: tmp.path().to_string_lossy().into_owned(),
                 read_only: false,
                 ..Default::default()
@@ -360,7 +357,7 @@ async fn run_cross_peer_write(backend_sqlite: bool, real_ws: bool) {
         None,
     entity_peer::connection::DispatchCeiling::PeerRoot,
     );
-    let target = format!("/{}/local/files/shared/hello.txt", pid_b);
+    let target = format!("/{}/host/filesystem/shared/hello.txt", pid_b);
     let opts = ExecuteOptions {
         resource: Some(ResourceTarget {
             targets: vec![target],
@@ -369,7 +366,7 @@ async fn run_cross_peer_write(backend_sqlite: bool, real_ws: bool) {
         ..Default::default()
     };
     let res = execute_fn(
-        format!("entity://{}/local/files", pid_b),
+        format!("entity://{}/host/filesystem", pid_b),
         "write".to_string(),
         write_params(b"hello upload"),
         opts,
@@ -465,7 +462,7 @@ async fn live_upload_against_running_backend() {
         None,
     entity_peer::connection::DispatchCeiling::PeerRoot,
     );
-    let path = format!("/{}/local/files/shared/{}", pid_b, fname);
+    let path = format!("/{}/host/filesystem/shared/{}", pid_b, fname);
     let mk_opts = || ExecuteOptions {
         resource: Some(ResourceTarget { targets: vec![path.clone()], exclude: vec![] }),
         ..Default::default()
@@ -473,7 +470,7 @@ async fn live_upload_against_running_backend() {
 
     println!("LIVE: WRITE {} bytes → {}", body.len(), path);
     let res = execute_fn(
-        format!("entity://{}/local/files", pid_b),
+        format!("entity://{}/host/filesystem", pid_b),
         "write".to_string(),
         write_params(body.as_bytes()),
         mk_opts(),
@@ -484,7 +481,7 @@ async fn live_upload_against_running_backend() {
 
     tokio::time::sleep(Duration::from_millis(500)).await;
     let rd = execute_fn(
-        format!("entity://{}/local/files", pid_b),
+        format!("entity://{}/host/filesystem", pid_b),
         "read".to_string(),
         Entity::new("system/empty", entity_ecf::to_ecf(&entity_ecf::Value::Null)).unwrap(),
         mk_opts(),
@@ -498,7 +495,7 @@ async fn live_upload_against_running_backend() {
     tokio::time::sleep(Duration::from_secs(3)).await;
 
     let rd2 = execute_fn(
-        format!("entity://{}/local/files", pid_b),
+        format!("entity://{}/host/filesystem", pid_b),
         "read".to_string(),
         Entity::new("system/empty", entity_ecf::to_ecf(&entity_ecf::Value::Null)).unwrap(),
         mk_opts(),

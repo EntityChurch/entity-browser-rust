@@ -154,7 +154,7 @@ pub fn render(
                 State::Opening => t("terminal.opening", &[]),
                 State::Running => t("terminal.running", &[]),
                 State::Ended(how) => t("terminal.ended", &[("how", how)]),
-                State::Failed(why) => t("terminal.failed", &[("why", why)]),
+                State::Failed(why) => t("terminal.failed", &[("why", &why.to_string())]),
             };
             let mark = util::create_element("span");
             util::set_attr(&mark, "style", theme::HINT);

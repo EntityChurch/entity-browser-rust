@@ -89,7 +89,7 @@ src/domain/files/file_offer.rs 744
 src/domain/files/file_tree.rs 759
 src/domain/files/folder_sync.rs 2129
 src/domain/files/kept_files.rs 324
-src/domain/files/local_files.rs 497
+src/domain/files/local_files.rs 443
 src/domain/files/mod.rs 50
 src/domain/files/person_files.rs 2754
 src/domain/files/person_files/handler.rs 7
@@ -109,4 +109,5 @@ src/domain/share/reconcile.rs 75
 src/domain/share/tests/mod.rs 1599
 src/domain/share/tests/withdrawal_tests.rs 370
 src/domain/share_words.rs 20
-src/domain/terminal.rs 528
+#   raised 2026-12-14: B-375 12-14 (h): the page's timer for entity-sdk-process::caller::ReadPacing (the decision is in the SDK; this is its delay loop and three call sites). The cure is moving Session onto entity-sdk-port's spawn/HostPeer in an SDK crate, B-345's next piece for this file.
+src/domain/terminal.rs 556

@@ -1,7 +1,7 @@
 //! File Transfer window — move files between this device and a paired peer.
 //!
 //! Slice 0 of DESIGN-CROSS-DEVICE-FILE-TRANSFER: list + pull a file from a
-//! connected peer's exposed `local/files/shared/` root over `entity://`.
+//! connected peer's exposed `host/filesystem/shared/` root over `entity://`.
 //! Purpose-built (not the generic Execute Console) so it can grow into a
 //! real file-management surface — but it reuses the same proven dispatch
 //! path (`Action::Execute`) and event-log result plumbing.
@@ -44,7 +44,7 @@ impl FileTransferWindow {
     /// the share-relative path (`""` = root); `force` re-lists an already-cached
     /// directory (Refresh). Idempotent — `begin_load` suppresses duplicate /
     /// in-flight fetches. The list op is exactly what the window already drives
-    /// (`entity://{target}/local/files` `list`), just consumed structurally
+    /// (`entity://{target}/host/filesystem` `list`), just consumed structurally
     /// (the directory entity) instead of as an event-log string.
     #[cfg(target_arch = "wasm32")]
     fn load_dir(&self, peers: &Peers, target: &str, relpath: &str, force: bool) {

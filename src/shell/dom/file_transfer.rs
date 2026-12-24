@@ -4,7 +4,7 @@
 //! List/Pull both dispatch through the shared `Action::Execute` path
 //! (Action → handle_execute → ops::execute → event log), so results land in
 //! the results pane below. Remote targets are reached as
-//! `entity://{target}/local/files` — the bound peer's connection pool
+//! `entity://{target}/host/filesystem` — the bound peer's connection pool
 //! resolves them (never the local peer registry).
 
 use wasm_bindgen::JsCast;
@@ -93,7 +93,7 @@ pub fn render(container: &Element, output: &FileTransferOutput, ctx: &DomCtx) {
         util::append(&wrapper, &get_group);
 
         // Send: push a file up — but only into a share that exists. Upload is
-        // `local/files:write`, so against a peer that just answered
+        // `host/filesystem:write`, so against a peer that just answered
         // `handler_not_found` it is a card whose button can only reproduce the
         // error the browse half stopped showing. The way to send a file to a
         // browser peer is the Serve card below, which is why withholding this
@@ -779,7 +779,7 @@ fn render_upload_controls(parent: &Element, output: &FileTransferOutput, ctx: &D
 }
 
 /// **Offer a file** — the serving half, and the only send that works between
-/// two browsers (neither mounts a `local/files` share for the other to write
+/// two browsers (neither mounts a `host/filesystem` share for the other to write
 /// into). Publishing is untargeted: the file goes up on *our* side and any peer
 /// we are willing to be read by can pull it, which is why this card renders with
 /// no target selected and outside the authorization gate.

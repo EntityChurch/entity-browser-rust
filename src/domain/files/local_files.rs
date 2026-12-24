@@ -7,12 +7,12 @@
 //! compile for wasm32 since core-rust `10170b7` (`K-12`). Until then the whole
 //! crate sat behind a crate-level `#![cfg(not(target_arch = "wasm32"))]`
 //! **together with** its `std::fs` and `notify` halves — so a browser host
-//! could not speak `local/files`' nouns at all, and grew **five parallel file
+//! could not speak `host/filesystem`' nouns at all, and grew **five parallel file
 //! models** instead ([`crate::domain::files::user_files`], [`crate::domain::files::kept_files`],
 //! [`crate::domain::apps::app_files`], [`crate::domain::files::file_offer`], `apps::workspace`). That census
 //! is `ROUTING-2026-11-04-e` §2; the convergence onto one model is `B-83`.
 //!
-//! ⇒ **This module is the falsifier for that whole lane.** If a `local/files`
+//! ⇒ **This module is the falsifier for that whole lane.** If a `host/filesystem`
 //! tag cannot be spelled and a record cannot be built on this target, `B-83` is
 //! wrong and the convergence has to be designed differently —
 //! [`the_file_and_folder_nouns_are_spellable_on_this_target`](tests) is the
@@ -35,7 +35,7 @@
 //! the grant is the authority (`B-9`, `AP57`). A later reader looking for the
 //! VFS itself wants `B-83`'s work over `apps::workspace`'s record, not this.
 
-/// The `local/files` handler name — what goes after `entity://{peer}/` when
+/// The `host/filesystem` handler name — what goes after `entity://{peer}/` when
 /// this host executes against a peer that mounts a real directory.
 ///
 /// ✅ **THEIRS now, re-exported** (`K-16`, committed upstream, verified here at
@@ -70,15 +70,15 @@ pub use entity_local_files::HANDLER_PATTERN as HANDLER;
 /// `src-tauri/src/lib.rs` const is the path really mounted, and `src-tauri` is
 /// workspace-excluded, so no compilation ever holds the two together. ✅ `B-89`:
 /// `tools/share-prefix-check.py`, in `make lint`, compares this const, that
-/// one, and the `local/files/shared/*` resource scope in
+/// one, and the `host/filesystem/shared/*` resource scope in
 /// `src-tauri/src/manager_grant.rs` — the grant that *authorizes* the read, and
 /// the third place a mount move would have to reach. A mount that moved without
 /// it is a backend serving a subtree nobody is granted; a browser that did not
 /// follow walks a prefix that no longer exists, and the symptom is an empty
 /// folder listing on a paired phone with every gate green.
-pub const SHARE_PREFIX: &str = "local/files/shared/";
+pub const SHARE_PREFIX: &str = "host/filesystem/shared/";
 
-/// The handler URI for a peer that serves files — `entity://{peer}/local/files`.
+/// The handler URI for a peer that serves files — `entity://{peer}/host/filesystem`.
 ///
 /// One expression, because the two halves of a file transfer have to meet on
 /// the byte: the browser builds this string and a native peer's handler pattern
@@ -87,7 +87,7 @@ pub fn handler_uri(peer_id: &str) -> String {
     format!("entity://{peer_id}/{HANDLER}")
 }
 
-/// A path inside the offered share — `local/files/shared/{name}`.
+/// A path inside the offered share — `host/filesystem/shared/{name}`.
 ///
 /// ⚠ Takes the name as given and does **not** validate it. A path a peer will
 /// act on is checked where it is received, not where it is formatted; a
@@ -138,23 +138,13 @@ pub use entity_local_files::{
 // `DirectoryEntryData::from_value`. Two expressions of one decoding was `C15`
 // drift with another implementation's bytes on the far end of it.
 //
-// ⛔⛔ **One thing did NOT go, and it is the half worth reading: their
-// `DirectoryData::from_entity` is ALL-OR-NOTHING on `children`.** It collects
-// `DirectoryEntryData::from_value` into a `Result`, so **one malformed row makes
-// the whole directory an `Err`** — and a browser showing a person their files
-// then has an empty listing where it could have shown every other row. That is
-// the opposite of this repo's standing rule (`apps::format::decode_bundle_names`,
-// and `B-69`'s *one publisher's broken manifest costs that app, never the list*).
-//
-// ⇒ **the split is: the field-level DECODE is theirs, the failure POLICY is
-// ours.** [`read_directory_body`] calls their row decoder and drops a row that
-// does not decode, at a visible `.ok()`. ⚠ **Do not "simplify" this into
-// `DirectoryData::from_entity`** — it is not the same function, and the
-// difference is invisible until somebody's folder is empty. Routed to them as a
-// finding; whichever way they rule, the policy belongs to the surface that has a
-// person in front of it.
+// ✅ **What stayed ours was a POLICY, and it is theirs now too.** Their
+// `DirectoryData::from_entity` used to be all-or-nothing on `children` (one
+// malformed row made the whole directory an `Err`), so the row DROP lived here.
+// HOST-FILESYSTEM §2.2 made it a `[MUST]` there (*one malformed entry costs that
+// entry*), core-rust `5bb034ef`, so [`read_directory_body`] is their decoder.
 
-/// Read a `local/files/file` entity (§2.1) — **theirs**
+/// Read a `host/filesystem/file` entity (§2.1) — **theirs**
 /// ([`FileData::from_entity`], `K-15`).
 ///
 /// ⭐ Strictly better than the interim this replaced: `path`, `size` and
@@ -167,11 +157,8 @@ pub fn read_file(entity: &entity_entity::Entity) -> Result<FileData, String> {
     FileData::from_entity(entity)
 }
 
-/// Read a `local/files/directory` entity (§2.2), children included.
+/// Read a `host/filesystem/directory` entity (§2.2), children included.
 ///
-/// ⚠ **Not [`DirectoryData::from_entity`]** — see the block above: theirs fails
-/// the whole listing on one bad row. The type check is the same; the `children`
-/// policy is not.
 #[cfg(test)]
 pub fn read_directory(entity: &entity_entity::Entity) -> Result<DirectoryData, String> {
     if entity.entity_type != TYPE_DIRECTORY {
@@ -181,56 +168,14 @@ pub fn read_directory(entity: &entity_entity::Entity) -> Result<DirectoryData, S
 }
 
 /// The same decode over a `result`'s raw bytes, where there is **no type tag to
-/// check**.
-///
-/// ⚠ **Separate on purpose, not as a convenience.** A handler `result` arrives
-/// as a body whose type the caller inferred from the verb it sent
-/// (`views::file_transfer::mod`'s `list`), so there is nothing to compare
-/// `TYPE_DIRECTORY` against — and a reader that *pretended* to check would be
-/// the worse of the two options. The entity-shaped [`read_directory`] is what
-/// anything reading from the tree should use.
-///
-/// ⛔ **The row decode is `DirectoryEntryData::from_value` (theirs, `K-15`); the
-/// DROP is ours.** One malformed row costs that row, never the listing.
+/// check**: a handler `result` arrives as a body whose type the caller inferred
+/// from the verb it sent (`views::file_transfer::mod`'s `list`), so it is read as
+/// the directory that verb answers. Theirs, `total` and `cursor` included (§2.2's
+/// paged `list`); a malformed row is dropped there.
 pub fn read_directory_body(data: &[u8]) -> Result<DirectoryData, String> {
-    use entity_ecf::ValueExt;
-    let v: ciborium::Value =
-        ciborium::from_reader(data).map_err(|e| format!("cbor: {e}"))?;
-    // ⛔ A malformed child is DROPPED, not fatal: a directory listing with one
-    // unreadable row still shows a person the other rows, and the alternative
-    // is an empty folder that looks like an empty folder. The `.ok()` IS the
-    // policy — it is the one line that differs from `DirectoryData::from_entity`.
-    let children = v
-        .get("children")
-        .and_then(|c| c.as_array().cloned())
-        .unwrap_or_default()
-        .iter()
-        .filter_map(|row| DirectoryEntryData::from_value(row).ok())
-        .collect();
-    Ok(DirectoryData {
-        path: v.get("path").and_then(|x| x.as_text().map(String::from)).unwrap_or_default(),
-        children,
-        modified_at: v.get("modified_at").and_then(u64_of),
-    })
-}
-
-/// `value_to_u64`, **theirs** (`K-15`) — a one-line alias kept only so the two
-/// body-level reads in [`read_directory_body`] stay short.
-///
-/// ⚠ **Reached through `::types::`, not the crate root.** `K-15` made
-/// `value_to_u64` and `decode_hash_record` `pub`, but the root's
-/// `pub use types::{…}` lists the records and the tags and **not the two free
-/// functions** — so `entity_local_files::value_to_u64` does not resolve and
-/// `entity_local_files::types::value_to_u64` does. Not a defect (`pub mod types`
-/// is public and uncfg'd), and worth the sentence because the obvious path fails
-/// to compile and reads like the promotion did not land.
-///
-/// ⏳ What is still ours is only the **field spelling** for `path` and
-/// `modified_at` at body level: their `required_text` / `optional_u64` wrappers
-/// are private, and a `result` body has no entity to hand `from_entity`. The
-/// grep is `read_directory_body`.
-fn u64_of(v: &ciborium::Value) -> Option<u64> {
-    entity_local_files::types::value_to_u64(v)
+    let e = entity_entity::Entity::new(entity_local_files::TYPE_DIRECTORY, data.to_vec())
+        .map_err(|e| e.to_string())?;
+    DirectoryData::from_entity(&e).map(|(dir, _malformed)| dir)
 }
 
 #[cfg(test)]
@@ -240,7 +185,7 @@ mod tests {
     /// ⭐⭐ **The falsifier for the whole files lane** (`B-75` increment 1).
     ///
     /// Not *"is this constant a string"* — **can this target build a
-    /// `local/files` entity and read it back.** If this fails, `K-12` did not
+    /// `host/filesystem` entity and read it back.** If this fails, `K-12` did not
     /// land the way we measured it and `B-83`'s plan to put the spec's nouns
     /// over `apps::workspace`'s record is wrong at the foundation.
     ///
@@ -287,7 +232,7 @@ mod tests {
                 size: Some(19),
                 modified_at: None,
             }],
-            modified_at: None,
+            ..Default::default()
         };
         let dir_entity = dir.to_entity().expect("a directory entity builds");
         assert_eq!(dir_entity.entity_type, TYPE_DIRECTORY);
@@ -310,7 +255,7 @@ mod tests {
             TYPE_WATCH_REQUEST,
         ];
         for tag in tags {
-            assert!(tag.starts_with("local/files"), "{tag} is not under the domain");
+            assert!(tag.starts_with("host/filesystem"), "{tag} is not under the domain");
         }
         let mut dedup = tags.to_vec();
         dedup.sort_unstable();
@@ -373,7 +318,7 @@ mod tests {
         // An empty directory: their encoder omits `children` entirely, so a
         // decoder that required the key would report every empty folder as
         // malformed.
-        let empty = DirectoryData { path: "d".into(), children: vec![], modified_at: None };
+        let empty = DirectoryData { path: "d".into(), children: vec![], ..Default::default() };
         let back = read_directory(&empty.to_entity().unwrap()).expect("an empty directory reads");
         assert!(back.children.is_empty());
         assert_eq!(back.path, "d");
@@ -399,6 +344,7 @@ mod tests {
                 },
             ],
             modified_at: Some(2),
+            ..Default::default()
         };
         let back = read_directory(&listing.to_entity().unwrap()).expect("reads");
         let names: Vec<&str> = back.children.iter().map(|c| c.name.as_str()).collect();
@@ -416,7 +362,7 @@ mod tests {
     /// exist.
     #[test]
     fn reading_the_wrong_type_refuses_and_names_what_it_got() {
-        let dir = DirectoryData { path: "d".into(), children: vec![], modified_at: None }
+        let dir = DirectoryData { path: "d".into(), children: vec![], ..Default::default() }
             .to_entity()
             .unwrap();
         let err = read_file(&dir).expect_err("a directory is not a file");
@@ -481,17 +427,17 @@ mod tests {
     /// makes us agree with the crate without saying what either of us says.
     #[test]
     fn the_handler_name_is_the_wire_string_both_implementations_meet_on() {
-        assert_eq!(HANDLER, "local/files");
+        assert_eq!(HANDLER, "host/filesystem");
     }
 
     /// The two formatters agree with the constants they are built from, and the
     /// share path is not rewritten on the way through.
     #[test]
     fn the_handler_uri_and_share_path_are_one_expression_each() {
-        assert_eq!(handler_uri("2KPeerB"), "entity://2KPeerB/local/files");
-        assert_eq!(share_path("welcome.txt"), "local/files/shared/welcome.txt");
+        assert_eq!(handler_uri("2KPeerB"), "entity://2KPeerB/host/filesystem");
+        assert_eq!(share_path("welcome.txt"), "host/filesystem/shared/welcome.txt");
         // A nested name passes through whole — the browse surface walks
         // subdirectories of the share and a formatter must not flatten them.
-        assert_eq!(share_path("docs/a.txt"), "local/files/shared/docs/a.txt");
+        assert_eq!(share_path("docs/a.txt"), "host/filesystem/shared/docs/a.txt");
     }
 }

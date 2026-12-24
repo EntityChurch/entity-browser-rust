@@ -168,26 +168,10 @@ pub fn render(container: &Element, output: &FilesOutput, ctx: &DomCtx, inbox: In
 /// The places: the person's own first, then the stores apps keep for
 /// themselves. `data-chip` and `aria-pressed` are the hooks a probe reads.
 fn render_sidebar(output: &FilesOutput, ctx: &DomCtx) -> Element {
-    let side = util::create_element_with_class("nav", "fm-side");
+    let side = components::fm_side(&crate::i18n::t("window.files", &[]));
     side.set_attribute("data-field", "files-places").ok();
-    side.set_attribute("aria-label", &crate::i18n::t("window.files", &[])).ok();
     let entry = |label: &str, count: Option<usize>, selected: bool, event: &str, value: &str, group: Option<crate::base::file_types::Group>| {
-        let b = components::button_el("", ButtonKind::Plain);
-        b.set_attribute("data-chip", value).ok();
-        b.set_attribute("aria-pressed", if selected { "true" } else { "false" }).ok();
-        if let Some(g) = group {
-            util::append(&b, &crate::shell::dom::icons::file_icon(g));
-        }
-        let text = util::create_element("span");
-        util::set_text(&text, label);
-        util::append(&b, &text);
-        if let Some(n) = count {
-            let c = util::create_element_with_class("span", "fm-side-count");
-            util::set_text(&c, &n.to_string());
-            util::append(&b, &c);
-        }
-        ctx.on_window_event(&b, "click", event, value);
-        b
+        components::fm_place(ctx, label, count, selected, event, value, group)
     };
     let count_of = |p: Place| output.counts.iter().find(|(q, _)| *q == p).map(|(_, n)| *n).unwrap_or(0);
     let showing = |p: Place| output.shared.is_none() && output.place == p;
@@ -212,9 +196,7 @@ fn render_sidebar(output: &FilesOutput, ctx: &DomCtx) -> Element {
             Some(crate::base::file_types::Group::Folder),
         ),
     );
-    let group = util::create_element_with_class("div", "fm-side-group");
-    util::set_text(&group, &crate::i18n::t("files.app_storage", &[]));
-    util::append(&side, &group);
+    util::append(&side, &components::fm_side_group(&crate::i18n::t("files.app_storage", &[])));
     for p in [Place::AppFiles, Place::Saves, Place::Workspace, Place::Offered] {
         // `B-244`: an app's output now lands in the person's files (App
         // output), so *Kept by apps* only holds what landed before; with

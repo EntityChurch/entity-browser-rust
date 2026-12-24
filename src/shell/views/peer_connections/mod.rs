@@ -534,6 +534,16 @@ impl WindowView for PeerConnectionsWindow {
                         self.watch.mark_dirty();
                         false
                     }
+                    "full_access" => {
+                        self.model.give_full_access(peers, value, self.watch.flag());
+                        self.watch.mark_dirty();
+                        false
+                    }
+                    "full_access_close" => {
+                        self.model.close_full_access();
+                        self.watch.mark_dirty();
+                        false
+                    }
                     "ignore" => {
                         crate::adapters::connectivity::connections::ConnectionsWriter::new(peers).ignore(value);
                         self.watch.mark_dirty();

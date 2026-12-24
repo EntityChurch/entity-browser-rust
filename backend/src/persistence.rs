@@ -32,7 +32,7 @@ fn folders() -> PeerFolders {
     PeerFolders::resolve(None)
 }
 
-/// ⛔ **Where B's own state lives on disk**, declared to the kernel so no `local/files` root
+/// ⛔ **Where B's own state lives on disk**, declared to the kernel so no `host/filesystem` root
 /// reaches it (DOMAIN-LOCAL-FILES §11c, L-10; core-rust `-13-f` `CR-13f-1`): every peer folder
 /// (keys, `config.toml`, stores, `b.lock`), the CLI's `identities/` — another peer this host runs is
 /// ours to keep out too — and the two legacy key folders, plus the store when it sits elsewhere.
@@ -177,7 +177,7 @@ pub const DEFAULT_TERMINAL: bool = false;
 /// (rendezvous) and an HTTP listener for the SPA, **on this LAN only**. The
 /// seeded grant is exactly the three signaling operations on exactly
 /// `system/signaling` with an empty resource scope — not a wildcard, and it
-/// grants nothing on `local/files`, so this does not widen access to the file
+/// grants nothing on `host/filesystem`, so this does not widen access to the file
 /// share. A node writes no disk and keeps nothing (§1.3); its exposure is
 /// bounded by `Limits::default` (§5: ≤8 KiB per blob, ≤32 blobs per key, 60 s
 /// TTL, a cap on live keys).

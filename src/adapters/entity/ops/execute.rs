@@ -404,7 +404,7 @@ mod tests {
         // Remote target (entity://) → recorded, with actor + target + outcome.
         AccessSeed {
             actor: "PEER_S".into(),
-            handler_uri: "entity://PEER_B/local/files".into(),
+            handler_uri: "entity://PEER_B/host/filesystem".into(),
             operation: uniq.into(),
             resource: Some("shared/a.txt".into()),
         }
@@ -454,7 +454,7 @@ mod tests {
 
     /// A remote ladder for `caller` (each test its own: the quiet map is the process's).
     fn remote(caller: &str, renew: Option<Step>, redial: Option<Step>) -> Ladder {
-        Ladder::with_steps(caller, "entity://LADDER_B/local/files", "list", Some("shared"), renew, redial)
+        Ladder::with_steps(caller, "entity://LADDER_B/host/filesystem", "list", Some("shared"), renew, redial)
     }
 
     #[tokio::test]
@@ -532,7 +532,7 @@ mod tests {
     #[test]
     fn every_remote_attempt_is_one_access_row() {
         let uniq = "ladder-one-row-per-attempt";
-        let mut l = Ladder::with_steps("LADDER_LOG", "entity://LADDER_B/local/files", uniq, None, None, None);
+        let mut l = Ladder::with_steps("LADDER_LOG", "entity://LADDER_B/host/filesystem", uniq, None, None, None);
         l.observe(1, &REFUSED);
         l.observe(2, &ANSWERED);
         let rows = crate::adapters::storage::access_log_store::global()

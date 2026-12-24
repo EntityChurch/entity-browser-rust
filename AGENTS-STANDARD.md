@@ -122,6 +122,13 @@ the packet is part of the work: never ask whether to.** Packets you send live in
 packet, open `METHODOLOGY.md` §13**: the name, the required `To:`/`From:`/`Tip:` header, the
 per-counterpart tracker, and the watermark.
 
+**A packet carries what its reader must DO: an ask, a ruling, a correction, or a break notice
+naming the commit. Nothing else.** Before writing one, name what the reader does differently after
+reading it; if nothing, do not send it. *Done*, *landed*, *acked*, progress and analysis go in your
+commit message, tracker and handoff, which the other seat can read without being sent them. **A
+rule a test can hold is landed as the test, not sent as a request** (a ceiling, a gate, a lint).
+One packet per counterpart per session, short, asks first; cc only a seat that must act.
+
 ## Respect the protocol
 
 Significant or normative changes are **proposal-first**, not a direct edit; wording-only

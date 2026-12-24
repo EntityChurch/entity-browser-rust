@@ -165,7 +165,10 @@ async fn a_terminal_is_driven_by_lines_of_text_through_the_shared_shell() {
 
     // --- spawn: the grant's program starts; another is refused in the host's words ---------------
     let refused = line(&mut shell, &binding, &format!("process spawn /{b}/host/process/ /bin/cat")).await;
-    assert!(refused.as_ref().is_err_and(|why| why.contains("403")), "a program the grant does not name: {refused:?}");
+    assert!(
+        refused.as_ref().is_err_and(|why| why.contains("403 capability_denied")),
+        "a program the grant does not name, the code named in the verb's line: {refused:?}"
+    );
     let spawned = line(&mut shell, &binding, &format!("process spawn /{b}/host/process/ {program} --cols 100"))
         .await
         .expect("the shell starts");
@@ -176,7 +179,9 @@ async fn a_terminal_is_driven_by_lines_of_text_through_the_shared_shell() {
         .unwrap_or_else(|| panic!("the answer names the record: {spawned}"))
         .to_string();
     assert!(at.starts_with(&format!("/{b}/host/process/")), "{at}");
-    assert!(spawned.contains(&format!("output: {at}/output")), "{spawned}");
+    // Process Am. 8 19.1: the log is its own subtree, `host/process-output/{prefix}{id}/output`.
+    let log = entity_sdk_process::client::output_log(&at).expect("a record names its log");
+    assert!(spawned.contains(&format!("output: {log}")), "{spawned}");
 
     // --- cd, then everything by a relative path: the host is the path's peer ---------------------
     line(&mut shell, &binding, "process show nothing-here").await.expect_err("a relative path off the bound peer reads nothing");

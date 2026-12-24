@@ -6,6 +6,8 @@
 //! ⚠ **PROVISIONAL names**, like `app/folder-sync`: nothing in arch's conventions names this call or
 //! its record; they are our host's, in our app's namespace (`-13-j` §4 reports it).
 
+pub mod access;
+
 use entity_ecf::{text, to_ecf, Value};
 use entity_entity::Entity;
 

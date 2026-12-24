@@ -4,7 +4,7 @@
 //!
 //! Why this exists / why not the per-peer inspect sink: the inspect sink fires
 //! `InspectFact::Dispatch` on the peer that *executes the handler body*. A file
-//! transfer `entity://{B}/local/files list` executes on **B**, so its Dispatch
+//! transfer `entity://{B}/host/filesystem list` executes on **B**, so its Dispatch
 //! fact fires in B's process — the local caller is structurally blind to it, and
 //! browsing your own tree (a cache/subscription read) never dispatches at all.
 //! Result: a near-empty log that misses exactly the accesses an operator cares
@@ -72,7 +72,7 @@ pub struct AccessEntry {
     /// Target peer id, from an `entity://{peer}/...` handler URI; `None` for a
     /// local/self dispatch (a bare handler path like `system/tree`).
     pub target_peer: Option<String>,
-    /// The handler invoked — the "where" (e.g. `local/files`, `system/tree`).
+    /// The handler invoked — the "where" (e.g. `host/filesystem`, `system/tree`).
     pub handler: String,
     /// The operation verb — the "how" (e.g. `list`, `read`, `write`).
     pub operation: String,
@@ -214,8 +214,8 @@ mod tests {
     #[test]
     fn parses_remote_and_local_targets() {
         assert_eq!(
-            parse_target("entity://PEER_B/local/files"),
-            (Some("PEER_B".to_string()), "local/files".to_string())
+            parse_target("entity://PEER_B/host/filesystem"),
+            (Some("PEER_B".to_string()), "host/filesystem".to_string())
         );
         assert_eq!(parse_target("system/tree"), (None, "system/tree".to_string()));
         assert_eq!(parse_target("entity://PEER_B"), (Some("PEER_B".to_string()), String::new()));
@@ -233,12 +233,12 @@ mod tests {
     #[test]
     fn record_captures_actor_and_target() {
         let store = AccessStore::new();
-        store.record(entry("PEER_S", "entity://PEER_B/local/files", "read", AccessOutcome::Denied));
+        store.record(entry("PEER_S", "entity://PEER_B/host/filesystem", "read", AccessOutcome::Denied));
         let rows = store.snapshot_newest_first();
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].actor, "PEER_S");
         assert_eq!(rows[0].target_peer.as_deref(), Some("PEER_B"));
-        assert_eq!(rows[0].handler, "local/files");
+        assert_eq!(rows[0].handler, "host/filesystem");
         assert_eq!(rows[0].operation, "read");
         assert_eq!(rows[0].outcome, AccessOutcome::Denied);
     }

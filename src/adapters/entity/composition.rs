@@ -143,7 +143,7 @@ pub fn registry_prefix(peer_id: &str) -> String {
 /// that was `decode_interface` is now `HandlerInfo::from_entity`.
 ///
 /// It was `K-17`'s shape a fourth time (content: readable by hash, not writable ·
-/// `local/files`: writable, not readable · revision: typed for one arm only · the
+/// `host/filesystem`: writable, not readable · revision: typed for one arm only · the
 /// handler registry: decodable locally, not remotely) and all four are now
 /// closed.
 ///

@@ -195,11 +195,11 @@ mod tests {
         let _g = SERIAL.lock().unwrap();
         reset();
         on_wire(&wire("r1", "PEER_CALLER", WireDirection::Recv));
-        on_dispatch(&dispatch_exit("r1", "local/files/shared", "read", 403));
+        on_dispatch(&dispatch_exit("r1", "host/filesystem/shared", "read", 403));
         let tail = tail(0);
         assert_eq!(tail.records.len(), 1);
         assert_eq!(tail.records[0].caller, "PEER_CALLER");
-        assert_eq!(tail.records[0].target_uri, "local/files/shared");
+        assert_eq!(tail.records[0].target_uri, "host/filesystem/shared");
         assert_eq!(tail.records[0].operation, "read");
         assert_eq!(tail.records[0].status, 403);
         assert_eq!(tail.cursor, 1);
@@ -222,7 +222,7 @@ mod tests {
         on_wire(&wire("r2", "PEER", WireDirection::Send));
         // Entry-phase dispatch is ignored.
         let entry = DispatchEvent {
-            target_uri: "local/files".into(),
+            target_uri: "host/filesystem".into(),
             operation: "list".into(),
             params_hash: entity_hash::Hash::zero(),
             request_id: "r2".into(),
@@ -238,11 +238,11 @@ mod tests {
         let _g = SERIAL.lock().unwrap();
         reset();
         on_wire(&wire("a", "P", WireDirection::Recv));
-        on_dispatch(&dispatch_exit("a", "local/files", "list", 200));
+        on_dispatch(&dispatch_exit("a", "host/filesystem", "list", 200));
         let first = tail(0);
         assert_eq!(first.records.len(), 1);
         on_wire(&wire("b", "P", WireDirection::Recv));
-        on_dispatch(&dispatch_exit("b", "local/files", "read", 200));
+        on_dispatch(&dispatch_exit("b", "host/filesystem", "read", 200));
         let next = tail(first.cursor);
         assert_eq!(next.records.len(), 1);
         assert_eq!(next.records[0].operation, "read");
@@ -255,7 +255,7 @@ mod tests {
         for i in 0..(RING_CAP + 25) {
             let id = format!("r{i}");
             on_wire(&wire(&id, "P", WireDirection::Recv));
-            on_dispatch(&dispatch_exit(&id, "local/files", &format!("op{i}"), 200));
+            on_dispatch(&dispatch_exit(&id, "host/filesystem", &format!("op{i}"), 200));
         }
         let tail = tail(0);
         assert_eq!(tail.records.len(), RING_CAP);

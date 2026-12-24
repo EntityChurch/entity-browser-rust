@@ -28,7 +28,7 @@ use entity_capability::{GrantEntry, IdScope, PathScope};
 use entity_ecf::Value;
 use entity_sdk::register_handler::RegisteredHandler;
 use entity_sdk::PeerContext;
-use entity_sdk_process::{OP_INPUT, OP_RESIZE, OP_SIGNAL, OP_SPAWN, PATTERN};
+use entity_sdk_process::{OP_INPUT, OP_RESIZE, OP_SIGNAL, OP_SPAWN, OUTPUT_PATTERN, PATTERN};
 
 /// **The shell a terminal starts**: `$SHELL` when it names an existing absolute path, else the
 /// first of `/bin/bash`, `/bin/sh` that exists. `None` when there is none, and then B serves no
@@ -79,9 +79,12 @@ pub async fn install(ctx: &Arc<PeerContext>) -> Result<Option<Served>, String> {
 /// **The manager's entries for a terminal**: `spawn`, `input`, `resize` and `signal` over its own
 /// processes, for `program` only and with a terminal allowed (one entry, §4.1 and 13.3); and the
 /// reads of a process's record and output log (`get`, `subscribe`), which are tree reads (15.7).
-/// No `run`: a pane runs nothing to completion.
+/// No `run`: a pane runs nothing to completion. ⛔ The log is not under the record (Am. 8 19.1:
+/// `host/process-output/{prefix}{id}/output`), so the reads name both subtrees; the manager reads
+/// every terminal on B, since a window spawns under the namespace itself.
 pub fn grant_entries(backend_pid: &str, program: &str) -> Vec<GrantEntry> {
     let processes = format!("/{backend_pid}/{PATTERN}/*");
+    let reads = vec![processes.clone(), format!("/{backend_pid}/{OUTPUT_PATTERN}/*")];
     let mut allowances = BTreeMap::new();
     allowances.insert("programs".to_string(), Value::Array(vec![Value::Text(program.to_string())]));
     allowances.insert("terminal".to_string(), Value::Bool(true));
@@ -89,7 +92,7 @@ pub fn grant_entries(backend_pid: &str, program: &str) -> Vec<GrantEntry> {
         GrantEntry {
             readable: true,
             handlers: PathScope::new(vec![PATTERN.into()]),
-            resources: PathScope::new(vec![processes.clone()]),
+            resources: PathScope::new(vec![processes]),
             operations: IdScope::new([OP_SPAWN, OP_INPUT, OP_RESIZE, OP_SIGNAL].iter().map(|o| o.to_string()).collect()),
             peers: None,
             constraints: None,
@@ -98,7 +101,7 @@ pub fn grant_entries(backend_pid: &str, program: &str) -> Vec<GrantEntry> {
         GrantEntry {
             readable: true,
             handlers: PathScope::new(vec!["system/tree".into()]),
-            resources: PathScope::new(vec![processes.clone()]),
+            resources: PathScope::new(reads.clone()),
             operations: IdScope::new(vec!["get".into()]),
             peers: None,
             constraints: None,
@@ -107,7 +110,7 @@ pub fn grant_entries(backend_pid: &str, program: &str) -> Vec<GrantEntry> {
         GrantEntry {
             readable: true,
             handlers: PathScope::new(vec!["system/subscription".into()]),
-            resources: PathScope::new(vec![processes]),
+            resources: PathScope::new(reads),
             operations: IdScope::new(vec!["subscribe".into(), "unsubscribe".into()]),
             peers: None,
             constraints: None,

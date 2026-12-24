@@ -1,6 +1,6 @@
 //! Lazy, remote-backed filesystem browse cache for the File Transfer window.
 //!
-//! The share exposed at `entity://{target}/local/files/shared/` is a real
+//! The share exposed at `entity://{target}/host/filesystem/shared/` is a real
 //! filesystem, browsed one directory at a time via remote `list` ops. This
 //! cache holds the fetched listings + the ephemeral tree state (which folders
 //! are open, which file is selected) so the window can render a hierarchical
@@ -31,15 +31,15 @@ pub struct FsChild {
     pub name: String,
     /// Path relative to the share root — the tree key (`""` = root, `dir/leaf`
     /// deeper). What `expanded`/`selected` are keyed by and the tree is built
-    /// from, so the tree roots at the share, not at `local/files/shared`.
+    /// from, so the tree roots at the share, not at `host/filesystem/shared`.
     pub relpath: String,
-    /// Full tree path (`local/files/shared/…`) — the `resource` for a `read`
+    /// Full tree path (`host/filesystem/shared/…`) — the `resource` for a `read`
     /// (pull) or a deeper `list`.
     pub full_path: String,
     pub is_dir: bool,
     pub size: Option<u64>,
     /// Set when this row is a **file the peer offered** rather than a file in
-    /// its `local/files` share — the hex of its content blob. It is the one
+    /// its `host/filesystem` share — the hex of its content blob. It is the one
     /// field that distinguishes the two kinds of serving peer, and it is
     /// consumed exactly once, by [`FsBrowseCache::selected_pull`], to build a
     /// [`PullPlan`]. Nothing in the DOM reads it.
@@ -49,7 +49,7 @@ pub struct FsChild {
 /// Why the **share** half of this pane produced no rows.
 ///
 /// **A peer having no share is a fact, not an error**, and until now the two
-/// arrived as the same `Option<String>`. A browser peer has no `local/files`
+/// arrived as the same `Option<String>`. A browser peer has no `host/filesystem`
 /// handler and cannot have one (`entity-local-files` is
 /// `#![cfg(not(target_arch = "wasm32"))]`), so selecting one auto-listed a
 /// share that does not exist, got a protocol error back, and rendered it
@@ -485,7 +485,7 @@ impl FsBrowseCache {
         let mut changed = false;
         if !offers.is_empty() {
             // The root counts as listed even if the share half failed: a browser
-            // peer answers `local/files` with an error and its offers ARE the
+            // peer answers `host/filesystem` with an error and its offers ARE the
             // listing, and leaving the window on "Browse" would be a lie. Only
             // on a non-empty answer, though — an empty one must not turn a
             // failed share browse into a confident "this share is empty".
@@ -615,7 +615,7 @@ impl FsBrowseCache {
     ///
     /// Two consumers, deliberately reading it differently: the note explaining
     /// an empty pane is suppressed once there is anything else on screen, while
-    /// the Send card is withheld outright — an upload is `local/files:write`,
+    /// the Send card is withheld outright — an upload is `host/filesystem:write`,
     /// so against a peer with no such handler it can only reproduce the error
     /// the browse half stopped showing.
     pub fn share_absent(&self) -> bool {
@@ -765,7 +765,7 @@ mod tests {
         let c = FsBrowseCache::new();
         c.apply_listing("", vec![child("a.txt", false), child("sub", true)]);
         c.select("a.txt");
-        assert_eq!(c.selected_full_path().as_deref(), Some("local/files/shared/a.txt"));
+        assert_eq!(c.selected_full_path().as_deref(), Some("host/filesystem/shared/a.txt"));
         // A directory selection yields no pull target.
         c.select("sub");
         assert_eq!(c.selected_full_path(), None);
@@ -984,7 +984,7 @@ mod tests {
                 path: format!("{SHARE_PREFIX}doc.txt"),
                 filename: "doc.txt".into()
             }),
-            "a share file pulls by tree path (local/files:read)"
+            "a share file pulls by tree path (host/filesystem:read)"
         );
 
         c.select(&format!("~{id}"));
@@ -1055,7 +1055,7 @@ mod share_state_tests {
     use super::tests::{child, offer};
     use super::*;
 
-    /// **The bug, in one assertion.** A browser peer has no `local/files`
+    /// **The bug, in one assertion.** A browser peer has no `host/filesystem`
     /// handler and cannot have one, so selecting one auto-lists a share that
     /// does not exist and gets `404 handler_not_found` back. That is an ANSWER.
     /// Rendering it as a failure put a red protocol error beside a file that
@@ -1137,7 +1137,7 @@ mod share_state_tests {
 
     /// **The note is suppressed by content; the verdict is not.** Offered files
     /// arriving must not retract "this peer serves no share" — the Send card
-    /// stays withheld either way, because an upload is `local/files:write` and
+    /// stays withheld either way, because an upload is `host/filesystem:write` and
     /// the handler still is not there. What changes is only whether the
     /// sentence is worth printing, and that is the renderer's `&&`.
     ///

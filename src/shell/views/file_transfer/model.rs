@@ -33,7 +33,7 @@ pub use crate::domain::files::local_files::SHARE_PREFIX;
 
 /// Classify the target's access from the event-log results — the honest,
 /// ground-truth signal. Scans newest-first for the most recent operation
-/// against `entity://{target}/local/files` and reads its `status=` (the
+/// against `entity://{target}/host/filesystem` and reads its `status=` (the
 /// `entity_shell_port::format::handler_result` prefix): a `403`/`401` (or an explicit refusal
 /// word) ⇒ `Some(false)` (denied); a `2xx` ⇒ `Some(true)` (allowed). Returns
 /// `None` when nothing has been tried yet (unknown — never alarm). Connection
@@ -66,7 +66,7 @@ fn classify_target_access(messages: &[String], target: &str) -> Option<bool> {
     None
 }
 
-/// Map a `local/files` `list` result (a `TYPE_DIRECTORY` body) onto the browse
+/// Map a `host/filesystem` `list` result (a `TYPE_DIRECTORY` body) onto the browse
 /// surface's own rows. `relpath` is `entity_path` minus the share prefix, so the
 /// tree roots at the share.
 ///
@@ -369,13 +369,13 @@ mod tests {
                 Value::Array(vec![
                     Value::Map(vec![
                         (text("name"), text("welcome.txt")),
-                        (text("entity_path"), text("local/files/shared/welcome.txt")),
+                        (text("entity_path"), text("host/filesystem/shared/welcome.txt")),
                         (text("entry_type"), text("file")),
                         (text("size"), integer(28)),
                     ]),
                     Value::Map(vec![
                         (text("name"), text("docs")),
-                        (text("entity_path"), text("local/files/shared/docs")),
+                        (text("entity_path"), text("host/filesystem/shared/docs")),
                         (text("entry_type"), text("directory")),
                     ]),
                 ]),
@@ -387,7 +387,7 @@ mod tests {
         let file = children.iter().find(|c| c.name == "welcome.txt").unwrap();
         assert!(!file.is_dir);
         assert_eq!(file.relpath, "welcome.txt", "relpath is stripped to the share root");
-        assert_eq!(file.full_path, "local/files/shared/welcome.txt");
+        assert_eq!(file.full_path, "host/filesystem/shared/welcome.txt");
         assert_eq!(file.size, Some(28));
 
         let dir = children.iter().find(|c| c.name == "docs").unwrap();
@@ -402,12 +402,12 @@ mod tests {
     }
 
     // The result-line shape from `entity_shell_port::format::handler_result` via `handle_execute`:
-    //   `← entity://{target}/local/files {op} → status={N} type="..." ...`
+    //   `← entity://{target}/host/filesystem {op} → status={N} type="..." ...`
     fn ok_line(t: &str) -> String {
-        format!("← entity://{t}/local/files list → status=200 type=\"dir\" size=12 bytes")
+        format!("← entity://{t}/host/filesystem list → status=200 type=\"dir\" size=12 bytes")
     }
     fn denied_line(t: &str) -> String {
-        format!("← entity://{t}/local/files list → status=403 type=\"error\" size=0 bytes")
+        format!("← entity://{t}/host/filesystem list → status=403 type=\"error\" size=0 bytes")
     }
 
     #[test]
@@ -441,7 +441,7 @@ mod tests {
         // A connection error line carries no `status=` — skip it, don't treat
         // it as "not authorized". With only such a line, access stays unknown.
         let msgs = vec![format!(
-            "✗ entity://PEER/local/files list → connection reset by peer"
+            "✗ entity://PEER/host/filesystem list → connection reset by peer"
         )];
         assert_eq!(classify_target_access(&msgs, "PEER"), None);
     }

@@ -1,0 +1,53 @@
+CodeMirror 5, vendored unchanged, for the repository file viewer (B-374). MIT (LICENSE: CodeMirror's).
+Loaded only by src/shell/dom/codemirror.rs, which embeds these files and injects them the first time
+a file is shown. Nothing else may name them. No npm: fetched from the registry by hand, the same
+tarball and integrity entity-apps pins for its code editor. Each file is the upstream path below,
+flattened (`mode/rust/rust.js` -> `mode-rust.js`). Audited: no eval, new Function, fetch, XHR,
+WebSocket, Worker or storage call in any of them.
+
+codemirror       5.65.21  https://registry.npmjs.org/codemirror/-/codemirror-5.65.21.tgz
+  tarball integrity   sha512-6teYk0bA0nR3QP0ihGMoxuKzpl5W80FpnHpBJpgy66NK3cZv5b/d/HY8PnRvfSsCG1MTfr92u2WUl+wT0E40mQ==
+
+  lib/codemirror.js                  e98aac5ffa07bae58acd4ff07c4293059f8921c0ae0eba506929d8c6f41c9288  codemirror.js
+  lib/codemirror.css                 eb494ea972d2661ef86f7f6ac656dd6786d721e49c9c1b46e1eb967e4b6f9bf3  codemirror.css
+  mode/meta.js                       f95786f9c83e631225fe7866f39892f808aeb015e80ce9d8a58d5a1d4e9c4bb6  mode-meta.js
+  addon/mode/simple.js               400f49309b31197c0c4ec76519c93647b494ab80f59f96d7f051463e0aa37eb0  addon-simple.js
+  addon/mode/overlay.js              1b44334e2a04d90f2b473c26847798859039190142e53f72f3b7de0f82696d0e  addon-overlay.js
+  addon/edit/matchbrackets.js        9d23a177f1e4d07e3acc37c210ffbe4c1c2eb4d55bbe54c16d3e7ad3d04d0401  addon-matchbrackets.js
+  addon/selection/active-line.js     3afbcf78835c9bdc342e3992c53d9b74286722613bb1a8adc9d140edc8737ee8  addon-active-line.js
+  addon/fold/foldcode.js             07f353e02abcc300739b09f31a9d32a958ebe5d2f76959291e5643c6e40a26a5  addon-foldcode.js
+  addon/fold/foldgutter.js           5f8b148eb046f946dac3a22b4534fd30ebca826223dfe291a49345b9e2cb400f  addon-foldgutter.js
+  addon/fold/foldgutter.css          576efcd340b770b60d77d8c29e9df36bf58576391beab51b439114e4ed01ac56  addon-foldgutter.css
+  addon/fold/brace-fold.js           2907087538a295e5b4f084f8c5ee7eba35cc973db194cbf596ab13a6c97a6834  addon-brace-fold.js
+  addon/fold/indent-fold.js          a835ed1af176b96a1bf00379622e76573a1f6327bd76b583d9c4757a2c4a4194  addon-indent-fold.js
+  addon/fold/xml-fold.js             4ad0fdc2f93882174c9071e9a3c2324d15d4deb0c43fe607f9efe01dda1af9b4  addon-xml-fold.js
+  addon/fold/markdown-fold.js        6a81721447c7260578e8e306c89b33a49e98edc1c2cb0c52a18ca0e913684d96  addon-markdown-fold.js
+  addon/fold/comment-fold.js         a79d02eb1b425d8a4823f2d962b7b9f49af578fc9042b928b892417c00e7d13a  addon-comment-fold.js
+  addon/search/searchcursor.js       2c0b8cd8fe7ca5ca2253f4aacc914b390bff5b3cac3475df66c43a9ea8c8ccbe  addon-searchcursor.js
+  addon/search/search.js             4949580371fcd81c0ad70164b169dd8bcab2bd9869eddaa0d7e295508bec7a04  addon-search.js
+  addon/dialog/dialog.js             fd8c925fcc25357617faff21220c026bb91a617b995268d96c5d39232fd42833  addon-dialog.js
+  addon/dialog/dialog.css            5df690d771f12118348562dd2a90060433ae2edeccd0908abcaa4480b1e3e468  addon-dialog.css
+  mode/xml/xml.js                    dc7e44d410399326f802e2924573cbf6f942a79f647fd0b97f0b607973bc9a09  mode-xml.js
+  mode/javascript/javascript.js      1311c73c66308ba6f78512b4c2e770a6900c80c3629683763329668ee6111163  mode-javascript.js
+  mode/css/css.js                    60f0689e5c6af7f36c341e8e1341a4f10b4f0a04cebfb7341bcbedba9b572b32  mode-css.js
+  mode/htmlmixed/htmlmixed.js        fe5912e1d10f8fecb98bd31e2f957c0bbc9abf6b505d11b6dbcd27542d0fdcad  mode-htmlmixed.js
+  mode/markdown/markdown.js          8fe7b11848f79cc9119b2a239f38a00944f6f2bb764a00bc837ecf8d34cf7690  mode-markdown.js
+  mode/gfm/gfm.js                    1fcdbf9a611c238acf53f906126fba93ae0550d74858efad61d72b8b3ed6e0bc  mode-gfm.js
+  mode/python/python.js              19a59ca387addb04e95002c9adbe2b8c231427ce49369ac537107e3088a6947c  mode-python.js
+  mode/shell/shell.js                24f77cb162ea9d9e9fc79b95ba547a7cc10a0767e3a5a52c786d4c24253736fe  mode-shell.js
+  mode/clike/clike.js                058a0a64a206b1e4dbcc19a6ffa4015a84bb6bfe13d0ba85768be11def5b4ed2  mode-clike.js
+  mode/rust/rust.js                  797a9abcf8581f192bc49b11434346d3f8014763f4967ae260fbe31f25b2bdfb  mode-rust.js
+  mode/go/go.js                      a3402cad4f69a45992d8f22019f156c560c1d8f06c82d7cbbf4339f2745a6b0d  mode-go.js
+  mode/yaml/yaml.js                  7de73109e5bfb6951d53764f5210f00f7859b57525811fab6b6f843980a7726e  mode-yaml.js
+  mode/sql/sql.js                    d5edb6bd39caa6155cab6bcdeb380a29229264a8a26e5fddd21ca12f0ebf359f  mode-sql.js
+  mode/toml/toml.js                  67bbbc2696788633071f2a2b8a1cf6ca4f4ac82213e3d85b7cd183d60b117679  mode-toml.js
+  mode/diff/diff.js                  3fd0e844e22f475503415744b7e7af24df4cd0670709c77e5e43e92185ba32fd  mode-diff.js
+  mode/properties/properties.js      3f85f36e32edf82eba526ad56edadf04c33864d72bf0cfae2592a490530a4966  mode-properties.js
+  mode/dockerfile/dockerfile.js      fca390cea85e1b711389d1a91b99faeccf7b4df0f48e3ceaecf2e517982cb2b7  mode-dockerfile.js
+  mode/lua/lua.js                    5c702747f50d5d4158ab8c096b33a7e0092529d5682a728a20624b01dfd86e2a  mode-lua.js
+  mode/ruby/ruby.js                  953daad8a24225d56733f77c0c4451cf05436f70ad00e5dd1618486a1d5e01b9  mode-ruby.js
+  mode/cmake/cmake.js                6379ded0f75af38659031d1eaa803d2bd5be0fa7cebc216e55ca65d01a35bf1a  mode-cmake.js
+  LICENSE                            168a4becc968f5001e2ee2e0291b6e4daabafc1894a11ade1e11d56e96096e07  LICENSE
+
+To move the pin: fetch the tarball, check it against the registry's `dist.integrity`, copy the files
+over these, and rewrite this file. Check: `cd vendor/codemirror && awk '$2 ~ /^[0-9a-f]{64}$/{print $2"  "$3}' VERSION | sha256sum -c`.

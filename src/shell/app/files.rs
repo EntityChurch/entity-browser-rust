@@ -31,7 +31,7 @@ impl EntityApp {
         let finish = self.pull_finisher(keep_to, Some(report.clone()));
         match plan {
             PullPlan::Share { path, filename } => {
-                self.handle_download_file(pid, format!("entity://{target}/local/files"), path, filename, finish, Some(report))
+                self.handle_download_file(pid, format!("entity://{target}/host/filesystem"), path, filename, finish, Some(report))
             }
             PullPlan::Offer { blob_hex, filename } => {
                 let log = self.writers.event_log.clone();
@@ -384,7 +384,7 @@ impl EntityApp {
         }
     }
 
-    /// Pull a file from `handler_uri` (`local/files:read` on `path`) and hand
+    /// Pull a file from `handler_uri` (`host/filesystem:read` on `path`) and hand
     /// its bytes to `finish` ([`Self::pull_finisher`]: a download, or My files).
     /// Reuses the same execute path as `handle_execute` but captures the
     /// structured result (with its `included` blob/chunks) rather than
@@ -438,7 +438,7 @@ impl EntityApp {
         });
     }
 
-    /// Push `bytes` up to `handler_uri` as `local/files:write` on `path`.
+    /// Push `bytes` up to `handler_uri` as `host/filesystem:write` on `path`.
     /// The handler chunks the bytes and writes the file to the peer's
     /// disk (DOMAIN-LOCAL-FILES §4.3) — the phone→desktop upload. WASM-only.
     pub(super) fn handle_upload_file(&self, pid: String, handler_uri: String, path: String, bytes: Vec<u8>, window_id: crate::shell::windowing::window::WindowId) {

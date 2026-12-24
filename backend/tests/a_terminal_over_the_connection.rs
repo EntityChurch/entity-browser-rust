@@ -158,7 +158,8 @@ async fn the_manager_opens_a_shell_only_when_the_terminal_is_on_and_a_stranger_n
     let answer = Answer::decode(&spawned.result).expect("a spawn answer");
     assert!(!answer.record.author.is_empty(), "the record names who asked (`author` under Am. 5)");
     let at = format!("/{b}/{}/{}", entity_sdk_process::PATTERN, answer.record.id);
-    assert_eq!(answer.log, format!("{at}/output"));
+    // Process Am. 8 19.1: the log is its own subtree, never beneath the record.
+    assert_eq!(Some(answer.log.clone()), entity_sdk_process::client::output_log(&at));
 
     // --- typed input reaches the shell, and what it prints reaches the log ---------------------
     // `$((40+2))` so the echo of what was typed cannot satisfy the wait: only the shell's answer does.

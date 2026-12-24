@@ -109,7 +109,7 @@ CANARIES = {
         ("a flag the doc does not list", [("append", "src/domain/content_site/publish.rs", 'const LINT_CANARY: &str = "--lint-canary";\n')], "--lint-canary"),
     ],
     "python3 tools/share-prefix-check.py": [
-        ("the browser's spelling drifts", [("replace", "src/domain/files/local_files.rs", 'pub const SHARE_PREFIX: &str = "local/files/shared/"', 'pub const SHARE_PREFIX: &str = "local/files/lint-canary/"')], None),
+        ("the browser's spelling drifts", [("replace", "src/domain/files/local_files.rs", 'pub const SHARE_PREFIX: &str = "host/filesystem/shared/"', 'pub const SHARE_PREFIX: &str = "host/filesystem/lint-canary/"')], None),
     ],
     "python3 tools/listing-arm-check.py": [
         ("an unlicensed raw scan", [("new", "src/shell/app/" + C, "fn lint_canary(p: &Peers) { let _ = p.tree_scan_async(\"x\"); }\n")], C),
@@ -382,6 +382,15 @@ CANARIES = {
             "NEW  src/domain/content_site/lint_canary.rs"),
         ("a domain file that grew", [("append", "src/domain/open_target.rs", "\n// grown\n")],
             "UP   src/domain/open_target.rs"),
+    ],
+    # AP101: the NEWEST handoff opens with the ruled order, every row with a state. A later handoff
+    # becomes the newest, which is where the lint must look.
+    "python3 tools/handoff-ruled-order-lint.py": [
+        ("a newer handoff without the block", [("new", "docs/status/HANDOFF-2099-12-31-z-LINT-CANARY.md",
+            "# canary\n\n## §0 Read first\n\nnext: whatever is ready\n")], "LINT-CANARY"),
+        ("a ruled-order row with no state", [("new", "docs/status/HANDOFF-2099-12-31-z-LINT-CANARY.md",
+            "# canary\n\n## The ruled order\n\n| # | item | state |\n|---|---|---|\n| 1 | the release | soon |\n")],
+            "carries no state"),
     ],
     # One row per PACKAGE the lint scans — its population is `PACKAGES` there, and a package added
     # without a row here is a package the gate never proves it can see (AP77).

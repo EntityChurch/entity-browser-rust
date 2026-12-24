@@ -524,7 +524,7 @@ mod tests {
             direction: AccessDirection::Inbound,
             actor: actor.into(),
             target_peer: None,
-            handler: "local/files".into(),
+            handler: "host/filesystem".into(),
             operation: op.into(),
             resource: None,
             outcome: AccessOutcome::Allowed,
@@ -642,7 +642,7 @@ mod tests {
             direction: AccessDirection::Outbound,
             actor: actor.into(),
             target_peer: Some("TARGET_B".into()),
-            handler: "local/files".into(),
+            handler: "host/filesystem".into(),
             operation: op.into(),
             resource: res.map(|r| r.into()),
             outcome,
@@ -685,7 +685,7 @@ mod tests {
             direction: AccessDirection::Inbound,
             actor: device.into(),
             target_peer: None,
-            handler: "local/files".into(),
+            handler: "host/filesystem".into(),
             operation: "list".into(),
             resource: None,
             outcome: AccessOutcome::Allowed,
@@ -698,7 +698,7 @@ mod tests {
         let me = map.peers.iter().find(|p| p.actor_key == device).expect("device present");
         let auth = me.authorized.as_ref().expect("authored grant paired to the observed one");
         assert_eq!(auth.profile_label, "File transfer (pull only)");
-        assert!(auth.handlers.contains(&"local/files".to_string()));
+        assert!(auth.handlers.contains(&"host/filesystem".to_string()));
         assert!(auth.operations.contains(&"list".to_string()));
         assert!(auth.operations.contains(&"read".to_string()));
 

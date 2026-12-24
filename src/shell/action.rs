@@ -123,7 +123,7 @@ pub enum Action {
     /// The [`PullPlan`] is decided in `views::file_transfer::model` — the DOM
     /// carries it verbatim and knows nothing about how the far side stores
     /// files. That split is the whole point: a native peer serves a real
-    /// directory through `local/files`, a browser serves what its user offered
+    /// directory through `host/filesystem`, a browser serves what its user offered
     /// through `system/content` + a manifest, and the *window* must not grow a
     /// "which kind of peer is this?" branch.
     PullFile {
@@ -137,11 +137,11 @@ pub enum Action {
         keep: bool,
     },
     /// Push a file from *this* device up to a (typically remote) peer's
-    /// writable share via `local/files:write`. The browser file picker
+    /// writable share via `host/filesystem:write`. The browser file picker
     /// supplies `bytes` + `filename`; the handler chunks the bytes and
     /// writes the file to the peer's disk. `peer_id` is the dispatch
-    /// origin; `handler_uri` the remote `entity://{target}/local/files`;
-    /// `path` the destination (`local/files/shared/{filename}`).
+    /// origin; `handler_uri` the remote `entity://{target}/host/filesystem`;
+    /// `path` the destination (`host/filesystem/shared/{filename}`).
     UploadFile {
         peer_id: String,
         handler_uri: String,
@@ -162,7 +162,7 @@ pub enum Action {
     /// peer's writable share and needs a write grant there; an offer publishes
     /// on *our* side and needs nothing from anyone — whoever we are willing to
     /// be read by can fetch it. It is also the only "send" a browser↔browser
-    /// pair has, since neither end mounts a `local/files` share.
+    /// pair has, since neither end mounts a `host/filesystem` share.
     OfferFile {
         /// The local peer that will serve it — the id a counterpart pulls from.
         peer_id: String,
@@ -360,14 +360,14 @@ pub enum Action {
 /// How to fetch one file from a transfer target — the **only** place the two
 /// kinds of serving peer differ, decided once in the File Transfer model.
 ///
-/// A native peer mounts a real directory and serves it through `local/files`;
+/// A native peer mounts a real directory and serves it through `host/filesystem`;
 /// a browser peer has no filesystem to mount and serves what its user *offered*
 /// through `system/content` (hash-addressed, chunked) plus a manifest that gives
 /// the hash a filename. Same list, same rows, same Pull button — different
 /// answer from the peer.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PullPlan {
-    /// A file in the target's `local/files` share: `read` at this tree path.
+    /// A file in the target's `host/filesystem` share: `read` at this tree path.
     Share { path: String, filename: String },
     /// A file the target **offered**: walk the blob's closure over
     /// `system/content:get` (`crate::domain::files::file_offer::pull_offer`).

@@ -2,7 +2,7 @@
 """C15 — the share mount is spelled once, across the one boundary no compiler
 crosses.
 
-`local/files/shared/` is the subtree the desktop backend mounts for the files a
+`host/filesystem/shared/` (was `local/files/shared/`, `B-377`) is the subtree the desktop backend mounts for the files a
 peer may list and pull. `B-89` found it in **three** places; this gate compares
 **two**, and which two is the whole design:
 

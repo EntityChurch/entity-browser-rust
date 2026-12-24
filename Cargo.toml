@@ -231,6 +231,8 @@ entity-sdk-chat = { path = "../entity-core-rust/bindings/sdk-conventions/chat" }
 # `apps::program_host::{bundle,controls,descriptor,input,sexpr,shapes}`).
 entity-sdk-site = { path = "../entity-core-rust/bindings/sdk-conventions/site" }
 entity-sdk-program = { path = "../entity-core-rust/bindings/sdk-conventions/program" }
+# The Repositories window (`B-374`): the repository ops the `repo` verb calls (APP-CONVENTION-REPOS).
+entity-sdk-repos = { path = "../entity-core-rust/bindings/sdk-conventions/repos" }
 
 # async-trait for the SDK's L1 delivery Handler impl (same crate as entity-core)
 async-trait = "0.1"

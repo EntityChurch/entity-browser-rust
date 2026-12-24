@@ -390,8 +390,8 @@ async fn an_authored_policy_entry_cannot_narrow_the_composition_floor() {
     // authority rather than added to it.
     let narrow = [GrantEntry {
         readable: true,
-        handlers: PathScope::new(vec!["local/files".into()]),
-        resources: PathScope::new(vec![format!("/{backend_pid}/local/files/shared/*")]),
+        handlers: PathScope::new(vec!["host/filesystem".into()]),
+        resources: PathScope::new(vec![format!("/{backend_pid}/host/filesystem/shared/*")]),
         operations: IdScope::new(vec!["list".into()]),
         peers: None,
         constraints: None,
@@ -450,7 +450,7 @@ async fn an_authored_policy_entry_cannot_narrow_the_composition_floor() {
     );
     assert_eq!(
         listing.status, 200,
-        "the authored entry grants `local/files:list` and nothing else, and the composition \
+        "the authored entry grants `host/filesystem:list` and nothing else, and the composition \
          read still succeeded — because the entry is UNIONED onto the floor. If this is a 403 \
          the kernel now treats a policy entry as a replacement, which would make the floor \
          withholdable and every composition surface conditional: re-measure and re-route"

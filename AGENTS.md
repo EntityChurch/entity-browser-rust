@@ -82,7 +82,7 @@ D12–D16 here are ours, earned on our own bugs.
   connectivity change produces a spec finding, so it does not end up as folklore in a handoff.
   Spec sections are cited, not restated; arch wins on all of them.
 
-Session start: `../meta-tools/inbox` (§Routing) → the charter → the model. Task start: open the matching doctrine. Every
+Session start: `../meta-tools/inbox` (§Routing) → `make core-bump` → the charter → the model. Task start: open the matching doctrine. Every
 feature/audit ends by feeding its lessons back into the disciplines — the ratchet (*a feature
 must make us stronger, not weaker*).
 
@@ -109,8 +109,8 @@ make lint-tauri    # ⛔ clippy -D warnings for src-tauri, invisible to `make li
                    # (excluded) ⇒ **the shell's only gate with teeth**; catches a
                    # dropped `Fatal` (`B-130` `#[must_use]`). In `make check`.
 make wasm          # WASM debug → dist/   ← MANDATORY after every change
-make build-pair    # which two commits is this build of — is dist/ made of them?
-                   # **BRACKET EVERY MEASUREMENT CAMPAIGN** (memory/build-and-release)
+make core-bump     # tools/core-rust.pin (what EVERY verb builds) → core-rust dev; gate, commit
+make build-pair    # which two commits is dist/ made of? BRACKET EVERY MEASUREMENT CAMPAIGN
 make serve         # dist/ on :8480 — every serve target goes through
                    # `tools/cors-serve.py`, never `python3 -m http.server`
 make tauri-run     # build WASM + Tauri, launch with stdout logs (active desktop path)
@@ -121,8 +121,7 @@ make preview SCENARIO=federated  # a whole deployment, served + checked (B-132)
 
 ⭐ **`make help` for the rest** (`dist`, `site`, `e2e-webrtc-*`, `crossimpl-*`, …) and the knobs each takes.
 **The Makefile is the only complete list** (`grep -E '^[a-z][a-z0-9_-]*:' Makefile` ⇒ 131 targets,
-against `make help`'s ~40 — hand-maintained, drifts, `AP77`). ⛔ **Not `guides/TOOLS.md`** (`B-115`:
-declared *"every make target"*, covered none of nine checked). ⚠ Some e2e targets exit
+against `make help`'s ~40 — hand-maintained, drifts, `AP77`). ⛔ **Not `guides/TOOLS.md`** (`B-115`). ⚠ Some e2e targets exit
 **2 = INCONCLUSIVE**, not a pass, and `crossimpl-wb-feed-live` needs `XI_CORE_GO_REF` pinned —
 `memory/connectivity-webrtc-and-liveness`, `memory/cross-repo-routing-and-claims`.
 
@@ -184,10 +183,10 @@ same session, and when you land something that spends a stated concession, grep 
 
 ## Code style & conventions
 
-- ⭐⭐ **A feature is a SHELL VERB first; a window is one render of it** (`B-378`). The work: an
-  `async fn(&DispatchHandle, …)` in an `entity-sdk-*` crate; `entity-shell` parses a line into it via a
-  `PeerData` method `ShellBinding` implements once; the window calls it via `act`. ⛔ This line once
-  said *verb* and meant the SDK fn alone. Recipe: `memory/substrate-ops-and-the-sdk`.
+- ⭐⭐ **A feature is a typed op plus a shell verb, verb first; a window is one face** (`B-378`). The op:
+  an `async fn(&DispatchHandle, …)` in an `entity-sdk-*` crate, which the window calls DIRECTLY; the verb
+  in `entity-shell` parses a line into the SAME op. ⛔ **No new `PeerData` method** — it is the seam
+  retiring (D2, CR-14c-3). Recipe: `memory/substrate-ops-and-the-sdk`.
 - **DOM events go through `DomCtx` helpers** (`on_window_event`, `on_select_change`,
   `on_action`, `listen`). **Never `Closure::forget()`** — it leaks permanently;
   closures live in `DomCtx.closures` and are freed on each rebuild.
@@ -273,7 +272,7 @@ extension ops are the **first** thing to read when building anything.
 | **`extensions/*`** | theirs to implement; **their ops are the parts we build with**, and arch's specs govern them |
 | **this repo** | the app tier and the veneer — windows, DOM, places, copy, app conventions (`app/entity-browser/…`) |
 
-**How a core-rust change lands** (`memory/cross-repo-routing-and-claims`, *Two seats*). ⛔⛔ **Never in their checkout, never a worktree on it: our own clone, our own caches.** From fresh `origin/dev`; before pushing, fetch, rebase only our unpushed commits, **gate THEIR `make lint`/`make test` at the tip pushed**; fast-forward to **`origin` ONLY**, never `--force`. A landing owns its green tip, every caller it broke, its changelog line, a packet. **`core/*` and `extensions/*` we neither edit nor design** (operator 11-17, after B-153): we send the requirement and the measurement; they design it, arch rules the contract.
+**How a core-rust change lands** (`memory/cross-repo-routing-and-claims`, *Two seats*). ⛔⛔ **Never in their checkout, never a worktree on it: our own clone, our own caches.** From fresh `origin/dev`; before pushing, fetch, rebase only our unpushed commits, **gate THEIR `make lint`/`make test` at the tip pushed**; fast-forward to **`origin` ONLY**, never `--force`; then `make core-bump`. A landing owns its green tip, every caller it broke, its changelog line, a packet. **`core/*` and `extensions/*` we neither edit nor design** (operator 11-17, after B-153): we send the requirement and the measurement; they design it, arch rules the contract.
 
 ⇒ **So when something is missing the question is never *may we* — it is *where does it go*:** an
 **op** is the kernel's (packet) · a **wrapper or param builder** is **ours** (patch + route) · a

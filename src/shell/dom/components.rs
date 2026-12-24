@@ -1153,6 +1153,86 @@ pub fn file_row(ctx: &util::DomCtx, row: FileRow<'_>) -> FileRowEls {
     FileRowEls { tr, open }
 }
 
+/// The file manager's sidebar (`.fm-side`): what goes in it is [`fm_place`]s, and a group's heading.
+pub fn fm_side(label: &str) -> Element {
+    let side = util::create_element_with_class("nav", "fm-side");
+    side.set_attribute("aria-label", label).ok();
+    side
+}
+
+/// A heading between a sidebar's groups of places.
+pub fn fm_side_group(label: &str) -> Element {
+    let group = util::create_element_with_class("div", "fm-side-group");
+    util::set_text(&group, label);
+    group
+}
+
+/// ⭐ **One place in a file manager's sidebar** — Files' places, a peer's repositories: its icon,
+/// its name, how many things it holds, and pressed while it is the one shown. Raises `(event,
+/// value)`. `data-chip` and `aria-pressed` are the hooks a probe reads.
+pub fn fm_place(
+    ctx: &util::DomCtx,
+    label: &str,
+    count: Option<usize>,
+    selected: bool,
+    event: &str,
+    value: &str,
+    group: Option<crate::base::file_types::Group>,
+) -> Element {
+    let b = button_el("", ButtonKind::Plain);
+    b.set_attribute("data-chip", value).ok();
+    b.set_attribute("aria-pressed", if selected { "true" } else { "false" }).ok();
+    if let Some(g) = group {
+        util::append(&b, &crate::shell::dom::icons::file_icon(g));
+    }
+    let text = util::create_element("span");
+    util::set_text(&text, label);
+    util::append(&b, &text);
+    if let Some(n) = count {
+        let c = util::create_element_with_class("span", "fm-side-count");
+        util::set_text(&c, &n.to_string());
+        util::append(&b, &c);
+    }
+    ctx.on_window_event(&b, "click", event, value);
+    b
+}
+
+/// ⭐ **One row of a file tree** (`.fm-tree`): a folder (`open` is `Some`) opens and closes in place
+/// with its disclosure, a file (`None`) opens; `depth` indents it. `event` and `value` are the press.
+#[allow(clippy::too_many_arguments)]
+pub fn fm_tree_node(
+    ctx: &util::DomCtx,
+    label: &str,
+    depth: usize,
+    group: crate::base::file_types::Group,
+    open: Option<bool>,
+    selected: bool,
+    event: &str,
+    value: &str,
+) -> Element {
+    let b = button_el("", ButtonKind::Plain);
+    b.set_attribute("aria-pressed", if selected { "true" } else { "false" }).ok();
+    if let Some(open) = open {
+        b.set_attribute("aria-expanded", if open { "true" } else { "false" }).ok();
+    }
+    // The indent is data, not a style choice: one step per level.
+    b.set_attribute("style", &format!("padding-inline-start:{}px", 6 + depth * 14)).ok();
+    let mark = util::create_element_with_class("span", "fm-tree-mark");
+    util::set_text(&mark, match open {
+        Some(true) => "▾",
+        Some(false) => "▸",
+        None => "",
+    }); // i18n-ignore — a disclosure glyph
+    util::append(&b, &mark);
+    util::append(&b, &crate::shell::dom::icons::file_icon(group));
+    let text = util::create_element_with_class("span", "fm-tree-name");
+    util::set_text(&text, label);
+    util::append(&b, &text);
+    b.set_attribute("title", label).ok();
+    ctx.on_window_event(&b, "click", event, value);
+    b
+}
+
 /// Where in a listing you are: each step but the last goes back to it, the
 /// last is here. A step is `(label, event, value)`. Returns the trail and the
 /// steps' buttons, in order, for their hooks.

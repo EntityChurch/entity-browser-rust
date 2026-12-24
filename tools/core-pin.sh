@@ -90,6 +90,7 @@
 # ---------------------------------------------------------------------------
 #
 # Usage:
+#   core-pin.sh --bump      → fetch core-rust dev into our mirror, show what moved, rewrite tools/core-rust.pin
 #   core-pin.sh --resolve   → print the full sha CORE_RUST_REF names (no I/O)
 #   core-pin.sh --ensure    → materialize if needed; print the host path
 #   core-pin.sh --prune     → remove every materialized pin SOURCE (~13 MB each)
@@ -177,11 +178,79 @@ resolve() {
     # tree-ish that is not a commit is refused rather than silently accepted.
     sha=$(git -C "$sibling" rev-parse --verify "${ref}^{commit}" 2>/dev/null || true)
     if [ -z "$sha" ]; then
-        say "core-pin: REFUSED — CORE_RUST_REF=$ref does not resolve in entity-core-rust."
-        say "          Fetch it there first. This script never mutates a sibling checkout."
-        return 1
+        # ⛔ CR-14c-2 (core-rust `-14-c` §1, 2026-12-14): this used to say *"Fetch it there first"*,
+        # and the only hand left to do that was the OPERATOR's — every time we pushed to their `dev`
+        # ahead of their next session. The sibling stays read-only; the ref comes from OUR mirror.
+        sha=$(mirror_resolve "$ref") || {
+            say "core-pin: REFUSED — CORE_RUST_REF=$ref resolves neither in entity-core-rust nor in"
+            say "          our mirror ($mirror) after fetching it from our landing clone and from origin."
+            say "          A ref that exists nowhere is a typo or an unpushed commit."
+            return 1
+        }
     fi
     printf '%s' "$sha"
+}
+
+# The bare mirror WE own (`$pin_root/mirror.git`). Fetched from our own landing clone first (a commit we
+# are about to push exists only there), then from the sibling's `origin` URL. Never writes the sibling.
+mirror="$pin_root/mirror.git"
+landing_clone="${CORE_PIN_CLONE:-${XDG_CACHE_HOME:-$HOME/.cache}/scratch/browser-rust-core-clone}"
+mirror_resolve() {
+    local ref="$1" sha url
+    if [ ! -d "$mirror" ]; then
+        mkdir -p "$pin_root"
+        git init -q --bare "$mirror" || return 1
+    fi
+    sha=$(git -C "$mirror" rev-parse --verify -q "${ref}^{commit}" 2>/dev/null || true)
+    if [ -z "$sha" ]; then
+        if git -C "$landing_clone" rev-parse --git-dir >/dev/null 2>&1; then
+            git -C "$mirror" fetch -q "$landing_clone" '+refs/heads/*:refs/remotes/clone/*' >&2 || true
+            sha=$(git -C "$mirror" rev-parse --verify -q "${ref}^{commit}" 2>/dev/null || true)
+        fi
+        url=$(git -C "$sibling" remote get-url origin 2>/dev/null || true)
+        if [ -z "$sha" ] && [ -n "$url" ]; then
+            say "core-pin: fetching $ref into our mirror from $url"
+            git -C "$mirror" fetch -q "$url" '+refs/heads/*:refs/remotes/origin/*' '+refs/tags/*:refs/tags/*' >&2 || true
+        fi
+        sha=$(git -C "$mirror" rev-parse --verify -q "${ref}^{commit}" 2>/dev/null || true)
+    fi
+    [ -n "$sha" ] && printf '%s' "$sha"
+}
+
+# Which repository holds `$1` — the sibling when it has it (no network), else our mirror.
+git_src() {
+    if git -C "$sibling" cat-file -e "$1^{commit}" 2>/dev/null; then printf '%s' "$sibling"
+    else printf '%s' "$mirror"; fi
+}
+
+# ⭐ THE COMMITTED PIN (the operator, 2026-12-14 (c)): `tools/core-rust.pin` names the core-rust commit every
+# `make` verb builds when `CORE_RUST_REF` is not given. It moves on purpose (`--bump`), never because the other
+# seat committed or left its checkout mid-edit.
+pin_file="$root/tools/core-rust.pin"
+
+# The committed pin builds in the ONE shared target dir (`target/`), not a 30 GB `target-pin-<sha>` per commit.
+# That is safe only because of this: when the pin that dir last built changes, the export's files are stamped
+# NOW, so every source is newer than every artifact and cargo rebuilds the kernel crates instead of trusting an
+# artifact built from another commit (the mtime hazard the per-pin dirs were made for, Makefile §CORE_RUST_REF).
+# One marker for every target root: a switch makes them all rebuild, which is conservative and never stale.
+claim_default() {
+    local identity="$1" dest="$2" marker="$pin_root/.default-pin"
+    if [ "$(cat "$marker" 2>/dev/null)" != "$identity" ]; then
+        find "$dest" -exec touch -h {} +
+        printf '%s\n' "$identity" >"$marker"
+        say "core-pin: the committed pin is ${identity:0:7} now — its files stamped NOW, so the kernel crates rebuild"
+    fi
+}
+
+# How far the pin trails core-rust `dev`, as of our mirror's last fetch. Said on every pinned build, so a
+# stale pin is never silent; `--bump` is what moves it.
+lag_note() {
+    local sha="$1" head n
+    head=$(git -C "$mirror" rev-parse -q --verify refs/remotes/origin/dev 2>/dev/null) || return 0
+    n=$(git -C "$mirror" rev-list --count "$sha..$head" 2>/dev/null) || return 0
+    if [ "$n" -gt 0 ]; then
+        say "core-pin: ⚠ building core-rust @ ${sha:0:7}, $n commit(s) behind their dev (${head:0:7}, at our mirror's last fetch) — \`make core-bump\` moves it"
+    fi
 }
 
 # ⛔ THE DISK CHECK, EARNED TWICE (2026-11-18 (f), 2026-12-13 (b)). Every pin owns a 2–27 GB target dir
@@ -206,6 +275,33 @@ disk_check() {
 }
 
 case "${1:-}" in
+--bump)
+    # Fetch core-rust into our mirror, say what moved, and write the pin. It does NOT build or commit: the
+    # gates run on the new pair, and the pin file is committed with whatever the move took (D8).
+    url=$(git -C "$sibling" remote get-url origin 2>/dev/null || true)
+    [ -n "$url" ] || { say "core-pin: no origin URL in $sibling to fetch from"; exit 1; }
+    [ -d "$mirror" ] || { mkdir -p "$pin_root"; git init -q --bare "$mirror"; }
+    git -C "$mirror" fetch -q "$url" '+refs/heads/*:refs/remotes/origin/*' '+refs/tags/*:refs/tags/*' >&2
+    to="${BUMP_TO:-refs/remotes/origin/dev}"
+    new=$(git -C "$mirror" rev-parse --verify -q "${to}^{commit}") || { say "core-pin: $to does not resolve"; exit 1; }
+    old=$(tr -d '[:space:]' <"$pin_file" 2>/dev/null || true)
+    if [ "$new" = "$old" ]; then
+        say "core-pin: tools/core-rust.pin is already core-rust dev (${new:0:7}). Nothing to move."
+        exit 0
+    fi
+    # Written FIRST: a reader that stops reading the log below (`| head`) kills this script by SIGPIPE, and
+    # the move must not depend on anyone reading to the end of what it says.
+    printf '%s\n' "$new" >"$pin_file"
+    say "core-pin: tools/core-rust.pin ${old:0:7} → ${new:0:7}. What moved:"
+    git -C "$mirror" log --oneline --no-decorate "$old..$new" >&2 || true
+    say ""
+    say "  in what we build against (bindings/ core/ extensions/):"
+    git -C "$mirror" diff --stat "$old" "$new" -- bindings core extensions >&2 || true
+    say ""
+    say "  Next: make test && make wasm && make lint-tauri && make lint on the new pair, then commit"
+    say "  tools/core-rust.pin together with whatever the move took. A red here is theirs or ours to name, never to skip."
+    ;;
+
 --resolve)
     resolve
     printf '\n'
@@ -218,6 +314,7 @@ case "${1:-}" in
     dest="$pin_root/$identity"
     if [ -d "$dest" ]; then
         say "core-pin: reusing $identity (already materialized)"
+        if [ "${CORE_PIN_DEFAULT:-}" = 1 ]; then claim_default "$identity" "$dest"; lag_note "$sha"; fi
         printf '%s\n' "$dest"
         exit 0
     fi
@@ -231,7 +328,7 @@ case "${1:-}" in
     # `git archive` of a commit is a faithful tree. It reads the object store and
     # never touches the working tree, so the other seat can be mid-edit, mid-
     # rebase, or mid-anything, and this still produces exactly that commit.
-    if ! git -C "$sibling" archive --format=tar "$sha" | tar -x -C "$scratch"; then
+    if ! git -C "$(git_src "$sha")" archive --format=tar "$sha" | tar -x -C "$scratch"; then
         rm -rf "$scratch"
         say "core-pin: REFUSED — could not export $sha from entity-core-rust."
         exit 1
@@ -257,6 +354,7 @@ case "${1:-}" in
         say "core-pin: applied $CORE_RUST_PATCH to the export (NOT to the sibling checkout)"
     fi
     mv "$scratch" "$dest"
+    if [ "${CORE_PIN_DEFAULT:-}" = 1 ]; then claim_default "$identity" "$dest"; lag_note "$sha"; fi
     say "core-pin: materialized entity-core-rust @ ${sha:0:7}${identity#"$sha"} → $pin_root/${sha:0:7}…${identity#"$sha"}"
     printf '%s\n' "$dest"
     ;;
@@ -297,8 +395,9 @@ case "${1:-}" in
             exit 1
         fi
     else
-        say "core-pin: ⚠ CORE_RUST_REF is not set, so NOTHING is kept as current."
-        say "          Set it to the pin your measurements are quoted at before --yes."
+        say "core-pin: no CORE_RUST_REF given, so no target-pin-* dir is kept: the committed pin"
+        say "          (tools/core-rust.pin) builds in target/, which this never touches. Name a ref"
+        say "          to keep the dir of a one-off pin your measurements are quoted at."
     fi
     found=0 total_kb=0
     while IFS= read -r d; do
@@ -357,7 +456,7 @@ case "${1:-}" in
     ;;
 
 *)
-    say "usage: core-pin.sh [--resolve|--ensure|--prune|--prune-builds [--yes]]"
+    say "usage: core-pin.sh [--bump|--resolve|--ensure|--prune|--prune-builds [--yes]]"
     say "  env: CORE_RUST_REF=<ref>              the base commit (required to pin)"
     say "       CORE_RUST_PATCH=<file>           our patch to their bindings, applied"
     say "                                        to the EXPORT; needs CORE_RUST_REF"

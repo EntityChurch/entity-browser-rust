@@ -9662,14 +9662,14 @@ async fn worker_boots_and_opens_all_windows() -> Result<(), Box<dyn std::error::
              Detail: {connected_v}"
         );
 
-        // -- Phase 14b: FILE TRANSFER over `local/files` — the desktop path --
+        // -- Phase 14b: FILE TRANSFER over `host/filesystem` — the desktop path --
         //
         // **This is the transfer most users hit first and it had no coverage at
         // all**: until now this file contained zero occurrences of "file
         // transfer" (buildout item 17). `make e2e-webrtc-file` proves
         // browser↔browser over `system/content` + offer manifests; this proves
         // the *other* kind of serving peer — a native backend mounting a real
-        // directory at `local/files` — through the same window, the same rows
+        // directory at `host/filesystem` — through the same window, the same rows
         // and the same Pull button.
         //
         // It lives inside the display-gated Tauri block **because it needs that
@@ -9681,13 +9681,13 @@ async fn worker_boots_and_opens_all_windows() -> Result<(), Box<dyn std::error::
         // Four claims, in the order a person would make them:
         //   1. the window lists what the backend shares (`welcome.txt`, seeded
         //      by `ensure_share_root`);
-        //   2. Pull saves it — the `local/files:read` half of `PullPlan::Share`;
+        //   2. Pull saves it — the `host/filesystem:read` half of `PullPlan::Share`;
         //   3. Upload lands, and the app's own read-back verification agrees;
         //   4. **the bytes are on the backend's disk, byte for byte** — read
         //      from this process, which shares a filesystem with the child it
         //      spawned. Nothing else in either suite asserts that: every other
         //      transfer check reads the app's own report of its own work.
-        println!("--- Phase 14b: file transfer over local/files (desktop path) ---");
+        println!("--- Phase 14b: file transfer over host/filesystem (desktop path) ---");
 
         // A unique name per run. NOT cosmetic: a fixed name would be left in
         // the share by the previous run, and then the "it appeared in the
@@ -9817,7 +9817,7 @@ async fn worker_boots_and_opens_all_windows() -> Result<(), Box<dyn std::error::
             share_listed.get("found").and_then(|f| f.as_bool()).unwrap_or(false),
             "The Tauri backend's share never listed `welcome.txt` in the File \
              Transfer window. The backend seeds that file in `ensure_share_root`, \
-             so this is either the `local/files:list` dispatch, the listing \
+             so this is either the `host/filesystem:list` dispatch, the listing \
              decode, or the window's target. Detail: {share_listed}"
         );
         println!(
@@ -9858,7 +9858,7 @@ async fn worker_boots_and_opens_all_windows() -> Result<(), Box<dyn std::error::
         assert!(
             pulled.get("saved").and_then(|s| s.as_bool()).unwrap_or(false),
             "Pull of `welcome.txt` from the Tauri share never reported a save. \
-             This is the `local/files:read` + reassemble + browser-download path \
+             This is the `host/filesystem:read` + reassemble + browser-download path \
              (`PullPlan::Share`). Detail: {pulled}"
         );
         println!("  pulled welcome.txt from the backend share");
@@ -9940,7 +9940,7 @@ async fn worker_boots_and_opens_all_windows() -> Result<(), Box<dyn std::error::
         assert!(
             uploaded.get("ok").and_then(|o| o.as_bool()).unwrap_or(false),
             "Upload to the Tauri share never reported success. This is \
-             `Action::UploadFile` → `local/files:write` across the worker arm. \
+             `Action::UploadFile` → `host/filesystem:write` across the worker arm. \
              Detail: {uploaded}"
         );
         assert!(
@@ -9982,7 +9982,7 @@ async fn worker_boots_and_opens_all_windows() -> Result<(), Box<dyn std::error::
             on_disk == up_bytes,
             "the file on the backend's disk is not the file the browser sent \
              (same length, different bytes) — a corrupting re-encode somewhere \
-             between the picker and `local/files:write`"
+             between the picker and `host/filesystem:write`"
         );
         println!(
             "  uploaded {} ({} bytes) — verified byte-for-byte at {:?}",

@@ -73,6 +73,8 @@ entity-sdk = { path = "../../entity-core-rust/bindings/sdk", features = [
 entity-sdk-files-handler = { path = "../../entity-core-rust/bindings/sdk-conventions/files-handler" }
 # A long post's body, served on the post's own path (`B-364`), beside the files handler on every arm.
 entity-sdk-feed-handler = { path = "../../entity-core-rust/bindings/sdk-conventions/feed-handler" }
+# A repository's records, its directory commit and a file's bytes through the file (`B-374`).
+entity-sdk-repos = { path = "../../entity-core-rust/bindings/sdk-conventions/repos" }
 # ⭐ The folder loop's package (`DESIGN-2026-11-27-j` S3): `spawn`, the seam
 # B's duty thread installs its spawner through, and since S4.2 the loop itself
 # (`KeptSync`, `ShareSync`) over `port::DirectPeer` (`folder_loop.rs`).
@@ -135,6 +137,8 @@ entity-sdk-duties = { path = "../../entity-core-rust/bindings/sdk-conventions/du
 entity-sdk-files = { path = "../../entity-core-rust/bindings/sdk-conventions/files" }
 # `a_shell_through_the_process_verb`: a terminal driven by lines of text, the shared shell over B's port
 # as a command line holds it (`B-378`).
+# `the_manager_reads_a_repository_on_b`: a version's entries, read as the window reads them.
+entity-local-files = { path = "../../entity-core-rust/extensions/local-files" }
 entity-shell = { path = "../../entity-core-rust/bindings/shell" }
 entity-shell-port = { path = "../../entity-core-rust/bindings/shell-port" }
 entity-sdk-dispatch = { path = "../../entity-core-rust/bindings/sdk-conventions/dispatch" }

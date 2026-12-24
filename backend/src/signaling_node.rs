@@ -100,7 +100,7 @@ pub fn resolve_enabled(persisted: bool) -> bool {
 /// The seeded grant is [`signaling_seed_grants`] — exactly the three signaling
 /// operations on exactly `system/signaling`, with an **empty resource scope**.
 /// It is not a wildcard, so it does not hand a caller any other handler on this
-/// peer; in particular it grants nothing on `local/files`, so turning on the
+/// peer; in particular it grants nothing on `host/filesystem`, so turning on the
 /// rendezvous does **not** widen access to the file share.
 ///
 /// It is seeded under the `default` peer-pattern, i.e. **anyone who can reach
@@ -182,7 +182,7 @@ mod tests {
             "grant must cover system/signaling, got {handlers}"
         );
         assert!(
-            !handlers.contains("local/files"),
+            !handlers.contains("host/filesystem"),
             "the rendezvous grant must not reach the file share: {handlers}"
         );
         assert!(

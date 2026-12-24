@@ -50,6 +50,8 @@ pub mod style;
 pub mod system_overview;
 pub mod terminal;
 pub mod xterm;
+pub mod codemirror;
+pub mod repos;
 pub mod theme;
 pub mod theme_editor;
 pub mod util;

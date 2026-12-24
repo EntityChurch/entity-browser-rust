@@ -28,8 +28,8 @@ use std::collections::HashMap;
 use std::rc::{Rc, Weak};
 
 use entity_entity::Entity;
-use entity_sdk_dispatch::dispatch_handle::DispatchHandle;
-use entity_sdk_process::caller::{Follow, InputQueue, OutputFollower};
+use entity_sdk_dispatch::{dispatch_handle::DispatchHandle, op_error::OpError};
+use entity_sdk_process::caller::{Follow, InputQueue, OutputFollower, ReadPacing, Tick};
 use entity_sdk_process::client::{self, hang_up, read_output, read_record, record_path, resize, send_input};
 use entity_sdk_process::records;
 
@@ -62,8 +62,8 @@ pub enum State {
     Running,
     /// The process ended; how, as [`ending`] says it.
     Ended(String),
-    /// It never started: the peer's refusal, or why the call failed.
-    Failed(String),
+    /// It never started: the peer's refusal (its `status` and `code`), or why the call failed.
+    Failed(OpError),
 }
 
 /// Something to say beside the state.
@@ -103,6 +103,8 @@ struct Inner {
     doorbell_asked: bool,
     /// Something to say beside the state: typing that did not arrive, output that was dropped.
     notice: Option<Notice>,
+    /// Reads after typing, until the doorbell shows it delivers (`caller::ReadPacing`).
+    pacing: ReadPacing,
 }
 
 thread_local! {
@@ -160,6 +162,7 @@ impl Session {
                 doorbell: None,
                 doorbell_asked: false,
                 notice: None,
+                pacing: ReadPacing::new(),
             }),
             on_change: Box::new(on_change),
         });
@@ -305,6 +308,27 @@ impl Session {
         });
     }
 
+    /// ⭐ **Read the echo without waiting on the doorbell**: arm `first` ms, then read as the pacing
+    /// says, until the doorbell shows it delivers (B-375: a stale route back to this page left every
+    /// keystroke's echo to the 2 s safety read).
+    fn pace(&self, first: Option<u32>) {
+        let (Some(mut wait), key) = (first, self.key) else { return };
+        crate::adapters::entity::dispatch_ext::run_local(async move {
+            loop {
+                entity_sdk_dispatch::dispatch_handle::delay_ms(wait).await;
+                let Some(s) = SESSIONS.with(|m| m.borrow().get(&key).and_then(Weak::upgrade)) else { return };
+                let tick = s.inner.borrow_mut().pacing.tick();
+                let Tick::Read { then } = tick else { return };
+                if !matches!(s.state(), State::Running) {
+                    return;
+                }
+                s.ring();
+                let Some(ms) = then else { return };
+                wait = ms;
+            }
+        });
+    }
+
     /// A notification from the native peer: show the page it carries, or read what it says is new.
     fn delivered(self: &Rc<Self>, path: Option<String>, entity: Option<Entity>) {
         let follow = {
@@ -312,6 +336,7 @@ impl Session {
             if !matches!(i.state, State::Running) {
                 return;
             }
+            i.pacing.heard();
             let Some(f) = i.output.as_mut() else { return };
             f.event(path.as_deref(), entity.as_ref())
         };
@@ -371,6 +396,8 @@ impl Session {
                     }
                 };
                 if !printed.is_empty() {
+                    let arm = s.inner.borrow_mut().pacing.took();
+                    s.pace(arm);
                     s.printed(printed);
                 }
                 if ended {
@@ -439,23 +466,24 @@ impl Session {
             let s = self.clone();
             crate::adapters::entity::dispatch_ext::run_local(async move {
                 let mut answer = send_input(&s.dispatch, &s.host, &at, seq, bytes.clone()).await;
-                if answer.is_err() {
-                    // No answer: the same `seq` again, which the peer applies at most once.
+                if matches!(answer, Err(OpError::Dispatch(_))) {
+                    // No answer (a refusal is an answer): the same `seq` again, applied at most once.
                     answer = send_input(&s.dispatch, &s.host, &at, seq, bytes).await;
                 }
-                let failed = {
+                let (failed, arm) = {
                     let mut i = s.inner.borrow_mut();
                     match answer {
                         Ok(a) => {
                             i.input.answered(seq, &a);
-                            i.input.ended().map(|state| Notice::InputFailed(state.to_string()))
+                            (i.input.ended().map(|state| Notice::InputFailed(state.to_string())), i.pacing.typed())
                         }
                         Err(why) => {
                             i.input.abandon();
-                            Some(Notice::InputFailed(why))
+                            (Some(Notice::InputFailed(why.to_string())), None)
                         }
                     }
                 };
+                s.pace(arm);
                 if let Some(n) = failed {
                     s.inner.borrow_mut().notice = Some(n);
                     (s.on_change)(Change::State);
