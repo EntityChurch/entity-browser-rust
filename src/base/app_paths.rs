@@ -505,6 +505,19 @@ pub fn backend_auth_entry_path(app_id: &str, peer_id: &str, backend_pid: &str) -
     format!("/{}/app/{}/backend-auth/{}", peer_id, app_id, backend_pid)
 }
 
+/// ⭐ Prefix for **what this page holds on each peer it is connected to** (AUDIT-2026-12-17-a): one
+/// record per remote, rewritten each time the page renews its grant there because that peer said its
+/// grants changed (`adapters::connectivity::grant_follower`). Every surface that reads a remote peer
+/// watches its record here and reads again when it changes: a grant is followed, never sampled.
+pub fn held_grants_prefix(app_id: &str, peer_id: &str) -> String {
+    format!("/{}/app/{}/held-grants/", peer_id, app_id)
+}
+
+/// One remote's held-grant record.
+pub fn held_grant_path(app_id: &str, peer_id: &str, remote_pid: &str) -> String {
+    format!("{}{}", held_grants_prefix(app_id, peer_id), remote_pid)
+}
+
 /// Prefix for the **native peers' settings mirror** (`B-376`): each managed peer's own settings
 /// record (`entity_browser_host_settings`), copied here as read, so a window renders it
 /// synchronously and a watch on this prefix repaints it. Written beside the backend-auth

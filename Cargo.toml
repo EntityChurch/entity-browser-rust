@@ -235,6 +235,9 @@ entity-sdk-program = { path = "../entity-core-rust/bindings/sdk-conventions/prog
 entity-sdk-repos = { path = "../entity-core-rust/bindings/sdk-conventions/repos" }
 # The Builds window (`B-381`): the `host/workload` client and `review`, the same the `workload` verb calls.
 entity-sdk-workload = { path = "../entity-core-rust/bindings/sdk-conventions/workload" }
+# The Builds window's log, Show and Save: a build's bytes read through its run, the same `run_bytes`
+# the `workload log` / `workload cat` verbs call.
+entity-sdk-builds-handler = { path = "../entity-core-rust/bindings/sdk-conventions/builds-handler" }
 
 # async-trait for the SDK's L1 delivery Handler impl (same crate as entity-core)
 async-trait = "0.1"

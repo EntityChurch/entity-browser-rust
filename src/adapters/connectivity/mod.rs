@@ -6,6 +6,8 @@
 pub mod connections;
 pub mod connectors;
 pub mod dial_markers;
+// A grant is followed, never sampled: each connected peer's grants doorbell, renew on a ring (AUDIT-2026-12-17-a).
+pub mod grant_follower;
 // Piece A (DESIGN-CONNECTIVITY-UX): the subscribed connection-liveness facet of
 // the unified Peer read-model, which every surface showing connection state reads.
 pub mod peer_liveness;

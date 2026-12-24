@@ -164,9 +164,13 @@ pub struct Opened {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Building {
     Starting,
-    Started(entity_sdk_repos::build::Started),
+    Started(Box<entity_sdk_repos::build::Started>),
     /// The version holds no `.entity/build.toml`.
     NoBuildFile,
+    /// The host answered `403`: it serves no builds, or does not let this device build. Said as
+    /// that, never as `403 capability_denied` (12-16 (j): a B whose `config.toml` names no runner
+    /// serves no `host/workload`, and the press said only the status).
+    Refused,
     Failed(String),
 }
 
@@ -221,6 +225,9 @@ pub struct ReposWindow {
     /// The viewer, kept across redraws (`crate::shell::dom::codemirror`).
     #[cfg(target_arch = "wasm32")]
     view: Rc<RefCell<Option<crate::shell::dom::repos::Viewer>>>,
+    /// ⭐ The grant this page held on the peer shown when it was last read (`grant_follower`): a
+    /// changed one reads its repositories again (AUDIT-2026-12-17-a).
+    seen_grant: Option<String>,
 }
 
 /// ⭐ **Whose repositories this window can show**: this device first, then each native peer this
@@ -316,6 +323,7 @@ impl ReposWindow {
                     })),
                     #[cfg(target_arch = "wasm32")]
                     view: Rc::new(RefCell::new(None)),
+                    seen_grant: None,
                 };
                 // This device's repositories change by its own writes; the native peers it manages
                 // come and go by their ledger. Another peer's repositories change with no signal
@@ -333,6 +341,8 @@ impl ReposWindow {
                     &sys,
                     crate::app_paths::connections_prefix(crate::app_paths::APP_ID, &sys),
                 );
+                // …and what this page holds on each: a changed grant reads again (`tick`).
+                pm.watch_prefix(&mut window.watch, &sys, crate::app_paths::held_grants_prefix(crate::app_paths::APP_ID, &sys));
                 window.load_catalog(pm);
                 Box::new(window)
             },
@@ -368,16 +378,23 @@ impl ReposWindow {
         self.watch.mark_dirty();
         let Some(r) = self.road(peers) else { return };
         let (state, dirty, whose) = (r.state.clone(), r.dirty.clone(), r.whose.clone());
+        let live = (!r.published()).then(|| r.d.clone());
         let records = r.records;
         act(async move { entity_sdk_repos::read::catalog(&records).await }, move |read| {
-            let mut s = state.borrow_mut();
-            if s.whose == whose {
+            {
+                let mut s = state.borrow_mut();
+                if s.whose != whose {
+                    return;
+                }
                 s.catalog = match read {
                     Ok(c) => Load::Ready(c.map(|(_, rows)| rows)),
                     Err(e) => Load::Failed(e.to_string()),
                 };
             }
             dirty.mark();
+            if let Some(d) = live {
+                reread_while_settling(d, whose, Rc::downgrade(&state), dirty, SETTLE_REREADS);
+            }
         });
     }
 
@@ -413,6 +430,7 @@ impl ReposWindow {
     /// **Show `whose`'s repositories**: live when this peer reaches it, else from its publication (DX
     /// §6.2's order), else live anyway, so the refusal says why.
     fn pick(&mut self, peers: &Peers, whose: &str) {
+        self.seen_grant = crate::adapters::connectivity::grant_follower::held_token(peers, &self.peer_id, whose);
         let live = publishers(peers, &self.peer_id).iter().any(|(p, w)| p == whose && *w != Whose::Published);
         let origin = (!live).then(|| crate::domain::content_site::origins::get_origin(peers, &self.peer_id, whose)).flatten();
         {
@@ -459,6 +477,11 @@ impl ReposWindow {
     /// ⭐ **Build the version shown on the repository's peer** (`B-381`): its build file read here and
     /// supplied (`entity_sdk_repos::build::start`, the op `repo build` calls). Each press is its own
     /// build: a fresh key.
+    ///
+    /// ⛔ **The walk runs HERE, not on B** (found 12-16 (j)): `start` waits on each step whose output a
+    /// later one takes, then applies the next, so closing this window or reloading during `deps`
+    /// leaves `app` never started. Said to the person while it walks (`repos.build_walking`); where the
+    /// walk belongs is with the operator and arch.
     fn build(&mut self, peers: &Peers) {
         let Some((id, repo)) = self.opened_repo() else { return };
         let Some(version) = self.state.borrow().opened.as_ref().and_then(|o| o.version) else { return };
@@ -469,13 +492,16 @@ impl ReposWindow {
         set_opened(&self.state, &id, |o| o.build = Some(Building::Starting));
         self.watch.mark_dirty();
         let (d, author) = (r.d.clone(), r.whose.clone());
+        // An open Builds window on this host watches for the new runs and follows them.
+        crate::shell::views::builds::pressed(&author);
         let key = entity_sdk_process::client::fresh_key("window");
         act(
             async move { entity_sdk_repos::build::start(&d, &author, &repo, &version, &key).await },
             move |done| {
                 let building = match done {
-                    Ok(s) => Building::Started(s),
+                    Ok(s) => Building::Started(Box::new(s)),
                     Err(entity_sdk_repos::build::BuildError::NoBuildFile) => Building::NoBuildFile,
+                    Err(entity_sdk_repos::build::BuildError::Apply(e)) if e.status() == Some(403) => Building::Refused,
                     Err(e) => Building::Failed(e.to_string()),
                 };
                 // Only while the same version is still shown.
@@ -908,6 +934,67 @@ fn hash_of(hex: &str) -> Option<Hash> {
     Hash::from_bytes(&bytes?).ok()
 }
 
+/// How many times a live catalog is read again while it settles, [`SETTLE_EVERY_MS`] apart: B versions
+/// the folders it was started with one after another, seconds after it starts. A window opened first
+/// said *"No repositories here yet"* until Refresh, a Refresh its list did not even offer, and once one
+/// had appeared it showed that one alone (12-16 (j), a fresh B: the two arrived 30 s and 41 s after
+/// boot, and a 30 s bound missed the second). A bound, not a signal: B's doorbell is gap 7
+/// (`DESIGN-2026-12-16-i`), and Refresh is on every screen of the window.
+pub const SETTLE_REREADS: u32 = 20;
+pub const SETTLE_EVERY_MS: u32 = 3000;
+
+/// How many repositories the window shows for `whose`, while it shows that peer's list.
+fn listed(s: &State, whose: &str) -> Option<usize> {
+    if s.whose != whose || s.opened.is_some() {
+        return None;
+    }
+    match &s.catalog {
+        Load::Ready(None) => Some(0),
+        Load::Ready(Some(rows)) => Some(rows.len()),
+        _ => None,
+    }
+}
+
+/// ⭐ **After the live catalog of `whose` is read, read it again `left` more times** while the window
+/// still shows that peer's list, the answer replacing the list in place. Not until it *agrees*: B's
+/// folders arrive 12 s apart, and four reads 3 s apart agreed on the first alone.
+fn reread_while_settling(
+    d: crate::adapters::entity::dispatch_handle::DispatchHandle,
+    whose: String,
+    state: std::rc::Weak<RefCell<State>>,
+    dirty: crate::adapters::entity::window_watch::DirtyFlag,
+    left: u32,
+) {
+    match state.upgrade() {
+        Some(rc) if left > 0 && listed(&rc.borrow(), &whose).is_some() => {}
+        _ => return,
+    }
+    act(entity_sdk_dispatch::dispatch_handle::delay_ms(SETTLE_EVERY_MS), move |()| {
+        let Some(rc) = state.upgrade() else { return };
+        if listed(&rc.borrow(), &whose).is_none() {
+            return;
+        }
+        let src = Source::Live(entity_sdk_repos::live::source(&d, &whose));
+        act(
+            async move { entity_sdk_repos::read::catalog(&src).await },
+            move |read| {
+                let Some(rc) = state.upgrade() else { return };
+                {
+                    let mut s = rc.borrow_mut();
+                    if listed(&s, &whose).is_none() {
+                        return;
+                    }
+                    if let Ok(c) = read {
+                        s.catalog = Load::Ready(c.map(|(_, rows)| rows));
+                    }
+                }
+                dirty.mark();
+                reread_while_settling(d, whose, state, dirty, left - 1);
+            },
+        );
+    });
+}
+
 impl WindowView for ReposWindow {
     fn title(&self) -> String {
         crate::i18n::window_title(TYPE_NAME)
@@ -923,6 +1010,20 @@ impl WindowView for ReposWindow {
 
     fn watch(&self) -> &WindowWatch {
         &self.watch
+    }
+
+    /// ⭐ **A changed grant on the peer shown reads it again** (AUDIT-2026-12-17-a), from this page's
+    /// own tree: one subscribed read a frame.
+    fn tick(&mut self, peers: &Peers) {
+        let whose = self.state.borrow().whose.clone();
+        if whose == self.peer_id {
+            return;
+        }
+        let held = crate::adapters::connectivity::grant_follower::held_token(peers, &self.peer_id, &whose);
+        if held != self.seen_grant {
+            self.seen_grant = held;
+            self.load_catalog(peers);
+        }
     }
 
     /// ⭐ **Aimed at a publisher's repositories** (`entity+ref://{peer}/app/repos/…`, the viewer row

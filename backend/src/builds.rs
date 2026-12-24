@@ -12,6 +12,10 @@
 //!   `stop` for `container-stack` over B's instances, and the reads of what a build leaves — the run
 //!   records under `host/workload/`, the kept runs and build records under `app/builds/`, and the
 //!   bundles B holds as inputs (§4.2's row 1: a caller binds only a bundle it could already `get`).
+//! - ⭐ **A build's bytes, through its run** (`B-381`): `app/builds` is served beside
+//!   `host/workload` (`entity_sdk_builds_handler`), so a run's log and its outputs' files reach
+//!   whoever may read the run, and nothing B holds for itself or was handed does. The tree carries
+//!   the permission; nothing in `system/content` is granted.
 //! - ⭐ **An input is a bundle B HOLDS** (`app/file-bundle/held/`, FILE-BUNDLE §2.3), and a
 //!   repository version is bound under its own prefix, never held. So B holds the head of each
 //!   repository it versions from a directory ([`hold_version`], `repos_at_start`), as its own act:
@@ -42,6 +46,8 @@ use entity_sdk_workload::{Driver, Supervisor};
 /// dropping the registration unregisters the handler.
 pub struct Served {
     _registered: RegisteredHandler,
+    /// `app/builds`: what a kept run printed and made, served through the run.
+    _bytes: RegisteredHandler,
     pub supervisor: Arc<Supervisor>,
     /// The runner the probe runs on, as the person named it.
     pub runner: String,
@@ -71,8 +77,9 @@ async fn install_with(
     std::fs::create_dir_all(&scratch).map_err(|e| format!("builds: {}: {e}", scratch.display()))?;
     let supervisor = Supervisor::new(ctx, driver.clone(), scratch);
     let registered = entity_sdk_workload::install_on(ctx, supervisor.clone()).await?;
+    let bytes = entity_sdk_builds_handler::install_on(ctx, ctx.peer_id()).await.map_err(|e| e.to_string())?;
     log::info!("builds: host/workload served on {runner}; probing it");
-    Ok(Served { _registered: registered, supervisor, runner: runner.to_string(), ceilings, time_ms })
+    Ok(Served { _registered: registered, _bytes: bytes, supervisor, runner: runner.to_string(), ceilings, time_ms })
 }
 
 /// [`probe`] on a task of its own: B serves meanwhile, and the outcome is logged.
@@ -103,9 +110,11 @@ pub async fn probe(served: &Served) -> Result<(), String> {
 }
 
 /// **The manager's entries for builds.** One per handler (K-24: a handshake mint drops an entry no
-/// single advertised entry covers): `apply` and `stop` naming `container-stack`; `get` over what a
+/// single advertised entry covers): `apply` and `stop` naming `container-stack`, with
+/// `allowances.reach` so a step that asks for the network is given it; `get` over what a
 /// build leaves and the bundles held as inputs; `subscribe` over the run records, so a window
-/// watches a run rather than polling it.
+/// watches a run rather than polling it; and `get-request` on `app/builds` over the kept runs, for
+/// their logs and output files.
 pub fn grant_entries(backend_pid: &str) -> Vec<GrantEntry> {
     let at = |p: &str| format!("/{backend_pid}/{p}");
     let instances = at(&format!("{}/*", entity_sdk_workload::PATTERN));
@@ -113,6 +122,12 @@ pub fn grant_entries(backend_pid: &str) -> Vec<GrantEntry> {
     allowances.insert(
         "payload_kinds".to_string(),
         Value::Array(vec![Value::Text(entity_sdk_workload::records::KIND_CONTAINER_STACK.to_string())]),
+    );
+    // A build step that says `network = true` is given the network (B-381; WORKLOAD Am. 12 §20:
+    // `allowances.reach` is APPLICATION §7's map, and the runner serves `connect: "any"`).
+    allowances.insert(
+        "reach".to_string(),
+        Value::Map(vec![(Value::Text("connect".to_string()), Value::Text("any".to_string()))]),
     );
     let entry = |handler: &str, resources: Vec<String>, ops: &[&str], allowances| GrantEntry {
         readable: true,
@@ -137,6 +152,7 @@ pub fn grant_entries(backend_pid: &str) -> Vec<GrantEntry> {
             None,
         ),
         entry("system/subscription", vec![instances], &["subscribe", "unsubscribe"], None),
+        entity_sdk_builds_handler::read_grant(backend_pid),
     ]
 }
 

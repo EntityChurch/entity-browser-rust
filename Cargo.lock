@@ -725,6 +725,7 @@ dependencies = [
  "entity-peer",
  "entity-sdk",
  "entity-sdk-append-log",
+ "entity-sdk-builds-handler",
  "entity-sdk-chat",
  "entity-sdk-convention",
  "entity-sdk-dispatch",
@@ -791,6 +792,7 @@ dependencies = [
  "entity-revision",
  "entity-sdk",
  "entity-sdk-append-log",
+ "entity-sdk-builds-handler",
  "entity-sdk-chat",
  "entity-sdk-content-handler",
  "entity-sdk-convention",
@@ -1473,6 +1475,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "entity-sdk-builds-handler"
+version = "0.11.0"
+dependencies = [
+ "entity-capability",
+ "entity-content",
+ "entity-entity",
+ "entity-handler",
+ "entity-hash",
+ "entity-local-files",
+ "entity-sdk",
+ "entity-sdk-content-handler",
+ "entity-sdk-dispatch",
+ "entity-sdk-workload",
+ "entity-store",
+ "entity-tree",
+]
+
+[[package]]
 name = "entity-sdk-chat"
 version = "0.11.0"
 dependencies = [
@@ -1794,6 +1814,7 @@ dependencies = [
  "entity-hash",
  "entity-local-files",
  "entity-sdk",
+ "entity-sdk-append-log",
  "entity-sdk-dispatch",
  "entity-sdk-file-bundle",
  "entity-store",
@@ -1826,6 +1847,7 @@ dependencies = [
  "ciborium",
  "entity-hash",
  "entity-local-files",
+ "entity-sdk-builds-handler",
  "entity-sdk-dispatch",
  "entity-sdk-process",
  "entity-sdk-repos",

@@ -12,20 +12,47 @@
 //! input went unnamed* (A4-2), never as a dispute between builders; `hermetic: false` is shown as it
 //! is; and an absent setting is *not stated*, never `false` (A6-3).
 //!
+//! ⭐ **A run open shows what was built, not hashes**: each output's files, read from the bundle the
+//! host holds (`client::held_files`, FILE-BUNDLE §2.3), and each input as the repository version it
+//! was (`entity_sdk_repos::build::built_from`: a build's instance is its repository's id). The
+//! hashes, settings and records stay, under *Details*.
+//!
+//! ⭐ **What a run printed and what it made are read through the run** (`entity_sdk_builds_handler`,
+//! the SAME `run_bytes` the `workload log` / `workload cat` verbs call): the host serves a blob only
+//! when the run it kept names it — its log, a file in one of its outputs — to a peer granted the run.
+//! The log is read when a run opens; a file only when the person asks to see or save it.
+//!
+//! ⭐ **A run still going is read as it prints** (WORKLOAD §3.6, `client::read_live_log`, the SAME
+//! read `workload log <run> <from>` makes): its live log is read again every [`LIVE_EVERY_MS`] from
+//! the next page while the run is open, and when it says *ended* the list is read again, so the
+//! run opens as it ended — its whole log, its outputs. A host that writes no live log is said so.
+//! **While any run is going, the list is read again every [`LIST_EVERY_MS`]**, so the next step of a
+//! build appears without Refresh; each loop ends with the window, the host, or the last run going.
+//!
+//! ⭐ **A build is followed, not hunted for** (operator 12-16 (i): *"I was trying to watch the output
+//! … nothing showed up"*). While nothing is open the window opens the newest run going, and when the
+//! run it follows ends it opens the next step's; opening or closing a run by hand stops that, Refresh
+//! starts it again. A press of **Build** in the Repositories window ([`pressed`]) makes an open window
+//! on that host read the list until the new run appears, since `build::start` applies the first step
+//! only after it has read the version. A run is named by its repository and step ([`step_of`]), never
+//! by its instance's id (`entity-browser-rust-deps` read as a new project).
+//!
 //! Another peer's runs change with no signal here: Refresh reads them again (S5). The window holds
 //! only what it was answered, and which host and run were picked (`D29`: a working copy of answers).
-//!
-//! Starting a build is not here yet (BR-15q-2): the op is `client::apply_job` with what
-//! `client::supply_stack` supplies, and the repository-manifest road waits on arch.
+//! Starting a build is the Repositories window's (**Build**, `entity_sdk_repos::build::start`).
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 
 use entity_hash::Hash;
-use entity_sdk_dispatch::dispatch_handle::DispatchHandle;
+use entity_local_files::BundleEntry;
+use entity_sdk_content_handler::client::ClosureMiss;
+use entity_sdk_dispatch::dispatch_handle::{delay_ms, DispatchHandle};
 use entity_sdk_dispatch::op_error::OpError;
-use entity_sdk_workload::client::{self, HostRun, Recorded};
+use entity_sdk_repos::build::{self, BuiltFrom};
+use entity_sdk_repos::create::RepoActError;
+use entity_sdk_workload::client::{self, HostRun, LogRead, Recorded};
 use entity_sdk_workload::records::{Offered, ENV_CONTAINER};
 use entity_sdk_workload::review::{self, UnderKey};
 
@@ -45,6 +72,22 @@ pub const HOST_EVENT: &str = "builds_host";
 pub const RUN_EVENT: &str = "builds_run";
 /// Read everything shown again (another peer's runs change with no signal here).
 pub const REFRESH_EVENT: &str = "builds_refresh";
+/// Open or close the open run's *Details*.
+pub const DETAILS_EVENT: &str = "builds_details";
+/// Show a file of the open run's output, or close it. `value`: [`file_value`].
+pub const SHOW_FILE_EVENT: &str = "builds_show_file";
+/// Save a file of the open run's output as a download. `value`: [`file_value`].
+pub const SAVE_FILE_EVENT: &str = "builds_save_file";
+
+/// The value a file's buttons carry: `{output}/{path}`, the path `""` for an output that is one file.
+/// An output's name is a mount's, which holds no `/`.
+pub fn file_value(output: &str, rel: &str) -> String {
+    format!("{output}/{rel}")
+}
+
+fn parse_file_value(value: &str) -> Option<(String, String)> {
+    value.split_once('/').map(|(o, r)| (o.to_string(), r.to_string()))
+}
 
 /// One answer, as the window holds it: the four states a list surface draws (S5), with a refusal
 /// apart from a failure, so *not shared* is never drawn as *nothing there*.
@@ -65,7 +108,143 @@ impl<T> Load<T> {
             Err(e) => Load::Failed(e.to_string()),
         }
     }
+
+    /// [`Load::of`] for a repository read, whose refusal carries its status the same way.
+    fn of_repo(read: Result<T, RepoActError>) -> Load<T> {
+        match read {
+            Ok(v) => Load::Ready(v),
+            Err(RepoActError::Refused { status: 403, .. }) => Load::Refused,
+            Err(e) => Load::Failed(e.to_string()),
+        }
+    }
+
+    /// [`Load::of`] for a byte read through the run, whose refusal is the holder's status.
+    fn of_bytes(read: Result<T, ClosureMiss>) -> Load<T> {
+        match read {
+            Ok(v) => Load::Ready(v),
+            Err(ClosureMiss::Refused { status: 403, .. }) => Load::Refused,
+            Err(e) => Load::Failed(e.to_string()),
+        }
+    }
 }
+
+/// Bytes as a person reads them: text, or how many there are when they are not text.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Text {
+    Text(String),
+    NotText(usize),
+}
+
+impl Text {
+    pub fn of(bytes: Vec<u8>) -> Text {
+        match String::from_utf8(bytes) {
+            Ok(s) => Text::Text(s),
+            Err(e) => Text::NotText(e.into_bytes().len()),
+        }
+    }
+}
+
+/// The file shown under its output: which, and what it reads as.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Shown {
+    pub output: String,
+    pub rel: String,
+    pub text: Load<Text>,
+}
+
+/// How many versions of a repository are read to find which one a run was handed: each is one
+/// version read (`version_of`'s cost), and a build is nearly always of a recent version.
+pub const LOOK_AT: usize = 20;
+
+/// How often an open run still going has its live log read again.
+pub const LIVE_EVERY_MS: u32 = 1000;
+/// How often the list is read again while any run on it is going.
+pub const LIST_EVERY_MS: u32 = 3000;
+/// How many list reads a press of **Build** buys while no run of it is going yet ([`pressed`]):
+/// [`LIST_EVERY_MS`] apart, half a minute.
+pub const EXPECT_READS: u32 = 10;
+
+thread_local! {
+    /// The last press of **Build** in this tab: how many there have been, and on which host.
+    static PRESSES: RefCell<(u64, String)> = const { RefCell::new((0, String::new())) };
+}
+
+/// **Build was pressed for `host`** (the Repositories window): an open Builds window on it reads the
+/// list again until the build's first run appears, then follows it.
+pub fn pressed(host: &str) {
+    PRESSES.with(|p| {
+        let mut p = p.borrow_mut();
+        p.0 += 1;
+        p.1 = host.to_string();
+    });
+}
+
+fn last_press() -> (u64, String) {
+    PRESSES.with(|p| p.borrow().clone())
+}
+
+/// ⭐ **Which repository and step a run's instance is** (`entity_sdk_repos::build`: the repository's
+/// id, or `{repo}-{step}` for a build file of several steps): the longest repository id `repos` holds
+/// that the instance is, or begins with followed by `-`. `None`: not a repository's build.
+pub fn step_of<'a>(instance: &str, repos: &'a [(String, String)]) -> Option<(&'a str, Option<String>)> {
+    repos
+        .iter()
+        .filter_map(|(id, name)| {
+            if instance == id {
+                Some((id.len(), name.as_str(), None))
+            } else {
+                let step = instance.strip_prefix(id.as_str())?.strip_prefix('-')?;
+                (!step.is_empty()).then(|| (id.len(), name.as_str(), Some(step.to_string())))
+            }
+        })
+        .max_by_key(|(n, _, _)| *n)
+        .map(|(_, name, step)| (name, step))
+}
+
+/// The run to follow: the newest still going.
+pub fn newest_going(rows: &[RunRow]) -> Option<&RunRow> {
+    rows.iter().filter(|r| going(&r.run)).max_by_key(|r| r.run.started_at)
+}
+
+/// How much of a live log the window holds for scrolling back; the whole of it is the run's once it
+/// has ended, so a person loses nothing past this but the wait.
+pub const LIVE_HOLD: usize = 512 * 1024;
+
+/// A run is going: its record says it has not ended (WORKLOAD §3.6 `state`).
+pub fn going(run: &entity_sdk_workload::records::Run) -> bool {
+    run.state == "starting" || run.state == "running"
+}
+
+/// What a run still going has printed so far, as read from its live log.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct LiveText {
+    /// The last [`LIVE_HOLD`] bytes read, in order.
+    pub bytes: Vec<u8>,
+    /// The page to read from next.
+    pub next: u64,
+    /// Output this window does not hold: the host dropped it before it was read, or it is older
+    /// than [`LIVE_HOLD`].
+    pub missed: bool,
+}
+
+impl LiveText {
+    /// Take one read's pages; keep the last [`LIVE_HOLD`] bytes.
+    pub fn take(&mut self, read: &LogRead, from: u64) {
+        self.bytes.extend(read.bytes());
+        self.next = read.next_page(from);
+        self.missed |= read.missed;
+        if self.bytes.len() > LIVE_HOLD {
+            let cut = self.bytes.len() - LIVE_HOLD;
+            self.bytes.drain(..cut);
+            self.missed = true;
+        }
+    }
+}
+
+/// An output's files as the host holds them, path → entry; `""` alone when the output is one file
+/// or link. `None`: the host holds no bundle by the output's name (§2.3 obliges it to while it names
+/// it, so this is said, never drawn as an empty output).
+pub type Files = Option<BTreeMap<String, BundleEntry>>;
 
 /// One run, where it is bound and the instance it is a run of (`client::host_runs`).
 pub type RunRow = HostRun;
@@ -78,11 +257,65 @@ pub struct Records {
     pub unreadable: Vec<(String, String)>,
 }
 
-/// The run open: which, and the records about each of its outputs, by output name.
+/// The run open: which, and per output its files and the records about it, per input what it was.
 #[derive(Debug, Clone, PartialEq)]
 pub struct OpenRun {
     pub at: String,
     pub records: BTreeMap<String, Load<Records>>,
+    /// By output name.
+    pub files: BTreeMap<String, Load<Files>>,
+    /// By input name, read in one go: the version built says where each further input came from.
+    pub origins: Load<BTreeMap<String, BuiltFrom>>,
+    /// What the run printed: `None` while it is still going (nothing is kept to read yet) or when it
+    /// kept no log.
+    pub log: Option<Load<Text>>,
+    /// What a run still going has printed so far: `None` for a run that has ended; `Ready(None)`
+    /// where its host writes no live log.
+    pub live: Option<Load<Option<LiveText>>>,
+    /// Which opening this is: a live log read for an earlier one lands nowhere, and stops.
+    pub opening: u64,
+    /// The file the person asked to see.
+    pub shown: Option<Shown>,
+    /// A save the host did not answer, said under the output it was asked from.
+    pub save_failed: Option<(String, String)>,
+}
+
+thread_local! {
+    static OPENINGS: Cell<u64> = const { Cell::new(0) };
+}
+
+fn next_opening() -> u64 {
+    OPENINGS.with(|n| {
+        n.set(n.get() + 1);
+        n.get()
+    })
+}
+
+impl OpenRun {
+    fn reading(at: &str) -> OpenRun {
+        OpenRun {
+            at: at.to_string(),
+            records: BTreeMap::new(),
+            files: BTreeMap::new(),
+            origins: Load::Loading,
+            log: None,
+            live: None,
+            opening: next_opening(),
+            shown: None,
+            save_failed: None,
+        }
+    }
+
+    /// The blob of the file at `rel` in `output`, as the host's held entries name it.
+    pub fn content_of(&self, output: &str, rel: &str) -> Option<Hash> {
+        match self.files.get(output)? {
+            Load::Ready(Some(entries)) => match entries.get(rel)? {
+                BundleEntry::File { content, .. } => Some(*content),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
 }
 
 pub struct State {
@@ -90,6 +323,21 @@ pub struct State {
     pub runner: Load<Option<Offered>>,
     pub runs: Load<Vec<RunRow>>,
     pub open: Option<OpenRun>,
+    /// **Is the open run's *Details* open?** Held here, not in a native `<details>`: one snapped
+    /// shut under the person reading it while this window still tore down on every answer (operator,
+    /// 12-16). It redraws in place now; the model-held bool also holds under a teardown (`?morph=0`). Kept across runs and Refresh: it says how
+    /// this person reads a run, not which run.
+    pub details_open: bool,
+    /// The list is being read again while a run on it is going ([`watch_list`]).
+    pub watching: bool,
+    /// The host's repositories, `(id, name)`, so a run is named by its repository and step
+    /// ([`step_of`]); empty while unread or unreadable, and a run is then named by its instance.
+    pub repos: Vec<(String, String)>,
+    /// **The window follows the build**: it opens the newest run going, and the next step's when the
+    /// one open ends. Off once a run is opened or closed by hand; Refresh turns it on again.
+    pub follow: bool,
+    /// List reads left while a press of **Build** has no run going yet ([`EXPECT_READS`]).
+    pub expect: u32,
 }
 
 impl State {
@@ -109,6 +357,13 @@ pub struct BuildsWindow {
     peer_id: String,
     watch: WindowWatch,
     state: Rc<RefCell<State>>,
+    /// The last press of **Build** this window has answered ([`pressed`]).
+    seen_press: u64,
+    /// ⭐ The grant this page held on the host when the window last read it (`grant_follower`): a
+    /// changed one reads again (AUDIT-2026-12-17-a).
+    seen_grant: Option<String>,
+    /// The person picked the host; until then the window follows the first native peer it manages.
+    picked: bool,
 }
 
 /// ⭐ **Whose builds this window can show**: the hosts the Repositories window offers that are read
@@ -153,6 +408,8 @@ impl BuildsWindow {
             create: |id, _peer_id, pm| {
                 let sys = pm.system_peer_id().to_string();
                 let host = first_host(&hosts(pm, &sys), &sys);
+                let pressed_here = last_press().0 > 0 && last_press().1 == host;
+                let seen_grant = crate::adapters::connectivity::grant_follower::held_token(pm, &sys, &host);
                 let mut window = BuildsWindow {
                     window_id: id,
                     peer_id: sys.clone(),
@@ -162,8 +419,20 @@ impl BuildsWindow {
                         runner: Load::Loading,
                         runs: Load::Loading,
                         open: None,
+                        details_open: false,
+                        watching: false,
+                        repos: Vec::new(),
+                        follow: true,
+                        expect: 0,
                     })),
+                    seen_press: last_press().0,
+                    seen_grant,
+                    picked: false,
                 };
+                // Opened after a press (the Repositories window's *Open Builds*): watch for its runs.
+                if pressed_here {
+                    window.state.borrow_mut().expect = EXPECT_READS;
+                }
                 // The hosts the picker offers come and go: the native peers this device manages by
                 // their ledger, the connected ones by the connections record. Primed here, so the
                 // read answers on the Worker arm too (`D27`).
@@ -177,6 +446,8 @@ impl BuildsWindow {
                     &sys,
                     crate::app_paths::connections_prefix(crate::app_paths::APP_ID, &sys),
                 );
+                // …and what this page holds on each: a changed grant reads again (`tick`).
+                pm.watch_prefix(&mut window.watch, &sys, crate::app_paths::held_grants_prefix(crate::app_paths::APP_ID, &sys));
                 window.load(pm);
                 Box::new(window)
             },
@@ -203,7 +474,7 @@ impl BuildsWindow {
         // While the list is read again, the open run shows nothing stale.
         if opened.is_some() {
             if let Some(o) = self.state.borrow_mut().open.as_mut() {
-                o.records.clear();
+                *o = OpenRun::reading(&o.at);
             }
         }
         {
@@ -215,6 +486,20 @@ impl BuildsWindow {
                     let mut s = state.borrow_mut();
                     if s.host == host {
                         s.runner = Load::of(read);
+                    }
+                    dirty.mark();
+                },
+            );
+        }
+        {
+            let (d, host, state, dirty) = (d.clone(), host.clone(), state.clone(), dirty.clone());
+            let src = entity_sdk_repos::source::Source::Live(entity_sdk_repos::live::source(&d, &host));
+            act(
+                async move { entity_sdk_repos::read::catalog(&src).await },
+                move |read| {
+                    let mut s = state.borrow_mut();
+                    if s.host == host {
+                        s.repos = repos_of(read.ok().flatten().map(|(_, rows)| rows).unwrap_or_default());
                     }
                     dirty.mark();
                 },
@@ -232,9 +517,32 @@ impl BuildsWindow {
                 if let Some(at) = opened {
                     open_and_read(&d, &host, at, &state, &dirty);
                 }
+                follow_build(&d, &host, &state, &dirty);
+                watch_list(&d, &host, &state, &dirty);
                 dirty.mark();
             },
         );
+    }
+
+    /// ⭐ **Follow what this page may do** (AUDIT-2026-12-17-a), from its own tree, every frame:
+    /// a window that opened on this device because no native peer was managed yet moves to the first
+    /// one once it is (unless the person picked); and a changed grant on the host reads the host again.
+    /// The operator's browser, 12-17: given full access after it connected, its Builds window stayed on
+    /// the browser itself, saying it could not read.
+    fn follow_grants(&mut self, peers: &Peers) {
+        let host = self.state.borrow().host.clone();
+        if !self.picked && host == self.peer_id {
+            let first = first_host(&hosts(peers, &self.peer_id), &self.peer_id);
+            if first != host {
+                self.seen_grant = crate::adapters::connectivity::grant_follower::held_token(peers, &self.peer_id, &first);
+                return self.pick(peers, &first);
+            }
+        }
+        let held = crate::adapters::connectivity::grant_follower::held_token(peers, &self.peer_id, &host);
+        if held != self.seen_grant {
+            self.seen_grant = held;
+            self.load(peers);
+        }
     }
 
     fn pick(&mut self, peers: &Peers, host: &str) {
@@ -245,6 +553,8 @@ impl BuildsWindow {
             }
             s.host = host.to_string();
             s.open = None;
+            s.repos = Vec::new();
+            s.follow = true;
         }
         self.load(peers);
     }
@@ -260,10 +570,100 @@ impl BuildsWindow {
         let host = self.state.borrow().host.clone();
         open_and_read(&d, &host, at, &self.state, &self.watch.flag());
     }
+
+    /// The open run, its row, the host and the blob of the file at `rel` in `output`.
+    fn file_of(&self, output: &str, rel: &str) -> Option<(String, String, RunRow, Hash)> {
+        let s = self.state.borrow();
+        let (open, row) = s.open_row()?;
+        let blob = open.content_of(output, rel)?;
+        Some((s.host.clone(), open.at.clone(), row.clone(), blob))
+    }
+
+    /// Show the file at `rel` in `output` under its output, read through the run; asked again for
+    /// the file shown, close it.
+    fn show_file(&mut self, peers: &Peers, output: String, rel: String) {
+        {
+            let mut s = self.state.borrow_mut();
+            let Some(open) = s.open.as_mut() else { return };
+            if open.shown.as_ref().is_some_and(|f| f.output == output && f.rel == rel) {
+                open.shown = None;
+                drop(s);
+                return self.watch.mark_dirty();
+            }
+        }
+        let (Some(d), Some((host, at, row, blob))) = (self.road(peers), self.file_of(&output, &rel)) else {
+            return;
+        };
+        if let Some(open) = self.state.borrow_mut().open.as_mut() {
+            open.shown = Some(Shown { output: output.clone(), rel: rel.clone(), text: Load::Loading });
+        }
+        self.watch.mark_dirty();
+        let (state, dirty, asked) = (self.state.clone(), self.watch.flag(), host.clone());
+        act(
+            async move { entity_sdk_builds_handler::run_bytes(&d, &asked, &row.run, &blob).await },
+            move |read| {
+                let text = Load::of_bytes(read.map(Text::of));
+                land(&state, &host, &at, &|o| {
+                    if let Some(f) = o.shown.as_mut().filter(|f| f.output == output && f.rel == rel) {
+                        f.text = text.clone();
+                    }
+                });
+                dirty.mark();
+            },
+        );
+    }
+
+    /// Save the file at `rel` in `output` as a download, read through the run.
+    fn save_file(&mut self, peers: &Peers, output: String, rel: String) {
+        let (Some(d), Some((host, at, row, blob))) = (self.road(peers), self.file_of(&output, &rel)) else {
+            return;
+        };
+        if let Some(open) = self.state.borrow_mut().open.as_mut() {
+            open.save_failed = None;
+        }
+        let name = saved_name(&output, &rel);
+        let (state, dirty, asked) = (self.state.clone(), self.watch.flag(), host.clone());
+        act(
+            async move { entity_sdk_builds_handler::run_bytes(&d, &asked, &row.run, &blob).await },
+            move |read| {
+                let saved = read.map_err(|e| e.to_string()).and_then(|bytes| save(&name, &bytes));
+                if let Err(why) = saved {
+                    land(&state, &host, &at, &|o| o.save_failed = Some((output.clone(), why.clone())));
+                    dirty.mark();
+                }
+            },
+        );
+    }
 }
 
-/// Open the run at `at` as the list holds it, and read the records about each of its outputs from
-/// `host`. A run the list no longer holds stays open with nothing to read: the renderer says so.
+/// The name a saved file takes: its own, or the output's for an output that is one file.
+pub fn saved_name(output: &str, rel: &str) -> String {
+    rel.rsplit('/').next().filter(|n| !n.is_empty()).unwrap_or(output).to_string()
+}
+
+#[cfg(target_arch = "wasm32")]
+fn save(name: &str, bytes: &[u8]) -> Result<(), String> {
+    crate::adapters::entity::ops::download::save_bytes(name, bytes)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn save(_name: &str, _bytes: &[u8]) -> Result<(), String> {
+    Err("saving a download needs a browser".into()) // i18n-ignore — native builds only; no window saves there
+}
+
+/// Put an answer into the open run, only while the same host and run are still open.
+fn land(state: &Rc<RefCell<State>>, host: &str, at: &str, put: &dyn Fn(&mut OpenRun)) {
+    let mut s = state.borrow_mut();
+    if s.host == host {
+        if let Some(open) = s.open.as_mut().filter(|o| o.at == at) {
+            put(open);
+        }
+    }
+}
+
+/// Open the run at `at` as the list holds it, and read from `host` what each of its outputs holds and
+/// the records about it, and what each of its inputs was. A run the list no longer holds stays open
+/// with nothing to read: the renderer says so.
 fn open_and_read(
     d: &DispatchHandle,
     host: &str,
@@ -271,36 +671,264 @@ fn open_and_read(
     state: &Rc<RefCell<State>>,
     dirty: &DirtyFlag,
 ) {
-    let outputs: Vec<(String, Hash)> = match &state.borrow().runs {
-        Load::Ready(rows) => rows
-            .iter()
-            .find(|r| r.at == at)
-            .map(|r| r.run.outputs.iter().map(|(n, h)| (n.clone(), *h)).collect())
-            .unwrap_or_default(),
-        _ => Vec::new(),
+    let Some(row) = (match &state.borrow().runs {
+        Load::Ready(rows) => rows.iter().find(|r| r.at == at).cloned(),
+        _ => None,
+    }) else {
+        state.borrow_mut().open = Some(OpenRun::reading(&at));
+        return dirty.mark();
     };
-    state.borrow_mut().open = Some(OpenRun {
-        at: at.clone(),
-        records: outputs.iter().map(|(n, _)| (n.clone(), Load::Loading)).collect(),
-    });
+    let mut open = OpenRun::reading(&at);
+    for name in row.run.outputs.keys() {
+        open.records.insert(name.clone(), Load::Loading);
+        open.files.insert(name.clone(), Load::Loading);
+    }
+    // A run still going is not kept yet, so its whole log is read once it has ended; until then, what
+    // it has printed so far, from its live log.
+    let log = row.run.log.filter(|_| row.run.state == "ended");
+    if log.is_some() {
+        open.log = Some(Load::Loading);
+    }
+    let live = going(&row.run).then_some(open.opening);
+    if live.is_some() {
+        open.live = Some(Load::Loading);
+    }
+    state.borrow_mut().open = Some(open);
     dirty.mark();
-    for (name, output) in outputs {
-        let (d, host, at, state, dirty) =
-            (d.clone(), host.to_string(), at.clone(), state.clone(), dirty.clone());
-        let asked = host.clone();
+    if let Some(opening) = live {
+        follow(d.clone(), host.to_string(), at.clone(), opening, Rc::downgrade(state), dirty.clone(), 0, 0);
+    }
+
+    if let Some(log) = log {
+        let (d2, asked, back) = (d.clone(), host.to_string(), (host.to_string(), at.clone(), state.clone(), dirty.clone()));
+        let run = row.run.clone();
         act(
-            async move { client::records_about(&d, &asked, &output).await },
+            async move { entity_sdk_builds_handler::run_bytes(&d2, &asked, &run, &log).await },
             move |read| {
-                let mut s = state.borrow_mut();
-                if s.host == host {
-                    if let Some(open) = s.open.as_mut().filter(|o| o.at == at) {
-                        open.records.insert(name, Load::of(read.map(|r| reviewed(&r))));
-                    }
-                }
+                let (host, at, state, dirty) = back;
+                let text = Load::of_bytes(read.map(Text::of));
+                land(&state, &host, &at, &|o| o.log = Some(text.clone()));
                 dirty.mark();
             },
         );
     }
+    for (name, output) in row.run.outputs.clone() {
+        let (d2, asked, back) = (d.clone(), host.to_string(), (host.to_string(), at.clone(), state.clone(), dirty.clone()));
+        let n = name.clone();
+        act(
+            async move { client::records_about(&d2, &asked, &output).await },
+            move |read| {
+                let (host, at, state, dirty) = back;
+                let read = Load::of(read.map(|r| reviewed(&r)));
+                land(&state, &host, &at, &|o| {
+                    o.records.insert(n.clone(), read.clone());
+                });
+                dirty.mark();
+            },
+        );
+        let (d2, asked, back) = (d.clone(), host.to_string(), (host.to_string(), at.clone(), state.clone(), dirty.clone()));
+        act(
+            async move { client::held_files(&d2, &asked, &output).await },
+            move |read| {
+                let (host, at, state, dirty) = back;
+                let read = Load::of(read);
+                land(&state, &host, &at, &|o| {
+                    o.files.insert(name.clone(), read.clone());
+                });
+                dirty.mark();
+            },
+        );
+    }
+    let (d2, asked, instance, inputs) = (d.clone(), host.to_string(), row.instance.clone(), row.run.inputs.clone());
+    let back = (host.to_string(), at.clone(), state.clone(), dirty.clone());
+    act(
+        async move { build::built_from(&d2, &asked, &instance, &inputs, LOOK_AT).await },
+        move |read| {
+            let (host, at, state, dirty) = back;
+            let read = Load::of_repo(read);
+            land(&state, &host, &at, &|o| {
+                o.origins = read.clone();
+            });
+            dirty.mark();
+        },
+    );
+}
+
+/// ⭐ **Follow the live log of the run open at `at`** (WORKLOAD §3.6): after `wait` ms, read it from
+/// page `from`, add what it printed, and go on from the next page while the same opening is open. When
+/// the log says *ended*, the list is read again and the run opens as it ended. Holds the window's
+/// state weakly: a closed window ends it.
+#[allow(clippy::too_many_arguments)]
+fn follow(
+    d: DispatchHandle,
+    host: String,
+    at: String,
+    opening: u64,
+    state: Weak<RefCell<State>>,
+    dirty: DirtyFlag,
+    from: u64,
+    wait: u32,
+) {
+    if wait > 0 {
+        return act(delay_ms(wait), move |()| follow(d, host, at, opening, state, dirty, from, 0));
+    }
+    let (d2, asked, run_at) = (d.clone(), host.clone(), at.clone());
+    act(
+        async move { client::read_live_log(&d2, &asked, &run_at, from).await },
+        move |read| {
+            let Some(rc) = state.upgrade() else { return };
+            let still = {
+                let s = rc.borrow();
+                let listed_going = match &s.runs {
+                    Load::Ready(rows) => rows.iter().any(|r| r.at == at && going(&r.run)),
+                    _ => true,
+                };
+                // Once the list says it has ended, the list's re-read opens it as it ended.
+                listed_going && s.host == host && s.open.as_ref().is_some_and(|o| o.at == at && o.opening == opening)
+            };
+            if !still {
+                return;
+            }
+            let mut ended = false;
+            let mut next = None;
+            {
+                let mut s = rc.borrow_mut();
+                let Some(open) = s.open.as_mut() else { return };
+                match read {
+                    Ok(Some(r)) => {
+                        let mut text = match open.live.take() {
+                            Some(Load::Ready(Some(t))) => t,
+                            _ => LiveText::default(),
+                        };
+                        text.take(&r, from);
+                        next = Some(text.next);
+                        ended = r.ended;
+                        open.live = Some(Load::Ready(Some(text)));
+                    }
+                    // No live log there YET: the host opens it as the run starts, and a read can come
+                    // first. Asked again while the list says the run is going (12-16 (i): one such
+                    // answer used to stop the loop for good, and the window said *"once the run ends"*).
+                    Ok(None) => {
+                        if !matches!(open.live, Some(Load::Ready(Some(_)))) {
+                            open.live = Some(Load::Ready(None));
+                        }
+                        next = Some(from);
+                    }
+                    Err(e) => open.live = Some(Load::of(Err(e))),
+                }
+            }
+            dirty.mark();
+            if ended {
+                reread_list(&d, &host, &rc, &dirty);
+            } else if let Some(next) = next {
+                follow(d, host, at, opening, state, dirty, next, LIVE_EVERY_MS);
+            }
+        },
+    );
+}
+
+/// ⭐ **While any run on the list is going, read the list again every [`LIST_EVERY_MS`]**, so the next
+/// step of a build appears and a run's end is seen without Refresh. One loop per window: it ends when
+/// no run is going, the host changes, or the window closes.
+fn watch_list(d: &DispatchHandle, host: &str, state: &Rc<RefCell<State>>, dirty: &DirtyFlag) {
+    {
+        let mut s = state.borrow_mut();
+        let any_going = matches!(&s.runs, Load::Ready(rows) if rows.iter().any(|r| going(&r.run)));
+        if any_going {
+            s.expect = 0;
+        }
+        if s.watching || !(any_going || s.expect > 0) || s.host != host {
+            return;
+        }
+        s.expect = s.expect.saturating_sub(1);
+        s.watching = true;
+    }
+    let (d, host, weak, dirty) = (d.clone(), host.to_string(), Rc::downgrade(state), dirty.clone());
+    act(delay_ms(LIST_EVERY_MS), move |()| {
+        let Some(rc) = weak.upgrade() else { return };
+        rc.borrow_mut().watching = false;
+        if rc.borrow().host == host {
+            reread_list(&d, &host, &rc, &dirty);
+        }
+    });
+}
+
+/// Read the list again in place: the rows are replaced when the answer lands, never drawn as
+/// loading, and the run open is left as it is unless it has ended since — then it opens as it ended.
+fn reread_list(d: &DispatchHandle, host: &str, state: &Rc<RefCell<State>>, dirty: &DirtyFlag) {
+    let (d2, asked) = (d.clone(), host.to_string());
+    let (d, host, weak, dirty) = (d.clone(), host.to_string(), Rc::downgrade(state), dirty.clone());
+    act(
+        async move { client::host_runs(&d2, &asked).await },
+        move |read| {
+            let Some(state) = weak.upgrade() else { return };
+            let Ok(rows) = read else {
+                // A failed read while watching leaves what is shown, and the watch goes on; Refresh
+                // says why.
+                return watch_list(&d, &host, &state, &dirty);
+            };
+            let reopen = {
+                let mut s = state.borrow_mut();
+                if s.host != host {
+                    return;
+                }
+                // Opened while going (it has a live log), and the list says it has ended.
+                let reopen = s.open.as_ref().filter(|o| o.live.is_some()).and_then(|o| {
+                    let ended = rows.iter().any(|r| r.at == o.at && !going(&r.run));
+                    ended.then(|| o.at.clone())
+                });
+                // ⭐ The last run going has ended: a build's next step is applied only after the walk
+                // sees this one end (`build::start` reads it every 2 s), so the list is read on for
+                // [`EXPECT_READS`] more. Without it the watch stopped here, and `app` ran unseen
+                // (12-16 (j), measured in the desktop: deps ended, app ran a minute, never listed).
+                let had_going = matches!(&s.runs, Load::Ready(before) if before.iter().any(|r| going(&r.run)));
+                if had_going && !rows.iter().any(|r| going(&r.run)) {
+                    s.expect = EXPECT_READS;
+                }
+                s.runs = Load::Ready(rows);
+                reopen
+            };
+            if let Some(at) = reopen {
+                open_and_read(&d, &host, at, &state, &dirty);
+            }
+            follow_build(&d, &host, &state, &dirty);
+            watch_list(&d, &host, &state, &dirty);
+            dirty.mark();
+        },
+    );
+}
+
+/// ⭐ **While the window follows the build, open the newest run going** when nothing is open, or when
+/// the run open has ended and a later one is going (the next step). A run that failed with nothing
+/// after it stays open, its log shown.
+fn follow_build(d: &DispatchHandle, host: &str, state: &Rc<RefCell<State>>, dirty: &DirtyFlag) {
+    let next = {
+        let s = state.borrow();
+        let Load::Ready(rows) = &s.runs else { return };
+        if !s.follow || s.host != host {
+            return;
+        }
+        let Some(newest) = newest_going(rows) else { return };
+        let open_going = s.open.as_ref().is_some_and(|o| rows.iter().any(|r| r.at == o.at && going(&r.run)));
+        let same = s.open.as_ref().is_some_and(|o| o.at == newest.at);
+        (!open_going && !same).then(|| newest.at.clone())
+    };
+    if let Some(at) = next {
+        open_and_read(d, host, at, state, dirty);
+    }
+}
+
+/// The host's repositories as `(id, name)`, from its catalog.
+fn repos_of(rows: Vec<entity_sdk_repos::records::CatalogRow>) -> Vec<(String, String)> {
+    rows.into_iter()
+        .filter_map(|r| match r {
+            entity_sdk_repos::records::CatalogRow::Entry(e) => {
+                let id = e.id.as_str().to_string();
+                Some((id.clone(), e.name.clone().unwrap_or(id)))
+            }
+            _ => None,
+        })
+        .collect()
 }
 
 impl WindowView for BuildsWindow {
@@ -320,6 +948,34 @@ impl WindowView for BuildsWindow {
         &self.watch
     }
 
+    /// Every element is drawn from the state through the `ctx` atoms, no closure captures one, and the
+    /// run and file rows carry `data-key`, so a row arriving above another keeps each button on its own.
+    fn redraws_in_place(&self) -> bool {
+        true
+    }
+
+    /// A press of **Build** on this window's host: read the list until its first run appears, and
+    /// follow the build. Cheap: one thread-local read a frame.
+    fn tick(&mut self, peers: &Peers) {
+        self.follow_grants(peers);
+        let (n, host) = last_press();
+        if n == self.seen_press {
+            return;
+        }
+        self.seen_press = n;
+        if host != self.state.borrow().host {
+            return;
+        }
+        {
+            let mut s = self.state.borrow_mut();
+            s.follow = true;
+            s.expect = EXPECT_READS;
+        }
+        let Some(d) = self.road(peers) else { return };
+        let (state, dirty) = (self.state.clone(), self.watch.flag());
+        watch_list(&d, &host, &state, &dirty);
+    }
+
     fn handle_action(&mut self, action: &Action, peers: &Peers) {
         let Action::WindowEvent { window_id, event, value } = action else {
             return;
@@ -328,13 +984,40 @@ impl WindowView for BuildsWindow {
             return;
         }
         match event.as_str() {
-            HOST_EVENT => self.pick(peers, value),
+            HOST_EVENT => {
+                self.picked = true;
+                self.seen_grant = crate::adapters::connectivity::grant_follower::held_token(peers, &self.peer_id, value);
+                self.pick(peers, value)
+            }
             RUN_EVENT if value.is_empty() => {
-                self.state.borrow_mut().open = None;
+                let mut s = self.state.borrow_mut();
+                s.open = None;
+                s.follow = false;
                 self.watch.mark_dirty();
             }
-            RUN_EVENT => self.open_run(peers, value.clone()),
-            REFRESH_EVENT => self.load(peers),
+            RUN_EVENT => {
+                self.state.borrow_mut().follow = false;
+                self.open_run(peers, value.clone())
+            }
+            REFRESH_EVENT => {
+                self.state.borrow_mut().follow = true;
+                self.load(peers)
+            }
+            DETAILS_EVENT => {
+                let mut s = self.state.borrow_mut();
+                s.details_open = !s.details_open;
+                self.watch.mark_dirty();
+            }
+            SHOW_FILE_EVENT => {
+                if let Some((output, rel)) = parse_file_value(value) {
+                    self.show_file(peers, output, rel);
+                }
+            }
+            SAVE_FILE_EVENT => {
+                if let Some((output, rel)) = parse_file_value(value) {
+                    self.save_file(peers, output, rel);
+                }
+            }
             _ => {}
         }
     }
@@ -350,6 +1033,7 @@ impl WindowView for BuildsWindow {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use entity_hash::Hash;
 
     /// A run is read through its host's handlers, so a host read only from its publication is not
     /// offered; the first native peer is where a new window opens.
@@ -376,6 +1060,19 @@ mod tests {
         assert_eq!(Load::of(Ok(Vec::<RunRow>::new())), Load::Ready(Vec::new()));
     }
 
+    /// A repository the host does not let this peer read is a refusal there too, never *not a
+    /// repository's build* and never a failure.
+    #[test]
+    fn a_refused_repository_read_is_a_refusal() {
+        type Origins = BTreeMap<String, BuiltFrom>;
+        let refused: Load<Origins> = Load::of_repo(Err(RepoActError::Refused { op: "get", status: 403 }));
+        assert_eq!(refused, Load::Refused);
+        let other: Load<Origins> = Load::of_repo(Err(RepoActError::Refused { op: "get", status: 500 }));
+        assert!(matches!(other, Load::Failed(_)));
+        let none = Origins::from([("src".to_string(), BuiltFrom::NotARepository)]);
+        assert_eq!(Load::of_repo(Ok(none.clone())), Load::Ready(none));
+    }
+
     /// A4-1: a record that cannot be read is kept with its reason, never dropped.
     #[test]
     fn a_record_that_cannot_be_read_is_kept_with_its_reason() {
@@ -394,6 +1091,95 @@ mod tests {
         assert!(read.keys.is_empty());
         assert_eq!(read.unreadable.len(), 1);
         assert_eq!(read.unreadable[0].0, "/B/app/builds/provenance/x/1");
+    }
+
+    /// A file's buttons name its output and its path, the path `""` for an output that is one file,
+    /// and a saved file takes its own name.
+    #[test]
+    fn a_files_value_names_its_output_and_path() {
+        assert_eq!(parse_file_value(&file_value("out", "bin/tool")), Some(("out".into(), "bin/tool".into())));
+        assert_eq!(parse_file_value(&file_value("log", "")), Some(("log".into(), String::new())));
+        assert_eq!(saved_name("out", "bin/tool"), "tool");
+        assert_eq!(saved_name("hello", ""), "hello", "one file: the output's name");
+    }
+
+    /// Bytes that are not text are said as how many, never shown as mojibake.
+    #[test]
+    fn bytes_that_are_not_text_are_counted() {
+        assert_eq!(Text::of(b"ok\n".to_vec()), Text::Text("ok\n".into()));
+        assert_eq!(Text::of(vec![0xff, 0xfe, 0x00]), Text::NotText(3));
+    }
+
+    /// A refusal of the bytes is a refusal, as every other read's is (S5).
+    #[test]
+    fn a_refused_byte_read_is_a_refusal() {
+        let refused: Load<Text> = Load::of_bytes(Err(ClosureMiss::Refused { status: 403, detail: String::new() }));
+        assert_eq!(refused, Load::Refused);
+        assert!(matches!(Load::<Text>::of_bytes(Err(ClosureMiss::NotServed)), Load::Failed(_)));
+    }
+
+    /// A run is named by its repository and step: the longest repository id it begins with, so a
+    /// repository whose id holds `-` is not cut short, and an instance no repository makes is `None`.
+    #[test]
+    fn a_runs_instance_reads_as_its_repository_and_step() {
+        let repos = vec![
+            ("entity-browser-rust".to_string(), "entity-browser-rust".to_string()),
+            ("entity".to_string(), "Entity".to_string()),
+            ("tool".to_string(), "Tool".to_string()),
+        ];
+        assert_eq!(step_of("entity-browser-rust-deps", &repos), Some(("entity-browser-rust", Some("deps".into()))));
+        assert_eq!(step_of("entity-browser-rust", &repos), Some(("entity-browser-rust", None)));
+        assert_eq!(step_of("tool", &repos), Some(("Tool", None)), "a build of one step: the repository's name");
+        assert_eq!(step_of("entity-x", &repos), Some(("Entity", Some("x".into()))));
+        assert_eq!(step_of("tool-", &repos), None, "no step after the `-`");
+        assert_eq!(step_of("greeting", &repos), None, "not a repository's build: named by its instance");
+        assert_eq!(step_of("entity-browser-rust-deps", &[]), None, "catalog unread");
+    }
+
+    /// The run followed is the newest still going; none when nothing is going.
+    #[test]
+    fn the_run_followed_is_the_newest_going() {
+        use entity_sdk_workload::records::{Isolation, Resources, Run};
+        let row = |at: &str, state: &str, started_at: u64| {
+            let run = Run {
+                id: at.into(),
+                description: Hash::compute("test", b"d"),
+                idempotency_key: String::new(),
+                attempt: 1,
+                lifecycle: String::new(),
+                runner: BTreeMap::new(),
+                system: String::new(),
+                sandbox: false,
+                hermetic: false,
+                isolation: Isolation { network: true, files: true, privilege: true },
+                instance: "fresh".into(),
+                presented: 1,
+                inputs: BTreeMap::new(),
+                limit_ms: None,
+                given: Resources::default(),
+                started_at,
+                state: state.into(),
+                ended_at: None,
+                exit_code: None,
+                ended_by: None,
+                limit: None,
+                outputs: BTreeMap::new(),
+                log: None,
+                reason: None,
+            };
+            RunRow { at: at.into(), instance: "i".into(), run }
+        };
+        let rows = vec![row("a", "ended", 30), row("b", "running", 10), row("c", "starting", 20)];
+        assert_eq!(newest_going(&rows).map(|r| r.at.as_str()), Some("c"));
+        assert!(newest_going(&rows[..1]).is_none());
+    }
+
+    /// A press of **Build** is seen once by the window that has not answered it.
+    #[test]
+    fn a_press_is_counted_with_its_host() {
+        let (before, _) = last_press();
+        pressed("B");
+        assert_eq!(last_press(), (before + 1, "B".to_string()));
     }
 
     #[test]

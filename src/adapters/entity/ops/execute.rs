@@ -253,6 +253,19 @@ mod refusals {
     pub(super) fn clear(key: &str) {
         SEEN.lock().unwrap_or_else(|p| p.into_inner()).remove(key);
     }
+
+    /// Every refusal `caller` met at `remote`, whatever the resource.
+    pub(super) fn clear_remote(caller: &str, remote: &str) {
+        let prefix = format!("{caller}\u{1f}{remote}\u{1f}");
+        SEEN.lock().unwrap_or_else(|p| p.into_inner()).retain(|k, _| !k.starts_with(&prefix));
+    }
+}
+
+/// ⭐ **`remote` said its grants changed** (`grant_follower`): what it refused `caller` before is no
+/// longer its word, so the next refusal renews again instead of being taken as final for
+/// [`REFUSAL_QUIET_MS`] (AUDIT-2026-12-17-a).
+pub(crate) fn forget_refusals(caller: &str, remote: &str) {
+    refusals::clear_remote(caller, remote);
 }
 
 fn execute_once(peers: &Peers, req: ExecuteRequest) -> OpFuture {

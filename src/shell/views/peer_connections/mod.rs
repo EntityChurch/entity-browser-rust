@@ -535,7 +535,12 @@ impl WindowView for PeerConnectionsWindow {
                         false
                     }
                     "full_access" => {
-                        self.model.give_full_access(peers, value, self.watch.flag());
+                        self.model.full_access(peers, value, false, self.watch.flag());
+                        self.watch.mark_dirty();
+                        false
+                    }
+                    "full_access_take" => {
+                        self.model.full_access(peers, value, true, self.watch.flag());
                         self.watch.mark_dirty();
                         false
                     }

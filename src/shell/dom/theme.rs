@@ -497,6 +497,20 @@ pub const CODE_VIEW: &str = "flex:1 1 auto;min-height:200px;overflow:hidden;\
 pub const REPOS_BODY: &str = "display:flex;flex-direction:column;height:100%;min-height:360px;gap:8px;\
     padding:8px 12px;box-sizing:border-box";
 
+/// A build's log (`dom::builds`): a box of its own height that scrolls, so a long log never makes
+/// the window as long as itself (operator 12-16 (i)). Wraps, so no line widens the window.
+pub const BUILD_LOG: &str = "background:var(--surface-sunken,#0a0a1a);padding:8px;border-radius:4px;\
+    font-family:var(--font-mono,monospace);font-size:12px;line-height:1.35;height:min(420px,55vh);\
+    overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;margin:0";
+
+/// A pick in a window's toolbar (`.fm-toolbar`): it shares the row with the others and shrinks,
+/// never [`SELECT`]'s full width, which gave each its own row (operator 12-16 (i): *"four different
+/// drop downs take up so much room"*). A long option is cut short in the closed pick.
+pub const TOOLBAR_SELECT: &str = "flex:1 1 120px;min-width:0;max-width:280px;width:auto;\
+    background:var(--input-bg,#0e0e1e);color:var(--text,#e0e0e0);border:1px solid var(--border-strong,#444);\
+    padding:4px 8px;font-size:12px;border-radius:3px;box-sizing:border-box;margin:0;\
+    text-overflow:ellipsis";
+
 /// The Builds window's body: the bar above, then its groups, scrolling as one.
 pub const BUILDS_BODY: &str = "display:flex;flex-direction:column;height:100%;min-height:360px;gap:8px;\
     padding:8px 12px;box-sizing:border-box;overflow:auto";

@@ -97,6 +97,9 @@ pub fn render(
     }
     match &state.opened {
         None => {
+            // The list is another peer's and changes with no signal here: Refresh reads it again.
+            util::append(&bar, &util::create_element_with_class("span", "fm-spacer"));
+            util::append(&bar, &components::button(ctx, &t("btn.refresh", &[]), ButtonKind::Secondary, REFRESH_EVENT));
             util::append(&body, &bar);
             catalog(&body, ctx, state);
         }
@@ -117,7 +120,7 @@ pub fn render(
             util::append(&bar, &components::button(ctx, &t("btn.refresh", &[]), ButtonKind::Secondary, REFRESH_EVENT));
             util::append(&body, &bar);
             if let Some(b) = &o.build {
-                util::append(&body, &building(b, &name(&state.whose)));
+                util::append(&body, &building(ctx, b, &name(&state.whose)));
             }
             opened(&body, ctx, o, viewer);
         }
@@ -140,25 +143,46 @@ fn whose_pick(ctx: &DomCtx, state: &State, whose: &[(String, Whose)], name: &dyn
         })
         .collect();
     let options: Vec<(&str, &str)> = labels.iter().map(|(p, l)| (p.as_str(), l.as_str())).collect();
-    let pick = components::select(ctx, &options, &state.whose, WHOSE_EVENT);
+    let pick = components::select_toolbar(ctx, &options, &state.whose, WHOSE_EVENT);
     util::set_attr(&pick, "aria-label", &t("repos.whose", &[]));
     util::set_attr(&pick, "data-field", "repos-whose");
     pick
 }
 
-/// What a build asked from here has come to (S5: an action confirms in place).
-fn building(b: &Building, host: &str) -> Element {
+/// What a build asked from here has come to (S5: an action confirms in place), with the way to watch
+/// it: **Open Builds**, which follows the build's runs as they start.
+fn building(ctx: &DomCtx, b: &Building, host: &str) -> Element {
     let line = match b {
-        Building::Starting => components::loading(&t("repos.build_starting", &[("host", host)])),
+        // ⛔ This window walks the steps (`views::repos::build`), and a person is told so.
+        Building::Starting => components::loading(&t("repos.build_walking", &[("host", host)])),
         Building::Started(s) if s.applied.repeated => {
             components::notice(&t("repos.build_repeated", &[("host", host), ("run", &s.applied.run)]))
         }
+        Building::Started(s) if s.steps.len() > 1 => {
+            let done = s.steps.iter().filter(|r| r.reused).count();
+            let (n, done) = (s.steps.len().to_string(), done.to_string());
+            components::success(&t("repos.build_steps", &[("host", host), ("n", &n), ("done", &done), ("run", &s.applied.run)]))
+        }
         Building::Started(s) => components::success(&t("repos.build_started", &[("host", host), ("run", &s.applied.run)])),
         Building::NoBuildFile => components::notice(&t("repos.build_no_file", &[])),
+        Building::Refused => components::error(&t("repos.build_refused", &[("host", host)])),
         Building::Failed(why) => components::error(&t("repos.build_failed", &[("host", host), ("why", why)])),
     };
     util::set_attr(&line, "data-field", "repos-build-state");
-    line
+    if matches!(b, Building::NoBuildFile | Building::Refused) {
+        return line;
+    }
+    let row = util::create_element_with_class("div", "fm-toolbar");
+    util::append(&row, &line);
+    let open = components::button_action(
+        ctx,
+        &t("repos.open_builds", &[]),
+        ButtonKind::Secondary,
+        crate::shell::action::Action::OpenWindow { type_name: crate::shell::views::builds::TYPE_NAME },
+    );
+    util::set_attr(&open, "data-field", "repos-open-builds");
+    util::append(&row, &open);
+    row
 }
 
 /// The repository open, and the others to switch to; the first choice goes back to the list.
@@ -175,7 +199,7 @@ fn repo_pick(ctx: &DomCtx, state: &State, o: &Opened) -> Element {
         options.push((o.id.as_str().to_string(), o.id.as_str().to_string()));
     }
     let refs: Vec<(&str, &str)> = options.iter().map(|(v, l)| (v.as_str(), l.as_str())).collect();
-    let pick = components::select(ctx, &refs, o.id.as_str(), OPEN_EVENT);
+    let pick = components::select_toolbar(ctx, &refs, o.id.as_str(), OPEN_EVENT);
     util::set_attr(&pick, "aria-label", &t("window.repositories", &[]));
     util::set_attr(&pick, "data-field", "repos-repo");
     pick
@@ -336,7 +360,7 @@ fn version_pick(ctx: &DomCtx, o: &Opened, name: &dyn Fn(&str) -> String) -> Elem
     }
     let selected = o.version.map(|v| v.to_hex()).unwrap_or_default();
     let refs: Vec<(&str, &str)> = options.iter().map(|(v, l)| (v.as_str(), l.as_str())).collect();
-    let pick = components::select(ctx, &refs, &selected, VERSION_EVENT);
+    let pick = components::select_toolbar(ctx, &refs, &selected, VERSION_EVENT);
     util::set_attr(&pick, "aria-label", &t("apps.f_version", &[]));
     // go `-15-c` G-15c-2: the versions begin where this peer first saw the folder, not at its git history.
     util::set_attr(&pick, "title", &t("repos.history_note", &[]));
@@ -359,7 +383,7 @@ fn compare_pick(ctx: &DomCtx, o: &Opened) -> Element {
     }
     let selected = o.compare.as_ref().map(|c| c.against.to_hex()).unwrap_or_default();
     let refs: Vec<(&str, &str)> = options.iter().map(|(v, l)| (v.as_str(), l.as_str())).collect();
-    let pick = components::select(ctx, &refs, &selected, COMPARE_EVENT);
+    let pick = components::select_toolbar(ctx, &refs, &selected, COMPARE_EVENT);
     util::set_attr(&pick, "aria-label", &t("repos.compare", &[]));
     util::set_attr(&pick, "data-field", "repos-compare");
     pick

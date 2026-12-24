@@ -205,6 +205,13 @@ pub fn select(ctx: &util::DomCtx, options: &[(&str, &str)], selected: &str, even
     sel
 }
 
+/// [`select`] in a window's toolbar: it shares the row and shrinks ([`theme::TOOLBAR_SELECT`]).
+pub fn select_toolbar(ctx: &util::DomCtx, options: &[(&str, &str)], selected: &str, event: &str) -> Element {
+    let sel = select(ctx, options, selected, event);
+    sel.set_attribute("style", theme::TOOLBAR_SELECT).ok();
+    sel
+}
+
 /// [`select`], sized to its options, for a choice inside a row.
 pub fn select_inline(ctx: &util::DomCtx, options: &[(&str, &str)], selected: &str, event: &str) -> Element {
     let sel = select(ctx, options, selected, event);

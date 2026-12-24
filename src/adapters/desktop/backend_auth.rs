@@ -301,6 +301,10 @@ pub struct BackendAuthObservation {
     pub error: Option<String>,
     /// Classified connected peers (pending / authorized), in `session/*` order.
     pub rows: Vec<PeerAuthRow>,
+    /// ⭐ **Who B says it gave full access**: the keys (identity hex) of its markers
+    /// (`entity_browser_host_settings::access::full_access_prefix`), read with the rows. B's word,
+    /// never this page's memory of having asked (AUDIT-2026-12-17-a, D29).
+    pub full_access: Vec<String>,
 }
 
 impl BackendAuthObservation {
@@ -309,6 +313,7 @@ impl BackendAuthObservation {
             backend_pid: backend_pid.into(),
             error: None,
             rows,
+            full_access: Vec::new(),
         }
     }
 
@@ -317,6 +322,7 @@ impl BackendAuthObservation {
             backend_pid: backend_pid.into(),
             error: Some(message.into()),
             rows: Vec::new(),
+            full_access: Vec::new(),
         }
     }
 
@@ -346,6 +352,9 @@ impl BackendAuthObservation {
             (text("backend"), text(&self.backend_pid)),
             (text("rows"), Value::Array(rows)),
         ];
+        if !self.full_access.is_empty() {
+            fields.push((text("full"), Value::Array(self.full_access.iter().map(text).collect())));
+        }
         match &self.error {
             Some(e) => fields.push((text("error"), text(e))),
             None => fields.push((text("error"), Value::Null)),
@@ -377,6 +386,11 @@ impl BackendAuthObservation {
                         if !s.is_empty() {
                             out.error = Some(s.to_string());
                         }
+                    }
+                }
+                Some("full") => {
+                    if let Some(arr) = v.as_array() {
+                        out.full_access = arr.iter().filter_map(|k| k.as_text().map(str::to_string)).collect();
                     }
                 }
                 Some("rows") => {

@@ -191,6 +191,8 @@ pub struct EntityApp {
     /// somebody happened to open a window the cold boot does not open. Holds its
     /// own watch on the backend-auth prefix (`D27`).
     device_auth: crate::adapters::desktop::device_authorizations::PendingDevices,
+    /// ⭐ Follows every connected peer's grants doorbell and renews on a ring (AUDIT-2026-12-17-a).
+    grant_follower: crate::adapters::connectivity::grant_follower::GrantFollower,
     /// `B-223`: has B stopped answering? Asked app-wide, shown as a live
     /// banner with a Retry. Holds its own watch on the system peer's liveness
     /// prefix (`D27`).
@@ -1521,6 +1523,7 @@ impl EntityApp {
         // Subscribe the backend-auth prefix at boot, so the pending count is
         // readable before any window asks for it (`B-107` step 3, `D27`).
         let device_auth = crate::adapters::desktop::device_authorizations::PendingDevices::new(&peer_manager);
+        let grant_follower = crate::adapters::connectivity::grant_follower::GrantFollower::new(&peer_manager);
         let backend_silence = crate::adapters::desktop::backend_silence::BackendSilence::new(&peer_manager);
         let connectors = crate::adapters::connectivity::connectors::ConnectorRegistry::new(&peer_manager);
         // Capture what this session booted with, BEFORE any frame can run —
@@ -1723,6 +1726,7 @@ impl EntityApp {
             _files_handler: files_handler,
             _feed_handler: feed_handler,
             device_auth,
+            grant_follower,
             backend_silence,
             save_watch: Default::default(),
             connectors,
@@ -1867,6 +1871,9 @@ impl EntityApp {
         // subscribed mirror (so the card repaints) and dedupes, so this is quiet
         // when nothing changed — and it is still the real S↔B liveness probe: a
         // stale link surfaces as the read failing, then self-heals on reconnect.
+        // ⭐ What this page may do on each connected peer, followed (AUDIT-2026-12-17-a): its doorbell,
+        // a renew on a ring, the held token recorded in our tree for every reader to watch.
+        self.grant_follower.tick(&self.peer_manager, crate::base::clock::now_ms());
         #[cfg(target_arch = "wasm32")]
         {
             for (local, backend) in self.device_auth.due(&self.peer_manager) {

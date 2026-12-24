@@ -41,7 +41,7 @@ use serde::Serialize;
 
 use crate::{
     access_log, app_server, connectable_addr, ensure_share_root, local_lan_ip,
-    manager_grant, map_fields, open_grants_requested, persistence, port_mapping, signaling_node,
+    manager_grant, map_fields, open_grants_requested, persistence, policy, port_mapping, signaling_node,
     SHARE_PREFIX, SYSTEM_BACKEND_LABEL,
 };
 
@@ -671,6 +671,9 @@ async fn start_backend_peer(
     // until capabilities are enforced and then 403s — **used to be invisible in a
     // default build.** Since `B-107` the default enforces, so a missing seed
     // policy now breaks in the ordinary run rather than in somebody's opt-in.
+    // What `default` gives beyond the doorbell; written after the build by `policy`, never seeded at it
+    // (a seed only ever ADDS, so turning the rendezvous off left its grant standing).
+    let mut default_grants = Vec::new();
     if serve_signaling {
         let mount = signaling_node::mount(&ws_addr, &peer_id);
         log::info!(
@@ -680,9 +683,8 @@ async fn start_backend_peer(
             &peer_id[..12.min(peer_id.len())],
             mount.endpoint
         );
-        builder = builder
-            .with_seed_policy(mount.seed_policy)
-            .handler(mount.handler);
+        default_grants.extend(mount.seed_policy.into_iter().flat_map(|(_, grants)| grants));
+        builder = builder.handler(mount.handler);
     }
 
     let ctx = Arc::new(
@@ -757,6 +759,15 @@ async fn start_backend_peer(
         None => None,
     };
 
+    // ⭐ **`default` first, every start** (AUDIT-2026-12-17-a): what any peer reaching B gets beyond
+    // the kernel's floor — the grants doorbell, and the rendezvous while B serves one. Written before
+    // every other entry, since each of them includes it (`policy::write`).
+    let mut default = policy::doorbell_grants(&peer_id);
+    default.extend(default_grants);
+    if let Err(e) = policy::write(&ctx, &peer_id, policy::DEFAULT_KEY, &default).await {
+        log::error!("⛔ {e}");
+    }
+
     // Seed the manager grant for S on B's own tree, before the listener opens.
     // The only pre-authored grant in the locked-down posture, and since `B-107`
     // it is **load-bearing in every default build** rather than inert behind an
@@ -766,6 +777,12 @@ async fn start_backend_peer(
     // this same function rather than describing it.
     let bridges = manager_grant::Bridges { terminal: terminal.as_ref().map(|t| t.program.as_str()), builds: builds.is_some() };
     manager_grant::seed_manager_grant(&ctx, &peer_id, &manager_peer_id, bridges).await;
+
+    // ⭐ **The invariant, every start**: every token B ever issued, against its key's entry as it now
+    // stands; what exceeds it is revoked — a bridge turned off while B was down, an entry removed by
+    // hand, or a crash between a write and its revokes (`policy::enforce_all`).
+    policy::enforce_all(&ctx, &peer_id).await;
+
 
     // ⭐ The folder loop (S4.2), on the duty thread. Before the listener, like
     // `app/files`: the loop's first look is a boot pass over what the tree
@@ -1886,6 +1903,16 @@ impl Backend {
         };
         let bridges = manager_grant::Bridges { terminal: shell.as_deref(), builds };
         manager_grant::give_full_access(&ctx, peer_id, peer, bridges).await
+    }
+
+    /// Take full access back from `peer` on `peer_id` (`host_settings`, AUDIT-2026-12-17-a):
+    /// `true` when B removed an entry it had written.
+    pub(crate) async fn take_full_access(&self, peer_id: &str, peer: &str) -> Result<bool, String> {
+        let ctx = {
+            let peers = self.peers.peers.lock().unwrap();
+            peers.get(peer_id).and_then(|bp| bp.runtime.as_ref()).ok_or("this native peer is not running")?.ctx.clone()
+        };
+        manager_grant::take_full_access(&ctx, peer_id, peer).await
     }
 
     /// Apply one setting a caller asked `peer_id` for (`host_settings`). Live ones are applied and

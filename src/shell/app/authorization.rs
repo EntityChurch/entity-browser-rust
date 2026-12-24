@@ -64,6 +64,8 @@ impl EntityApp {
             .collect();
         // B's settings record (`B-376`), read by the same grant and mirrored beside the rows.
         let settings_fut = tree_get(entity_browser_host_settings::record_path(&backend_pid));
+        // …and who B says it gave full access: its markers, listed (AUDIT-2026-12-17-a).
+        let markers_fut = tree_get(entity_browser_host_settings::access::full_access_prefix(&backend_pid));
         wasm_bindgen_futures::spawn_local(derive_and_record_backend_auth(
             session_fut,
             policy_fut,
@@ -71,6 +73,7 @@ impl EntityApp {
             status_fut,
             status_reads,
             settings_fut,
+            markers_fut,
             self.writers.backend_auth.clone(),
             self.writers.event_log.clone(),
             self.device_auth.refusals(),
@@ -169,6 +172,10 @@ async fn derive_and_record_backend_auth(
     )>,
     // B's settings record (`B-376`): mirrored when read, removed when B keeps none or refuses.
     settings_fut: std::pin::Pin<
+        Box<dyn std::future::Future<Output = Result<crate::adapters::entity::ops::ExecuteResponse, String>>>,
+    >,
+    // B's full-access markers, listed: the keys of the peers it says it gave full access.
+    markers_fut: std::pin::Pin<
         Box<dyn std::future::Future<Output = Result<crate::adapters::entity::ops::ExecuteResponse, String>>>,
     >,
     writer: crate::adapters::desktop::backend_auth::BackendAuthWriter,
@@ -328,7 +335,13 @@ async fn derive_and_record_backend_auth(
     // The read reached B and came back — B is live. Liveness is the kernel's:
     // the dispatch that just succeeded keeps `system/peer/status = connected`,
     // and a failed one would have demoted it to `suspect` — no app write here.
-    let obs = crate::adapters::desktop::backend_auth::BackendAuthObservation::ok(&backend_pid, rows);
+    let mut obs = crate::adapters::desktop::backend_auth::BackendAuthObservation::ok(&backend_pid, rows);
+    // An empty prefix is a 404 or an empty listing: nobody was given full access.
+    if let Ok(resp) = markers_fut.await {
+        if resp.result.status == entity_handler::STATUS_OK {
+            obs.full_access = crate::adapters::desktop::backend_auth::parse_listing_keys(&resp.result.result).unwrap_or_default();
+        }
+    }
     refusals.admitted(&backend_pid);
     // B's settings: written every read (an unchanged record is an unchanged write), before the
     // rows' dedupe below, which would skip it. A failed read leaves the last copy: the link is

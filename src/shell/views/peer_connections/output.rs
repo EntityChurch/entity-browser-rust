@@ -63,6 +63,11 @@ pub struct PeerConnectionsOutput {
     pub name_form: Option<NameForm>,
     /// After naming a peer in order to share with it: the next step, said once.
     pub share_next: Option<ShareNext>,
+    /// ⭐ **Every peer a managed native peer says it gave full access** — B's markers, read with its
+    /// ledger, whoever the peer is to this window (named, saved, or neither). The one list *Take back*
+    /// is pressed from (AUDIT-2026-12-17-a): a browser given full access stopped being a Request and,
+    /// unnamed, had no row anywhere — nothing said it held full access, and nothing could end it.
+    pub full_access_holders: Vec<RequestRow>,
     /// Where the last *Give full access* press has got to.
     pub full_access: Option<FullAccess>,
     /// How that peer is shown (`views::display_name`), never its key.
@@ -131,6 +136,8 @@ pub struct NameForm {
 pub enum FullAccess {
     Giving(String),
     Given(String),
+    Taking(String),
+    Taken(String),
     Failed(String, String),
 }
 
@@ -199,6 +206,12 @@ pub struct KnownPeer {
     /// browser already on the list, reached or named, had no button anywhere). `None` when it has
     /// never connected to a peer this app manages.
     pub full_access_host: Option<String>,
+    /// ⭐ **B says it gave this peer full access** (its marker, read with the rows): the row says so
+    /// and offers *Take back* instead of *Give* (AUDIT-2026-12-17-a).
+    pub full_access_held: bool,
+    /// The native peer serves a terminal now, by its own settings record: what the hint may promise
+    /// (`AP83`: the button said *the terminal* on a peer that served none, 12-17).
+    pub full_access_terminal: bool,
 }
 
 /// One row of the connector registry.

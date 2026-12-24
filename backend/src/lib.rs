@@ -61,6 +61,8 @@ pub mod persistence;
 
 /// The manager grant B self-seeds for the front end that designated it.
 pub mod manager_grant;
+// B's one road for changing who may do what on it: write, revoke what it withdrew, ring.
+pub mod policy;
 
 /// Asking the router to forward B's port (PCP / NAT-PMP, RFC 6887).
 pub mod port_mapping;

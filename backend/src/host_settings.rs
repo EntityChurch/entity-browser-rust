@@ -76,9 +76,12 @@ pub async fn install_on(ctx: &Arc<PeerContext>, host: Weak<Backend>) -> Result<R
         vec![
             OperationSpec::new(SET).with_input(SET_TYPE).with_output(ANSWER_TYPE),
             OperationSpec::new(access::GIVE_FULL_ACCESS).with_input(access::FULL_ACCESS_TYPE),
+            OperationSpec::new(access::TAKE_FULL_ACCESS).with_input(access::FULL_ACCESS_TYPE),
         ],
     )
-    .with_description("change one of this native peer's settings, or give a peer full access; the peer applies it and rewrites its record");
+    .with_description(
+        "change one of this native peer's settings, or give a peer full access or take it back; the peer applies it and rewrites its record",
+    );
     ctx.register_handler(spec, body(Arc::downgrade(ctx), host))
         .await
         .map_err(|e| format!("host-settings handler: {e}"))
@@ -91,6 +94,7 @@ fn body(peer: Weak<PeerContext>, host: Weak<Backend>) -> HandlerBody {
         let me = peer.as_ref().map(|p| p.peer_id().to_string()).unwrap_or_default();
         let path = require_single_resource_path(hctx.resource_target.as_ref(), &me, "app/host-settings (the record's path)");
         let giving = (hctx.operation == access::GIVE_FULL_ACCESS).then(|| FullAccess::from_entity(&hctx.params));
+        let taking = (hctx.operation == access::TAKE_FULL_ACCESS).then(|| FullAccess::from_entity(&hctx.params));
         let setting = decode_params(&hctx.params);
         Box::pin(async move {
             let (Some(_peer), Some(host)) = (peer, host) else {
@@ -102,6 +106,9 @@ fn body(peer: Weak<PeerContext>, host: Weak<Backend>) -> HandlerBody {
             };
             if let Some(asked) = giving {
                 return Ok(give(&host, &me, &path, asked).await);
+            }
+            if let Some(asked) = taking {
+                return Ok(take(&host, &me, &path, asked).await);
             }
             if path != record_path(&me) {
                 return Ok(refuse(STATUS_BAD_REQUEST, "invalid_path", "the resource must be this peer's host-settings record"));
@@ -129,6 +136,26 @@ async fn give(host: &Backend, me: &str, path: &str, asked: Result<FullAccess, St
     }
     match host.give_full_access(me, &asked.peer).await {
         Ok(()) => match Entity::new("system/empty", to_ecf(&Value::Null)) {
+            Ok(e) => HandlerResult::ok(e),
+            Err(e) => refuse(STATUS_INTERNAL_ERROR, "internal_error", &e.to_string()),
+        },
+        Err(why) => refuse(STATUS_INTERNAL_ERROR, "not_applied", &why),
+    }
+}
+
+/// `take-full-access`: as [`give`], the resource is the peer's marker and the params name the same
+/// peer. Answered once B has removed the entry and revoked what it gave; taking back what was never
+/// given is not an error.
+async fn take(host: &Backend, me: &str, path: &str, asked: Result<FullAccess, String>) -> HandlerResult {
+    let asked = match asked {
+        Ok(a) => a,
+        Err(why) => return refuse(STATUS_BAD_REQUEST, "invalid_params", &why),
+    };
+    if path != access::full_access_path(me, &asked.peer) {
+        return refuse(STATUS_BAD_REQUEST, "invalid_path", "the resource must be this peer's full-access marker for the peer named");
+    }
+    match host.take_full_access(me, &asked.peer).await {
+        Ok(_) => match Entity::new("system/empty", to_ecf(&Value::Null)) {
             Ok(e) => HandlerResult::ok(e),
             Err(e) => refuse(STATUS_INTERNAL_ERROR, "internal_error", &e.to_string()),
         },

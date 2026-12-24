@@ -245,6 +245,18 @@ This is the path for "does it actually look right on a phone" — not
 just code-soundness. (Used to verify the Peers window
 responsive fix at 390 vs 1280.)
 
+### The desktop itself: `make desktop-press`
+
+The recipe above drives the SPA in Firefox. **The desktop app and its B** are
+driven by `make desktop-press` (`desktop-press/`): the real Tauri binary in
+WebKit, on a display of its own and a private session bus, with B running
+builds on the host's podman. `PRESS=build` presses **Build** on this
+repository and follows it in the Builds window to the end; `PRESS=layout`
+measures the Repositories window. **Run it before telling anyone a desktop
+surface works** — 12-16 (j) found six defects this way that every native,
+WASM and core-rust gate had passed (`run.sh`'s header says what each piece
+is for).
+
 ## Architecture
 
 ```

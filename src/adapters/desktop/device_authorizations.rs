@@ -212,14 +212,23 @@ impl Refusals {
 ///   while somebody waits, backed off when nobody does, and asked **whether or
 ///   not it is connected**, so a dead link surfaces as the read failing;
 /// - a connected peer we do not manage yet: asked at once, then on the idle
-///   cadence, or [`REFRESH_MS_REFUSED`] after it refused.
+///   cadence, or [`REFRESH_MS_REFUSED`] after it refused;
+/// - ⭐ **a peer whose grant to us changed** (`regranted`: the held token
+///   `grant_follower` recorded is not the one last seen): asked NOW, whatever
+///   its cadence, and its refusal forgotten — a grant is followed, never sampled
+///   (AUDIT-2026-12-17-a). The timers above are the net under a silent doorbell.
 fn reads_due(
     now: f64,
     managed: &[(String, bool)],
     connected: &[String],
+    regranted: &[String],
     refusals: &Refusals,
     last: &mut std::collections::HashMap<String, f64>,
 ) -> Vec<String> {
+    for pid in regranted {
+        refusals.admitted(pid);
+        last.remove(pid);
+    }
     let mut targets: Vec<(&str, f64)> = managed
         .iter()
         .map(|(pid, waiting)| (pid.as_str(), if *waiting { REFRESH_MS_ACTIVE } else { REFRESH_MS_IDLE }))
@@ -262,6 +271,8 @@ pub struct PendingDevices {
     /// What the banner last said, so an unchanged count is not a DOM rewrite
     /// every frame.
     shown: Option<usize>,
+    /// The held token last seen per remote (`grant_follower`), so a changed one makes its read due now.
+    held_seen: std::collections::HashMap<String, String>,
     /// ⛔ **The review button's closure, OWNED.** `Closure::forget()` leaks
     /// permanently (D12 / AP1) and the banner lives outside the shadow root, so
     /// there is no `DomCtx.closures` to put it in — this field is that. Replaced
@@ -291,12 +302,15 @@ impl PendingDevices {
             &system_pid,
             crate::adapters::connectivity::peer_liveness::peer_status_prefix(&system_pid),
         );
+        // …and what we hold on each (`grant_follower`): a changed grant is read at once (D27).
+        peers.watch_prefix(&mut watch, &system_pid, crate::app_paths::held_grants_prefix(crate::app_paths::APP_ID, &system_pid));
         Self {
             system_pid,
             last_read: std::collections::HashMap::new(),
             refusals: Refusals::default(),
             watch,
             shown: None,
+            held_seen: std::collections::HashMap::new(),
             #[cfg(target_arch = "wasm32")]
             review_closure: None,
         }
@@ -318,7 +332,15 @@ impl PendingDevices {
             })
             .collect();
         let connected = connected_remotes(peers, &self.system_pid);
-        reads_due(js_sys::Date::now(), &managed, &connected, &self.refusals, &mut self.last_read)
+        let mut regranted = Vec::new();
+        for pid in managed.iter().map(|(p, _)| p).chain(connected.iter()) {
+            let Some(token) = crate::adapters::connectivity::grant_follower::held_token(peers, &self.system_pid, pid) else { continue };
+            if self.held_seen.get(pid) != Some(&token) {
+                self.held_seen.insert(pid.clone(), token);
+                regranted.push(pid.clone());
+            }
+        }
+        reads_due(js_sys::Date::now(), &managed, &connected, &regranted, &self.refusals, &mut self.last_read)
             .into_iter()
             .map(|b| (self.system_pid.clone(), b))
             .collect()
@@ -537,18 +559,18 @@ mod tests {
         let managed = vec![("2KDesk".to_string(), false)];
         let connected = vec!["2KAna".to_string()];
 
-        let mut due = reads_due(0.0, &managed, &connected, &refusals, &mut last);
+        let mut due = reads_due(0.0, &managed, &connected, &[], &refusals, &mut last);
         due.sort();
         assert_eq!(due, ["2KAna", "2KDesk"], "the managed peer (not connected) or the new connection was not asked");
-        assert!(reads_due(1_000.0, &managed, &connected, &refusals, &mut last).is_empty(), "asked every frame");
+        assert!(reads_due(1_000.0, &managed, &connected, &[], &refusals, &mut last).is_empty(), "asked every frame");
 
         // Ana refuses; the desktop has somebody waiting.
         refusals.refused("2KAna");
         let busy = vec![("2KDesk".to_string(), true)];
-        assert_eq!(reads_due(REFRESH_MS_ACTIVE + 1.0, &busy, &connected, &refusals, &mut last), ["2KDesk"]);
+        assert_eq!(reads_due(REFRESH_MS_ACTIVE + 1.0, &busy, &connected, &[], &refusals, &mut last), ["2KDesk"]);
         let t = REFRESH_MS_IDLE + 1.0;
-        assert_eq!(reads_due(t, &busy, &connected, &refusals, &mut last), ["2KDesk"], "a refused peer was asked on the idle cadence");
-        let mut again = reads_due(REFRESH_MS_REFUSED + 1.0, &busy, &connected, &refusals, &mut last);
+        assert_eq!(reads_due(t, &busy, &connected, &[], &refusals, &mut last), ["2KDesk"], "a refused peer was asked on the idle cadence");
+        let mut again = reads_due(REFRESH_MS_REFUSED + 1.0, &busy, &connected, &[], &refusals, &mut last);
         again.sort();
         assert_eq!(
             again,
@@ -557,10 +579,31 @@ mod tests {
         );
 
         // Ana leaves; when she is back she is asked at once.
-        reads_due(REFRESH_MS_REFUSED + 2.0, &busy, &[], &refusals, &mut last);
+        reads_due(REFRESH_MS_REFUSED + 2.0, &busy, &[], &[], &refusals, &mut last);
         assert!(!last.contains_key("2KAna"), "a peer that left kept its timer");
-        let back = reads_due(REFRESH_MS_REFUSED + 3.0, &busy, &connected, &refusals, &mut last);
+        let back = reads_due(REFRESH_MS_REFUSED + 3.0, &busy, &connected, &[], &refusals, &mut last);
         assert_eq!(back, ["2KAna"], "a peer that came back waited out its old timer");
+    }
+
+    /// ⭐ **A grant that changed is read at once** (AUDIT-2026-12-17-a): the operator's browser was
+    /// refused, then given full access, and waited out [`REFRESH_MS_REFUSED`] — ten minutes of a
+    /// window saying it may not read. A changed held grant makes the read due now and forgets the
+    /// refusal.
+    #[test]
+    fn a_changed_grant_is_read_at_once_and_its_refusal_forgotten() {
+        let mut last = std::collections::HashMap::new();
+        let refusals = Refusals::default();
+        let connected = vec!["2KDesk".to_string()];
+        assert_eq!(reads_due(0.0, &[], &connected, &[], &refusals, &mut last), ["2KDesk"]);
+        refusals.refused("2KDesk");
+        assert!(reads_due(REFRESH_MS_IDLE + 1.0, &[], &connected, &[], &refusals, &mut last).is_empty(), "refused, and asked anyway");
+        let regranted = vec!["2KDesk".to_string()];
+        assert_eq!(
+            reads_due(REFRESH_MS_IDLE + 2.0, &[], &connected, &regranted, &refusals, &mut last),
+            ["2KDesk"],
+            "⛔ a grant changed and the page waited out its refusal back-off"
+        );
+        assert!(!refusals.contains("2KDesk"), "the old refusal outlived the grant that replaced it");
     }
 
     /// Who is asked is who the SYSTEM peer is connected to now, by the

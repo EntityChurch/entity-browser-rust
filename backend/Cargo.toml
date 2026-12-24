@@ -127,8 +127,12 @@ entity-sdk-process = { path = "../../entity-core-rust/bindings/sdk-conventions/p
 # `host/workload` for builds on this host (`builds.rs`, arch `-15-q` BR-15q-1): the supervisor, its
 # podman driver and its records, installed only when `config.toml` names a runner.
 entity-sdk-workload = { path = "../../entity-core-rust/bindings/sdk-conventions/workload" }
+# `app/builds` beside it (B-381): a kept run's log and output files, served through the run.
+entity-sdk-builds-handler = { path = "../../entity-core-rust/bindings/sdk-conventions/builds-handler" }
 # A version and a bundle name, as `builds::hold_version` takes and answers them.
 entity-hash = { path = "../../entity-core-rust/core/hash" }
+# Reading B's grants doorbell back (`policy::changed_at`).
+ciborium = "0.2"
 
 [dev-dependencies]
 # Itself, with `test-rig`: the integration tests in `tests/` are a separate

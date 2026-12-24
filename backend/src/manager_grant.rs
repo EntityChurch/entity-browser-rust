@@ -24,10 +24,13 @@
 //! still on, S receives a wildcard grant regardless, so this seed is inert until
 //! the flip — its correctness is proven when debug is retired and S connects.
 
-use entity_capability::{encode_grant_entry, GrantEntry, IdScope, PathScope};
-use entity_ecf::{text, to_ecf, Value};
+use entity_capability::{GrantEntry, IdScope, PathScope};
+#[cfg(test)]
+use entity_ecf::Value;
+#[cfg(test)]
 use entity_entity::Entity;
 use entity_sdk::PeerContext;
+#[cfg(test)]
 use entity_types::TYPE_CAP_POLICY_ENTRY;
 
 use entity_browser_host_settings::access::{self, FullAccess};
@@ -121,7 +124,7 @@ pub struct Bridges<'a> {
 /// - **builds**, only when B serves `host/workload` (`builds`, arch `-15-q`): `apply` and `stop` for
 ///   `container-stack`, and the reads of what a build leaves ([`crate::builds::grant_entries`]). Not
 ///   delegable, as the terminal is not.
-fn build_manager_grant_entity(backend_pid: &str, manager_pid: &str, bridges: Bridges<'_>) -> Result<Entity, String> {
+pub(crate) fn manager_grants(backend_pid: &str, bridges: Bridges<'_>) -> Vec<GrantEntry> {
     let scoped = |p: &str| format!("/{}/{}", backend_pid, p);
     let observe = vec![
         scoped("system/peer/session/*"),
@@ -181,7 +184,7 @@ fn build_manager_grant_entity(backend_pid: &str, manager_pid: &str, bridges: Bri
             readable: true,
             handlers: PathScope::new(vec![crate::host_settings::PATTERN.into()]),
             resources: PathScope::new(vec![format!("{}*", access::full_access_prefix(backend_pid))]),
-            operations: IdScope::new(vec![access::GIVE_FULL_ACCESS.into()]),
+            operations: IdScope::new(vec![access::GIVE_FULL_ACCESS.into(), access::TAKE_FULL_ACCESS.into()]),
             peers: None,
             constraints: None,
             allowances: None,
@@ -303,23 +306,14 @@ fn build_manager_grant_entity(backend_pid: &str, manager_pid: &str, bridges: Bri
     if bridges.builds {
         grants.extend(crate::builds::grant_entries(backend_pid));
     }
-    // Refuses an unreadable grant instead of re-emitting one nobody signed
-    // (§5.2 `grant_readable`, 0.8.3.24). Unreachable from these literals;
-    // propagated because `seed_manager_grant` is fire-and-forget and logs the
-    // `Err` — a panic here would take the desktop backend down at startup.
-    let arr: Vec<Value> = grants
-        .iter()
-        .map(encode_grant_entry)
-        .collect::<Result<_, _>>()
-        .map_err(|e| format!("manager-grant encoding failed: {e}"))?;
-    // Body shape the kernel decodes (`decode_policy_grants_at` reads `grants`;
-    // the `configure` writer requires `peer_pattern` — include both).
-    let data = to_ecf(&Value::Map(vec![
-        (text("grants"), Value::Array(arr)),
-        (text("peer_pattern"), text(manager_pid)),
-    ]));
-    Entity::new(TYPE_CAP_POLICY_ENTRY, data)
-        .map_err(|e| format!("manager-grant entity construction failed: {e}"))
+    grants
+}
+
+/// The manager grant as the policy entity [`crate::policy`] writes, for the tests that decode it the
+/// way the kernel does.
+#[cfg(test)]
+fn build_manager_grant_entity(backend_pid: &str, manager_pid: &str, bridges: Bridges<'_>) -> Result<Entity, String> {
+    crate::policy::entry_entity(manager_pid, &manager_grants(backend_pid, bridges))
 }
 
 /// Author the manager grant onto B's tree at
@@ -343,13 +337,6 @@ pub async fn seed_manager_grant(ctx: &PeerContext, backend_pid: &str, manager_pi
         log::warn!("no manager peer designated for backend {}; skipping manager-grant seed", short(backend_pid));
         return;
     }
-    let entity = match build_manager_grant_entity(backend_pid, manager_pid, bridges) {
-        Ok(e) => e,
-        Err(e) => {
-            log::warn!("{e}");
-            return;
-        }
-    };
     // ⛔ **Under the HEX key, never the Base58 id** (11-30 (j)). The handshake
     // looks the hex key up first and MOVES a Base58 entry there (V7 §3.6 v7.65,
     // `lookup_capability_policy`), so a Base58 seed takes effect once — at the
@@ -357,33 +344,33 @@ pub async fn seed_manager_grant(ctx: &PeerContext, backend_pid: &str, manager_pi
     // lookup never reaches. The operator's B held a pre-`B-33` grant under hex
     // for weeks while every start logged *seeded*. Gate:
     // `a_re_seed_replaces_the_grant_a_first_connection_canonicalized`.
-    let base58_path = format!("/{}/system/capability/policy/{}", backend_pid, manager_pid);
-    let path = match identity_hex(manager_pid) {
-        Some(hex) => format!("/{}/system/capability/policy/{}", backend_pid, hex),
+    let key = match identity_hex(manager_pid) {
+        Some(hex) => hex,
         None => {
             log::warn!(
                 "manager id {} has no recoverable identity hex; seeding under the Base58 id, which a re-seed cannot replace",
                 short(manager_pid)
             );
-            base58_path.clone()
+            manager_pid.to_string()
         }
     };
-    match ctx.store().put_async(&path, entity).await {
+    // Through the one road (`crate::policy`): written, what it withdrew revoked, the doorbell rung.
+    match crate::policy::write(ctx, backend_pid, &key, &manager_grants(backend_pid, bridges)).await {
         Ok(_hash) => log::info!(
             "seeded manager grant for {} on backend {}",
             short(manager_pid),
             short(backend_pid)
         ),
         Err(e) => {
-            log::warn!("failed to seed manager grant at {path}: {e}");
+            log::warn!("{e}");
             return;
         }
     }
     // A Base58 entry left by an earlier build is never read while the hex one
     // exists; removing it keeps one entry per manager in the policy listing.
-    if path != base58_path {
-        if let Err(e) = ctx.store().remove_async(&base58_path).await {
-            log::warn!("could not remove the superseded manager grant at {base58_path}: {e}");
+    if key != manager_pid && ctx.store().has(&crate::policy::entry_path(backend_pid, manager_pid)) {
+        if let Err(e) = crate::policy::remove(ctx, backend_pid, manager_pid).await {
+            log::warn!("could not remove the superseded manager grant under {}: {e}", short(manager_pid));
         }
     }
     reseed_full_access(ctx, backend_pid, bridges).await;
@@ -396,10 +383,7 @@ pub async fn seed_manager_grant(ctx: &PeerContext, backend_pid: &str, manager_pi
 /// is what is written, so nobody gains more than the caller holds (the bound S-15 rule 1 keeps on
 /// `configure`).
 pub async fn give_full_access(ctx: &PeerContext, backend_pid: &str, peer: &str, bridges: Bridges<'_>) -> Result<(), String> {
-    let entity = build_manager_grant_entity(backend_pid, peer, bridges)?;
-    let (entry, _) = ctx
-        .store()
-        .put_async(&access::policy_path(backend_pid, peer), entity)
+    let entry = crate::policy::write(ctx, backend_pid, &access::policy_key(peer), &manager_grants(backend_pid, bridges))
         .await
         .map_err(|e| format!("full access not written: {e}"))?;
     let marker = FullAccess { peer: peer.to_string(), entry: Some(entry.to_hex()) }.to_entity()?;
@@ -408,6 +392,31 @@ pub async fn give_full_access(ctx: &PeerContext, backend_pid: &str, peer: &str, 
         .await
         .map(|_| ())
         .map_err(|e| format!("full access written, its marker not: {e}"))
+}
+
+/// ⭐ **Take full access back from `peer`** (`app/host-settings:take-full-access`): the entry B wrote
+/// is removed through [`crate::policy::remove`] — so every token it gave is revoked and the doorbell
+/// rings — and then the marker. An entry something else wrote since (a share) is left alone; only the
+/// marker goes. `true` when an entry of B's was removed. A crash between the two leaves a marker
+/// naming no entry, which the next start's re-seed drops.
+pub async fn take_full_access(ctx: &PeerContext, backend_pid: &str, peer: &str) -> Result<bool, String> {
+    let marker_at = access::full_access_path(backend_pid, peer);
+    let Some(marker) = ctx.store().get(&marker_at) else {
+        return Ok(false);
+    };
+    let given = FullAccess::from_entity(&marker)?;
+    let key = access::policy_key(peer);
+    let now = ctx.store().bound_hash(&crate::policy::entry_path(backend_pid, &key)).map(|h| h.to_hex());
+    let ours = now.is_some() && now == given.entry;
+    if ours {
+        crate::policy::remove(ctx, backend_pid, &key).await?;
+    }
+    ctx.store()
+        .remove_async(&marker_at)
+        .await
+        .map_err(|e| format!("full access taken back, its marker not removed: {e}"))?;
+    log::info!("took full access back from {} on backend {}", short(peer), short(backend_pid));
+    Ok(ours)
 }
 
 /// ⭐ **Full access stays what the manager holds**: every marked peer's entry is rebuilt with the
@@ -539,16 +548,29 @@ mod tests {
         let workload = entity_sdk_workload::PATTERN.to_string();
         assert!(!off.iter().any(|g| g.handlers.include.contains(&workload)), "a B serving no builds grants none");
         let on = decode_grants(&build_manager_grant_entity("BPID", "SPID", Bridges { terminal: None, builds: true }).unwrap());
-        assert_eq!(on.len(), off.len() + 3, "apply and stop, the reads, the subscription");
+        assert_eq!(on.len(), off.len() + 4, "apply and stop, the reads, the subscription, the bytes");
         let apply: Vec<_> = on.iter().filter(|g| g.handlers.include.contains(&workload)).collect();
         assert_eq!(apply.len(), 1);
         assert_eq!(apply[0].resources.include, vec!["/BPID/host/workload/*".to_string()]);
         let kinds = apply[0].allowances.as_ref().and_then(|a| a.get("payload_kinds")).cloned();
         assert_eq!(kinds, Some(Value::Array(vec![Value::Text("container-stack".into())])));
+        let reach = apply[0].allowances.as_ref().and_then(|a| a.get("reach")).cloned();
+        assert_eq!(
+            reach,
+            Some(Value::Map(vec![(Value::Text("connect".into()), Value::Text("any".into()))])),
+            "a build step that asks is given the network (WORKLOAD §20)"
+        );
         let reads = on.iter().find(|g| g.resources.include.contains(&"/BPID/app/builds/*".to_string())).expect("the reads");
         assert_eq!(reads.handlers.include, vec!["system/tree".to_string()]);
         assert_eq!(reads.operations.include, vec!["get".to_string()]);
         assert!(reads.resources.include.contains(&"/BPID/app/file-bundle/held/*".to_string()));
+        // B-381: a run's log and output files, through the kept runs alone — no content namespace.
+        let bytes = on
+            .iter()
+            .find(|g| g.handlers.include.contains(&entity_sdk_builds_handler::PATTERN.to_string()))
+            .expect("the bytes, through the run");
+        assert_eq!(bytes.resources.include, vec!["/BPID/app/builds/runs/*".to_string()]);
+        assert_eq!(bytes.operations.include, vec![entity_sdk_builds_handler::GET_REQUEST.to_string()]);
     }
 
     /// `B-375`: no terminal is granted unless B serves one; when it does, ONE `host/process` entry

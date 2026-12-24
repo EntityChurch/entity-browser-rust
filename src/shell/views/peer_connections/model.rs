@@ -471,6 +471,8 @@ impl PeerConnectionsModel {
                 group: RowGroup::NotNamed,
                 sees_nothing: false,
                 full_access_host: None,
+                full_access_held: false,
+                full_access_terminal: false,
             })
             .collect();
 
@@ -531,6 +533,8 @@ impl PeerConnectionsModel {
                 group: RowGroup::NotNamed,
                 sees_nothing: false,
                 full_access_host: None,
+                full_access_held: false,
+                full_access_terminal: false,
             });
         }
         // A registry row for the desktop's own peer is the same peer: native,
@@ -555,6 +559,9 @@ impl PeerConnectionsModel {
         let mut sees_nothing: Vec<String> = Vec::new();
         // Every peer B has a session record for, pending or not: whom a full grant can be given to.
         let mut on_host: Vec<(String, String)> = Vec::new();
+        // ⭐ …and the ones B says it gave full access, by its markers (AUDIT-2026-12-17-a, D29).
+        let mut held_full: Vec<String> = Vec::new();
+        let mut full_access_holders: Vec<RequestRow> = Vec::new();
         for managed in crate::adapters::desktop::device_authorizations::managed_peers(peers, &sys) {
             let path = crate::app_paths::backend_auth_entry_path(crate::app_paths::APP_ID, &sys, &managed);
             let Some(obs) = peers
@@ -568,6 +575,22 @@ impl PeerConnectionsModel {
             }
             sees_nothing.extend(obs.pending().filter_map(|r| r.remote_pid.clone()));
             on_host.extend(obs.rows.iter().filter_map(|r| r.remote_pid.clone().map(|pid| (pid, managed.clone()))));
+            held_full.extend(
+                obs.rows
+                    .iter()
+                    .filter(|r| obs.full_access.contains(&r.peer_id))
+                    .filter_map(|r| r.remote_pid.clone()),
+            );
+            full_access_holders.extend(obs.rows.iter().filter(|r| obs.full_access.contains(&r.peer_id)).map(|r| RequestRow {
+                label: r
+                    .remote_pid
+                    .as_deref()
+                    .map(|pid| row_label(crate::adapters::connectivity::connections::read_name(peers, pid).as_deref(), None, pid))
+                    .unwrap_or_else(|| crate::i18n::t("peerconn.request_checking", &[])),
+                key: r.peer_id.clone(),
+                host: managed.clone(),
+                remote_pid: r.remote_pid.clone(),
+            }));
             let as_row = |r: crate::adapters::desktop::peer_auth::PeerAuthRow| RequestRow {
                 label: r
                     .remote_pid
@@ -600,6 +623,14 @@ impl PeerConnectionsModel {
             kp.full_access_host = (!own_desktop)
                 .then(|| on_host.iter().find(|(pid, _)| *pid == kp.remote_pid).map(|(_, host)| host.clone()))
                 .flatten();
+            kp.full_access_held = kp.full_access_host.is_some() && held_full.contains(&kp.remote_pid);
+            kp.full_access_terminal = kp.full_access_host.as_ref().is_some_and(|host| {
+                let path = crate::app_paths::backend_settings_entry_path(crate::app_paths::APP_ID, &sys, host);
+                peers
+                    .get_entity(&sys, &path)
+                    .and_then(|e| entity_browser_host_settings::HostSettingsRecord::from_entity(&e).ok())
+                    .is_some_and(|r| r.terminal_serving)
+            });
         }
         // A request is shown once, in Requests; a saved-but-unnamed row for the
         // same peer would be the same peer twice.
@@ -694,7 +725,7 @@ impl PeerConnectionsModel {
         };
         let full_access = self.full_access.lock().unwrap().clone();
         let full_access_name = full_access.as_ref().map_or_else(String::new, |f| {
-            let (FullAccess::Giving(p) | FullAccess::Given(p) | FullAccess::Failed(p, _)) = f;
+            let (FullAccess::Giving(p) | FullAccess::Given(p) | FullAccess::Taking(p) | FullAccess::Taken(p) | FullAccess::Failed(p, _)) = f;
             crate::shell::views::display_name(peers, p)
         });
         PeerConnectionsOutput {
@@ -731,26 +762,30 @@ impl PeerConnectionsModel {
                 peer,
             }),
             full_access_name,
+            full_access_holders,
             full_access,
         }
     }
 
-    /// ⭐ **Ask the native peer to give the peer of a Requests row full access**: what this window's
-    /// peer holds there, kept current by that peer (`entity_browser_host_settings::access`). `value`
-    /// is `"{host}\x1f{peer}"`. `dirty` redraws on the answer.
-    pub fn give_full_access(&self, peers: &Peers, value: &str, dirty: crate::adapters::entity::window_watch::DirtyFlag) {
+    /// ⭐ **Ask the native peer to give the peer of a row full access, or take it back**: what this
+    /// window's peer holds there, kept current by that peer, and ended at once with every token it gave
+    /// (`entity_browser_host_settings::access`, AUDIT-2026-12-17-a). `value` is `"{host}\x1f{peer}"`.
+    /// `dirty` redraws on the answer; the row's state is B's marker, read with its ledger.
+    pub fn full_access(&self, peers: &Peers, value: &str, take: bool, dirty: crate::adapters::entity::window_watch::DirtyFlag) {
         let Some((host, peer)) = value.split_once('\u{1f}') else { return };
         // The system peer's handle: the peer B's manager grant names.
         let Some(d) = peers.primary_dispatch_handle() else { return };
-        *self.full_access.lock().unwrap() = Some(FullAccess::Giving(peer.to_string()));
-        let (host, slot, given, peer) = (host.to_string(), self.full_access.clone(), peer.to_string(), peer.to_string());
+        *self.full_access.lock().unwrap() =
+            Some(if take { FullAccess::Taking(peer.to_string()) } else { FullAccess::Giving(peer.to_string()) });
+        let (host, slot, asked, peer) = (host.to_string(), self.full_access.clone(), peer.to_string(), peer.to_string());
         crate::shell::windowing::act::act(
-            async move { entity_browser_host_settings::access::give_full_access(&d, &host, &given).await },
+            async move { entity_browser_host_settings::access::set_full_access(&d, &host, &asked, !take).await },
             move |r| {
                 if let Err(why) = &r {
-                    tracing::warn!(peer = %peer, error = %why, "full access: not given");
+                    tracing::warn!(peer = %peer, take, error = %why, "full access: not changed");
                 }
                 *slot.lock().unwrap() = Some(match r {
+                    Ok(()) if take => FullAccess::Taken(peer),
                     Ok(()) => FullAccess::Given(peer),
                     Err(why) => FullAccess::Failed(peer, why),
                 });

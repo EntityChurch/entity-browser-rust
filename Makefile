@@ -758,14 +758,21 @@ TAURI_RUN_ENV = $(foreach v,\
 # its files changed, nothing on a restart with nothing changed. The Repositories window reads them
 # from the native peer.
 #   make tauri-apps-run APPS_SRC=../entity-apps/dist REPOS="../entity-apps ../entity-core-rust"
+# ⭐ The word `core-pin` is core-rust at tools/core-rust.pin (its archive, `CORE_PIN_DIR`), versioned
+# under the name `entity-core-rust`: what this repository builds against (`B-381`). `../entity-core-rust`
+# is the checkout next door as it stands, which another seat may be editing. Either way B builds
+# whatever version it holds, and the run records it (`built_from`):
+#   make host-run REPOS=". core-pin"
 REPOS ?=
-$(foreach d,$(REPOS),$(if $(wildcard $(d)/.),,$(error REPOS: $(d) is not a directory)))
-_repos_run = $(if $(strip $(REPOS)),-e ENTITY_BROWSER_REPOS=/repos-src $(foreach d,$(REPOS),-v $(abspath $(wildcard $(d))):/repos-src/$(notdir $(abspath $(wildcard $(d)))):ro),)
+$(foreach d,$(REPOS),$(if $(filter core-pin,$(d)),$(if $(CORE_PIN_DIR),,$(error REPOS: core-pin needs the pinned core-rust (drop CORE_RUST_REF=live / NATIVE=1))),$(if $(wildcard $(d)/.),,$(error REPOS: $(d) is not a directory))))
+_repo_path = $(if $(filter core-pin,$(1)),$(CORE_PIN_DIR),$(abspath $(wildcard $(1))))
+_repo_name = $(if $(filter core-pin,$(1)),entity-core-rust,$(notdir $(abspath $(wildcard $(1)))))
+_repos_run = $(if $(strip $(REPOS)),-e ENTITY_BROWSER_REPOS=/repos-src $(foreach d,$(REPOS),-v $(call _repo_path,$(d)):/repos-src/$(call _repo_name,$(d)):ro),)
 # `make host-run REPOS=…`: the same sources for a B on the host. B reads ENTITY_BROWSER_REPOS as a
 # directory of sources, so it is a directory of links, one per source under its own name, made
 # again on every run (a source dropped from REPOS is no longer versioned). Under ~/.cache, never /tmp.
 HOST_REPOS_DIR := $(HOME)/.cache/entity-browser-host-repos
-_repos_host_links = rm -rf "$(HOST_REPOS_DIR)" && mkdir -p "$(HOST_REPOS_DIR)" $(foreach d,$(REPOS),&& ln -s "$(abspath $(wildcard $(d)))" "$(HOST_REPOS_DIR)/$(notdir $(abspath $(wildcard $(d))))")
+_repos_host_links = rm -rf "$(HOST_REPOS_DIR)" && mkdir -p "$(HOST_REPOS_DIR)" $(foreach d,$(REPOS),&& ln -s "$(call _repo_path,$(d))" "$(HOST_REPOS_DIR)/$(call _repo_name,$(d))")
 _repos_host_env = $(if $(strip $(REPOS)),ENTITY_BROWSER_REPOS="$(HOST_REPOS_DIR)" ,)
 
 # Launch a WebKitGTK/GTK binary ($(1)) from INSIDE the image onto the host's
@@ -2188,6 +2195,24 @@ desktop-probe: wasm
 	   --webdriver $(strip $(WEBDRIVER)) \
 	   --browser $(if $(DESKTOP_BROWSER),$(DESKTOP_BROWSER),firefox) \
 	   --url http://$$HOST_IP:$(DESKTOP_PROBE_PORT)/
+
+# `make desktop-press` — THE DESKTOP ITSELF, driven as a person drives it (`B-381`, 12-16 (j)): the
+# Tauri binary and its B, on a display of their own (`kwin_wayland --virtual`) and a private session
+# bus, through WebKit's own WebDriver. `PRESS=build` (the default) opens Repositories on B, presses
+# **Build** on this repository and follows the build in the Builds window to its end; `PRESS=layout`
+# measures the Repositories window with a long file open at three widths. Screenshots and a timeline
+# land in PRESS_OUT. Needs a Wayland session's runtime dir, `kwin_wayland`, `WebKitWebDriver` and
+# Python selenium on the host; B runs this repository's build on the host's podman, as it does for you.
+# Every process it starts is bounded by PRESS_BOUND seconds, the display and the driver included.
+#
+#   make desktop-press
+#   make desktop-press PRESS=layout PRESS_OUT=~/.cache/scratch/press-layout PRESS_BOUND=300
+PRESS ?= build
+PRESS_OUT ?= $(HOME)/.cache/scratch/desktop-press
+PRESS_BOUND ?= 2400
+.PHONY: desktop-press
+desktop-press: tauri
+	@sh tools/e2e/desktop-press/run.sh $(PRESS) $(TAURI_BIN) $(PRESS_OUT) $(PRESS_BOUND)
 
 # RTC_SLOT — which parallel copy of the WebRTC rig every target below uses.
 #

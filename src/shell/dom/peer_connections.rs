@@ -59,6 +59,7 @@ pub fn render(container: &Element, output: &PeerConnectionsOutput, ctx: &DomCtx)
     render_name_form(&wrapper, output, ctx);
     render_share_next(&wrapper, output, ctx);
     render_requests(&wrapper, output, ctx);
+    render_full_access(&wrapper, output, ctx);
     render_this_device(&wrapper, output, ctx);
     render_group(&wrapper, output, ctx, "peerconn.known_peers", |g| matches!(g, RowGroup::Person(_)));
     render_group(&wrapper, output, ctx, "peerconn.not_named", |g| *g == RowGroup::NotNamed);
@@ -139,6 +140,41 @@ fn render_share_next(parent: &Element, output: &PeerConnectionsOutput, ctx: &Dom
 /// ⭐ **Requests** (`REFERENCE-CONNECTIONS-UI` §5): someone new connected to this
 /// desktop and sees nothing. Two acts, and neither is *allow*: **Share…**, which
 /// asks for a name first, and **Ignore**. Hidden when there is nobody.
+/// ⭐ **Full access** (AUDIT-2026-12-17-a): every peer a managed native peer says it gave full access,
+/// by its markers, and *Take back* on each. Hidden when nobody holds it.
+fn render_full_access(parent: &Element, output: &PeerConnectionsOutput, ctx: &DomCtx) {
+    if output.full_access_holders.is_empty() {
+        return;
+    }
+    let card = components::card(&crate::i18n::t("peerconn.full_access_held", &[]));
+    card.set_attribute("data-key", "pc-full-access").ok();
+    card.set_attribute("data-field", "full-access").ok();
+    util::append(&card, &components::hint_line(&crate::i18n::t("peerconn.full_access_card_hint", &[])));
+    for h in &output.full_access_holders {
+        let row = util::create_element("div");
+        row.set_attribute("style", theme::BTN_ROW).ok();
+        row.set_attribute("data-field", "full-access-holder").ok();
+        row.set_attribute("data-key", &format!("fa|{}|{}", h.host, h.key)).ok();
+        let label = util::create_element("span");
+        util::set_text(&label, &h.label);
+        util::append(&row, &label);
+        if let Some(pid) = &h.remote_pid {
+            let take = components::button_value(
+                ctx,
+                &crate::i18n::t("peerconn.full_access_take", &[]),
+                components::ButtonKind::Secondary,
+                "full_access_take",
+                &format!("{}\u{1f}{pid}", h.host),
+            );
+            take.set_attribute("data-field", "full-access-take").ok();
+            take.set_attribute("title", &crate::i18n::t("peerconn.full_access_take_hint", &[])).ok();
+            util::append(&row, &take);
+        }
+        util::append(&card, &row);
+    }
+    util::append(parent, &card);
+}
+
 fn render_requests(parent: &Element, output: &PeerConnectionsOutput, ctx: &DomCtx) {
     if output.requests.is_empty() && output.requests_error.is_none() && output.full_access.is_none() {
         return;
@@ -151,6 +187,8 @@ fn render_requests(parent: &Element, output: &PeerConnectionsOutput, ctx: &DomCt
         let (el, done) = match f {
             FullAccess::Giving(_) => (components::loading(&crate::i18n::t("peerconn.full_access_giving", &[("peer", &output.full_access_name)])), false),
             FullAccess::Given(_) => (components::success(&crate::i18n::t("peerconn.full_access_given", &[("peer", &output.full_access_name)])), true),
+            FullAccess::Taking(_) => (components::loading(&crate::i18n::t("peerconn.full_access_taking", &[("peer", &output.full_access_name)])), false),
+            FullAccess::Taken(_) => (components::success(&crate::i18n::t("peerconn.full_access_taken", &[("peer", &output.full_access_name)])), true),
             FullAccess::Failed(_, why) => (
                 components::error(&crate::i18n::t("peerconn.full_access_failed", &[("peer", &output.full_access_name), ("why", why)])),
                 true,
@@ -525,17 +563,28 @@ fn rows_table(card: &Element, rows: &[&KnownPeer], output: &PeerConnectionsOutpu
             }
             // ⭐ The same one button a Request carries, on any row whose peer has connected to a
             // native peer this app manages (operator 12-15 (b)).
+            // ⭐ Once B says it gave full access (its marker), the row says so — B's word, never this
+            // window's memory of the press (AUDIT-2026-12-17-a).
             if let Some(host) = &kp.full_access_host {
-                let full = components::button_value(
-                    ctx,
-                    &crate::i18n::t("peerconn.full_access", &[]),
-                    components::ButtonKind::Secondary,
-                    "full_access",
-                    &format!("{host}\u{1f}{}", kp.remote_pid),
-                );
-                full.set_attribute("data-field", "row-full-access").ok();
-                full.set_attribute("title", &crate::i18n::t("peerconn.full_access_hint", &[])).ok();
-                util::append(&wrap, &full);
+                let value = format!("{host}\u{1f}{}", kp.remote_pid);
+                if kp.full_access_held {
+                    let held = components::state_mark(&crate::i18n::t("peerconn.full_access_held", &[]), "full-access");
+                    held.set_attribute("data-field", "row-full-access-held").ok();
+                    util::append(&wrap, &held);
+                    // Taken back from the Full access card, the one list of who holds it.
+                } else {
+                    let full = components::button_value(
+                        ctx,
+                        &crate::i18n::t("peerconn.full_access", &[]),
+                        components::ButtonKind::Secondary,
+                        "full_access",
+                        &value,
+                    );
+                    full.set_attribute("data-field", "row-full-access").ok();
+                    let hint = if kp.full_access_terminal { "peerconn.full_access_hint" } else { "peerconn.full_access_hint_no_terminal" };
+                    full.set_attribute("title", &crate::i18n::t(hint, &[])).ok();
+                    util::append(&wrap, &full);
+                }
             }
             if kp.forgettable {
                 let btn = components::button_action(

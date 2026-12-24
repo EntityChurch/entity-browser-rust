@@ -270,7 +270,13 @@ pub trait WindowView {
     /// `shell::dom::morph`). Opt in once the window's closures read their element
     /// at event time and capture none (the morph discards the fresh copy). Its
     /// scroll, focus and open disclosures then survive with no keeper.
-    fn redraws_in_place(&self) -> bool { false }
+    ///
+    /// ⛔ **No default, on purpose.** It had one (`false`), every window but one
+    /// opted in, and the one that did not — Builds, `B-381` — shipped a *Details*
+    /// that closed on every answer, and was patched with a model-held toggle
+    /// instead of opted in. A new window now states its answer or does not
+    /// compile; `false` needs a reason beside it.
+    fn redraws_in_place(&self) -> bool;
 
     /// **What this window is showing, for its scroll positions.** Every area a
     /// person scrolls in a window keeps its place across a rebuild, per scope:
@@ -946,6 +952,9 @@ mod tests {
         fn type_name(&self) -> &'static str {
             "Dummy"
         }
+        fn redraws_in_place(&self) -> bool {
+            false // a test fixture; nothing is drawn
+        }
         fn peer_id(&self) -> &str {
             ""
         }
@@ -991,6 +1000,9 @@ mod tests {
         fn type_name(&self) -> &'static str {
             self.type_name
         }
+        fn redraws_in_place(&self) -> bool {
+            false // a test fixture; nothing is drawn
+        }
         fn peer_id(&self) -> &str {
             &self.peer_id
         }
@@ -1031,6 +1043,9 @@ mod tests {
         }
         fn type_name(&self) -> &'static str {
             "Player"
+        }
+        fn redraws_in_place(&self) -> bool {
+            false // a test fixture; nothing is drawn
         }
         fn peer_id(&self) -> &str {
             "p"
@@ -1478,6 +1493,9 @@ mod tests {
             fn type_name(&self) -> &'static str {
                 "Hydrating"
             }
+            fn redraws_in_place(&self) -> bool {
+                false // a test fixture; nothing is drawn
+            }
             fn peer_id(&self) -> &str {
                 ""
             }
@@ -1553,6 +1571,9 @@ mod tests {
             }
             fn type_name(&self) -> &'static str {
                 "Aimable"
+            }
+            fn redraws_in_place(&self) -> bool {
+                false // a test fixture; nothing is drawn
             }
             fn peer_id(&self) -> &str {
                 ""

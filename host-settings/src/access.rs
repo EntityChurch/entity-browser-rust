@@ -30,12 +30,16 @@ use entity_sdk_dispatch::remote_read::{remote_execute, resource_opts};
 
 /// The operation on [`crate::PATTERN`].
 pub const GIVE_FULL_ACCESS: &str = "give-full-access";
+/// ⭐ **Take it back**: B removes the entry it wrote for that peer and its marker, and revokes every
+/// token the peer holds that the entry gave (`entity-browser-backend`'s `policy`). The peer is left
+/// with what B's `default` gives. Same params and resource as [`GIVE_FULL_ACCESS`].
+pub const TAKE_FULL_ACCESS: &str = "take-full-access";
 /// The request (`{peer}`) and the marker B keeps (`{peer, entry}`).
 pub const FULL_ACCESS_TYPE: &str = "app/host-settings/full-access";
 
 /// The key the kernel files `peer`'s policy entry under: its identity hash where the id derives one,
 /// else the id (`entity_sdk_files::share::policy_key_for`, the same rule).
-fn policy_key(peer: &str) -> String {
+pub fn policy_key(peer: &str) -> String {
     entity_crypto::PeerId::from(peer).identity_hex_local().unwrap_or_else(|| peer.to_string())
 }
 
@@ -53,6 +57,17 @@ pub fn full_access_prefix(host: &str) -> String {
 pub fn full_access_path(host: &str, peer: &str) -> String {
     format!("{}{}", full_access_prefix(host), policy_key(peer))
 }
+
+/// ⭐⭐ **B's doorbell for grants**: `/{host}/app/entity-browser/host/grants-changed`, rewritten after
+/// every grant B writes or removes, once the tokens it withdrew are revoked (AUDIT-2026-12-17-a).
+/// B's `default` entry lets every connected peer read and subscribe to this one record, so a peer
+/// learns at once that what it may do on B changed, and renews. It says *when*, never *whose*.
+pub fn grants_changed_path(host: &str) -> String {
+    format!("/{host}/app/{}/host/grants-changed", entity_sdk_convention::app_paths::CONVENTION_NS)
+}
+
+/// The doorbell's entity type: `{changed_at}`, milliseconds, strictly increasing.
+pub const GRANTS_CHANGED_TYPE: &str = "app/host-settings/grants-changed";
 
 /// What B keeps for a peer it gave full access: who, and the hash (hex) of the policy entry it
 /// wrote, so a re-seed can tell its own entry from one something else wrote since.
@@ -100,6 +115,34 @@ pub async fn give_full_access(d: &DispatchHandle, host: &str, peer: &str) -> Res
         return Err(format!("refused: {}", crate::refusal_text(&r)));
     }
     Ok(())
+}
+
+/// **Ask `host` to take full access back from `peer`.** Answered once the peer's tokens are revoked.
+pub async fn take_full_access(d: &DispatchHandle, host: &str, peer: &str) -> Result<(), String> {
+    let params = FullAccess { peer: peer.to_string(), entry: None }.to_entity()?;
+    let r = remote_execute(
+        d,
+        crate::handler_uri(host),
+        TAKE_FULL_ACCESS.to_string(),
+        params,
+        resource_opts(&full_access_path(host, peer)),
+    )
+    .await
+    .map_err(|e| e.to_string())?;
+    if r.status >= 300 {
+        return Err(format!("refused: {}", crate::refusal_text(&r)));
+    }
+    Ok(())
+}
+
+/// **`peer` holds full access on `host`, or no longer does**: [`give_full_access`] or
+/// [`take_full_access`], the one verb a surface calls with what the person chose.
+pub async fn set_full_access(d: &DispatchHandle, host: &str, peer: &str, held: bool) -> Result<(), String> {
+    if held {
+        give_full_access(d, host, peer).await
+    } else {
+        take_full_access(d, host, peer).await
+    }
 }
 
 #[cfg(test)]

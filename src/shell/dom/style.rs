@@ -98,10 +98,15 @@ select optgroup {
 .fm-split {
     display: grid;
     grid-template-columns: minmax(160px, 26%) minmax(0, 1fr);
+    grid-template-rows: minmax(320px, 1fr);
     gap: 8px;
     flex: 1 1 auto;
     min-height: 0;
 }
+/* Neither side's content sizes the rows (`contain: size`): a long file or a deep tree scrolls inside
+   its own side, in either layout. Without it the stacked layout grew to the file's length (operator
+   12-16 (i): "blows out the window as long as the file"). */
+.fm-split > .fm-tree, .fm-split > .fm-pane { contain: size; }
 .fm-tree {
     display: flex;
     flex-direction: column;
@@ -210,7 +215,7 @@ select optgroup {
 .fm-wrap[data-drop-over] .fm-main { outline: 2px dashed var(--accent, #7aa2f7); outline-offset: 4px; }
 @container (max-width: NARROW_CONTENT) {
     .fm { grid-template-columns: 1fr; }
-    .fm-split { grid-template-columns: 1fr; grid-template-rows: minmax(120px, 35%) minmax(0, 1fr); }
+    .fm-split { grid-template-columns: 1fr; grid-template-rows: minmax(120px, 35%) minmax(240px, 1fr); }
     .fm-tree { border-inline-end: none; border-bottom: 1px solid var(--border, #333); padding: 0 0 4px; }
     .fm-side { flex-direction: row; flex-wrap: wrap; border-inline-end: none; border-bottom: 1px solid var(--border, #333); padding: 0 0 6px; }
     .fm-side .btn-plain { width: auto; }
