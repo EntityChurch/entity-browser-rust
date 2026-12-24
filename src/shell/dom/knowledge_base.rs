@@ -363,6 +363,8 @@ fn render_draft_form(parent: &Element, draft: &DraftInitial, ctx: &DomCtx) {
         let wid = ctx.window_id;
         let parent_ref = parent.clone();
         ctx.listen(&save_btn, "click", move |_| {
+            // The live form: in a window redrawn in place the one this was built on is discarded.
+            let parent_ref = crate::shell::dom::morph::live(&parent_ref);
             let title = read_field_value(&parent_ref, "title");
             let content = read_field_value(&parent_ref, "content");
             let packed = format!("{}{}{}", title, SAVE_FIELD_SEP, content);

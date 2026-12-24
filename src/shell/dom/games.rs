@@ -398,6 +398,10 @@ pub fn render_grid(container: &Element, ctx: &DomCtx, view: &GridView) {
     // What a gate reads to know the GRID is drawn (and not the player, a panel
     // or *Opening…*), now that no filter is a `data-chip` button (`B-257` U3).
     util::set_attr(&wrap, "data-view", "grid");
+    // Keyed, and so is every block in it that comes and goes: an unkeyed one
+    // that appears takes over the element below it — the search box being
+    // typed in, an open select (`B-270`).
+    util::set_attr(&wrap, "data-key", "apps-grid");
 
     // ⭐ **The scope tabs, with the launcher-level panels at the right**
     // (`B-257` U3, design (b) §2): *My apps* · *Search the registry* are two
@@ -407,6 +411,7 @@ pub fn render_grid(container: &Element, ctx: &DomCtx, view: &GridView) {
     let scope = scope_row(ctx, chrome, registry_pinned, view.in_registry, title);
     let title_in_row = scope.as_ref().is_some_and(|(_, t)| *t);
     if let Some((row, _)) = scope {
+        util::set_attr(&row, "data-key", "apps-scope");
         util::append(&wrap, &row);
     }
 
@@ -439,6 +444,7 @@ pub fn render_grid(container: &Element, ctx: &DomCtx, view: &GridView) {
             util::set_attr(&b, "data-added", if control.added { "true" } else { "false" });
             util::append(&row, &b);
         }
+        util::set_attr(&row, "data-key", "apps-back");
         util::append(&wrap, &row);
         // ⭐⭐ **The sentence the operator asked for twice.** A heading that
         // names a publisher says where you are; it does not say that being here
@@ -452,10 +458,9 @@ pub fn render_grid(container: &Element, ctx: &DomCtx, view: &GridView) {
         // *you are in somebody else's catalog* are one fact, and two fields for
         // one fact is how a surface ends up with a note and no way out (or
         // worse, the other way round).
-        util::append(
-            &wrap,
-            &crate::shell::dom::components::hint_line(&crate::i18n::t("apps.browse_note", &[])),
-        );
+        let note = crate::shell::dom::components::hint_line(&crate::i18n::t("apps.browse_note", &[]));
+        util::set_attr(&note, "data-key", "apps-browse-note");
+        util::append(&wrap, &note);
     }
 
     // The heading — unless the scope row already said it, or the *My apps*
@@ -466,6 +471,7 @@ pub fn render_grid(container: &Element, ctx: &DomCtx, view: &GridView) {
         let title_el = util::create_element("div");
         util::set_attr(&title_el, "style", crate::shell::dom::theme::PANEL_TITLE);
         util::set_text(&title_el, title);
+        util::set_attr(&title_el, "data-key", "apps-title");
         util::append(&wrap, &title_el);
     }
 
@@ -475,6 +481,7 @@ pub fn render_grid(container: &Element, ctx: &DomCtx, view: &GridView) {
     if let Some(line) = unreachable {
         let el = crate::shell::dom::components::hint_line(line);
         util::set_attr(&el, "data-field", "apps-unreachable");
+        util::set_attr(&el, "data-key", "apps-unreachable");
         util::append(&wrap, &el);
     }
 
@@ -503,14 +510,17 @@ pub fn render_grid(container: &Element, ctx: &DomCtx, view: &GridView) {
             );
             util::set_attr(&b, "data-control", "walk-more");
             util::append(&row, &b);
+            util::set_attr(&row, "data-key", "apps-walk-more");
             util::append(&wrap, &row);
         }
     }
     if let Some(s) = search {
         let (row, _input) = search_row(ctx, s.query);
+        util::set_attr(&row, "data-key", "apps-search");
         util::append(&wrap, &row);
     }
     if let Some(row) = filter_row(ctx, chips, filter, publishers, publisher_filter, debug, layout) {
+        util::set_attr(&row, "data-key", "apps-filter");
         util::append(&wrap, &row);
     }
 
@@ -703,8 +713,12 @@ pub fn render_grid(container: &Element, ctx: &DomCtx, view: &GridView) {
             // Which app, for a gate that has to pick one.
             util::set_attr(&details, "data-selection", &selection);
             util::append(&holder, &details);
+            // Keyed: a catalog landing or a search narrowing moves the tiles,
+            // and a focused tile must stay its app (`B-270`).
+            util::set_attr(&holder, "data-key", &format!("app-{selection}"));
             util::append(&grid, &holder);
         } else {
+            util::set_attr(&card, "data-key", &format!("app-{selection}"));
             util::append(&grid, &card);
         }
     }
@@ -716,6 +730,7 @@ pub fn render_grid(container: &Element, ctx: &DomCtx, view: &GridView) {
         util::set_text(&hint, empty_msg);
         util::append(&wrap, &hint);
     } else {
+        util::set_attr(&grid, "data-key", "apps-tiles");
         util::append(&wrap, &grid);
     }
     util::append(container, &wrap);
@@ -879,6 +894,9 @@ fn filter_row(
         let refs: Vec<(&str, &str)> = options.iter().map(|(v, l)| (v.as_str(), l.as_str())).collect();
         let sel = components::select_inline(ctx, &refs, publisher_filter, crate::shell::views::games::PUBLISHER_FILTER_EVENT);
         util::set_attr(&sel, "data-field", "apps-publisher-filter");
+        // Each control keyed: the publisher select appears when a second catalog
+        // lands, and must not take over an open tag select (`B-270`).
+        util::set_attr(&sel, "data-key", "apps-publisher-filter");
         util::set_attr(&sel, "aria-label", &crate::i18n::t("apps.filter.by_publisher", &[]));
         util::append(&row, &sel);
         any = true;
@@ -901,6 +919,7 @@ fn filter_row(
         let refs: Vec<(&str, &str)> = options.iter().map(|(v, l)| (*v, l.as_str())).collect();
         let sel = components::select_inline(ctx, &refs, active, FILTER_EVENT);
         util::set_attr(&sel, "data-field", "apps-tag-filter");
+        util::set_attr(&sel, "data-key", "apps-tag-filter");
         util::set_attr(&sel, "aria-label", &crate::i18n::t("apps.filter.by_tag", &[]));
         util::append(&row, &sel);
         any = true;
@@ -916,6 +935,7 @@ fn filter_row(
             &counted(&crate::i18n::t("apps.show_debug", &[]), d.count),
         );
         util::set_attr(&cb, "data-control", "debug");
+        util::set_attr(&cb, "data-key", "apps-debug");
         util::append(&row, &cb);
         any = true;
     }
@@ -930,6 +950,7 @@ fn filter_row(
             crate::shell::views::games::LAYOUT_EVENT,
         );
         util::set_attr(&sel, "data-field", "apps-layout");
+        util::set_attr(&sel, "data-key", "apps-layout");
         util::set_attr(&sel, "aria-label", &crate::i18n::t("apps.layout_label", &[]));
         util::append(&row, &sel);
         any = true;
@@ -1049,6 +1070,7 @@ fn list_table(
         }
         let row = components::tr(cells);
         util::set_attr(&row, "data-selection", &selection);
+        util::set_attr(&row, "data-key", &format!("app-{selection}"));
         util::append(&body, &row);
     }
     wrap
@@ -1411,9 +1433,27 @@ pub struct HostListener {
     /// The hand between apps (`x-hand`), when the app declared it and this arm
     /// can host it. Polled with `fs`, closed on teardown.
     hand: Option<Rc<crate::shell::dom::app_hand::HandHost>>,
+    /// What this player is for ([`render_player`]'s `identity`) — a render with
+    /// the same one keeps it ([`Self::is_live_for`]).
+    identity: String,
+    /// The player's root, kept by every redraw in place while it runs.
+    wrapper: Element,
+    /// ⭐ **The player's own listeners** (`B-270` option C): the back button, the
+    /// bar's actions, the file verbs, the picker and the hand. The section's are
+    /// freed on every redraw, and a kept player outlives redraws, so the session
+    /// owns them and they go with it.
+    closures: crate::shell::windowing::window::ClosureVec,
 }
 
 impl HostListener {
+    /// ⭐ **This player is the one `identity` names, and it is still on screen**
+    /// (`B-270` option C). Then a redraw keeps it ([`render_kept_player`]) rather
+    /// than mint a new frame, which restarts the app. Off screen — a teardown
+    /// (`?morph=0`) cleared the section — it is rebuilt.
+    pub fn is_live_for(&self, identity: &str) -> bool {
+        self.identity == identity && self.wrapper.is_connected()
+    }
+
     /// Tell the app's `x-fs` watches what changed, and carry the hand's
     /// requests and answers (`x-hand`). Called every frame; cheap unless a
     /// watch is open and the person's files changed, or a hand record did.
@@ -1427,25 +1467,66 @@ impl HostListener {
     }
 }
 
+/// The player's layout rules (root-scoped `<style>`; see `GAMES_PLAYER_CSS`),
+/// drawn the same by [`render_player`] and [`render_kept_player`].
+fn append_player_style(container: &Element) {
+    let style = util::create_element("style");
+    util::set_text(&style, &format!("{GAMES_PLAYER_CSS}{}", crate::shell::dom::app_fs::PICKER_CSS));
+    util::append(container, &style);
+}
+
+/// Mark `el` as the player's, kept by a redraw in place (`morph::KEEP`) and
+/// keyed by what the player is for — so it only ever matches its own twin, and
+/// app A's frame is never left under app B's session.
+fn keep_as(el: &Element, part: &str, identity: &str) {
+    util::set_attr(el, "data-key", &format!("{part}:{identity}")); // i18n-ignore — a key
+    util::set_attr(el, crate::shell::dom::morph::KEEP, "");
+}
+
+/// ⭐ **A redraw of a window whose player is running** (`B-270` option C): the
+/// player and its title-bar tools are drawn as empty kept twins of the live ones
+/// (`morph::KEEP`), which a redraw in place leaves exactly as they are — the
+/// frame, the app in it, full screen, the session's listeners. Nothing is read,
+/// so a save or a release that is not ready cannot replace a running app with
+/// *Opening…*.
+pub fn render_kept_player(container: &Element, ctx: &DomCtx, listener: &HostListener) {
+    append_player_style(container);
+    let wrapper = util::create_element_with_class("div", "gm-player");
+    keep_as(&wrapper, "gm-player", &listener.identity);
+    util::append(container, &wrapper);
+    if let Some(tools) = &ctx.header_tools {
+        keep_as(tools, "gm-tools", &listener.identity);
+    }
+}
+
 /// Render the player: a back bar + the sandboxed iframe running the bundle, with
-/// the postMessage host loop. Returns the `message` listener for the window to
-/// own (drop → removed via [`remove_listener`]).
+/// the postMessage host loop. Returns the session for the window to own (drop →
+/// removed via [`remove_listener`]).
+///
+/// `identity` is what the player is for — the window's to say, and a render
+/// with the same one keeps this player ([`HostListener::is_live_for`]).
 pub fn render_player(
     container: &Element,
     peers: &Peers,
     ctx: &DomCtx,
     cfg: &GamesHostConfig,
+    identity: &str,
 ) -> Option<HostListener> {
     util::clear_children(container);
 
-    // Layout rules (root-scoped <style>; see GAMES_PLAYER_CSS).
-    let style = util::create_element("style");
-    util::set_text(&style, &format!("{GAMES_PLAYER_CSS}{}", crate::shell::dom::app_fs::PICKER_CSS));
-    util::append(container, &style);
+    // Every listener below is the session's, not the section's (`HostListener::closures`).
+    let session = crate::shell::windowing::window::new_closure_vec();
+    let ctx = &DomCtx { closures: session.clone(), ..ctx.clone() };
+
+    append_player_style(container);
 
     // The player. Classed (not just inline-styled) because it is the element
     // that goes fullscreen, and the `:fullscreen` / `.gm-fs` rules need a hook.
     let wrapper = util::create_element_with_class("div", "gm-player");
+    // Kept and keyed by its identity (`B-270` option C): the render that mounts a
+    // player inserts it whole (no live twin has its key), so every element the
+    // session below holds is the one on screen; every redraw after that keeps it.
+    keep_as(&wrapper, "gm-player", identity);
     util::set_attr(
         &wrapper,
         "style",
@@ -1464,6 +1545,8 @@ pub fn render_player(
     let bar = match &in_header {
         Some(tools) => {
             util::clear_children(tools);
+            // Kept with the player: its buttons are the session's.
+            keep_as(tools, "gm-tools", identity);
             tools.clone()
         }
         None => {
@@ -1845,6 +1928,7 @@ pub fn render_player(
 
     util::append(&wrapper, &stage_area);
     util::append(container, &wrapper);
+    let wrapper_for_listener = wrapper.clone();
 
     // Capture the frame directly (shadow-DOM: not findable via getElementById).
     let frame_iframe: web_sys::HtmlIFrameElement = match frame.dyn_into() {
@@ -2378,6 +2462,9 @@ pub fn render_player(
         resize,
         fs: fs_for_listener,
         hand: hand_for_listener,
+        identity: identity.to_string(),
+        wrapper: wrapper_for_listener,
+        closures: session,
     })
 }
 
@@ -2732,4 +2819,6 @@ pub fn remove_listener(listener: &HostListener) {
         hand.close();
     }
     (listener.flush)();
+    // Each comes off its element as it drops (`util::Listener`).
+    listener.closures.borrow_mut().clear();
 }

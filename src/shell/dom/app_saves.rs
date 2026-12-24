@@ -144,10 +144,15 @@ fn saves_card(ctx: &DomCtx, view: &SavesView) -> Element {
             },
         )
         .tr;
+        // Keyed: a save added above must not hand this row's Backup to another
+        // (`B-270`).
+        util::set_attr(&tr, "data-key", &format!("save-{key}"));
         util::append(&body, &tr);
 
         if expanded {
-            util::append(&body, &components::tr(vec![backups_cell(ctx, view, &key)]));
+            let backups = components::tr(vec![backups_cell(ctx, view, &key)]);
+            util::set_attr(&backups, "data-key", &format!("save-backups-{key}"));
+            util::append(&body, &backups);
         }
     }
     util::append(&card, &table);

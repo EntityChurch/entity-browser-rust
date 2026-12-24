@@ -235,6 +235,8 @@ async fn paint(loc: Location, origin: String) {
         drafts: Rc::new(RefCell::new(std::collections::HashMap::new())),
         // No file picker on this path.
         choosers: Default::default(),
+        // Rebuilt whole on every change, as before: nothing to hold.
+        view_state: Default::default(),
         // Pre-peer boot paint renders only the site surface, never a
         // peer/system window — no dial transients to project.
         dial_markers: crate::adapters::connectivity::dial_markers::DialMarkers::default(),

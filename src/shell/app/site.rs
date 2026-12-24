@@ -220,6 +220,8 @@ impl EntityApp {
                             peer = %foreign, site = %site, error = ?e,
                             "precache: manifest check failed — the copy we hold stands"
                         ),
+                        // A manifest is not resolved through the root yet (`B-280`'s second half).
+                        Currency::Unbound => tracing::info!(peer = %foreign, site = %site, "precache: the signed root does not bind this manifest"),
                     }
                 }
                 // Printed unconditionally, including the zero case: this is the

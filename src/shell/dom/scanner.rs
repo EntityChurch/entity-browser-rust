@@ -11,6 +11,29 @@ use crate::shell::dom::theme;
 use crate::shell::dom::util;
 use crate::shell::windowing::window::ClosureVec;
 
+/// **A scanner, and everything it holds: its listeners and the camera.**
+///
+/// It owns its closures rather than the window's section, whose closures are
+/// freed on every redraw: a scanner lives in a kept container
+/// (`morph::KEEP`) across redraws, and its Start and Stop must keep working.
+/// ⛔ **Dropping it stops the camera.** Before (`B-270`), nothing did: a
+/// rebuild while scanning removed the video and freed the Stop button's
+/// listener, and the scan loop kept the camera on until the page reloaded.
+pub struct Scanner {
+    run: Rc<std::cell::Cell<u64>>,
+    stream: Rc<RefCell<Option<web_sys::MediaStream>>>,
+    _closures: ClosureVec,
+}
+
+impl Drop for Scanner {
+    fn drop(&mut self) {
+        self.run.set(0);
+        if let Some(stream) = self.stream.borrow_mut().take() {
+            stop_stream(&stream);
+        }
+    }
+}
+
 fn has_barcode_detector() -> bool {
     js_sys::Reflect::get(
         &wasm_bindgen::JsValue::from(web_sys::window().unwrap()),
@@ -49,12 +72,13 @@ fn detect_from(detector: &wasm_bindgen::JsValue, source: &wasm_bindgen::JsValue)
 /// `on_scan` is invoked with each decoded code's raw text (the QR payload).
 /// The Peer Connections window uses it to populate the connect-address input
 /// so a scan doesn't have to be retyped by hand.
-pub fn create_scanner(
-    container: &web_sys::Element,
-    on_scan: Rc<dyn Fn(String)>,
-    _active: Rc<RefCell<bool>>,
-    closures: &ClosureVec,
-) {
+pub fn create_scanner(container: &web_sys::Element, on_scan: Rc<dyn Fn(String)>) -> Scanner {
+    let closures: ClosureVec = Rc::new(RefCell::new(Vec::new()));
+    let closures = &closures;
+    // Which live run may scan: 0 is stopped, and each Start takes a new one, so
+    // a loop from an earlier run ends rather than scanning beside the new one.
+    let run: Rc<std::cell::Cell<u64>> = Rc::new(std::cell::Cell::new(0));
+    let stream: Rc<RefCell<Option<web_sys::MediaStream>>> = Rc::new(RefCell::new(None));
     // Results log — shared by both scan methods.
     let log = util::create_element_with_class("div", "scan-log");
     let log_header = util::create_element("h4");
@@ -200,7 +224,6 @@ pub fn create_scanner(
         util::set_text(&live_status, &crate::i18n::t("scanner.live_hint", &[]));
 
         let live_preview = util::create_element("div");
-        let live_active = Rc::new(RefCell::new(false));
 
         let start_btn = util::create_element_with_class("button", "spawn-btn");
         util::set_text(&start_btn, &crate::i18n::t("scanner.start_live", &[]));
@@ -213,13 +236,17 @@ pub fn create_scanner(
 
         // Stop handler.
         {
-            let active_ref = live_active.clone();
+            let run = run.clone();
+            let stream = stream.clone();
             let status_ref = live_status.clone();
             let preview_ref = live_preview.clone();
             let stop_ref = stop_btn.clone();
             let start_ref = start_btn.clone();
             util::listen(&stop_btn, "click", move |_| {
-                *active_ref.borrow_mut() = false;
+                run.set(0);
+                if let Some(s) = stream.borrow_mut().take() {
+                    stop_stream(&s);
+                }
                 util::set_text(&status_ref, &crate::i18n::t("scanner.stopped", &[]));
                 util::clear_children(&preview_ref);
                 stop_ref.set_attribute("style", "display:none").ok();
@@ -229,7 +256,8 @@ pub fn create_scanner(
 
         // Start handler.
         {
-            let active_ref = live_active.clone();
+            let run = run.clone();
+            let stream = stream.clone();
             let status_ref = live_status.clone();
             let preview_ref = live_preview.clone();
             let log_ref = log_list.clone();
@@ -239,7 +267,11 @@ pub fn create_scanner(
             let start_ref = start_btn.clone();
 
             util::listen(&start_btn, "click", move |_| {
-                *active_ref.borrow_mut() = true;
+                if let Some(s) = stream.borrow_mut().take() {
+                    stop_stream(&s);
+                }
+                let id = next_run();
+                run.set(id);
                 util::clear_children(&preview_ref);
                 stop_ref
                     .set_attribute(
@@ -252,7 +284,7 @@ pub fn create_scanner(
                 start_live(
                     preview_ref.clone(), status_ref.clone(),
                     log_ref.clone(), found_ref.clone(), on_scan_ref.clone(),
-                    active_ref.clone(),
+                    Live { run: run.clone(), id, stream: stream.clone() },
                 );
             }, closures);
         }
@@ -272,6 +304,32 @@ pub fn create_scanner(
     util::append(&log, &log_header);
     util::append(&log, &log_list);
     util::append(container, &log);
+    Scanner { run, stream, _closures: closures.clone() }
+}
+
+/// A run id never used before, and never 0.
+fn next_run() -> u64 {
+    thread_local! {
+        static NEXT: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    }
+    NEXT.with(|n| {
+        n.set(n.get() + 1);
+        n.get()
+    })
+}
+
+/// One live run: it scans while `run` still names it, and parks its stream
+/// where the [`Scanner`] can stop it.
+struct Live {
+    run: Rc<std::cell::Cell<u64>>,
+    id: u64,
+    stream: Rc<RefCell<Option<web_sys::MediaStream>>>,
+}
+
+impl Live {
+    fn on(&self) -> bool {
+        self.run.get() == self.id
+    }
 }
 
 fn add_to_log(log_list: &web_sys::Element, found: &Rc<RefCell<Vec<String>>>, code: &str) {
@@ -323,8 +381,9 @@ fn start_live(
     log_list: web_sys::Element,
     found: Rc<RefCell<Vec<String>>>,
     on_scan: Rc<dyn Fn(String)>,
-    active: Rc<RefCell<bool>>,
+    live: Live,
 ) {
+    let live = Rc::new(live);
     let video = util::document().create_element("video").unwrap()
         .dyn_into::<web_sys::HtmlVideoElement>().unwrap();
     video.set_attribute("playsinline", "true").ok();
@@ -364,6 +423,12 @@ fn start_live(
             Ok(s) => s,
             Err(_) => { util::set_text(&status, &crate::i18n::t("scanner.stream_error", &[])); return; }
         };
+        // Stopped, or the scanner dropped, while the camera was being asked for.
+        if !live.on() {
+            stop_stream(&stream);
+            return;
+        }
+        *live.stream.borrow_mut() = Some(stream.clone());
 
         video.set_src_object(Some(&stream));
         if let Ok(p) = video.play() { let _ = JsFuture::from(p).await; }
@@ -383,13 +448,15 @@ fn start_live(
         };
 
         // Scan loop — uses Rc<Closure> for self-scheduling via setTimeout.
-        // This is an intentional Rc cycle that lives until `active` is set to false.
+        // This is an intentional Rc cycle that lives until its run ends.
         let scan_count = Rc::new(RefCell::new(0u32));
         let tick_fn: Rc<RefCell<Option<Closure<dyn Fn()>>>> = Rc::new(RefCell::new(None));
         let tick_fn_clone = tick_fn.clone();
 
         let tick = Closure::wrap(Box::new(move || {
-            if !*active.borrow() {
+            // ⛔ A video no longer in the document is a scanner nobody can see or
+            // stop: whatever removed it, the camera goes off with it.
+            if !live.on() || !video.is_connected() {
                 stop_stream(&stream);
                 return;
             }
@@ -412,7 +479,7 @@ fn start_live(
             let log_c = log_list.clone();
             let found_c = found.clone();
             let on_scan_c = on_scan.clone();
-            let active_c = active.clone();
+            let live_c = live.clone();
             let stream_c = stream.clone();
             let tick_ref = tick_fn_clone.clone();
 
@@ -433,7 +500,7 @@ fn start_live(
                                 }
                             }
                         }
-                        if *active_c.borrow() {
+                        if live_c.on() {
                             util::set_text(&status_c, &crate::i18n::t("scanner.scan_n", &[("n", &n.to_string())]));
                             schedule_next(&tick_ref, 300);
                         } else {

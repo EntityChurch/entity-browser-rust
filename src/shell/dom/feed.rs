@@ -8,6 +8,7 @@
 
 use crate::shell::action::Action;
 use crate::shell::dom::components;
+use crate::shell::dom::morph;
 use crate::shell::dom::theme;
 use crate::shell::dom::util::{self, DomCtx};
 use crate::domain::feed::feed_body::BodyRender;
@@ -97,7 +98,11 @@ pub fn render(container: &Element, output: &FeedOutput, ctx: &DomCtx) {
     // all three — a refusal rendered inside one pane would be reported into a
     // pane nobody is looking at.
     if let Some(notice) = output.notice {
-        util::append(&wrapper, &components::notice(&crate::i18n::t(notice.0, &[])));
+        let n = components::notice(&crate::i18n::t(notice.0, &[]));
+        // Keyed, as is every block below that comes and goes: an unkeyed one
+        // would take over its neighbour's element when it appears (`B-270`).
+        let _ = n.set_attribute("data-key", "feed-notice");
+        util::append(&wrapper, &n);
     }
 
     // Matched rather than `_`-ed, so a fourth pane is a compile error here.
@@ -106,12 +111,14 @@ pub fn render(container: &Element, output: &FeedOutput, ctx: &DomCtx) {
         FeedTab::Yours => {
             let compose = util::create_element("div");
             let _ = compose.set_attribute("data-field", "feed-compose");
+            let _ = compose.set_attribute("data-key", "feed-compose");
             render_composer(&compose, output, ctx);
             util::append(&wrapper, &compose);
         }
         FeedTab::Sources => {
             let manage = util::create_element("div");
             let _ = manage.set_attribute("data-field", "feed-manage");
+            let _ = manage.set_attribute("data-key", "feed-manage");
             render_follow_form(&manage, output, ctx);
             render_follow_list(&manage, output, ctx);
             render_gatherers(&manage, output, ctx);
@@ -140,6 +147,7 @@ fn render_read(parent: &Element, output: &FeedOutput, ctx: &DomCtx) {
     // The pane's own marker, so a gate can wait on *the reading surface is on
     // screen* without reading a caption or inferring it from what is inside.
     let _ = pane.set_attribute("data-field", "feed-read");
+    let _ = pane.set_attribute("data-key", "feed-read");
 
     match &output.selected {
         None => {
@@ -308,6 +316,7 @@ fn render_composer(parent: &Element, output: &FeedOutput, ctx: &DomCtx) {
     if let Some(n) = output.compose_caveat() {
         let el = components::notice(&crate::i18n::t(n.key, &[]));
         let _ = el.set_attribute("data-field", "feed-compose-caveat");
+        let _ = el.set_attribute("data-key", "feed-compose-caveat");
         let _ = el.set_attribute("data-reason", n.reason);
         let dismiss = components::button_el(
             &crate::i18n::t("btn.dismiss", &[]),
@@ -430,6 +439,7 @@ fn render_composer(parent: &Element, output: &FeedOutput, ctx: &DomCtx) {
         // matched copy would be red the day the wording is translated or
         // improved, which is the needle defect one subsystem over.
         let _ = n.set_attribute("data-field", "feed-compose-notice");
+        let _ = n.set_attribute("data-key", "feed-compose-notice");
         util::append(parent, &n);
     }
 
@@ -443,6 +453,9 @@ fn render_composer(parent: &Element, output: &FeedOutput, ctx: &DomCtx) {
     for post in &output.own_posts {
         let line = util::create_element("div");
         line.set_attribute("style", theme::ROW_INLINE).ok();
+        // Keyed: newest first, so a post shifts every row, and an unkeyed row's
+        // Remove would name the next post (`B-270`).
+        let _ = line.set_attribute("data-key", &format!("post-{}", post.hash_hex));
 
         // ⭐ **Your own post goes through the SAME ladder a stranger's does.**
         // One code path for republished and authored content is
@@ -625,22 +638,22 @@ fn render_known(parent: &Element, output: &FeedOutput, ctx: &DomCtx) {
             }
         };
 
-        util::append(
-            &body,
-            &components::tr(vec![
-                components::td(&publisher_cell(ctx, &row.peer_id, &row.label)),
-                components::td_text(&relation),
-                components::td(&{
-                    // Open and Follow in one cell: the column header says
-                    // *Actions*, and two of them is what this row can do.
-                    let acts = util::create_element("span");
-                    acts.set_attribute("style", theme::ROW_INLINE).ok();
-                    util::append(&acts, &open);
-                    util::append(&acts, &follow_control);
-                    acts
-                }),
-            ]),
-        );
+        let tr = components::tr(vec![
+            components::td(&publisher_cell(ctx, &row.peer_id, &row.label)),
+            components::td_text(&relation),
+            components::td(&{
+                // Open and Follow in one cell: the column header says
+                // *Actions*, and two of them is what this row can do.
+                let acts = util::create_element("span");
+                acts.set_attribute("style", theme::ROW_INLINE).ok();
+                util::append(&acts, &open);
+                util::append(&acts, &follow_control);
+                acts
+            }),
+        ]);
+        // Keyed: an adopted origin inserts rows mid-table (`B-270`).
+        let _ = tr.set_attribute("data-key", &format!("known-{}", row.peer_id));
+        util::append(&body, &tr);
     }
     util::append(parent, &table);
 }
@@ -741,9 +754,13 @@ fn render_follow_list(parent: &Element, output: &FeedOutput, ctx: &DomCtx) {
 
     let list = util::create_element("div");
     let _ = list.set_attribute("data-field", "feed-follows");
+    let _ = list.set_attribute("data-key", "feed-follows");
     for row in &output.follows {
         let line = util::create_element("div");
         line.set_attribute("style", theme::ROW_INLINE).ok();
+        // Keyed: a follow added elsewhere lands mid-list, and an unkeyed row would
+        // carry a petname being typed onto the next publisher (`B-270`).
+        let _ = line.set_attribute("data-key", &format!("follow-{}", row.peer_id));
 
         // ⭐ **The id is a VALUE, not a button caption** — the same fix the
         // browse table got on 2026-09-16, which this list had been left out of:
@@ -860,6 +877,7 @@ fn render_gatherers(parent: &Element, output: &FeedOutput, ctx: &DomCtx) {
 
     let hint = util::create_element("div");
     hint.set_attribute("style", theme::HINT).ok();
+    let _ = hint.set_attribute("data-key", "feed-gatherers-hint");
     util::set_text(&hint, &crate::i18n::t("feed.gatherers_hint", &[]));
     util::append(parent, &hint);
 
@@ -909,6 +927,7 @@ fn render_gatherers(parent: &Element, output: &FeedOutput, ctx: &DomCtx) {
     for g in &output.gatherers {
         let line = util::create_element("div");
         line.set_attribute("style", theme::ROW_INLINE).ok();
+        let _ = line.set_attribute("data-key", &format!("gatherer-{}", g.peer_id));
 
         let label = util::create_element("span");
         let _ = label.set_attribute("data-field", "feed-gatherer");
@@ -1069,6 +1088,7 @@ fn render_panel(parent: &Element, output: &FeedOutput, selected: &Selection, ctx
         let hosted = util::create_element("div");
         hosted.set_attribute("style", theme::HINT).ok();
         let _ = hosted.set_attribute("data-field", "feed-panel-origin");
+        let _ = hosted.set_attribute("data-key", "feed-panel-origin");
         util::set_text(&hosted, &crate::i18n::t("feed.hosted_at", &[("origin", host)]));
         util::append(parent, &hosted);
     }
@@ -1094,6 +1114,7 @@ fn render_panel(parent: &Element, output: &FeedOutput, selected: &Selection, ctx
         let what = util::create_element("div");
         what.set_attribute("style", theme::HINT).ok();
         let _ = what.set_attribute("data-field", "feed-follow-meaning");
+        let _ = what.set_attribute("data-key", "feed-follow-meaning");
         util::set_text(&what, &crate::i18n::t("feed.follow.meaning", &[]));
         util::append(parent, &what);
     }
@@ -1313,6 +1334,7 @@ fn render_entries(parent: &Element, via: &Via, rows: &[EntryRow], ctx: &DomCtx) 
         let more = util::create_element("div");
         more.set_attribute("style", theme::HINT).ok();
         let _ = more.set_attribute("data-field", "feed-newest-only");
+        let _ = more.set_attribute("data-key", "feed-newest-only");
         util::set_text(
             &more,
             &crate::i18n::t(
@@ -1331,6 +1353,7 @@ fn render_entries(parent: &Element, via: &Via, rows: &[EntryRow], ctx: &DomCtx) 
     let filter = (rows.len() > FILTER_FROM).then(|| {
         let filter_row = util::create_element("div");
         filter_row.set_attribute("style", theme::ROW_INLINE).ok();
+        let _ = filter_row.set_attribute("data-key", "feed-filter-row");
         let filter = components::text_input(
             ctx,
             FILTER_FIELD,
@@ -1352,6 +1375,7 @@ fn render_entries(parent: &Element, via: &Via, rows: &[EntryRow], ctx: &DomCtx) 
     // width it is given.
     list.set_attribute("style", theme::READING_COLUMN).ok();
     let _ = list.set_attribute("data-field", "feed-entries");
+    let _ = list.set_attribute("data-key", "feed-entries");
     let _ = list.set_attribute("data-count", &rows.len().to_string());
 
     for row in rows {
@@ -1359,6 +1383,8 @@ fn render_entries(parent: &Element, via: &Via, rows: &[EntryRow], ctx: &DomCtx) 
         // `style` is not the thing toggled.
         let slot = util::create_element("div");
         let _ = slot.set_attribute("data-field", "feed-entry-slot");
+        // Keyed: Refresh puts new posts at the top (`B-270`).
+        let _ = slot.set_attribute("data-key", &format!("entry-{}", row.hash_hex));
 
         let card = components::card("");
         let _ = card.set_attribute("data-field", "feed-entry");
@@ -1430,12 +1456,16 @@ fn render_entries(parent: &Element, via: &Via, rows: &[EntryRow], ctx: &DomCtx) 
     // `WindowEvent`. A round trip through the model would rebuild the window
     // under the caret and empty the filter box of attention on every press.
     //
-    // ⚠ **The cap is session-scoped to this render**, so a repaint (a refresh
-    // landing, a follow) returns to the first page. That is deliberate rather
-    // than an oversight: a rebuild re-renders whatever the walk now holds, and
-    // carrying a reveal count across it would show a person the top of a list
-    // they had scrolled past with no way to tell what moved.
-    let cap = std::rc::Rc::new(std::cell::Cell::new(PAGE_SIZE));
+    // ⭐ **The cap is held in the window's view state** (`B-270`, 12-06), until
+    // the window shows another author (its scroll scope). It was scoped to one
+    // render, deliberately, while every redraw rebuilt the page: a person was
+    // returned to the top anyway. Redrawn in place, the page and its scroll are
+    // kept, and a fold back to the first page on a redraw nobody asked for — a
+    // peer coming online — pulled the list out from under someone reading post
+    // 35. Posts are keyed, so what arrives at the top is inserted, not shuffled.
+    const CAP_KEY: &str = "feed-reveal-cap"; // i18n-ignore — a view-state key
+    let held = ctx.view_state.get(CAP_KEY).and_then(|v| v.parse().ok()).unwrap_or(PAGE_SIZE);
+    let cap = std::rc::Rc::new(std::cell::Cell::new(held));
     let more = components::button_el(
         // `contentsite.more` — *"More ▾ ({n})"*, already in thirty locales and
         // already meaning exactly this. One English phrase, one key.
@@ -1455,6 +1485,9 @@ fn render_entries(parent: &Element, via: &Via, rows: &[EntryRow], ctx: &DomCtx) 
         let more = more.clone();
         let cap = cap.clone();
         std::rc::Rc::new(move |needle: &str| {
+            // The live elements: in a window redrawn in place the ones this was
+            // built on are discarded, and the list holds no slots (`B-270`).
+            let (list, empty, more) = (morph::live(&list), morph::live(&empty), morph::live(&more));
             let matched = apply_view(&list, &empty, needle, cap.get());
             let remaining = matched.saturating_sub(cap.get());
             let _ = more.set_attribute("data-remaining", &remaining.to_string());
@@ -1474,8 +1507,10 @@ fn render_entries(parent: &Element, via: &Via, rows: &[EntryRow], ctx: &DomCtx) 
         let cap = cap.clone();
         let refresh_view = refresh_view.clone();
         let drafts = ctx.drafts.clone();
+        let state = ctx.view_state.clone();
         ctx.listen(&more, "click", move |_| {
             cap.set(cap.get() + PAGE_SIZE);
+            state.set(CAP_KEY, Some(cap.get().to_string()));
             // **Re-read the draft rather than capturing it**: the box's contents
             // change under this closure, and a reveal that re-applied a stale
             // needle would show posts the filter had just excluded.

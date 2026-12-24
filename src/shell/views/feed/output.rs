@@ -622,6 +622,8 @@ pub struct EntryRow {
     /// identity (§2.2.1 makes every reference to one a pin), so it is the only
     /// honest thing to show as an id.
     pub id_short: String,
+    /// The whole hash: the entry's key when its window redraws in place (`B-270`).
+    pub hash_hex: String,
     /// The body's authored `fallback` — EMBED §3 makes it mandatory and
     /// non-empty precisely so that a reader with no renderer for the payload
     /// still has a sentence.

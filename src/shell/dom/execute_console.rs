@@ -171,6 +171,8 @@ fn render_execute_button(parent: &Element, output: &ExecuteConsoleOutput, ctx: &
     let window_id = ctx.window_id;
 
     ctx.listen(&exec_btn, "click", move |_| {
+        // The live form: in a window redrawn in place the one this was built on is discarded.
+        let parent_ref = crate::shell::dom::morph::live(&parent_ref);
         let get_val = |field: &str| -> Option<String> {
             parent_ref
                 .query_selector(&format!("[data-field='{}']", field))

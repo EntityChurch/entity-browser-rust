@@ -155,7 +155,8 @@ fn bind_query_click(
 
     ctx.listen(button, "click", move |_| {
         let peer_id = peer_id.clone();
-        let fields = read_fields_from_dom(&parent_ref);
+        // The live form: in a window redrawn in place the one this was built on is discarded.
+        let fields = read_fields_from_dom(&crate::shell::dom::morph::live(&parent_ref));
         let expression = build_expression_from_fields(
             &fields.type_filter,
             &fields.path_prefix,

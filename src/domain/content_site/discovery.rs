@@ -583,6 +583,8 @@ pub fn warm_peer_sites(peers: &Peers, me: &str, targets: Vec<(String, String)>) 
                     }
                     Currency::Unavailable(e) => tracing::debug!(peer = %peer, site = %site, error = ?e,
                         "warm_peer_sites: manifest check failed — the copy we hold stands"),
+                    // A manifest is not resolved through the root yet (`B-280`'s second half).
+                    Currency::Unbound => tracing::info!(peer = %peer, site = %site, "warm_peer_sites: the signed root does not bind this manifest"),
                 }
             }
             // Info-level so the effect is observable (and e2e-assertable): the

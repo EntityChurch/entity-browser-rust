@@ -134,6 +134,8 @@ fn render_pin_form(card: &Element, output: &RegistryBrowserOutput, ctx: &DomCtx)
         let wid = ctx.window_id;
         let card_ref = card.clone();
         ctx.listen(&go, "click", move |_| {
+            // The live card: in a window redrawn in place the one this was built on is discarded.
+            let card_ref = crate::shell::dom::morph::live(&card_ref);
             let read = |field: &str| {
                 card_ref
                     .query_selector(&format!("[data-field='{field}']"))
@@ -287,6 +289,7 @@ fn render_resolve(
         let wid = ctx.window_id;
         let card_ref = card.clone();
         ctx.listen(&go, "click", move |_| {
+            let card_ref = crate::shell::dom::morph::live(&card_ref);
             let value = card_ref
                 .query_selector(&format!("[data-field='{NAME_FIELD}']"))
                 .ok()

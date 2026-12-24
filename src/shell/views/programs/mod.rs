@@ -64,6 +64,9 @@ pub struct ProgramsWindow {
     listener: std::cell::RefCell<Option<crate::shell::dom::games::HostListener>>,
     /// The program mounted in this window, by name (see `AppWindow::running`).
     running: std::cell::RefCell<Option<String>>,
+    /// The program just opened or left, ahead of the view-state record
+    /// ([`crate::shell::views::games::PressedSelection`]).
+    pressed: crate::shell::views::games::PressedSelection,
 }
 
 impl ProgramsWindow {
@@ -75,6 +78,7 @@ impl ProgramsWindow {
             #[cfg(target_arch = "wasm32")]
             listener: std::cell::RefCell::new(None),
             running: std::cell::RefCell::new(None),
+            pressed: Default::default(),
         }
     }
 
@@ -106,6 +110,14 @@ impl ProgramsWindow {
             self.window_id,
         )
     }
+
+    /// Which program the view-state record says is open (`""`: the grid).
+    fn selected(&self, peers: &Peers) -> String {
+        peers
+            .get_entity(&self.peer_id, &self.state_path())
+            .map(|e| crate::shell::views::games::AppViewState::from_entity_as(&e, PROGRAMS_VIEW_TYPE).selected)
+            .unwrap_or_default()
+    }
 }
 
 impl WindowView for ProgramsWindow {
@@ -115,6 +127,19 @@ impl WindowView for ProgramsWindow {
 
     fn running_app(&self) -> Option<String> {
         self.running.borrow().clone()
+    }
+
+    /// A running program's frame is mounted here: the every-window pass must
+    /// not rebuild it, or the program restarts (`B-247`'s shape, which only
+    /// Apps had been spared — found by the `B-270` audit, 12-05 (d)).
+    fn holds_live_document(&self) -> bool {
+        self.running.borrow().is_some()
+    }
+
+    /// `B-270`: the grid and the player both redraw in place — a redraw while the
+    /// same program is open keeps it, as in Apps (`AppWindow::redraws_in_place`).
+    fn redraws_in_place(&self) -> bool {
+        true
     }
 
     fn type_name(&self) -> &'static str {
@@ -135,6 +160,7 @@ impl WindowView for ProgramsWindow {
         // the grid) — window-scoped, so it never collides with an Apps window.
         if let Action::WindowEvent { event, value, .. } = action {
             if event == crate::shell::views::games::SELECT_EVENT {
+                self.pressed.press(value.clone());
                 let st = crate::shell::views::games::AppViewState {
                     selected: value.clone(),
                     ..Default::default()
@@ -156,6 +182,18 @@ impl WindowView for ProgramsWindow {
         peers: &Peers,
         ctx: &crate::shell::dom::DomCtx,
     ) {
+        let mut selected = self.selected(peers);
+        self.pressed.resolve(&mut selected);
+
+        // ⭐ A running program is kept by a redraw while it is still the one open
+        // (`B-270` option C, as in Apps): the program, and the language it was
+        // started in (it learns it only at `init`).
+        let identity = format!("{selected}|{}", crate::i18n::active_id()); // i18n-ignore — a key
+        if let Some(live) = self.listener.borrow().as_ref().filter(|l| l.is_live_for(&identity)) {
+            crate::shell::dom::games::render_kept_player(container, ctx, live);
+            return;
+        }
+
         self.running.replace(None);
         // Drop any stale player listener before (re)building the section.
         if let Some(old) = self.listener.borrow_mut().take() {
@@ -163,12 +201,6 @@ impl WindowView for ProgramsWindow {
         }
 
         let title = crate::i18n::window_title("Programs"); // i18n-ignore — lookup key
-        let selected = peers
-            .get_entity(&self.peer_id, &self.state_path())
-            .map(|e| {
-                crate::shell::views::games::AppViewState::from_entity_as(&e, PROGRAMS_VIEW_TYPE).selected
-            })
-            .unwrap_or_default();
 
         // Nothing selected → the launcher grid over the built-in programs. Each
         // program is an L5 app (`APP_TYPE_L5`): the payload is browser-rust in
@@ -306,7 +338,7 @@ impl WindowView for ProgramsWindow {
             size_key: crate::shell::windowing::window_size::size_key("Programs", None), // i18n-ignore — stable type identifier
         };
         self.running.replace(Some(cfg.game_name.clone()));
-        let listener = crate::shell::dom::games::render_player(container, peers, ctx, &cfg);
+        let listener = crate::shell::dom::games::render_player(container, peers, ctx, &cfg, &identity);
         *self.listener.borrow_mut() = listener;
     }
 }

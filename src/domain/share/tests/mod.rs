@@ -1491,10 +1491,9 @@ fn a_prefix_share_keys_by_a_stable_slug() {
 }
 
 /// ⭐⭐ **The role is each member's, on the wire** (11-29 (b)): an entry carries
-/// `versions: true` for *Can edit* and nothing for *Can view*, a mixed share
-/// emits no record-level `versions` (so a reader that knows only that field
-/// reads everyone as a live view — fail-closed), and an all-edit share still
-/// emits it.
+/// `versions: true` for *Can edit* and nothing for *Can view*, and the record
+/// carries no `versions` of its own, however many members can edit (arch
+/// `-12-03-b` A-29c-2).
 #[test]
 fn a_role_is_each_members_and_round_trips() {
     let id = crate::domain::files::person_files::mint_folder_id();
@@ -1516,7 +1515,7 @@ fn a_role_is_each_members_and_round_trips() {
     let all = mixed.with_versions(true);
     let entity = share_entity(&all).expect("encode");
     let body: entity_ecf::Value = ciborium::from_reader(entity.data.as_slice()).expect("cbor");
-    assert!(body.as_map().unwrap().iter().any(|(k, _)| k.as_text() == Some("versions")), "all can edit: the record says so too");
+    assert!(!body.as_map().unwrap().iter().any(|(k, _)| k.as_text() == Some("versions")), "all can edit: still only the members say so");
     assert_eq!(decode_share(&entity, ME).expect("decode").audience, all.audience);
 
     // A view-only share's bytes are what they were before roles existed.
@@ -1525,10 +1524,11 @@ fn a_role_is_each_members_and_round_trips() {
     assert_eq!(share_entity(&viewing).unwrap().data, share_entity(&plain).unwrap().data);
 }
 
-/// A record written before roles — record-level `versions: true`, no entry
-/// carrying one — is read as what it meant: **every** member can edit.
+/// ⛔ A record-level `versions: true` with no entry carrying one grants
+/// **nobody** the versions (arch `-12-03-b` A-29c-2): the grant is read off the
+/// member, and a wider spelling of it is ignored — the fail-closed direction.
 #[test]
-fn a_record_level_versions_is_every_member_can_edit() {
+fn a_record_level_versions_grants_nobody() {
     let id = crate::domain::files::person_files::mint_folder_id();
     let both = Share::folder(ME, &id, "Notes", vec![AudienceMember::direct("ALICE", ADDED), AudienceMember::direct("BOB", ADDED)], CREATED);
     let entity = share_entity(&both).expect("encode");
@@ -1538,7 +1538,7 @@ fn a_record_level_versions_is_every_member_can_edit() {
     }
     let legacy = entity_entity::Entity::new(&entity.entity_type, entity_ecf::to_ecf(&body)).expect("entity");
     let back = decode_share(&legacy, ME).expect("decode");
-    assert!(back.versions_for("ALICE") && back.versions_for("BOB"), "{back:?}");
+    assert!(!back.versions_for("ALICE") && !back.versions_for("BOB"), "{back:?}");
 }
 
 /// The grant each member holds follows **their** role, and nobody else's.

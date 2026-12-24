@@ -181,6 +181,12 @@ impl WindowView for AccessLogWindow {
         }
     }
 
+    /// `B-270`: audited 12-05 (c) — no closure in its render reads or writes an
+    /// element it captured (the chrome and the helpers it reaches included).
+    fn redraws_in_place(&self) -> bool {
+        true
+    }
+
     #[cfg(target_arch = "wasm32")]
     fn render_dom(
         &self,

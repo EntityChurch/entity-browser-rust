@@ -180,6 +180,11 @@ impl FeedModel {
     /// Selecting somebody **clears the notice** — it was about a different act,
     /// and a refusal left on screen beside a feed that loaded fine reads as
     /// being about the feed.
+    /// The author whose feed is showing, if one is.
+    pub fn selected(&self) -> Option<&str> {
+        self.selected.as_deref()
+    }
+
     pub fn select(&mut self, peer_id: &str) {
         self.selected = Some(peer_id.to_string());
         self.tab = super::output::FeedTab::Read;
@@ -760,6 +765,7 @@ fn entry_row(read: &crate::domain::feed::feed_read::ReadEntry) -> EntryRow {
     let hex = read.hash.to_hex();
     EntryRow {
         id_short: hex.chars().take(12).collect(),
+        hash_hex: hex.clone(),
         text: read.entry.body.data.fallback.clone(),
         // The blob the async read resolved, not a second lookup: a pointer body
         // is the only path to a post over EMBED §3's 16 KiB inline ceiling, and

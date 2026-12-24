@@ -261,8 +261,16 @@ pub trait WindowView {
     /// pass skips such a window for a reachability verdict, a body that landed and
     /// the connector mirror — nothing a mounted player renders — and still rebuilds
     /// it for a locale switch, which an app learns only at `init`. Its own dirty
-    /// flag still rebuilds it.
+    /// flag still rebuilds it — and since `B-270` option C a rebuild in place
+    /// keeps the player (`dom::games::render_kept_player`); only a teardown
+    /// (`?morph=0`) replaces it.
     fn holds_live_document(&self) -> bool { false }
+
+    /// **Redraw this window in place rather than tear it down** (`B-270`,
+    /// `shell::dom::morph`). Opt in once the window's closures read their element
+    /// at event time and capture none (the morph discards the fresh copy). Its
+    /// scroll, focus and open disclosures then survive with no keeper.
+    fn redraws_in_place(&self) -> bool { false }
 
     /// **What this window is showing, for its scroll positions.** Every area a
     /// person scrolls in a window keeps its place across a rebuild, per scope:

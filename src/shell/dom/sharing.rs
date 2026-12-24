@@ -188,10 +188,13 @@ fn render_row(row: &ShareRow, owner: &str, ctx: &DomCtx) -> Element {
         .set_attribute("data-field", &format!("sharing-take-back-{}", row.id))
         .ok();
 
-    components::tr(vec![
+    let tr = components::tr(vec![
         components::td(&what),
         components::td(&who),
         components::td(&may),
         components::td(&take_back),
-    ])
+    ]);
+    // Keyed: a take-back removes a row mid-list (`B-270`).
+    tr.set_attribute("data-key", &format!("share-{}", row.id)).ok();
+    tr
 }

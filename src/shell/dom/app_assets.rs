@@ -152,6 +152,9 @@ impl AssetHost {
                                 Some(i) => (BundleState::Ready(i), "not-kept-held-copy"),
                                 None => (BundleState::Failed(Refusal::Unavailable(e)), "not-kept"),
                             },
+                            // Not reachable for an asset index (`ForeignArtifact::signed_key`
+                            // is `None` for it); if it ever is, the root said not bound.
+                            Currency::Unbound => (BundleState::Failed(Refusal::NotFound), "unbound"),
                             Currency::Unavailable(e) => match held_index {
                                 Some(i) => (BundleState::Ready(i), "origin-silent-held-copy"),
                                 None if e.is_terminal() => (BundleState::Failed(Refusal::NotFound), "withheld"),

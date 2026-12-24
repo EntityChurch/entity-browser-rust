@@ -20,7 +20,7 @@ use web_sys::Element;
 
 use crate::shell::action::Action;
 use crate::domain::content_site::{classify_link, paths, LinkTarget, Location, PageRender};
-use crate::shell::dom::{util, DomCtx};
+use crate::shell::dom::{morph, util, DomCtx};
 use crate::shell::views::content_site::output::{NavLink, SectionLink, SiteRenderOutput};
 use crate::shell::windowing::window::WindowId;
 
@@ -394,8 +394,16 @@ pub fn render(
 ///
 /// Three ways out (a reader who cannot close a full-surface overlay is stuck):
 /// the backdrop, the close button, and Escape.
+///
+/// ⭐ **Kept whole by a redraw in place** (`morph::KEEP`, `B-270`): what it shows
+/// — the figure, fitted or natural, and where it is panned — is the person's,
+/// and no render can say it. So its listeners are all on the overlay itself
+/// (one inside a kept body would be left on the discarded copy), and its key
+/// carries the locale, so a language switch builds it again in the new words.
 fn build_zoom_overlay(ctx: &DomCtx) -> Element {
     let zoom = util::create_element_with_class("div", "cs-zoom");
+    util::set_attr(&zoom, "data-key", &format!("cs-zoom-{}", crate::i18n::active_id())); // i18n-ignore — a key
+    util::set_attr(&zoom, morph::KEEP, "");
     // Focusable so it can hear Escape without a document-level listener, which
     // would outlive this render and fire for a surface that is no longer here.
     util::set_attr(&zoom, "tabindex", "-1");
@@ -423,25 +431,24 @@ fn build_zoom_overlay(ctx: &DomCtx) -> Element {
     util::append(&pane, &img);
     util::append(&zoom, &pane);
 
-    // The backdrop closes; the image does not, or a tap meant to zoom would
-    // dismiss the thing the reader just opened.
-    let z = zoom.clone();
-    ctx.listen(&zoom, "click", move |_| close_zoom(&z));
-    let z = zoom.clone();
-    ctx.listen(&close, "click", move |evt: web_sys::Event| {
-        evt.stop_propagation();
-        close_zoom(&z);
+    // The backdrop and the close button close; the image does not, or a tap
+    // meant to zoom would dismiss the thing the reader just opened. One listener
+    // on the overlay, told apart by what was hit, reading the overlay from the
+    // event: in a window redrawn in place the one built here is discarded.
+    ctx.listen(&zoom, "click", move |evt: web_sys::Event| {
+        let Some(zoom) = evt.current_target().and_then(|t| t.dyn_into::<Element>().ok()) else { return };
+        let hit = evt.target().and_then(|t| t.dyn_into::<Element>().ok());
+        if hit.as_ref().is_some_and(|h| h.tag_name() == "IMG") { // i18n-ignore — a tag name
+            toggle_natural(&zoom, &evt);
+        } else {
+            close_zoom(&zoom);
+        }
     });
-    let z = zoom.clone();
-    ctx.listen(&img, "click", move |evt: web_sys::Event| {
-        evt.stop_propagation();
-        toggle_natural(&z, &evt);
-    });
-    let z = zoom.clone();
     ctx.listen(&zoom, "keydown", move |evt: web_sys::Event| {
+        let Some(zoom) = evt.current_target().and_then(|t| t.dyn_into::<Element>().ok()) else { return };
         let Ok(k) = evt.dyn_into::<web_sys::KeyboardEvent>() else { return };
         if k.key() == "Escape" {
-            close_zoom(&z);
+            close_zoom(&zoom);
         }
     });
     zoom
@@ -644,15 +651,9 @@ fn render_nav_bar(wrapper: &Element, output: &SiteRenderOutput, ctx: &DomCtx, ho
     if can_exit {
         exit_button(&menu, ctx, true);
     }
-    // The hamburger toggles the menu open/closed (DOM-held `cs-open`, like the
-    // sidebar toggle — survives idle frames, resets on the next rebuild).
-    ctx.listen(&burger, "click", {
-        let menu = menu.clone();
-        move |evt: web_sys::Event| {
-            evt.stop_propagation();
-            let _ = menu.class_list().toggle("cs-open");
-        }
-    });
+    // The hamburger opens and closes the menu (`cs-open`), held in the window's
+    // view state: a redraw keeps it open, a new page closes it (`B-270`).
+    ctx.toggle_class(&burger, &menu, "cs-nav-menu", "cs-open"); // i18n-ignore — view-state key, CSS class
     util::append(&bar, &burger);
     util::append(&bar, &menu);
 
@@ -762,7 +763,13 @@ fn render_more_dropdown(bar: &Element, overflow: &[&NavLink], ctx: &DomCtx, host
          border:1px solid var(--site-panel-border, #2f2f46);border-radius:6px;\
          padding:6px;z-index:60;box-shadow:0 8px 24px rgba(0,0,0,0.5);\
          flex-direction:column;gap:2px;";
-    util::set_attr(&panel, "style", &format!("{PANEL_BASE}display:none;"));
+    // Open or closed is held in the window's view state, so a redraw renders it
+    // as the person left it and a new page closes it (`B-270`).
+    const KEY: &str = "cs-nav-more"; // i18n-ignore — a view-state key
+    let open_style = format!("{PANEL_BASE}display:flex;");
+    let closed_style = format!("{PANEL_BASE}display:none;");
+    let shown = if ctx.view_state.is_open(KEY) { &open_style } else { &closed_style };
+    util::set_attr(&panel, "style", shown);
     for link in overflow {
         util::append(&panel, &nav_anchor(ctx, link, host, true));
     }
@@ -770,18 +777,12 @@ fn render_more_dropdown(bar: &Element, overflow: &[&NavLink], ctx: &DomCtx, host
 
     // Toggle on click (open ⇄ closed). `stop_propagation` so the click doesn't
     // bubble to any future document-level close handler.
-    let open_style = format!("{PANEL_BASE}display:flex;");
-    let closed_style = format!("{PANEL_BASE}display:none;");
     ctx.listen(&btn, "click", {
-        let panel = panel.clone();
+        let (panel, state) = (panel.clone(), ctx.view_state.clone());
         move |evt: web_sys::Event| {
             evt.stop_propagation();
-            let is_open = panel
-                .get_attribute("style")
-                .map(|s| s.contains("display:flex"))
-                .unwrap_or(false);
-            let next = if is_open { &closed_style } else { &open_style };
-            panel.set_attribute("style", next).ok();
+            let next = if state.flip(KEY) { &open_style } else { &closed_style };
+            morph::live(&panel).set_attribute("style", next).ok();
         }
     });
 
@@ -872,7 +873,7 @@ fn share_button(bar: &Element, ctx: &DomCtx, label: &str, title: &str, link: Str
                 });
             }
             // Feedback regardless of clipboard success (it may be denied).
-            el.set_text_content(Some(&crate::i18n::t("status.copied", &[])));
+            morph::live(&el).set_text_content(Some(&crate::i18n::t("status.copied", &[])));
         }
     });
     util::append(bar, &btn);
@@ -971,15 +972,9 @@ fn render_sidebar(body_row: &Element, output: &SiteRenderOutput, ctx: &DomCtx, h
     util::set_attr(&toggle, "type", "button");
     util::set_text(&toggle, &crate::i18n::t("contentsite.contents_menu", &[]));
     // Toggle the `cs-open` class (the only mobile collapse state — desktop
-    // ignores it; the media query shows the list regardless there). DOM-held
-    // state: survives idle frames, resets on the next rebuild (a navigation).
-    ctx.listen(&toggle, "click", {
-        let side = side.clone();
-        move |evt: web_sys::Event| {
-            evt.stop_propagation();
-            let _ = side.class_list().toggle("cs-open");
-        }
-    });
+    // ignores it; the media query shows the list regardless there). Held in the
+    // window's view state: a redraw keeps it, a new page closes it (`B-270`).
+    ctx.toggle_class(&toggle, &side, "cs-sidebar", "cs-open"); // i18n-ignore — view-state key, CSS class
     util::append(&side, &toggle);
 
     let list = util::create_element_with_class("div", "cs-sidebar-list");
@@ -1206,7 +1201,24 @@ const DOCUMENT_SANDBOX: &str = "allow-same-origin";
 /// **The blob MUST carry `type: "text/html"`.** Without it the frame renders
 /// the book as plain text — a failure that looks like a rendering bug in the
 /// document rather than a missing property bag here.
+///
+/// ⭐ **The same document keeps its URL** (`B-270`). A surface re-renders on
+/// every subscription tick; a new URL each time reloaded the frame — the reader's
+/// place and fragment lost — and, in a window redrawn in place, navigated the
+/// KEPT frame, a session-history entry per tick whose Back led to a revoked
+/// URL. So the slot keeps the document beside its URL, and an equal one is
+/// mounted on the URL it already has: the frame's `src` does not change, and
+/// a redraw in place leaves the frame alone. The URL is also the frame's key, so
+/// a different document replaces the frame rather than navigating it. The cost
+/// is one copy of the mounted document per surface.
 fn mount_document_blob(frame: &Element, doc: &str, host: SiteNavHost) {
+    let key = host_key(host);
+    let kept = LIVE_DOCUMENT_URL.with(|slots| slots.borrow().get(&key).filter(|m| m.doc == doc).map(|m| m.url.clone()));
+    if let Some(url) = kept {
+        util::set_attr(frame, "src", &url);
+        util::set_attr(frame, "data-key", &url);
+        return;
+    }
     let parts = js_sys::Array::new();
     parts.push(&wasm_bindgen::JsValue::from_str(doc));
     let opts = web_sys::BlobPropertyBag::new();
@@ -1222,18 +1234,25 @@ fn mount_document_blob(frame: &Element, doc: &str, host: SiteNavHost) {
 
     // Retire the PREVIOUS document's URL, never this one — see
     // [`retire_live_document_url`]. At most one book per surface is held.
-    let key = host_key(host);
     retire_live_document_url(key);
-    LIVE_DOCUMENT_URL.with(|slots| slots.borrow_mut().insert(key, url.clone()));
+    LIVE_DOCUMENT_URL.with(|slots| slots.borrow_mut().insert(key, Mounted { doc: doc.to_string(), url: url.clone() }));
 
     util::set_attr(frame, "src", &url);
+    util::set_attr(frame, "data-key", &url);
+}
+
+/// A surface's mounted document: its bytes, to know the next render's is the
+/// same one, and the one object URL alive for it.
+struct Mounted {
+    doc: String,
+    url: String,
 }
 
 thread_local! {
     /// The object URL of the document each surface has mounted — the only
     /// one alive for it. Keyed by [`host_key`]: a window's id, `None` for the
     /// overlay.
-    static LIVE_DOCUMENT_URL: std::cell::RefCell<std::collections::HashMap<Option<WindowId>, String>> =
+    static LIVE_DOCUMENT_URL: std::cell::RefCell<std::collections::HashMap<Option<WindowId>, Mounted>> =
         std::cell::RefCell::new(std::collections::HashMap::new());
 }
 
@@ -1298,8 +1317,8 @@ pub fn retire_window_document(id: WindowId) {
 /// the check that works is a real book and a dozen TOC clicks.
 fn retire_live_document_url(key: Option<WindowId>) {
     LIVE_DOCUMENT_URL.with(|slots| {
-        if let Some(url) = slots.borrow_mut().remove(&key) {
-            let _ = web_sys::Url::revoke_object_url(&url);
+        if let Some(m) = slots.borrow_mut().remove(&key) {
+            let _ = web_sys::Url::revoke_object_url(&m.url);
         }
     });
 }
@@ -1407,7 +1426,7 @@ fn rewrite_images(body: &Element, resolve_asset: &AssetResolver, ctx: &DomCtx, z
                         let src = target.get_attribute("src").unwrap_or_default();
                         let alt = target.get_attribute("alt").unwrap_or_default();
                         if !src.is_empty() {
-                            open_zoom(&z, &src, &alt);
+                            open_zoom(&morph::live(&z), &src, &alt);
                         }
                     });
                 }

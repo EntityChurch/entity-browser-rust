@@ -173,10 +173,12 @@ fn render_selection_source(container: &Element, output: &EntityTreeOutput, ctx: 
     let actions = ctx.actions.clone();
     let rp = ctx.repaint.clone();
     let wid = ctx.window_id;
-    let sel_ref = select.clone();
-    ctx.listen(&select, "change", move |_| {
-        let val = sel_ref
-            .dyn_ref::<web_sys::HtmlSelectElement>()
+    // Read from the event: in a window redrawn in place the select this was built
+    // on is discarded (`B-270`).
+    ctx.listen(&select, "change", move |e| {
+        let val = e
+            .current_target()
+            .and_then(|t| t.dyn_into::<web_sys::HtmlSelectElement>().ok())
             .map(|s| s.value())
             .unwrap_or_else(|| "none".to_string());
         actions.push(Action::SetSelectionSource(wid, val));

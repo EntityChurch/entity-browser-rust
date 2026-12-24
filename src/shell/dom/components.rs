@@ -154,10 +154,11 @@ pub fn color_swatch_el(value: &str) -> Element {
     input
 }
 
-/// An unwired select in the standard look — for call sites whose value is
-/// read at submit time (no per-change dispatch, so a change can't trigger a
-/// rebuild that resets the pick). Prefer [`select`] when a change event is
-/// the behavior.
+/// An unwired select in the standard look, showing `selected`. ⛔ **Every redraw
+/// shows `selected` again** — a window redrawn in place makes a select show what
+/// its render says (`B-270`) — so a pick only the DOM holds is lost to the next
+/// redraw, which comes whether the person did anything or not. A pick read at
+/// submit time is [`tracked_select`]; a pick the model acts on is [`select`].
 pub fn select_el(options: &[(&str, &str)], selected: &str) -> Element {
     let sel = util::create_element("select");
     sel.set_attribute("style", theme::SELECT).ok();
@@ -170,6 +171,29 @@ pub fn select_el(options: &[(&str, &str)], selected: &str) -> Element {
         util::set_text(&opt, label);
         util::append(&sel, &opt);
     }
+    sel
+}
+
+/// **A select whose pick is read at submit time** — [`text_input`]'s twin: the
+/// pick is held in the window's drafts under `field_id` (also its `data-field`)
+/// and rendered back, so a redraw keeps it. `selected` is what it shows before
+/// the person picks. Read the pick from the live select, or the draft. Before
+/// this, a peer coming online between the pick and the press put the default
+/// back (`B-270`, 12-06 review: Peer Management made the wrong kind of peer).
+pub fn tracked_select(ctx: &util::DomCtx, field_id: &str, options: &[(&str, &str)], selected: &str) -> Element {
+    let picked = ctx.drafts.borrow().get(field_id).cloned();
+    let shown = picked.as_deref().filter(|p| options.iter().any(|(v, _)| v == p)).unwrap_or(selected);
+    let sel = select_el(options, shown);
+    sel.set_attribute("data-field", field_id).ok();
+    let (drafts, id) = (ctx.drafts.clone(), field_id.to_string());
+    ctx.listen(&sel, "change", move |e| {
+        let value = e
+            .current_target()
+            .and_then(|t| wasm_bindgen::JsCast::dyn_into::<web_sys::HtmlSelectElement>(t).ok())
+            .map(|s| s.value())
+            .unwrap_or_default();
+        drafts.borrow_mut().insert(id.clone(), value);
+    });
     sel
 }
 
@@ -710,10 +734,11 @@ pub fn tabs(ctx: &util::DomCtx, field: &str, items: &[Tab<'_>], event: &str) -> 
 /// **Not a replacement for [`collapsible_header`], and the difference decides
 /// which to use.** That one holds `open` in the model, so a subscription firing
 /// mid-entry cannot collapse the section under you — which is what you need for
-/// a form somebody is *typing into*. A `<details>` re-renders closed on every
-/// repaint, which is exactly right for a section that is closed by default and
-/// costs something to open (a camera, a QR render) or that holds fields most
-/// people never touch.
+/// a form somebody is *typing into*. A `<details>` is the person's: in a window
+/// that redraws in place (`B-270`) it stays as they left it across a repaint,
+/// and in one that tears down it re-renders closed. ⛔ So its body must be
+/// rendered with it: a body filled lazily on `toggle` is emptied by the next
+/// redraw in place while the disclosure stays open.
 ///
 /// It exists as an atom because three surfaces had hand-rolled the same
 /// `<details>` + inline-styled `<summary>` (the QR scanner, the QR display, the
@@ -1299,9 +1324,9 @@ pub fn copy_code(ctx: &crate::shell::dom::util::DomCtx, text: &str, title: Optio
 
     let copy = button_el(&crate::i18n::t("btn.copy", &[]), ButtonKind::Secondary);
     {
+        use wasm_bindgen::JsCast;
         let value = text.to_string();
-        let el = copy.clone();
-        ctx.listen(&copy, "click", move |_| {
+        ctx.listen(&copy, "click", move |e| {
             if let Some(win) = web_sys::window() {
                 let promise = win.navigator().clipboard().write_text(&value);
                 // MUST consume the promise: a dropped *rejecting* promise hits
@@ -1316,7 +1341,11 @@ pub fn copy_code(ctx: &crate::shell::dom::util::DomCtx, text: &str, title: Optio
             // Acknowledge regardless: the write may be denied, and a button
             // that never responds reads as broken. The text stays selectable,
             // which is the fallback.
-            el.set_text_content(Some(&crate::i18n::t("status.copied", &[])));
+            // The pressed button, read from the event: a window redrawn in place
+            // discards the element this was built on (`B-270`).
+            if let Some(el) = e.current_target().and_then(|t| t.dyn_into::<Element>().ok()) {
+                el.set_text_content(Some(&crate::i18n::t("status.copied", &[])));
+            }
         });
     }
     crate::shell::dom::util::append(&holder, &copy);

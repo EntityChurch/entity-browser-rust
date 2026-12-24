@@ -69,6 +69,10 @@ pub fn render(container: &Element, output: &FileTransferOutput, ctx: &DomCtx) {
     let denied = matches!(output.access, TargetAccess::Denied);
     if output.target_options.len() > 1 || denied {
         let peer_group = components::card(&crate::i18n::t("filetransfer.device", &[]));
+        // Every card is keyed: they come and go with the target and its access,
+        // and an unkeyed card that appears takes over its neighbour's element,
+        // scroll and focus included (`B-270`).
+        peer_group.set_attribute("data-key", "ft-device").ok();
         if output.target_options.len() > 1 {
             render_target_selector(&peer_group, output, ctx);
         }
@@ -84,6 +88,7 @@ pub fn render(container: &Element, output: &FileTransferOutput, ctx: &DomCtx) {
     if !denied {
         // Get: browse the share as a tree, then pull a file.
         let get_group = components::card(&crate::i18n::t("filetransfer.shared_files", &[]));
+        get_group.set_attribute("data-key", "ft-get").ok();
         render_file_browser(&get_group, output, ctx);
         util::append(&wrapper, &get_group);
 
@@ -95,6 +100,7 @@ pub fn render(container: &Element, output: &FileTransferOutput, ctx: &DomCtx) {
         // one is not withholding the capability.
         if !output.share_absent {
             let send_group = components::card(&crate::i18n::t("filetransfer.send_file", &[]));
+            send_group.set_attribute("data-key", "ft-send").ok();
             render_upload_controls(&send_group, output, ctx);
             util::append(&wrapper, &send_group);
         }
@@ -326,6 +332,9 @@ fn render_tree_row(list: &Element, row: &FileRow, ctx: &DomCtx) {
     // manifest exists.
     el.set_attribute("data-field", "ft-row").ok();
     el.set_attribute("data-row-path", &row.path).ok();
+    // Keyed: an expanded folder's listing lands mid-list, and an unkeyed row
+    // would put another entry under a focused or half-clicked node (`B-270`).
+    el.set_attribute("data-key", &format!("ft-row-{}", row.path)).ok();
     // The NAME goes on the element that actually carries the click handler,
     // not on the row wrapper: a click dispatched at the wrapper does not reach
     // a listener bound to a child (events bubble up, never down), so a harness
@@ -497,10 +506,11 @@ fn picker_shell(
     util::append(parent, &input);
     {
         let on_change = on_change.clone();
-        let input_ref = input.clone();
-        ctx.listen(&input, "change", move |_| {
-            if let Some(inp) = input_ref.dyn_ref::<web_sys::HtmlInputElement>() {
-                on_change(inp);
+        // The changed input from the event: in a window redrawn in place the one
+        // this was built on is discarded, and holds no files (`B-270`).
+        ctx.listen(&input, "change", move |e| {
+            if let Some(inp) = e.current_target().and_then(|t| t.dyn_into::<web_sys::HtmlInputElement>().ok()) {
+                on_change(&inp);
             }
         });
     }
@@ -779,6 +789,7 @@ fn render_upload_controls(parent: &Element, output: &FileTransferOutput, ctx: &D
 /// back down.
 fn render_offer_controls(parent: &Element, output: &FileTransferOutput, ctx: &DomCtx) {
     let card = components::card(&crate::i18n::t("filetransfer.offering", &[]));
+    card.set_attribute("data-key", "ft-offer").ok();
 
     // State the ceiling before the picker, not after a refusal (D13): the
     // model's limit, formatted here, so the two can never disagree.
@@ -892,6 +903,8 @@ fn render_offer_controls(parent: &Element, output: &FileTransferOutput, ctx: &Do
             // should not have to find the button to see the row.
             row.set_attribute("data-field", "ft-offer-row").ok();
             row.set_attribute("data-offer-name", &offer.name).ok();
+            // Keyed: Stop on one offer must not leave focus on the next one's.
+            row.set_attribute("data-key", &format!("ft-offer-{}", offer.id)).ok();
             util::append(&tbody, &row);
         }
         util::append(&card, &table);
@@ -909,6 +922,7 @@ fn render_kept_files(parent: &Element, output: &FileTransferOutput, ctx: &DomCtx
     }
     let card = components::card(&crate::i18n::t("filetransfer.kept_title", &[]));
     card.set_attribute("data-field", "ft-kept-pointer").ok();
+    card.set_attribute("data-key", "ft-kept").ok();
     let hint = util::create_element("p");
     hint.set_attribute("style", theme::NOTE).ok();
     util::set_text(&hint, &crate::i18n::t("filetransfer.kept_moved", &[("n", &output.kept_files.len().to_string())]));
@@ -961,6 +975,7 @@ pub(crate) fn render_offer_status(parent: &Element, ctx: &DomCtx) {
         OfferOutcome::Offered(_) | OfferOutcome::Saved(_) => return,
     };
     el.set_attribute("data-field", "ft-offer-status").ok();
+    el.set_attribute("data-key", "ft-offer-status").ok();
     util::append(parent, &el);
 }
 
@@ -968,6 +983,7 @@ fn render_results(parent: &Element, output: &FileTransferOutput) {
     // A bounded group like its siblings (S2) — the results pane is the
     // window's feedback surface, not a floating tail.
     let card = components::card(&crate::i18n::t("filetransfer.results", &[]));
+    card.set_attribute("data-key", "ft-results").ok();
 
     let pre = util::create_element("pre");
     pre.set_attribute("style", theme::PRE_OUTPUT).ok();

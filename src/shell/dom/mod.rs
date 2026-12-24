@@ -26,6 +26,7 @@ pub mod games;
 pub mod execute_console;
 pub mod file_transfer;
 pub mod keybinds;
+pub mod morph;
 pub mod key_manager;
 pub mod sharing;
 pub mod files;
@@ -51,6 +52,7 @@ pub mod system_peers;
 pub mod theme;
 pub mod theme_editor;
 pub mod util;
+pub mod view_state;
 pub mod wire_recorder;
 
 pub use util::DomCtx;
@@ -114,6 +116,10 @@ struct WindowSectionState {
     /// Open file choosers — like `drafts`, kept across rebuilds
     /// ([`util::ChooserSlots`]).
     choosers: util::ChooserSlots,
+    /// What the person opened in this window ([`view_state::ViewState`]): a
+    /// menu, a sidebar, a list revealed past its first page. Cleared when the
+    /// window's scroll scope moves.
+    view_state: view_state::ViewState,
     /// Where the person has scrolled in this window, per scope
     /// ([`util::ScrollMarks`]) — kept across rebuilds, put back after each.
     scroll_marks: util::ScrollMarks,
@@ -2653,6 +2659,8 @@ impl DomRenderer {
             if let Some(state) = self.window_sections.remove(&id) {
                 state.section_el.remove();
                 content_site::retire_window_document(id);
+                // …and its QR scanner, whose camera would otherwise stay on.
+                peer_connections::retire_window_scanner(id);
                 any_changed = true;
                 // Counted, because this is the one producer of a rebuild that
                 // leaves NO timing entry — an attribution that could not name it
@@ -2744,6 +2752,7 @@ impl DomRenderer {
                             std::collections::HashMap::new(),
                         )),
                         choosers: Default::default(),
+                        view_state: Default::default(),
                         scroll_marks,
                         scroll_scope,
                         _on_scroll: on_scroll,
@@ -2772,13 +2781,30 @@ impl DomRenderer {
 
             // What the window shows now: its scroll positions are kept per scope.
             let scope = win.view.scroll_scope();
+            let scope_moved = *state.scroll_scope.borrow() != scope;
             *state.scroll_scope.borrow_mut() = scope.clone();
+            // What the person opened belongs to the place they opened it in.
+            if scope_moved {
+                state.view_state.clear();
+            }
             // …and the field a person is typing in, with its cursor.
             let held_focus = util::capture_focus(&state.section_el);
 
-            // Clear contents and closures of the existing section.
-            util::clear_children(&state.section_el);
-            state.closures.borrow_mut().clear();
+            // ⭐ `B-270`: a window that redraws in place renders into a detached
+            // element, reconciled into the live section below, and keeps its
+            // previous listeners until the new ones are on the kept elements.
+            // Every other window is cleared and rebuilt, as before.
+            let in_place = win.view.redraws_in_place() && morph_enabled();
+            let target: web_sys::Element = if in_place {
+                util::create_element("div")
+            } else {
+                state.section_el.clone()
+            };
+            let mut previous = Some(std::mem::take(&mut *state.closures.borrow_mut()));
+            if !in_place {
+                previous = None;
+                util::clear_children(&state.section_el);
+            }
 
             // Build header (title + peer badge + close button).
             let header = util::create_element("header");
@@ -2931,7 +2957,7 @@ impl DomRenderer {
             }
             util::append(&ctls, &close_btn);
             util::append(&header, &ctls);
-            util::append(&state.section_el, &header);
+            util::append(&target, &header);
 
             // Reflect maximized state on the section (the `.maximized` CSS
             // rule promotes it to the full-screen surface). Set during the
@@ -2951,7 +2977,7 @@ impl DomRenderer {
                 ));
                 util::set_attr(&note, "data-field", "watch-refused");
                 util::set_attr(&note, "data-prefix", &refused.prefix);
-                util::append(&state.section_el, &note);
+                util::append(&target, &note);
             }
 
             // Window content — call the view's render_dom with a
@@ -2969,6 +2995,7 @@ impl DomRenderer {
                 closures: state.closures.clone(),
                 drafts: state.drafts.clone(),
                 choosers: state.choosers.clone(),
+                view_state: state.view_state.clone(),
                 dial_markers: dial_markers.clone(),
                 connect_attempt: connect_attempt.clone(),
                 offer_attempt: offer_attempt.clone(),
@@ -3001,14 +3028,14 @@ impl DomRenderer {
                 );
             }
 
-            util::append(&state.section_el, &content);
+            util::append(&target, &content);
             // Both axes, every time: which one is on screen is the layout's
             // answer (`style.rs`'s positive list), and building only the one
             // the current layout wants would make a mode switch a structural
             // change to this section — which is the one thing it must not be.
             for axis in [GripAxis::Height, GripAxis::Width] {
                 util::append(
-                    &state.section_el,
+                    &target,
                     &build_size_grip(
                         axis,
                         &state.section_el,
@@ -3023,8 +3050,35 @@ impl DomRenderer {
             // Put every scroller back where the person left it, now that the
             // rebuilt content is attached ([`util::ScrollMarks`]). Focus first:
             // focusing can scroll, and the scroll restore wins.
-            util::restore_focus(&state.section_el, held_focus);
-            util::restore_scroll_marks(&state.section_el, &state.scroll_marks, &scope);
+            if in_place {
+                // No keeper: what did not change is the same element.
+                morph::morph_children(&state.section_el, &target, win.view.type_name());
+                util::retarget_listeners(&state.closures, win.view.type_name());
+                drop(previous);
+                state.app_el = morph::live(&state.app_el);
+                state.max_btn = morph::live(&state.max_btn);
+                // …except where the window navigated: the kept scrollers still hold
+                // the last place's scroll, so a new place opens at its top, or where
+                // the person left it (`WindowView::scroll_scope`).
+                if scope_moved {
+                    util::reset_scrolls(&state.section_el);
+                    util::restore_scroll_marks(&state.section_el, &state.scroll_marks, &scope);
+                } else {
+                    // A net, not a keeper: only what the morph REPLACED rather than
+                    // kept — an unkeyed block that changed shape, a moved row —
+                    // lost its scroll or the focus, and only that is put back
+                    // (`B-270`, 12-06 review).
+                    util::restore_lost_scroll_marks(&state.section_el, &state.scroll_marks, &scope);
+                }
+                if held_focus.is_some()
+                    && util::active_in(&state.section_el).is_none_or(|a| !state.section_el.contains(Some(&a)))
+                {
+                    util::restore_focus(&state.section_el, held_focus);
+                }
+            } else {
+                util::restore_focus(&state.section_el, held_focus);
+                util::restore_scroll_marks(&state.section_el, &state.scroll_marks, &scope);
+            }
 
             timings_out.push((
                 win.view.type_name().to_string(),
@@ -3035,6 +3089,18 @@ impl DomRenderer {
 
         SectionPass { any_changed, forced: force_all, closed }
     }
+}
+
+/// Whether a window that opts in redraws in place (`B-270`). `?morph=0` turns it
+/// off for the session: the escape hatch if a reconcile misbehaves in the field,
+/// and the control arm of its e2e gate. Read once.
+fn morph_enabled() -> bool {
+    thread_local! {
+        static ON: bool = web_sys::window()
+            .and_then(|w| w.location().search().ok())
+            .is_none_or(|s| !s.trim_start_matches('?').split('&').any(|part| part == "morph=0"));
+    }
+    ON.with(|on| *on)
 }
 
 /// Rebuilds per second above which `DOM: HIGH REBUILD RATE` fires.
@@ -3255,7 +3321,7 @@ fn build_size_grip(
     let drag: Rc<std::cell::Cell<Option<(i32, f64, f64, u32)>>> = Rc::new(std::cell::Cell::new(None));
 
     {
-        let (drag, section, grip_el) = (drag.clone(), section.clone(), grip.clone());
+        let (drag, section) = (drag.clone(), section.clone());
         util::listen(
             &grip,
             "pointerdown",
@@ -3277,7 +3343,12 @@ fn build_size_grip(
                     let _ = area.set_attribute("data-grip-axis", shield_axis);
                 }
                 set_held(wid, Some(js_sys::Date::now()));
-                let _ = grip_el.set_pointer_capture(p.pointer_id());
+                // The pressed grip, read from the event: in a window redrawn in
+                // place the one this was built on is discarded (`B-270`), and
+                // capture on a detached element fails.
+                if let Some(grip) = ev.current_target().and_then(|t| t.dyn_into::<Element>().ok()) {
+                    let _ = grip.set_pointer_capture(p.pointer_id());
+                }
                 let s = size_of(&section);
                 drag.set(Some((p.pointer_id(), along(p), s, clamp(s))));
             },

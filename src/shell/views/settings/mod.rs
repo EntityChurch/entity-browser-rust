@@ -182,6 +182,12 @@ impl WindowView for SettingsWindow {
         }
     }
 
+    /// `B-270`'s first window: built only from the component atoms, none of
+    /// which captures its element.
+    fn redraws_in_place(&self) -> bool {
+        true
+    }
+
     #[cfg(target_arch = "wasm32")]
     fn render_dom(
         &self,

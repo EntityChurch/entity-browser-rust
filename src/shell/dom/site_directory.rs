@@ -30,13 +30,8 @@ pub fn render(rail: &Element, dir: &SiteDirectory, ctx: &DomCtx, window_id: Wind
     let toggle = util::create_element_with_class("button", "cs-rail-toggle");
     util::set_attr(&toggle, "type", "button");
     util::set_text(&toggle, &crate::i18n::t("sitedir.sites_menu", &[]));
-    ctx.listen(&toggle, "click", {
-        let rail = rail.clone();
-        move |evt: web_sys::Event| {
-            evt.stop_propagation();
-            let _ = rail.class_list().toggle("cs-open");
-        }
-    });
+    // Open or closed is held in the window's view state: a redraw keeps it (`B-270`).
+    ctx.toggle_class(&toggle, rail, "cs-rail", "cs-open"); // i18n-ignore — view-state key, CSS class
     util::append(rail, &toggle);
 
     let list = util::create_element_with_class("div", "cs-rail-list");
@@ -132,6 +127,8 @@ fn filter_toggle(active: RailFilter, ctx: &DomCtx, window_id: WindowId) -> Eleme
 /// a provenance/ownership subline.
 fn site_row(entry: &SiteEntry, ctx: &DomCtx, window_id: WindowId) -> Element {
     let row = util::create_element("div");
+    // Keyed: a visit re-orders the rail, and a focused row must stay its site (`B-270`).
+    util::set_attr(&row, "data-key", &format!("site-{}/{}", entry.peer, entry.site));
     let bg = if entry.is_current {
         "background:var(--site-selected-bg, #1b1b2c);"
     } else {

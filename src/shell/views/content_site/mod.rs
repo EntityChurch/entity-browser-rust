@@ -181,6 +181,16 @@ impl WindowView for ContentSiteWindow {
         format!("{}/{}/{}", l.peer_id.unwrap_or_default(), l.site_id, l.page)
     }
 
+    /// `B-270`: audited 12-05 (d). The zoom, the menus, *More*, Share and both
+    /// sidebar toggles resolve their elements through `morph::live`; the
+    /// document frame keeps its URL while the document is the same, so a redraw
+    /// leaves it alone. 12-06: what the reader opened — the menu, *More*, the
+    /// sidebar — is the window's view state, so a redraw keeps it and a new page
+    /// closes it; the zoom is a kept body.
+    fn redraws_in_place(&self) -> bool {
+        true
+    }
+
     /// AP41's original repair, now reached through the class hook. The model
     /// owns the three properties (`Unheard` keeps what we have, the
     /// `nav_generation` guard refuses to clobber a navigation that landed

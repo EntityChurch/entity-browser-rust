@@ -159,6 +159,22 @@ impl ForeignArtifact {
         }
     }
 
+    /// The key this artifact is bound under in its publisher's **signed root**,
+    /// for the kinds [`ensure_current`] resolves through it (`B-280`).
+    ///
+    /// ⛔ **Only the catalogs, so far.** A catalog read by path alone outlives
+    /// the publisher dropping it: an in-place upload deletes nothing, so the old
+    /// pointer keeps answering 200, and its body verifies against that pointer's
+    /// own hash. Only the root can say *not bound*. The other kinds are read the
+    /// same way and are the row's second half.
+    pub fn signed_key(&self) -> Option<String> {
+        match self {
+            Self::ApplicationCatalog { .. } => Some(crate::domain::apps::foreign::CATALOG_KEY.to_string()),
+            Self::AppCatalog { set, .. } => Some(format!("{}/{set}/catalog", crate::domain::apps::paths::APPS_SUBPATH)),
+            Self::Manifest { .. } | Self::AppBundle { .. } | Self::AppAssetIndex { .. } => None,
+        }
+    }
+
     /// How this artifact is named in the refresh ledger, and from there in the
     /// health section's report.
     ///
@@ -273,6 +289,13 @@ pub enum Currency {
     /// The bytes arrived and are current, and this peer did not keep them: the
     /// store refused the write. Nothing was cached.
     NotKept(String),
+    /// ⛔ **A VERIFIED negative** (`B-280`): the publisher's signed root does not
+    /// bind this artifact, so the publisher no longer publishes it. The held
+    /// copy was removed (if it was still the one we read), which is what
+    /// unlists it (R11). Reachable only for a [`ForeignArtifact::signed_key`]
+    /// kind; an origin that merely failed to answer is
+    /// [`Unavailable`](Self::Unavailable) and keeps the copy.
+    Unbound,
 }
 
 impl Currency {
@@ -297,6 +320,30 @@ pub async fn ensure_current(
     origin: &str,
     what: &ForeignArtifact,
 ) -> Currency {
+    // ⭐ `B-280`: a catalog asks the publisher's signed root first. Its answer is
+    // both verified and current; a pointer can be neither. Anything short of an
+    // answer (no signed root, a transport fault, a proof that fails) falls
+    // through to the pointer path below, exactly as before.
+    if let Some(key) = what.signed_key() {
+        if let Some(session) = super::session_cache::session_for(what.peer(), origin) {
+            use super::signed_fetch::SignedFetchError;
+            match session.resolve(src, &key).await {
+                Ok(entity) => return record(what, keep(writer, held, what, entity).await),
+                Err(SignedFetchError::Absent) => {
+                    if let Some(h) = held.0 {
+                        if let Err(e) = writer.remove_over(what.store_path(), h).await {
+                            tracing::warn!(path = %what.store_path(), error = %e, "foreign cache: an unbound copy was not removed");
+                        }
+                    }
+                    return record(what, Currency::Unbound);
+                }
+                Err(e) => tracing::debug!(
+                    peer = %what.peer(), key = %key, error = %e,
+                    "foreign cache: the signed root did not answer; reading the pointer"
+                ),
+            }
+        }
+    }
     let bin_url = what.bin_url(origin);
     // Hop 1 — 58 bytes, `no-store`. This is the request that four incidents
     // never issued.
@@ -309,13 +356,22 @@ pub async fn ensure_current(
     }
     // Hop 2 — content-addressed and hash-verified by `fetch_content`.
     match http_poll::fetch_content(src, origin, &remote).await {
-        // Awaited: a write is kept before it is seen (`B-178` step 5), and the
-        // caller repaints on `Fetched`, so the bytes must be readable by then.
-        Ok(entity) => match writer.put_wait(what.store_path(), entity.clone()).await {
-            Ok(()) => record(what, Currency::Fetched(entity)),
-            Err(e) => record(what, Currency::NotKept(e)),
-        },
+        Ok(entity) => record(what, keep(writer, held, what, entity).await),
         Err(e) => record(what, Currency::Unavailable(e)),
+    }
+}
+
+/// Hold `entity` as the current copy of `what`: no write when it is the copy
+/// already held.
+async fn keep(writer: &WriterHandle, held: HeldHash, what: &ForeignArtifact, entity: Entity) -> Currency {
+    if held.0 == Some(entity.content_hash) {
+        return Currency::Unchanged;
+    }
+    // Awaited: a write is kept before it is seen (`B-178` step 5), and the
+    // caller repaints on `Fetched`, so the bytes must be readable by then.
+    match writer.put_wait(what.store_path(), entity.clone()).await {
+        Ok(()) => Currency::Fetched(entity),
+        Err(e) => Currency::NotKept(e),
     }
 }
 
@@ -548,7 +604,8 @@ fn record(what: &ForeignArtifact, outcome: Currency) -> Currency {
         // The 404/network split is `PollError`'s, not ours, and it is carried
         // rather than flattened: waiting fixes one and never the other, so the
         // health section gives different advice.
-        Currency::Unavailable(PollError::NotFound(_)) => RefreshOutcome::Withheld,
+        // *The publisher does not carry this* — now proven rather than heard.
+        Currency::Unavailable(PollError::NotFound(_)) | Currency::Unbound => RefreshOutcome::Withheld,
         Currency::Unavailable(e) => RefreshOutcome::Unreachable(e.to_string()),
         // Our copy is not the current bytes: the fetch worked and the write did not.
         Currency::NotKept(e) => RefreshOutcome::Unreachable(format!("fetched, and this device did not keep it: {e}")), // i18n-ignore — a ledger field, the Unavailable arm's register

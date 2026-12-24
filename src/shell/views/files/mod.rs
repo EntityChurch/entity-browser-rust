@@ -3199,6 +3199,14 @@ impl WindowView for FilesWindow {
         self.watch.mark_dirty();
     }
 
+    /// `B-270`: audited 12-05 (d). *Open with*'s More and the drop highlight
+    /// resolve their elements through `morph::live`; the rows, the people and
+    /// every block of the pane that comes and goes are keyed; a row's *More*
+    /// closes on a choice.
+    fn redraws_in_place(&self) -> bool {
+        true
+    }
+
     #[cfg(target_arch = "wasm32")]
     fn render_dom(&self, container: &web_sys::Element, peers: &Peers, ctx: &crate::shell::dom::DomCtx) {
         let finished = self.share_ack.borrow().as_ref().is_some_and(|ack| ack.follow(peers, self.notice_slot()));

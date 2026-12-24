@@ -469,7 +469,8 @@ fn page_editor(
     {
         let marker = dirty_marker.clone();
         ctx.listen(&title_input, "input", move |_| {
-            marker.set_attribute("style", &format!("font-weight:600;color:{}", crate::base::theme_tokens::STATUS_ERR)).ok();
+            // Live elements: in a window redrawn in place the ones this was built on are discarded.
+            crate::shell::dom::morph::live(&marker).set_attribute("style", &format!("font-weight:600;color:{}", crate::base::theme_tokens::STATUS_ERR)).ok();
         });
     }
 
@@ -520,15 +521,15 @@ fn page_editor(
                 .and_then(|t| t.dyn_into::<web_sys::HtmlTextAreaElement>().ok())
                 .map(|t| t.value())
                 .unwrap_or_default();
-            preview_ref.set_inner_html(&crate::domain::content_site::markdown_to_html(&val));
-            marker.set_attribute("style", &format!("font-weight:600;color:{}", crate::base::theme_tokens::STATUS_ERR)).ok();
+            crate::shell::dom::morph::live(&preview_ref).set_inner_html(&crate::domain::content_site::markdown_to_html(&val));
+            crate::shell::dom::morph::live(&marker).set_attribute("style", &format!("font-weight:600;color:{}", crate::base::theme_tokens::STATUS_ERR)).ok();
         });
     } else {
         // Focus mode — just the textarea, full width.
         let textarea = util::tracked_textarea(&block, ctx, &field, body, TEXTAREA);
         let marker = dirty_marker.clone();
         ctx.listen(&textarea, "input", move |_| {
-            marker.set_attribute("style", &format!("font-weight:600;color:{}", crate::base::theme_tokens::STATUS_ERR)).ok();
+            crate::shell::dom::morph::live(&marker).set_attribute("style", &format!("font-weight:600;color:{}", crate::base::theme_tokens::STATUS_ERR)).ok();
         });
     }
 

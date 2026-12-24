@@ -375,6 +375,8 @@ fn health_roster_row(f: &crate::shell::doctor::Finding) -> Element {
 /// stated **beside the button rather than after pressing it**.
 fn health_finding(f: &crate::shell::doctor::Finding, ctx: &DomCtx) -> Element {
     let block = util::create_element("div");
+    // Keyed: findings re-sort worst first, and a remedy button must stay on its own (`B-270`).
+    block.set_attribute("data-key", &format!("finding-{:?}", f.check)).ok();
     block.set_attribute("style", theme::SECTION_GROUP).ok();
 
     let head = util::create_element("div");

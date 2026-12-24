@@ -589,6 +589,9 @@ fn windows_pane(out: &MonitorOutput, ctx: &DomCtx) -> Element {
 
         let row = components::tr(vec![components::td(&name), components::td(&drawing), components::td(&app_cell), components::td(&actions)]);
         row.set_attribute("data-field", "monitor-window-row").ok();
+        // Keyed: the rows re-sort on every sample, and an unkeyed row matched by
+        // position would put another window's Close on the same button (`B-270`).
+        row.set_attribute("data-key", &format!("win-{}", w.id)).ok();
         row.set_attribute("data-window-type", w.type_name.as_str()).ok();
         row.set_attribute("data-window-id", &w.id.to_string()).ok();
         row.set_attribute("data-load", load_word(drawing_verdict).1).ok();

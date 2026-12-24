@@ -151,14 +151,22 @@ fn render_start_by_id(parent: &Element, ctx: &DomCtx) {
     // inline style, to keep the ui-lint atom/style ratchet flat.
     let error = util::create_element_with_class("span", "chat-start-error");
     error.set_attribute("data-field", "chat-start-error").ok();
+    // Held in the window's view state, or a redraw empties it (`B-270`).
+    const ERROR_KEY: &str = "chat-start-error"; // i18n-ignore — a view-state key
+    if ctx.view_state.is_open(ERROR_KEY) {
+        util::set_text(&error, &crate::i18n::t("chat.invalid_peer_id", &[]));
+    }
 
     let window_id = ctx.window_id;
     let actions = ctx.actions.clone();
     let rp = ctx.repaint.clone();
     let drafts = ctx.drafts.clone();
     let error_el = error.clone();
+    let state = ctx.view_state.clone();
 
     ctx.listen(&input, "keydown", move |evt: web_sys::Event| {
+        // The live line: in a window redrawn in place the one this was built on is discarded.
+        let error_el = crate::shell::dom::morph::live(&error_el);
         let Ok(kev) = evt.dyn_into::<KeyboardEvent>() else {
             return;
         };
@@ -181,9 +189,11 @@ fn render_start_by_id(parent: &Element, ctx: &DomCtx) {
         // (`content_site::resolver` uses it too).
         if !entity_entity::EntityUri::is_peer_id(&peer_id) {
             util::set_text(&error_el, &crate::i18n::t("chat.invalid_peer_id", &[]));
+            state.set_open(ERROR_KEY, true);
             return;
         }
         util::set_text(&error_el, "");
+        state.set_open(ERROR_KEY, false);
         target.set_value("");
         drafts.borrow_mut().remove(field_id);
         actions.push(Action::ChatStartWith { window_id, peer_id });

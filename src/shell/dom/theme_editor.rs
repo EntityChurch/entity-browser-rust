@@ -81,8 +81,9 @@ fn render_picker(parent: &Element, output: &ThemeEditorOutput, ctx: &DomCtx) {
         output.base_themes.iter().map(|t| (t.name.as_str(), t.label.as_str())).collect();
     let base_selected =
         output.base_themes.iter().find(|t| t.selected).map(|t| t.name.as_str()).unwrap_or("");
-    let base = components::select_el(&base_options, base_selected);
-    base.set_attribute("data-field", "theme-new-base").ok();
+    // The pick is held in drafts per revision, or a redraw put Dark back and
+    // Create used it (`B-270`).
+    let base = components::tracked_select(ctx, &format!("theme-new-base-{}", output.revision), &base_options, base_selected);
     util::append(
         &card,
         &components::field(&crate::i18n::t("theme.new_from", &[]), "", &base),
@@ -108,8 +109,10 @@ fn render_picker(parent: &Element, output: &ThemeEditorOutput, ctx: &DomCtx) {
         let window_id = ctx.window_id;
         let card_ref = card.clone();
         ctx.listen(&create, "click", move |_| {
+            // The live card: in a window redrawn in place the one this was built on is discarded.
+            let card_ref = crate::shell::dom::morph::live(&card_ref);
             let base = card_ref
-                .query_selector("[data-field='theme-new-base']")
+                .query_selector("[data-field^='theme-new-base-']")
                 .ok()
                 .flatten()
                 .and_then(|el| el.dyn_into::<web_sys::HtmlSelectElement>().ok())
@@ -163,17 +166,20 @@ fn render_editor(parent: &Element, editing: &EditingTheme, output: &ThemeEditorO
         &components::field(&crate::i18n::t("label.label", &[]), "", &label),
     );
 
-    let scheme = components::select_el(
+    // Held in drafts per revision, or a redraw put the saved scheme back while
+    // the preview kept the picked one, and Save stored the old (`B-270`).
+    let scheme = components::tracked_select(
+        ctx,
+        &format!("theme-scheme-{rev}"),
         &[
             ("dark", &crate::i18n::t("theme.scheme_dark", &[])),
             ("light", &crate::i18n::t("theme.scheme_light", &[])),
         ],
         &editing.scheme,
     );
-    scheme.set_attribute("data-field", "theme-scheme").ok();
     {
         let card_ref = card.clone();
-        ctx.listen(&scheme, "change", move |_| preview_from_dom(&card_ref));
+        ctx.listen(&scheme, "change", move |_| preview_from_dom(&crate::shell::dom::morph::live(&card_ref)));
     }
     util::append(
         &card,
@@ -196,19 +202,23 @@ fn render_editor(parent: &Element, editing: &EditingTheme, output: &ThemeEditorO
             text.set_attribute("data-token", token).ok();
             {
                 let card_ref = card.clone();
-                ctx.listen(&text, "input", move |_| preview_from_dom(&card_ref));
+                ctx.listen(&text, "input", move |_| preview_from_dom(&crate::shell::dom::morph::live(&card_ref)));
             }
 
             // Hex-parseable values get a native picker synced INTO the text
             // input (the text input stays authoritative — non-hex edits just
             // leave the swatch behind).
             if let Some(hex) = hex6(value) {
-                let swatch = components::color_swatch_el(&hex);
+                // Shows the draft when it is a colour: the swatch renders its
+                // value, and a redraw put the saved one back (`B-270`).
+                let shown = ctx.drafts.borrow().get(&field_id).and_then(|d| hex6(d)).unwrap_or(hex);
+                let swatch = components::color_swatch_el(&shown);
                 let card_ref = card.clone();
                 let text_ref = text.clone();
                 let drafts = ctx.drafts.clone();
                 let field_for_draft = field_id.clone();
                 ctx.listen(&swatch, "input", move |ev| {
+                    let (card_ref, text_ref) = (crate::shell::dom::morph::live(&card_ref), crate::shell::dom::morph::live(&text_ref));
                     let Some(picked) = ev
                         .target()
                         .and_then(|t| t.dyn_into::<web_sys::HtmlInputElement>().ok())
@@ -247,9 +257,10 @@ fn render_editor(parent: &Element, editing: &EditingTheme, output: &ThemeEditorO
         let card_ref = card.clone();
         let label_field = label_field.clone();
         ctx.listen(&save, "click", move |_| {
+            let card_ref = crate::shell::dom::morph::live(&card_ref);
             let label = input_value(&card_ref, &label_field).unwrap_or_default();
             let scheme = card_ref
-                .query_selector("[data-field='theme-scheme']")
+                .query_selector("[data-field^='theme-scheme-']")
                 .ok()
                 .flatten()
                 .and_then(|el| el.dyn_into::<web_sys::HtmlSelectElement>().ok())
@@ -299,7 +310,7 @@ fn render_editor(parent: &Element, editing: &EditingTheme, output: &ThemeEditorO
 /// preview. Reads every `data-token` input + the scheme select under `root`.
 fn preview_from_dom(root: &Element) {
     let scheme = root
-        .query_selector("[data-field='theme-scheme']")
+        .query_selector("[data-field^='theme-scheme-']")
         .ok()
         .flatten()
         .and_then(|el| el.dyn_into::<web_sys::HtmlSelectElement>().ok())

@@ -151,6 +151,12 @@ impl WindowView for FeedWindow {
         &self.watch
     }
 
+    /// Whose feed is showing: another author opens at the top, with the first
+    /// page of posts (`B-270`, the reveal cap is view state).
+    fn scroll_scope(&self) -> String {
+        self.model.selected().unwrap_or_default().to_string()
+    }
+
     /// ⭐ **Open showing a named publisher — and following them is a separate
     /// act.**
     ///
@@ -227,6 +233,13 @@ impl WindowView for FeedWindow {
             _ => return,
         }
         self.watch.mark_dirty();
+    }
+
+    /// `B-270`: audited 12-05 (d). The filter and *More* resolve their list
+    /// through `morph::live`; every row and every block that comes and goes is
+    /// keyed.
+    fn redraws_in_place(&self) -> bool {
+        true
     }
 
     #[cfg(target_arch = "wasm32")]

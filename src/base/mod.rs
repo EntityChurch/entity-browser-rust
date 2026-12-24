@@ -53,6 +53,7 @@ pub mod peer_mode;
 pub mod rebuild_attribution;
 pub mod vault_codec;
 pub mod render_policy;
+pub mod reconcile;
 pub mod theme_tokens;
 // THE cache-immutability rule (C15) — one expression, four call sites, pinned
 // to tools/cache-policy-vectors.txt. A mis-cached mutable file is a deployment

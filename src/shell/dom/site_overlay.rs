@@ -258,6 +258,8 @@ impl SiteOverlay {
             drafts: self.drafts.clone(),
             // No file picker on this path.
             choosers: Default::default(),
+            // Rebuilt whole on every change, as before: nothing to hold.
+            view_state: Default::default(),
             // The site overlay renders content-site windows only — no
             // peer/system link chip, so no dial transients to project.
             dial_markers: crate::adapters::connectivity::dial_markers::DialMarkers::default(),

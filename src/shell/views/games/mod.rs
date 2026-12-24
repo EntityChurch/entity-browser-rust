@@ -281,6 +281,45 @@ impl crate::shell::monitor::save_ack::NoticeSlot for SavesNotice {
     }
 }
 
+/// ⭐ **The app a person just opened or left, drawn before the store shows it**
+/// (`B-270` option C). A write is kept before it is seen, so the render that
+/// follows a press reads the selection it replaced — and with a running app now
+/// KEPT by a redraw, Back sat on the app until the store caught up (~1.4 s on
+/// the Worker arm; measured 12-06). `MODEL-REACTIVE-DATA-FLOW` §2: draw local
+/// feedback first; a subscription covers the rest.
+///
+/// A working copy of `selected` in the window's view-state record, and only
+/// while it is ahead of it: dropped once the store reads the press, or reads
+/// anything but what it read when the press was made (somebody else moved it).
+/// What it read then is what the last render drew from — so a press reads
+/// nothing, and no read sits beside the write it makes.
+#[derive(Default)]
+pub struct PressedSelection {
+    /// What the store read at the last render.
+    last: std::cell::RefCell<String>,
+    /// `(what the store read, what was pressed)`, while the store is behind.
+    pressed: std::cell::RefCell<Option<(String, String)>>,
+}
+
+impl PressedSelection {
+    /// The person pressed `want`.
+    pub fn press(&self, want: String) {
+        let base = self.last.borrow().clone();
+        *self.pressed.borrow_mut() = (base != want).then_some((base, want));
+    }
+
+    /// The selection to draw, given what the store reads now.
+    pub fn resolve(&self, store: &mut String) {
+        *self.last.borrow_mut() = store.clone();
+        let mut pressed = self.pressed.borrow_mut();
+        match pressed.as_ref() {
+            Some((base, want)) if store == base => *store = want.clone(),
+            Some(_) => *pressed = None,
+            None => {}
+        }
+    }
+}
+
 /// Split a selection into `(set, id)`, **with any `@{publisher}` stripped**.
 /// Returns `None` for `""` (the grid).
 ///
@@ -1510,8 +1549,10 @@ pub struct AppWindow {
     saves_ui: std::rc::Rc<std::cell::RefCell<SavesUi>>,
     /// Whether a write under a prefix this window watches **for the launcher's
     /// sake** may rebuild it. Closed for exactly as long as a player is
-    /// mounted, because a rebuild replaces the player's `<iframe>` and restarts
-    /// the running app at its start screen.
+    /// mounted, because a rebuild replaced the player's `<iframe>` and restarted
+    /// the running app at its start screen. ⭐ Since `B-270` option C a redraw in
+    /// place keeps the player, so the gate now spares renders with nothing to
+    /// show — and still guards the teardown path (`?morph=0`), which does not.
     ///
     /// Two prefix families, one condition, so one gate — and they were closed a
     /// week apart because the second is only reachable from *another* window:
@@ -1563,6 +1604,12 @@ pub struct AppWindow {
     /// reached the health check as a withheld catalog.
     #[cfg(target_arch = "wasm32")]
     no_app_catalog: std::rc::Rc<std::cell::RefCell<std::collections::HashSet<String>>>,
+    /// Catalog checks this window-open made whose first answer is in — or
+    /// whose wait ran out ([`OPEN_WAIT_MS`]). Until then an app being OPENED
+    /// waits (`awaiting_newest`, `B-270` option C): a running app is never
+    /// swapped for an update, so what is opened must already be the newest.
+    #[cfg(target_arch = "wasm32")]
+    settled: std::rc::Rc<std::cell::RefCell<std::collections::HashSet<String>>>,
     /// The selected app's payload closure, read ahead of the render when its
     /// chunks are held but kept on disk (B-153 P2c). Held while the app is the
     /// selection; swept on the first render that does not ask for it.
@@ -1597,6 +1644,8 @@ pub struct AppWindow {
     search: std::cell::RefCell<String>,
     /// ⭐ `B-146` §5 — the `maturity:debug` apps are listed. Off by default.
     show_debug: std::cell::Cell<bool>,
+    /// The app just opened or left, ahead of the view-state record ([`PressedSelection`]).
+    pressed: PressedSelection,
 }
 
 impl AppWindow {
@@ -1618,6 +1667,8 @@ impl AppWindow {
             #[cfg(target_arch = "wasm32")]
             no_app_catalog: std::rc::Rc::new(std::cell::RefCell::new(std::collections::HashSet::new())),
             #[cfg(target_arch = "wasm32")]
+            settled: std::rc::Rc::new(std::cell::RefCell::new(std::collections::HashSet::new())),
+            #[cfg(target_arch = "wasm32")]
             warm: crate::adapters::entity::writer_handle::WarmClosures::new(),
             // Start at the CURRENT generation, not zero: a window opened after
             // a retry was requested has already re-fetched from scratch, and
@@ -1629,6 +1680,7 @@ impl AppWindow {
             running_key: std::cell::RefCell::new(None),
             search: std::cell::RefCell::new(String::new()),
             show_debug: std::cell::Cell::new(false),
+            pressed: PressedSelection::default(),
         }
     }
 
@@ -2550,6 +2602,17 @@ impl AppWindow {
         }
     }
 
+    /// Is a catalog check for `app`'s publisher in flight this window-open, with
+    /// no answer yet? Either shape: §2.4's one catalog, or 0.10.0's per set.
+    #[cfg(target_arch = "wasm32")]
+    fn awaiting_newest(&self, app: &crate::domain::apps::launcher::LauncherApp) -> bool {
+        let (fetching, settled) = (self.fetching.borrow(), self.settled.borrow());
+        [FetchWhat::ApplicationCatalog, FetchWhat::Catalog]
+            .iter()
+            .map(|what| what.key(&app.publisher, app.set))
+            .any(|key| fetching.contains(&key) && !settled.contains(&key))
+    }
+
     /// Bring one set's `catalog` or a `bundle` **up to date** (browser only),
     /// caching into MY store at the **foreign peer's natural path**
     /// (`/{apps_peer}/apps/{set}/…`) — the same cache-at-natural-path shape as
@@ -2601,6 +2664,25 @@ impl AppWindow {
         // prefixes that existed at window-open, so a write to a peer whose origin
         // registered later would otherwise land silently with no re-render.
         let dirty = self.watch.flag();
+        // ⭐ The first answer to a catalog check, or the wait running out —
+        // whichever comes first — is what an app being opened waits for
+        // (`awaiting_newest`). It repaints only a window with no player up: a
+        // running app is never what this wakes.
+        let settle: std::rc::Rc<dyn Fn()> = {
+            let (settled, key, gate, dirty) = (self.settled.clone(), key.clone(), self.player_gate.clone(), dirty.clone());
+            std::rc::Rc::new(move || {
+                if settled.borrow_mut().insert(key.clone()) && gate.is_open() {
+                    dirty.mark();
+                }
+            })
+        };
+        {
+            let settle = settle.clone();
+            wasm_bindgen_futures::spawn_local(async move {
+                sleep_ms(OPEN_WAIT_MS).await;
+                settle();
+            });
+        }
         let window_id = self.window_id;
         let origin = origin.to_string();
         let apps_peer = apps_peer.to_string();
@@ -2623,7 +2705,12 @@ impl AppWindow {
             let mut attempt: u32 = 0;
             loop {
                 attempt += 1;
-                match ensure_current(&src, &writer, held, &origin, &artifact).await {
+                let answer = ensure_current(&src, &writer, held, &origin, &artifact).await;
+                // Whatever it says, the check has answered once. Synchronous to
+                // the arms below, so a `Fetched` is written and the key is out of
+                // `fetching` before the repaint this may ask for runs.
+                settle();
+                match answer {
                     // The source moved (or we held nothing): `ensure_current`
                     // has already written it durably. Flip dirty so the surface
                     // re-renders against the new bytes.
@@ -2640,6 +2727,19 @@ impl AppWindow {
                     // nothing new to draw, and asking again re-fetches.
                     Currency::NotKept(why) => {
                         tracing::warn!(error = %why, "apps: the fetched catalog was not kept");
+                        break;
+                    }
+                    // ⛔ `B-280`: the publisher's signed root does not bind it, so
+                    // the publisher no longer publishes it. `ensure_current` has
+                    // removed the held copy; repaint so it leaves the grid. For
+                    // §2.4 this is the same fact as a 404, so the per-set
+                    // catalogs are asked next, and the root answers those too.
+                    Currency::Unbound => {
+                        tracing::info!(peer = %apps_peer, key = %key, "apps: the publisher's signed root does not bind this catalog — unlisted");
+                        if let Some(absent) = &app_catalog_absent {
+                            absent.borrow_mut().insert(apps_peer.clone());
+                        }
+                        dirty.mark();
                         break;
                     }
                     // Whatever copy we already hold is still there and still
@@ -3304,6 +3404,13 @@ struct Runnable {
 /// total cost rather than repeat a number from a comment.
 const MAX_ATTEMPTS: u32 = 5;
 
+/// How long an app being opened waits for this window-open's catalog check
+/// before it mounts what is held (`AppWindow::awaiting_newest`). The first
+/// answer usually comes well inside it; the bound is for a host that does not
+/// answer at all, which must not hold an app the device already has.
+#[cfg(target_arch = "wasm32")]
+const OPEN_WAIT_MS: i32 = 2500;
+
 /// **Bring one foreign release into this profile's tree** — the Apps window's
 /// fetch, and the one Files' *Open with* uses to learn what an app opens
 /// (`x-opens` lives only on the release). `true` when the release is stored.
@@ -3634,6 +3741,24 @@ fn create_apps(id: WindowId, peer_id: &str, pm: &Peers) -> Box<dyn WindowView> {
     Box::new(window)
 }
 
+/// ⭐ **What a mounted player is FOR** (`B-270` option C) — `None` when this view
+/// mounts none. A redraw with the same identity keeps the running player
+/// (`HostListener::is_live_for`); a different one replaces it. In it: the app
+/// the person opened, whose list they opened it from (the back button names
+/// it), and the language, which an app learns only at `init`.
+///
+/// ⛔ **The release is NOT in it** (operator, 2026-12-06): an update that lands
+/// while an app runs waits until the person goes Back and opens it again. It had
+/// been applied by whatever unrelated redraw came next, restarting the app at a
+/// moment nobody chose.
+#[cfg(any(target_arch = "wasm32", test))] // the player is wasm-only; its tests are native
+fn player_identity(view: &AppViewState) -> Option<String> {
+    // The panels take precedence over a selection (`render_dom`), and none mounts a player.
+    let panel = matches!(view.panel.as_str(), "saves" | "help" | "sources" | "detail");
+    (!panel && !view.selected.is_empty())
+        .then(|| format!("{}|{}|{}", view.selected, view.subject, crate::i18n::active_id())) // i18n-ignore — a key
+}
+
 impl WindowView for AppWindow {
     fn title(&self) -> String {
         crate::i18n::t("window.apps", &[])
@@ -3649,6 +3774,15 @@ impl WindowView for AppWindow {
 
     fn holds_live_document(&self) -> bool {
         !self.player_gate.is_open()
+    }
+
+    /// `B-270`: **the launcher and the player both redraw in place** (option C,
+    /// 12-06). The player's session owns its listeners, and a redraw while the
+    /// same app is open draws it as kept twins (`player_identity`,
+    /// `dom::games::render_kept_player`) — so its frame and the session behind
+    /// it go on together.
+    fn redraws_in_place(&self) -> bool {
+        true
     }
 
     /// An app open here — running now, or the one its stored state will run
@@ -3844,6 +3978,9 @@ impl WindowView for AppWindow {
                 // mounted). ⛔ B-178: the state is one entity written whole, so
                 // it is written over what was read, and every arm SETS a field
                 // from the event, so re-applying it on a fresh read is the same act.
+                if event == SELECT_EVENT {
+                    self.pressed.press(value.clone());
+                }
                 let (event, value) = (event.clone(), value.clone());
                 peers.rewrite_act(&self.peer_id, self.state_path(), move |now| {
                     let mut st = now.map(AppViewState::from_entity).unwrap_or_default();
@@ -3980,6 +4117,22 @@ impl WindowView for AppWindow {
         // that app, so its bytes go.
         self.warm.sweep();
 
+        // ⭐ The view-state decides what this window shows (whose apps, and which
+        // one is open) — and first, whether the app running here goes on running.
+        let mut view = self.view_state(peers);
+        self.pressed.resolve(&mut view.selected);
+
+        // ⭐⭐ **A running app is kept** (`B-270` option C): a redraw while the
+        // person is still in the app they opened draws the player as kept twins,
+        // before anything is read or dropped — so its frame, its session and full
+        // screen go on. Only Back, another app, or a language switch replace it.
+        if let Some(identity) = player_identity(&view) {
+            if let Some(live) = self.listener.borrow().as_ref().filter(|l| l.is_live_for(&identity)) {
+                crate::shell::dom::games::render_kept_player(container, ctx, live);
+                return;
+            }
+        }
+
         // Nothing is running until the player mounts below.
         self.running.replace(None);
         self.running_key.replace(None);
@@ -3997,11 +4150,10 @@ impl WindowView for AppWindow {
             crate::shell::dom::games::remove_listener(&old);
         }
 
-        // ⭐ **The view-state is read FIRST now, because it decides whose apps
+        // ⭐ **The view-state is read FIRST (above), because it decides whose apps
         // these are.** It used to be read after the launcher, which was fine
         // while the list was always this profile's own estate — once a window
         // can be aimed at a publisher, the scope is an *input* to the read.
-        let view = self.view_state(peers);
         let scope = crate::domain::apps::sources::AppScope::from_subject(&view.subject);
 
         // The grid's own heading. Two forms, and the difference is the whole
@@ -4278,6 +4430,16 @@ impl WindowView for AppWindow {
             return;
         };
 
+        // ⭐ **What is opened is the newest this window can learn of** (`B-270`
+        // option C): a running app is never swapped for an update (the operator,
+        // 12-06), so a reload that restores an app, or a pick in a window just
+        // opened, waits for the check this open makes for one — its first answer,
+        // or `OPEN_WAIT_MS` — before the app mounts.
+        if self.awaiting_newest(app) {
+            crate::shell::dom::games::render_opening(container, ctx, &grid_title, &app.name);
+            return;
+        }
+
         let runnable = match &app.pin {
             crate::domain::apps::launcher::AppPin::Deployed(entry, vocabulary) => {
                 self.deployed_runnable(peers, app, entry, *vocabulary)
@@ -4390,7 +4552,8 @@ impl WindowView for AppWindow {
             crate::shell::windowing::window_size::size_key(TYPE_NAME, self.running_key.borrow().as_deref()),
             "the player files a fit under the key the renderer reads"
         );
-        let listener = crate::shell::dom::games::render_player(container, peers, ctx, &cfg);
+        let identity = player_identity(&view).unwrap_or_default();
+        let listener = crate::shell::dom::games::render_player(container, peers, ctx, &cfg, &identity);
         *self.listener.borrow_mut() = listener;
 
         // A player is live: a rebuild from here replaces the iframe we just
@@ -4928,6 +5091,56 @@ mod tests {
         fire(&mut w, &peers, DEBUG_EVENT, "1");
         assert_eq!(peers.get_entity(&pid, &state_path).unwrap().content_hash, before);
         assert_eq!(read(&peers).filter, "games", "a search ANDs with the chip, never replaces it");
+    }
+
+    /// `B-270` option C: a press is drawn until the store shows it — or shows
+    /// anything else, which is somebody else's write and wins.
+    #[test]
+    fn a_pressed_selection_is_drawn_until_the_store_shows_it_or_moves_on() {
+        let p = PressedSelection::default();
+        let draw = |store: &str| {
+            let mut s = store.to_string();
+            p.resolve(&mut s);
+            s
+        };
+        assert_eq!(draw("apps/war"), "apps/war", "nothing pressed: the store");
+        p.press("".into());
+        assert_eq!(draw("apps/war"), "", "Back, before the store has kept it");
+        assert_eq!(draw("apps/war"), "", "…for as long as the store has not");
+        assert_eq!(draw(""), "", "kept");
+        assert_eq!(draw("apps/war"), "apps/war", "dropped once kept: a later write is the store's");
+        p.press("apps/calc".into());
+        assert_eq!(draw("apps/sketch"), "apps/sketch", "the store moved somewhere else: it wins");
+        assert_eq!(draw("apps/war"), "apps/war", "and the press is gone");
+        p.press("apps/war".into());
+        assert_eq!(draw("apps/war"), "apps/war", "a press of what is there holds nothing");
+        assert_eq!(draw(""), "", "…so the store is drawn as it moves");
+    }
+
+    /// `B-270` option C: what a running player is for. The same app from the same
+    /// list keeps it whatever else the view holds; a panel mounts none; another
+    /// app or another list replaces it.
+    #[test]
+    fn a_running_app_is_kept_by_what_it_is_for_and_nothing_else() {
+        let open = |selected: &str, subject: &str| AppViewState {
+            selected: selected.into(),
+            subject: subject.into(),
+            ..Default::default()
+        };
+        let id = player_identity(&open("apps/war", "")).expect("an open app mounts a player");
+        let mut busy = open("apps/war", "");
+        busy.filter = "games".into();
+        busy.layout = "list".into();
+        busy.publisher = "PUB".into();
+        assert_eq!(player_identity(&busy).as_deref(), Some(id.as_str()), "the grid's own choices are not the player's");
+        assert_ne!(player_identity(&open("apps/calc", "")).as_deref(), Some(id.as_str()));
+        assert_ne!(player_identity(&open("apps/war", "PUB")).as_deref(), Some(id.as_str()), "the back button names the list");
+        assert_eq!(player_identity(&open("", "")), None);
+        for panel in ["saves", "help", "sources", "detail"] {
+            let mut v = open("apps/war", "");
+            v.panel = panel.into();
+            assert_eq!(player_identity(&v), None, "{panel} mounts no player");
+        }
     }
 
     #[test]

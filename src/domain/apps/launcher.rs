@@ -20,6 +20,11 @@
 //! thing (R3) and the display copies beside it are advisory. The suppressed one
 //! is recorded as a [`LauncherNote::Shadowed`] rather than dropped silently.
 //!
+//! ⛔ **And once a publisher's §2.4 catalog is held, none of its per-set list
+//! fetched from its origin shows** (`B-281`): an id only the old list names is
+//! one the publisher dropped, recorded as [`LauncherNote::Withdrawn`]. A
+//! publisher with no §2.4 catalog, and this profile's own tree, keep the dual read.
+//!
 //! ## ⛔⛔ The set is NOT expressible in the §2 shape — and it is load-bearing twice
 //!
 //! §8's migration table has a row *"sets `games`/`apps` as path segments"* whose
@@ -276,6 +281,12 @@ pub enum LauncherNote {
     /// shapes list `chess`"* is only a statement about a shape if it says
     /// **whose** `chess`.
     Shadowed { set: &'static str, id: String, publisher: String, loser: Shape, winner: Shape },
+    /// ⛔ **A publisher whose §2.4 catalog this profile holds still has an older
+    /// per-set catalog listing `{set}/{id}`, and §2.4 no longer lists it** —
+    /// not shown (`B-281`). A held per-set list is never re-fetched once §2.4
+    /// answers, so without this rule a returning profile showed every app the
+    /// publisher had since dropped, beside the ones it publishes now.
+    Withdrawn { set: &'static str, id: String, publisher: String },
     /// ⭐ **Several publishers list the same `id` in the same set** — R1's own
     /// case (*"otherwise the second publisher of `calculator` overwrites the
     /// first everywhere"*), reachable for the first time now that the list
@@ -300,6 +311,10 @@ impl std::fmt::Display for LauncherNote {
                 f,
                 "{publisher} lists {set}/{id} in both shapes; the {winner:?} listing is used and \
                  the {loser:?} one is not"
+            ),
+            Self::Withdrawn { set, id, publisher } => write!(
+                f,
+                "{publisher}'s catalog no longer lists {set}/{id}; its older per-set listing is not shown"
             ),
             Self::IdClaimedBySeveralPublishers { set, id, publishers } => write!(
                 f,
@@ -404,6 +419,9 @@ pub fn read_launcher(peers: &Peers, me: &str, sources: &[SetOrigin]) -> Launcher
 
     // ── §2.4, per publisher ────────────────────────────────────────────────
     let mut done: Vec<&str> = Vec::new();
+    // Every publisher whose §2.4 catalog this profile holds — read, even if it
+    // lists nothing: an empty catalog says *I publish nothing*, not *fall back*.
+    let mut on_application: Vec<&str> = Vec::new();
     for src in sources {
         if done.contains(&src.apps_peer.as_str()) {
             continue;
@@ -419,6 +437,7 @@ pub fn read_launcher(peers: &Peers, me: &str, sources: &[SetOrigin]) -> Launcher
         let Ok(cat) = ApplicationCatalog::from_entity(&entity) else {
             continue;
         };
+        on_application.push(&src.apps_peer);
         for d in &cat.dropped {
             notes.push(LauncherNote::Unreadable {
                 publisher: src.apps_peer.clone(),
@@ -489,6 +508,25 @@ pub fn read_launcher(peers: &Peers, me: &str, sources: &[SetOrigin]) -> Launcher
                     publisher: src.apps_peer.clone(),
                     loser: Shape::Deployed,
                     winner: won.pin.shape(),
+                });
+                continue;
+            }
+            // ⛔ **And the rest of that publisher's per-set list goes too**
+            // (`B-281`): its §2.4 catalog is the whole of what it publishes, so
+            // an id only the old list names is one it dropped. ⚠ The held
+            // per-set catalog stays in the tree — [`set_for_release`] reads it
+            // to keep a §2.4 app in the set its saves live under.
+            //
+            // ⚠ **Only for a copy held FROM AN ORIGIN.** That is the defect: a
+            // fetched per-set list that nothing re-fetches once §2.4 answers. The
+            // local arm (`origin: None`) is this profile's own tree, where both
+            // shapes are authored here and both are current — the mid-cutover
+            // state the demo fixture and its e2e gates build.
+            if src.origin.is_some() && on_application.contains(&src.apps_peer.as_str()) {
+                notes.push(LauncherNote::Withdrawn {
+                    set: src.set,
+                    id: entry.id.clone(),
+                    publisher: src.apps_peer.clone(),
                 });
                 continue;
             }
@@ -750,10 +788,13 @@ mod tests {
         };
         let peers = Peers::new_direct();
         let me = peers.primary_peer_id().to_string();
-        seed_deployed(&peers, &me, paths::APPS_SET, vec![tagged("calculator", "Calculator")]);
+        // The deployed arm from a publisher with no §2.4 catalog: one that has
+        // one lists nothing from its per-set list (`B-281`).
+        let legacy = Peers::new_direct().primary_peer_id().to_string();
+        seed_deployed_held_by(&peers, &me, &legacy, paths::APPS_SET, vec![tagged("calculator", "Calculator")]);
         seed_application(&peers, &me, vec![tagged("chess", "Chess"), entry("sudoku", "Sudoku")]);
 
-        let l = read_launcher(&peers, &me, &sources(&me));
+        let l = read_launcher(&peers, &me, &sources_over(&[me.as_str(), legacy.as_str()]));
         let want = vec!["category:games".to_string(), "maturity:labs".to_string()];
         let calc = l.find("apps/calculator").unwrap();
         assert!(matches!(calc.pin, AppPin::Deployed(..)));
@@ -797,6 +838,98 @@ mod tests {
             "{:?}",
             l.notes
         );
+    }
+
+    /// ⛔⛔ **`B-281`: a publisher's §2.4 catalog is the whole of its list** — a
+    /// returning profile holding its September per-set list `{a, b, c}` and its
+    /// §2.4 catalog `{a}` lists `a` alone, and says why `b` and `c` went. The
+    /// held per-set catalog stays: [`set_for_release`] still reads it.
+    ///
+    /// Falsified by dropping the `on_application` arm: reds with three apps.
+    /// The local arm keeps both shapes: see
+    /// [`a_profile_holding_both_shapes_lists_each_app_once_and_the_release_wins`].
+    #[tokio::test]
+    async fn a_publisher_on_its_application_catalog_lists_nothing_from_its_older_per_set_list() {
+        let peers = Peers::new_direct();
+        let me = peers.primary_peer_id().to_string();
+        let publisher = Peers::new_direct().primary_peer_id().to_string();
+        seed_deployed_held_by(
+            &peers,
+            &me,
+            &publisher,
+            paths::GAMES_SET,
+            vec![entry("a", "A"), entry("b", "B"), entry("c", "C")],
+        );
+        seed_application_held_by(&peers, &me, &publisher, vec![entry("a", "A")]);
+
+        let l = read_launcher(&peers, &me, &sources_over(&[publisher.as_str()]));
+        let ids: Vec<&str> = l.apps.iter().map(|a| a.id.as_str()).collect();
+        assert_eq!(ids, ["a"], "{:?}", l.apps);
+        assert!(matches!(l.apps[0].pin, AppPin::Release(_)));
+        assert_eq!(l.apps[0].set, paths::GAMES_SET, "still filed where its saves live");
+        let mut withdrawn: Vec<&str> = l
+            .notes
+            .iter()
+            .filter_map(|n| match n {
+                LauncherNote::Withdrawn { id, publisher: p, .. } if *p == publisher => Some(id.as_str()),
+                _ => None,
+            })
+            .collect();
+        withdrawn.sort();
+        assert_eq!(withdrawn, ["b", "c"], "{:?}", l.notes);
+        assert_eq!(set_for_release(&peers, &me, &publisher, "a"), paths::GAMES_SET);
+    }
+
+    /// ⭐ **This profile's OWN tree keeps both shapes** — `B-281` is about a copy
+    /// fetched from an origin. The demo fixture's state: `war` only per-set, `chess`
+    /// only in §2.4, one publisher, the local arm. Red when the rule ignored the arm
+    /// (the e2e suite's four app-launch gates, 12-05).
+    #[tokio::test]
+    async fn the_local_arm_keeps_both_shapes_of_its_own_apps() {
+        let peers = Peers::new_direct();
+        let me = peers.primary_peer_id().to_string();
+        seed_deployed(&peers, &me, paths::GAMES_SET, vec![entry("war", "War")]);
+        seed_application(&peers, &me, vec![entry("chess", "Chess")]);
+
+        let l = read_launcher(&peers, &me, &sources(&me));
+        let mut ids: Vec<&str> = l.apps.iter().map(|a| a.id.as_str()).collect();
+        ids.sort();
+        assert_eq!(ids, ["chess", "war"], "{:?}", l.notes);
+        assert!(!l.notes.iter().any(|n| matches!(n, LauncherNote::Withdrawn { .. })), "{:?}", l.notes);
+    }
+
+    /// ⛔ **An EMPTY §2.4 catalog means *I publish nothing*, not *fall back*.**
+    #[tokio::test]
+    async fn an_empty_application_catalog_lists_nothing_from_the_per_set_list() {
+        let peers = Peers::new_direct();
+        let me = peers.primary_peer_id().to_string();
+        let publisher = Peers::new_direct().primary_peer_id().to_string();
+        seed_deployed_held_by(&peers, &me, &publisher, paths::APPS_SET, vec![entry("a", "A")]);
+        seed_application_held_by(&peers, &me, &publisher, vec![]);
+
+        let l = read_launcher(&peers, &me, &sources_over(&[publisher.as_str()]));
+        assert!(l.apps.is_empty(), "{:?}", l.apps);
+    }
+
+    /// ⭐ **The dual read is unchanged for a publisher with no §2.4 catalog** —
+    /// its per-set apps list, beside another publisher that has flipped.
+    #[tokio::test]
+    async fn a_publisher_without_an_application_catalog_still_lists_its_per_set_apps() {
+        let peers = Peers::new_direct();
+        let me = peers.primary_peer_id().to_string();
+        let flipped = Peers::new_direct().primary_peer_id().to_string();
+        let legacy = Peers::new_direct().primary_peer_id().to_string();
+        seed_deployed_held_by(&peers, &me, &flipped, paths::APPS_SET, vec![entry("old", "Old")]);
+        seed_application_held_by(&peers, &me, &flipped, vec![entry("new", "New")]);
+        seed_deployed_held_by(&peers, &me, &legacy, paths::APPS_SET, vec![entry("calc", "Calc")]);
+
+        let l = read_launcher(&peers, &me, &sources_over(&[flipped.as_str(), legacy.as_str()]));
+        let mut got: Vec<(&str, &str)> =
+            l.apps.iter().map(|a| (a.id.as_str(), a.publisher.as_str())).collect();
+        got.sort();
+        let mut want = vec![("calc", legacy.as_str()), ("new", flipped.as_str())];
+        want.sort();
+        assert_eq!(got, want);
     }
 
     /// ⭐⭐ **`B-76`: three publishers, one grid, every app listed and each

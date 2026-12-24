@@ -2688,6 +2688,539 @@ async fn a_click_in_a_window_that_scrolls_itself_keeps_its_place() -> Result<(),
     Ok(())
 }
 
+/// ⛔⛔ **`B-270`: a window that redraws in place keeps its elements, so focus,
+/// scroll and a text selection survive a rebuild with NO keeper.** Settings opts
+/// in. Each element is tagged with a JS expando, which survives only if the
+/// element does. Two rebuilds: every window (a language switch, focus held on
+/// the control that made it), and Settings' own (a checkbox, with a text
+/// selection held in a label).
+///
+/// **The control arm is in the gate:** the same steps under `?morph=0` (full
+/// teardown) must LOSE the tagged element. If they did not, this gate could not
+/// tell the two paths apart.
+#[tokio::test(flavor = "current_thread")]
+async fn a_window_redrawn_in_place_keeps_its_elements_focus_scroll_and_selection() -> Result<(), Box<dyn std::error::Error>> {
+    const JS: &str = r#"
+        const [op] = arguments;
+        const layer = document.getElementById('dom-layer');
+        const root = layer.shadowRoot || layer;
+        // By type, not caption: leg 1 reads it in Spanish.
+        const sec = root.querySelector('section.window[data-window-type="Settings"]');
+        if (!sec) return { why: 'no-settings' };
+        const c = sec.querySelector('.window-content');
+        const lang = sec.querySelector('select[name^="language-"]');
+        const box = sec.querySelector('input[data-field="restore_windows"]');
+        const label = box?.closest('label')?.querySelector('span');
+        if (!c || !lang || !box || !label) return { why: 'staging' };
+        if (op === 'maximize') {
+            sec.querySelector('button.winctl[title="Maximize window"]')?.click();
+            return { done: true };
+        }
+        if (op === 'tag') {
+            c.__b270 = 1; lang.__b270 = 1; box.__b270 = 1;
+            c.scrollTop = c.scrollHeight;
+            lang.focus({ preventScroll: true });
+            return { done: true };
+        }
+        if (op === 'lang-es' || op === 'lang-en') {
+            lang.value = op.slice(5);
+            lang.dispatchEvent(new Event('change', { bubbles: true }));
+            return { done: true };
+        }
+        if (op === 'select-label') {
+            const r = document.createRange();
+            r.selectNodeContents(label);
+            const sel = root.getSelection ? root.getSelection() : document.getSelection();
+            sel.removeAllRanges(); sel.addRange(r);
+            box.__b270 = 1;
+            return { done: true, text: sel.toString() };
+        }
+        if (op === 'click') { box.click(); return { done: true }; }
+        const sel = root.getSelection ? root.getSelection() : document.getSelection();
+        return {
+            content_kept: c.__b270 === 1, lang_kept: lang.__b270 === 1, box_kept: box.__b270 === 1,
+            focused_kept: root.activeElement === lang && lang.__b270 === 1,
+            top: c.scrollTop, scrollable: c.scrollHeight - c.clientHeight,
+            selection: sel ? sel.toString() : null,
+            anchor_connected: !!sel?.anchorNode?.isConnected,
+            checked: box.checked,
+            lang_value: lang.value,
+        };
+    "#;
+    for in_place in [true, false] {
+        let (client, _server) = setup().await?;
+        client.set_window_size(1000, 520).await?;
+        let q = if in_place { "" } else { "&morph=0" };
+        let url = format!("http://localhost:{}/?worker=0&log=trace{q}", http_server_port());
+        client.goto(&url).await?;
+        wipe_all_storage(&client).await?;
+        client.goto(&url).await?;
+        wait_for_boot(&client, BOOT_BUDGET_MS).await?;
+        spawn_window_labeled(&client, "+ Settings").await?;
+        sleep(Duration::from_millis(1000)).await;
+        let run = |op: &'static str| {
+            let c = client.clone();
+            async move { c.execute(JS, vec![op.into()]).await }
+        };
+        assert_eq!(run("maximize").await?["done"], true, "staging: could not maximize Settings");
+        sleep(Duration::from_millis(600)).await;
+
+        // ── Leg 1: every window rebuilds; focus is on the control that did it.
+        assert_eq!(run("tag").await?["done"], true, "staging");
+        let before = run("read").await?;
+        let top = before["top"].as_f64().unwrap_or(0.0);
+        assert!(top > 100.0, "staging: maximized Settings must scroll at 1000x520: {before}");
+        assert_eq!(before["focused_kept"], true, "staging: the language control must hold focus: {before}");
+        run("lang-es").await?;
+        sleep(Duration::from_millis(1500)).await;
+        let after = run("read").await?;
+        run("lang-en").await?;
+        sleep(Duration::from_millis(1500)).await;
+        // What the select SHOWS, not only that it is the same element: a morph that read
+        // the fresh select's value after its options had moved showed nothing (12-05 (c)).
+        assert_eq!(after["lang_value"].as_str(), Some("es"), "the language select does not show the language chosen: {after}");
+        let back = run("read").await?;
+        assert_eq!(back["lang_value"].as_str(), Some("en"), "the language select does not show the language chosen: {back}");
+        if !in_place {
+            assert_eq!(after["lang_kept"], false, "control arm: under ?morph=0 the rebuild must replace the element, or this gate cannot see the difference: {after}");
+            client.close().await.ok();
+            continue;
+        }
+        assert_eq!(after["content_kept"], true, "the window's content element was replaced: {after}");
+        assert_eq!(after["lang_kept"], true, "the language control was replaced: {after}");
+        assert_eq!(after["focused_kept"], true, "focus did not survive, and no keeper restored it: {after}");
+        let now = after["top"].as_f64().unwrap_or(0.0);
+        assert!((now - top).abs() < 2.0, "the scroll moved from {top} to {now}: {after}");
+
+        // ── Leg 2: Settings' own rebuild, with a text selection held.
+        let picked = run("select-label").await?;
+        let text = picked["text"].as_str().unwrap_or_default().to_string();
+        assert!(!text.is_empty(), "staging: nothing was selected: {picked}");
+        let was = run("read").await?["checked"].clone();
+        run("click").await?;
+        sleep(Duration::from_millis(1200)).await;
+        let after = run("read").await?;
+        assert_ne!(after["checked"], was, "staging: the click must change the setting, or nothing rebuilt: {after}");
+        assert_eq!(after["box_kept"], true, "the checkbox was replaced: {after}");
+        assert_eq!(after["selection"].as_str(), Some(text.as_str()), "the text selection did not survive: {after}");
+        assert_eq!(after["anchor_connected"], true, "the selection's node left the document: {after}");
+        run("click").await?;
+        sleep(Duration::from_millis(800)).await;
+        assert_no_discarded_writes(&client).await?;
+        client.close().await.ok();
+    }
+    Ok(())
+}
+
+/// No closure wrote to an element a redraw-in-place discarded (`B-270`), and no
+/// listener was left on one. The morph parks every discarded node where a
+/// `MutationObserver` watches, and a write there is logged as `MORPH DISCARDED
+/// WRITE`: a write nobody can see. A listener the retarget could not move is
+/// `MORPH DISCARDED LISTENER`: a control that no longer answers.
+async fn assert_no_discarded_writes(client: &Client) -> Result<(), Box<dyn std::error::Error>> {
+    let lines = capture_log(client).await?;
+    let hits: Vec<&String> = lines.iter().filter(|l| l.contains("MORPH DISCARDED")).collect();
+    assert!(hits.is_empty(), "a closure wrote to, or listened on, an element its window's redraw discarded ({}): {:?}", hits.len(), hits.iter().take(5).collect::<Vec<_>>());
+    Ok(())
+}
+
+/// ⛔ A WINDOW REDRAWN IN PLACE IS STILL RESIZED BY ITS GRIP (`B-270`, slice 2).
+///
+/// The grip's press handler took pointer capture on the grip it was BUILT on.
+/// After a redraw in place that grip is the discarded copy: capture on a detached
+/// element fails, so the drag only moves while the pointer stays on the grip.
+/// Settings, redrawn by its own setting twice (the grip kept, so a morph ran),
+/// then a slow 125 px drag that leaves the grip at every step.
+///
+/// Falsified 2026-12-05: the capture back on the captured grip reds the distance.
+#[tokio::test(flavor = "current_thread")]
+async fn a_window_redrawn_in_place_is_still_resized_by_its_grip() -> Result<(), Box<dyn std::error::Error>> {
+    use fantoccini::actions::{InputSource, MouseActions, PointerAction, MOUSE_BUTTON_LEFT};
+    const JS: &str = r#"
+        const [op] = arguments;
+        const layer = document.getElementById('dom-layer');
+        const root = layer.shadowRoot || layer;
+        const sec = root.querySelector('section.window[data-window-type="Settings"]');
+        if (!sec) return { why: 'no-settings' };
+        const grip = sec.querySelector('[data-field="window-size-grip"]');
+        const box = sec.querySelector('input[data-field="restore_windows"]');
+        if (!grip || !box) return { why: 'staging' };
+        if (op === 'tag') { grip.__b270 = 1; return { done: true }; }
+        if (op === 'click') { box.click(); return { done: true }; }
+        // The window's bottom edge, where the grip is, on screen.
+        if (op === 'reveal') { sec.scrollIntoView({ block: 'end' }); return { done: true }; }
+        const b = grip.getBoundingClientRect();
+        const x = b.left + b.width / 2, y = Math.min(b.top + b.height / 2, window.innerHeight - 2);
+        return { grip_kept: grip.__b270 === 1, height: sec.offsetHeight, checked: box.checked, x, y,
+                 hit: root.elementFromPoint(x, y) === grip, inner_h: window.innerHeight };
+    "#;
+    for in_place in [true, false] {
+        let (client, _server) = setup().await?;
+        client.set_window_size(1400, 1100).await?;
+        let q = if in_place { "" } else { "&morph=0" };
+        let url = format!("http://localhost:{}/?worker=0&log=trace{q}", http_server_port());
+        client.goto(&url).await?;
+        wipe_all_storage(&client).await?;
+        client.goto(&url).await?;
+        wait_for_boot(&client, BOOT_BUDGET_MS).await?;
+        spawn_window_labeled(&client, "+ Settings").await?;
+        sleep(Duration::from_millis(1000)).await;
+        let run = |op: &'static str| {
+            let c = client.clone();
+            async move { c.execute(JS, vec![op.into()]).await }
+        };
+        assert_eq!(run("tag").await?["done"], true, "staging: {}", run("read").await?);
+        let was = run("read").await?["checked"].clone();
+        run("click").await?;
+        sleep(Duration::from_millis(1200)).await;
+        run("click").await?;
+        sleep(Duration::from_millis(1200)).await;
+        run("reveal").await?;
+        sleep(Duration::from_millis(400)).await;
+        let at = run("read").await?;
+        assert_eq!(at["checked"], was, "staging: two clicks must leave the setting as it was: {at}");
+        assert_eq!(at["grip_kept"], in_place, "the grip must be kept in place, and replaced under ?morph=0 (in_place={in_place}): {at}");
+        assert_eq!(at["hit"], true, "staging: the press point is not on the grip: {at}");
+
+        let (gx, gy, h0) = (at["x"].as_f64().unwrap_or(0.0), at["y"].as_f64().unwrap_or(0.0), at["height"].as_f64().unwrap_or(0.0));
+        let mut seq = MouseActions::new("mouse".to_string())
+            .then(PointerAction::MoveTo { duration: None, x: gx, y: gy })
+            .then(PointerAction::Down { button: MOUSE_BUTTON_LEFT });
+        for i in 1..=5 {
+            // 25 px a step: off the grip every time, so only pointer capture keeps the drag.
+            seq = seq.then(PointerAction::MoveTo { duration: Some(Duration::from_millis(250)), x: gx, y: gy - 25.0 * i as f64 });
+        }
+        client.perform_actions(seq.then(PointerAction::Up { button: MOUSE_BUTTON_LEFT })).await?;
+        sleep(Duration::from_millis(400)).await;
+        let after = run("read").await?;
+        let want = h0 - 125.0;
+        assert!(after["height"].as_f64().is_some_and(|h| (h - want).abs() <= 3.0),
+            "a 125 px drag on the grip did not land (in_place={in_place}, was {h0}, want {want}) — \
+             in place, pointer capture was taken on a discarded grip: {after}");
+        assert_no_discarded_writes(&client).await?;
+        client.close().await.ok();
+    }
+    Ok(())
+}
+
+/// ⛔ A WINDOW REDRAWN IN PLACE SUBMITS WHAT WAS TYPED, NOT A DISCARDED COPY'S
+/// EMPTY FORM (`B-270`, slice 2 — the class no detector sees).
+///
+/// Knowledge Base's Save read its form through the wrapper it captured. *New* is
+/// itself a redraw, so in place that wrapper is the discarded copy — empty — and
+/// Save packed `""` for both fields. Typed through the driver (real input events),
+/// then saved: the title must be on screen as an article, and nothing may have
+/// written to a discarded element.
+///
+/// Falsified 2026-12-05: Save reading the captured wrapper again → the title never shows.
+#[tokio::test(flavor = "current_thread")]
+async fn a_window_redrawn_in_place_submits_what_was_typed() -> Result<(), Box<dyn std::error::Error>> {
+    const TITLE: &str = "B270 typed title";
+    const JS: &str = r#"
+        const [op] = arguments;
+        const layer = document.getElementById('dom-layer');
+        const root = layer.shadowRoot || layer;
+        const sec = Array.from(root.querySelectorAll('section.window')).find(s => s.querySelector('.knowledge-base'));
+        if (!sec) return { why: 'no-kb' };
+        const press = (label) => {
+            const b = Array.from(sec.querySelectorAll('button')).find(b => b.textContent.trim() === label);
+            if (!b) return { why: 'no-button:' + label };
+            b.click(); return { done: true };
+        };
+        if (op === 'new') return press('+ New article');
+        if (op === 'save') return press('Save');
+        if (op === 'focus-title') {
+            const t = sec.querySelector('input[data-field="title"]');
+            if (!t) return { why: 'no-title' };
+            t.focus(); return { done: true };
+        }
+        if (op === 'focus-content') {
+            const t = sec.querySelector('textarea[data-field="content"]');
+            if (!t) return { why: 'no-content' };
+            t.focus(); return { done: true };
+        }
+        return { text: sec.querySelector('.knowledge-base').textContent };
+    "#;
+    let (client, _server) = setup().await?;
+    let url = format!("http://localhost:{}/?worker=0&log=trace", http_server_port());
+    client.goto(&url).await?;
+    wipe_all_storage(&client).await?;
+    client.goto(&url).await?;
+    wait_for_boot(&client, BOOT_BUDGET_MS).await?;
+    // Not in the menu since `B-256`: opened from the Shell.
+    spawn_window_labeled(&client, "+ Shell").await?;
+    sleep(Duration::from_millis(600)).await;
+    let _ = shell_submit(&client, "open Knowledge Base", 800).await?;
+    let run = |op: &'static str| {
+        let c = client.clone();
+        async move { c.execute(JS, vec![op.into()]).await }
+    };
+    let opened = poll_json(&client, &JS.replace("const [op] = arguments;", "const op = 'read';"), ASYNC_ROUND_TRIP_BUDGET, |v| v["text"].is_string()).await?;
+    assert!(opened["text"].is_string(), "staging: no Knowledge Base window: {opened}");
+    assert_eq!(run("new").await?["done"], true, "staging: no + New article");
+    sleep(Duration::from_millis(800)).await;
+    // Typed through the driver into the focused field (key actions reach into the
+    // shadow root; `active_element` would be its host), so the drafts see real input.
+    let typing = |op: &'static str, text: &'static str| {
+        let c = client.clone();
+        async move {
+            use fantoccini::actions::{InputSource, KeyAction, KeyActions};
+            assert_eq!(c.execute(JS, vec![op.into()]).await?["done"], true, "staging: {op}");
+            let mut keys = KeyActions::new("keyboard".to_string());
+            for ch in text.chars() {
+                keys = keys.then(KeyAction::Down { value: ch }).then(KeyAction::Up { value: ch });
+            }
+            c.perform_actions(keys).await?;
+            sleep(Duration::from_millis(300)).await;
+            Ok::<_, Box<dyn std::error::Error>>(())
+        }
+    };
+    typing("focus-title", TITLE).await?;
+    typing("focus-content", "Typed in a window that redraws in place.").await?;
+    assert_eq!(run("save").await?["done"], true, "staging: no Save");
+    let saved = poll_json(&client, &JS.replace("const [op] = arguments;", "const op = 'read';"), ASYNC_ROUND_TRIP_BUDGET,
+        |v| v["text"].as_str().is_some_and(|t| t.contains(TITLE))).await?;
+    assert!(saved["text"].as_str().is_some_and(|t| t.contains(TITLE)),
+        "the article saved without what was typed — Save read a discarded copy of its form: {saved}");
+    assert_no_discarded_writes(&client).await?;
+    client.close().await.ok();
+    Ok(())
+}
+
+/// ⛔ A DISCLOSURE REDRAWN IN PLACE STAYS OPEN, AND WHAT IT HOLDS STAYS
+/// (`B-270`, slice 3 — the `<details>` leg slice 1 owed).
+///
+/// Peer Connections' *Scan a QR code* builds its scanner when it opens, into a
+/// body the render leaves empty. Before slice 3 a redraw in place would keep the
+/// `<details>` open (its `open` is the person's) and empty it — a disclosure
+/// open on nothing, whose `toggle` never fires again. The body is now a kept
+/// container (`morph::KEEP`). Two redraws of every window: the disclosure is the
+/// same element, still open, and the scanner is the same scanner. Closing it
+/// empties the body (the scanner, and any camera, is let go).
+///
+/// Control arm: under `?morph=0` the rebuild re-renders it closed.
+#[tokio::test(flavor = "current_thread")]
+async fn a_disclosure_redrawn_in_place_keeps_what_it_holds() -> Result<(), Box<dyn std::error::Error>> {
+    const JS: &str = r#"
+        const [op] = arguments;
+        const layer = document.getElementById('dom-layer');
+        const root = layer.shadowRoot || layer;
+        const sec = root.querySelector('section.window[data-window-type="Peer Connections"]');
+        if (!sec) return { why: 'no-window' };
+        const body = sec.querySelector('[data-field="qr-scan-body"]');
+        const details = body?.parentElement;
+        if (!body || details?.tagName !== 'DETAILS') return { why: 'no-scanner' };
+        if (op === 'open') { details.open = true; return { done: true }; }
+        if (op === 'close') { details.open = false; return { done: true }; }
+        const first = body.firstElementChild;
+        if (op === 'tag') {
+            if (!first) return { why: 'empty' };
+            first.__b270 = 1; details.__b270 = 1;
+            return { done: true };
+        }
+        return { open: details.open, filled: body.children.length,
+                 kept: !!first && first.__b270 === 1, details_kept: details.__b270 === 1 };
+    "#;
+    for in_place in [true, false] {
+        let (client, _server) = setup().await?;
+        let q = if in_place { "" } else { "&morph=0" };
+        let url = format!("http://localhost:{}/?worker=0&log=trace{q}", http_server_port());
+        client.goto(&url).await?;
+        wipe_all_storage(&client).await?;
+        client.goto(&url).await?;
+        wait_for_boot(&client, BOOT_BUDGET_MS).await?;
+        spawn_window_labeled(&client, "+ Settings").await?;
+        spawn_window_labeled(&client, "+ Shell").await?;
+        sleep(Duration::from_millis(600)).await;
+        let _ = shell_submit(&client, "open Peer Connections", 800).await?;
+        let run = |op: &'static str| {
+            let c = client.clone();
+            async move { c.execute(JS, vec![op.into()]).await }
+        };
+        let ready = poll_json(&client, &JS.replace("const [op] = arguments;", "const op = 'read';"), ASYNC_ROUND_TRIP_BUDGET,
+            |v| v["open"].is_boolean()).await?;
+        assert_eq!(ready["open"], false, "staging: no closed scanner disclosure in Peer Connections: {ready}");
+        assert_eq!(run("open").await?["done"], true, "staging: could not open the scanner");
+        sleep(Duration::from_millis(500)).await;
+        let opened = run("read").await?;
+        assert!(opened["filled"].as_u64().unwrap_or(0) > 0, "staging: opening built no scanner: {opened}");
+        assert_eq!(run("tag").await?["done"], true, "staging: {opened}");
+
+        rebuild_every_window(&client, "es").await?;
+        rebuild_every_window(&client, "en").await?;
+        let after = run("read").await?;
+        if !in_place {
+            assert_eq!(after["open"], false, "control arm: under ?morph=0 a rebuild must re-render the disclosure closed, or this gate cannot see the difference: {after}");
+            client.close().await.ok();
+            continue;
+        }
+        assert_eq!(after["details_kept"], true, "the disclosure was replaced: {after}");
+        assert_eq!(after["open"], true, "the disclosure closed under the person: {after}");
+        assert!(after["filled"].as_u64().unwrap_or(0) > 0, "the disclosure stayed open on an emptied body: {after}");
+        assert_eq!(after["kept"], true, "the scanner was rebuilt, not kept: {after}");
+
+        assert_eq!(run("close").await?["done"], true, "staging: could not close the scanner");
+        sleep(Duration::from_millis(500)).await;
+        let closed = run("read").await?;
+        assert_eq!(closed["filled"].as_u64(), Some(0), "closing the scanner did not put it away: {closed}");
+        assert_no_discarded_writes(&client).await?;
+        client.close().await.ok();
+    }
+    Ok(())
+}
+
+/// ⛔ WHAT A PERSON PICKED OR OPENED SURVIVES A REDRAW NOBODY ASKED FOR (`B-270`,
+/// 12-06 review).
+///
+/// A redraw in place makes every element match its render, and a redraw comes
+/// whether the person did anything or not. So a pick only the DOM held went
+/// back to the default — Peer Management's kind, read at *Add*, made the wrong
+/// kind of peer — and a menu opened by a class snapped shut. Picks are now held
+/// in drafts (`components::tracked_select`, the kind select), what was opened in
+/// the window's view state (`DomCtx::toggle_class`), and the render reads both
+/// back. Two redraws of every window: the kind, its description, the alias and
+/// the Site Browser's menu are all as the person left them.
+///
+/// Falsified 2026-12-06: the kind's `selected` off → the select shows the
+/// default; `ViewState::is_open` always false → the menu is closed.
+#[tokio::test(flavor = "current_thread")]
+async fn what_a_person_picked_or_opened_survives_a_redraw() -> Result<(), Box<dyn std::error::Error>> {
+    const JS: &str = r#"
+        const [op] = arguments;
+        const layer = document.getElementById('dom-layer');
+        const root = layer.shadowRoot || layer;
+        const peers = root.querySelector('section.window[data-window-type="Peers"]');
+        const site = root.querySelector('section.window[data-window-type="Site Browser"]');
+        if (!peers || !site) return { why: 'no-window', peers: !!peers, site: !!site };
+        const kind = peers.querySelector('select.peer-create-kind');
+        const alias = peers.querySelector('input.peer-create-alias');
+        const hint = peers.querySelector('.peer-create-hint');
+        const burger = site.querySelector('button.cs-nav-burger');
+        const menu = site.querySelector('.cs-nav-menu');
+        if (!kind || !alias || !hint || !burger || !menu) {
+            return { why: 'staging', kind: !!kind, alias: !!alias, hint: !!hint, burger: !!burger, menu: !!menu };
+        }
+        if (op === 'pick') {
+            kind.value = 'frontend-idb';
+            kind.dispatchEvent(new Event('change', { bubbles: true }));
+            alias.value = 'b270-alias';
+            alias.dispatchEvent(new Event('input', { bubbles: true }));
+            burger.click();
+            return { done: true };
+        }
+        return { kind: kind.value, alias: alias.value, hint: hint.textContent,
+                 menu_open: menu.classList.contains('cs-open') };
+    "#;
+    let (client, _server) = setup().await?;
+    let url = format!("http://localhost:{}/?worker=0&log=trace", http_server_port());
+    client.goto(&url).await?;
+    wipe_all_storage(&client).await?;
+    client.goto(&url).await?;
+    wait_for_boot(&client, BOOT_BUDGET_MS).await?;
+    spawn_window_labeled(&client, "+ Settings").await?;
+    assert_eq!(click_spawn_btn(&client, "+ Peers").await?, "clicked", "staging: couldn't open Peers");
+    spawn_window_labeled(&client, "+ Site Browser").await?;
+    let read = JS.replace("const [op] = arguments;", "const op = 'read';");
+    let before = poll_json(&client, &read, ASYNC_ROUND_TRIP_BUDGET, |v| v["kind"].is_string()).await?;
+    assert!(before["kind"].is_string(), "staging: {before}");
+    assert_ne!(before["kind"], "frontend-idb", "staging: the pick must not be the default: {before}");
+    let picked = client.execute(JS, vec!["pick".into()]).await?;
+    assert_eq!(picked["done"], true, "staging: {picked}");
+    sleep(Duration::from_millis(500)).await;
+    let shown = client.execute(&read, vec![]).await?;
+    assert_eq!(shown["menu_open"], true, "staging: the burger did not open the menu: {shown}");
+    assert_ne!(shown["hint"], before["hint"], "staging: the pick did not change the description: {before} -> {shown}");
+
+    rebuild_every_window(&client, "es").await?;
+    rebuild_every_window(&client, "en").await?;
+    let after = client.execute(&read, vec![]).await?;
+    assert_eq!(after["kind"], "frontend-idb", "the pick went back to the default — Add would make the wrong kind of peer: {after}");
+    assert_eq!(after["alias"], "b270-alias", "what was typed was wiped: {after}");
+    assert_eq!(after["hint"], shown["hint"], "the description no longer matches the pick: {shown} -> {after}");
+    assert_eq!(after["menu_open"], true, "the menu the person opened was closed by a redraw: {after}");
+    assert_no_discarded_writes(&client).await?;
+    client.close().await.ok();
+    Ok(())
+}
+
+/// ⛔ A DOCUMENT IN A SITE BROWSER REDRAWN IN PLACE IS NOT RELOADED (`B-270`,
+/// slice 3).
+///
+/// The document frame was given a NEW blob URL on every render. Torn down, that
+/// reloaded the document (the reader's place gone); kept in place, the changed
+/// `src` would navigate the KEPT frame — a reload, and a session-history entry
+/// per redraw whose Back leads to a revoked URL. The same document now keeps its
+/// URL, so the frame's `src` never changes. A JS expando on the frame's own
+/// document survives only if the document did: two redraws of every window, and
+/// the frame, its document and `history.length` are all as they were.
+///
+/// Control arm: under `?morph=0` the frame is rebuilt, so its document is new.
+#[tokio::test(flavor = "current_thread")]
+async fn a_document_in_a_site_browser_redrawn_in_place_is_not_reloaded() -> Result<(), Box<dyn std::error::Error>> {
+    const JS: &str = r#"
+        const [op] = arguments;
+        const layer = document.getElementById('dom-layer');
+        const root = layer.shadowRoot || layer;
+        const sec = root.querySelector('section.window[data-window-type="Site Browser"]');
+        if (!sec) return { why: 'no-window' };
+        if (op === 'nav') {
+            const a = [...sec.querySelectorAll('a')].find(a => (a.textContent || '').includes('Pre-Rendered Document'));
+            if (!a) return { why: 'no-link' };
+            a.click();
+            return { done: true };
+        }
+        const frames = sec.querySelectorAll('iframe.cs-docframe');
+        const f = frames[0];
+        const doc = f?.contentDocument;
+        if (op === 'tag') {
+            if (!f || !doc || !doc.body) return { why: 'no-document' };
+            f.__b270 = 1; doc.__b270 = 1;
+            return { done: true };
+        }
+        return { frames: frames.length, src: f ? f.getAttribute('src') : null,
+                 loaded: !!doc?.body?.textContent?.trim(),
+                 frame_kept: !!f && f.__b270 === 1, doc_kept: !!doc && doc.__b270 === 1,
+                 history: history.length };
+    "#;
+    for in_place in [true, false] {
+        let (client, _server) = setup().await?;
+        let q = if in_place { "" } else { "&morph=0" };
+        let url = format!("http://localhost:{}/?worker=0&log=trace{q}", http_server_port());
+        client.goto(&url).await?;
+        wipe_all_storage(&client).await?;
+        client.goto(&url).await?;
+        wait_for_boot(&client, BOOT_BUDGET_MS).await?;
+        spawn_window_labeled(&client, "+ Settings").await?;
+        spawn_window_labeled(&client, "+ Site Browser").await?;
+        let read = JS.replace("const [op] = arguments;", "const op = 'read';");
+        let nav = JS.replace("const [op] = arguments;", "const op = 'nav';");
+        let navved = poll_json(&client, &nav, ASYNC_ROUND_TRIP_BUDGET, |v| v["done"] == true).await?;
+        assert_eq!(navved["done"], true, "staging: no link to the demo site's document page: {navved}");
+        let shown = poll_json(&client, &read, ASYNC_ROUND_TRIP_BUDGET,
+            |v| v["frames"].as_u64() == Some(1) && v["loaded"] == true).await?;
+        assert_eq!(shown["loaded"], true, "staging: the document did not load in the frame: {shown}");
+        let tagged = client.execute(JS, vec!["tag".into()]).await?;
+        assert_eq!(tagged["done"], true, "staging: {tagged}");
+
+        rebuild_every_window(&client, "es").await?;
+        rebuild_every_window(&client, "en").await?;
+        let after = poll_json(&client, &read, ASYNC_ROUND_TRIP_BUDGET, |v| v["loaded"] == true).await?;
+        assert_eq!(after["frames"].as_u64(), Some(1), "the document page lost its frame: {after}");
+        assert_eq!(after["src"], shown["src"], "the same document was given a new URL (in_place={in_place}): {shown} -> {after}");
+        if !in_place {
+            assert_eq!(after["frame_kept"], false, "control arm: under ?morph=0 the rebuild must replace the frame, or this gate cannot see the difference: {after}");
+            client.close().await.ok();
+            continue;
+        }
+        assert_eq!(after["frame_kept"], true, "the document frame was replaced: {after}");
+        assert_eq!(after["doc_kept"], true, "the document was reloaded under the reader: {after}");
+        assert_eq!(after["history"], shown["history"], "a redraw added a session-history entry: {shown} -> {after}");
+        assert_no_discarded_writes(&client).await?;
+        client.close().await.ok();
+    }
+    Ok(())
+}
+
 /// The other half of keeping a scroll position: a window that NAVIGATES opens
 /// the new place at its top (`WindowView::scroll_scope`). Site Browser
 /// maximized on the demo site, scrolled down, a page link clicked: the new page
@@ -23452,6 +23985,104 @@ async fn a_running_app_survives_windows_opening_when_reads_go_to_the_disk(
     Ok(())
 }
 
+/// ⛔ **A RUNNING APP IS KEPT BY A REDRAW OF ITS OWN WINDOW** (`B-270` option C).
+///
+/// The player's window tore down on every redraw of its own, and a teardown mints
+/// a new frame: the app restarted at its start screen. The gate (`player_gate`)
+/// only held back the writes the launcher watches; anything else that marked the
+/// window dirty — a peer connecting, a retry, a fetch landing — restarted the app,
+/// and an update was applied at whatever moment that happened. Now a redraw while
+/// the same app is open draws the player as kept twins, and the session owns its
+/// listeners. The trigger here is a write under the window's own view-state path,
+/// which is not gated: two redraws, and the frame and the title bar's Back are the
+/// same elements — and Back still answers, which is the session's listeners alive.
+///
+/// Control arm `?morph=0`: the same writes tear the window down and the frame is
+/// replaced, so this gate can see the difference.
+#[tokio::test(flavor = "current_thread")]
+async fn a_running_app_is_kept_by_a_redraw_of_its_own_window() -> Result<(), Box<dyn std::error::Error>> {
+    const JS: &str = r#"
+        const [op] = arguments;
+        const layer = document.getElementById('dom-layer');
+        const root = layer.shadowRoot || layer;
+        const sec = root.querySelector('section.window[data-window-type="Apps"]');
+        if (!sec) return { why: 'no-window' };
+        if (op === 'launch') {
+            const card = Array.from(sec.querySelectorAll('button.app-card')).find(b => b.textContent.includes('War'));
+            if (!card) return { why: 'no-war' };
+            card.click();
+            return { done: true };
+        }
+        const frame = sec.querySelector('iframe[sandbox]');
+        const back = sec.querySelector('header .win-tools .gm-back');
+        if (op === 'tag') {
+            if (!frame || !frame.contentWindow || !back) return { why: 'not-mounted' };
+            frame.__b270c = 1; back.__b270c = 1;
+            return { done: true };
+        }
+        if (op === 'back') { if (!back) return { why: 'no-back' }; back.click(); return { done: true }; }
+        return {
+            id: sec.getAttribute('data-instance'),
+            mounted: !!frame,
+            alive: !!frame && frame.__b270c === 1,
+            back_kept: !!back && back.__b270c === 1,
+            cards: sec.querySelectorAll('button.app-card').length,
+        };
+    "#;
+    for in_place in [true, false] {
+        let (client, _server) = setup().await?;
+        let q = if in_place { "" } else { "&morph=0" };
+        let url = format!("http://localhost:{}/?log=trace{q}", http_server_port());
+        client.goto(&url).await?;
+        wait_for_boot(&client, BOOT_BUDGET_MS).await?;
+        assert_eq!(click_spawn_btn(&client, "+ Apps").await?, "clicked", "couldn't open Apps");
+        let run = |op: &'static str| {
+            let c = client.clone();
+            async move { c.execute(JS, vec![op.into()]).await }
+        };
+        let launched = poll_json(&client, &JS.replace("const [op] = arguments;", "const op = 'launch';"), ASYNC_ROUND_TRIP_BUDGET,
+            |v| v["done"] == true).await?;
+        assert_eq!(launched["done"], true, "staging: the launcher never listed War: {launched}");
+        let tagged = poll_json(&client, &JS.replace("const [op] = arguments;", "const op = 'tag';"), ASYNC_ROUND_TRIP_BUDGET,
+            |v| v["done"] == true).await?;
+        assert_eq!(tagged["done"], true, "staging: War never mounted with a Back in the title bar: {tagged}");
+        let id = run("read").await?["id"].as_str().unwrap_or_default().to_string();
+        assert!(!id.is_empty(), "staging: the Apps window has no instance id");
+
+        assert_eq!(click_spawn_btn(&client, "+ Shell").await?, "clicked", "couldn't open a Shell");
+        sleep(Duration::from_millis(600)).await;
+        for n in 1..=2 {
+            let probe = format!("app/entity-browser/workspace/windows/{id}/state/e2e-redraw");
+            let token = format!("redraw-{n}");
+            let _ = shell_submit(&client, &format!("put {probe} app/e2e-probe {{\"tag\":\"{token}\"}}"), 400).await?;
+            let read = format!("cat {probe}");
+            let (scroll, tries) = shell_poll(&client, &read, 8_000, |out| out.contains(&token)).await?;
+            assert!(
+                last_shell_output_strict(&scroll, &read).is_some_and(|out| out.contains(&token)),
+                "staging: write {n} under the window's own path never landed after {tries} attempt(s)"
+            );
+            sleep(Duration::from_millis(800)).await;
+        }
+        let after = run("read").await?;
+        if !in_place {
+            assert_eq!(after["alive"], false, "control arm: under ?morph=0 the writes must rebuild the window and replace the frame, or this gate cannot see a redraw: {after}");
+            client.close().await.ok();
+            continue;
+        }
+        assert_eq!(after["mounted"], true, "the player is gone after its window redrew: {after}");
+        assert_eq!(after["alive"], true, "the frame was replaced — the app restarted — when its own window redrew: {after}");
+        assert_eq!(after["back_kept"], true, "the title bar's Back was replaced: {after}");
+        assert_eq!(run("back").await?["done"], true, "staging: no Back to press");
+        let grid = poll_json(&client, &JS.replace("const [op] = arguments;", "const op = 'read';"), ASYNC_ROUND_TRIP_BUDGET,
+            |v| v["cards"].as_u64().unwrap_or(0) > 0).await?;
+        assert!(grid["cards"].as_u64().unwrap_or(0) > 0 && grid["mounted"] == false,
+            "Back no longer answers after a redraw — the player's listeners went with the section's: {grid}");
+        assert_no_discarded_writes(&client).await?;
+        client.close().await.ok();
+    }
+    Ok(())
+}
+
 /// A **trusted** left click at viewport coordinates.
 ///
 /// Necessary rather than stylistic: our windows render inside a shadow root, so
@@ -24922,7 +25553,11 @@ async fn a_drag_on_a_windows_grip_survives_the_window_rebuilding_under_it(
     // third time: two lines at `B-153` P2c-2, the peak line at P3a; 722 px tall
     // in a 682 px headless viewport).
     client.set_window_size(1400, 1100).await?;
-    let url = format!("http://localhost:{}/?log=trace", http_server_port());
+    // ⚠ `?morph=0`: this measures the TEARDOWN path's hold, and the System Monitor
+    // redraws in place since `B-270` slice 2 — its grip is no longer replaced, so
+    // step 0 would read vacuous. Windows that still tear down are why the hold
+    // matters; the in-place path is `a_window_redrawn_in_place_is_still_resized_by_its_grip`.
+    let url = format!("http://localhost:{}/?log=trace&morph=0", http_server_port());
     client.goto(&url).await?;
     wait_for_boot(&client, BOOT_BUDGET_MS).await?;
     assert_eq!(click_spawn_btn(&client, "+ System Monitor").await?, "clicked", "couldn't open the System Monitor");
@@ -26209,9 +26844,14 @@ async fn full_screen_fills_the_screen_and_the_app_keeps_running(
     // the engine's half alone samples that instant and reports a state the app
     // was never in — which is a race in the GATE, and it reads exactly like the
     // product bug the gate is for.
+    // ⚠ **`expanded` stopped being the listener's half when `B-249` made the
+    // stage full-bleed from the start** (asserted above): `fullscreen &&
+    // expanded` became `fullscreen` alone, and the race came back — red once in
+    // a full suite 12-06 (a), the label read before `paint` ran, green alone
+    // twice. The label is written only by `paint`, so it is the half to wait on.
     let entered = poll_json(&client, READ_PLAYER_CHROME, ASYNC_ROUND_TRIP_BUDGET, |v| {
         let b = |k: &str| v.get(k).and_then(|x| x.as_bool()).unwrap_or(false);
-        b("fullscreen") && b("expanded")
+        b("fullscreen") && v.get("full_label").and_then(|l| l.as_str()) == Some("\u{26f6} Exit full screen")
     })
     .await?;
     assert_eq!(

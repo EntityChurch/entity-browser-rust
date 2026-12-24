@@ -415,6 +415,9 @@ pub async fn run_pass(src: &dyn crate::domain::content_site::http_poll::BinSourc
                                     Currency::Fetched(_) | Currency::Unchanged => Carries::Apps,
                                     Currency::Unavailable(e) => Carries::Unknown(format!("catalog: {e:?}")),
                                     Currency::NotKept(e) => Carries::Unknown(format!("catalog not kept: {e}")),
+                                    // The probe said yes and the root, asked a moment
+                                    // later, says not bound: the publisher dropped it.
+                                    Currency::Unbound => Carries::NoApps,
                                 }
                             }
                             Publishes::No => Carries::NoApps,

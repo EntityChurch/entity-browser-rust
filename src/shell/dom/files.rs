@@ -9,6 +9,7 @@
 
 use crate::shell::action::Action;
 use crate::shell::dom::components::{self, ButtonKind};
+use crate::shell::dom::morph;
 use crate::shell::dom::theme;
 use crate::shell::dom::util::{self, DomCtx};
 use crate::base::file_types::Group;
@@ -55,6 +56,10 @@ pub fn render(container: &Element, output: &FilesOutput, ctx: &DomCtx, inbox: In
                 FilesNotice::Error(msg) => components::error(msg),
             };
             el.set_attribute("data-field", "files-notice").ok();
+            // Every block of the pane that comes and goes is keyed: an unkeyed
+            // one that appears takes over the element below it — the list, an
+            // open *More*, a field being typed in (`B-270`).
+            el.set_attribute("data-key", "files-notice").ok();
             el.set_attribute("role", "status").ok();
             util::append(parent, &el);
         }
@@ -86,6 +91,7 @@ pub fn render(container: &Element, output: &FilesOutput, ctx: &DomCtx, inbox: In
     if let Some((_, name)) = &b.moving {
         let bar = util::create_element_with_class("div", "fm-foot");
         bar.set_attribute("data-field", "files-moving").ok();
+        bar.set_attribute("data-key", "files-moving").ok();
         let text = util::create_element_with_class("span", "fm-foot-text");
         util::set_text(&text, &crate::i18n::t("files.moving", &[("name", name)]));
         util::append(&bar, &text);
@@ -114,6 +120,7 @@ pub fn render(container: &Element, output: &FilesOutput, ctx: &DomCtx, inbox: In
             &[("n", &output.unreadable.len().to_string()), ("names", &names.join(", "))], // i18n-ignore — a separator between file paths
         ));
         warn.set_attribute("data-field", "files-unreadable").ok();
+        warn.set_attribute("data-key", "files-unreadable").ok();
         util::append(&main, &warn);
     }
 
@@ -121,9 +128,12 @@ pub fn render(container: &Element, output: &FilesOutput, ctx: &DomCtx, inbox: In
         let searching = !b.search.is_empty() || b.find.is_some();
         let empty = components::empty(&crate::i18n::t(if searching { "files.no_results" } else { "files.empty" }, &[]));
         empty.set_attribute("data-field", "files-empty").ok();
+        empty.set_attribute("data-key", "files-empty").ok();
         util::append(&main, &empty);
     } else {
-        util::append(&main, &render_list(output, ctx));
+        let list = render_list(output, ctx);
+        list.set_attribute("data-key", "files-list").ok();
+        util::append(&main, &list);
     }
 
     let mut form_input = None;
@@ -137,7 +147,9 @@ pub fn render(container: &Element, output: &FilesOutput, ctx: &DomCtx, inbox: In
     // the list, as a file manager's *Get info* pane is: they are about the
     // folder, not one of the things in it.
     if let Some(sharing) = &output.folder_sharing {
-        util::append(&main, &render_folder_sharing(sharing, output.kept.as_ref(), ctx));
+        let card = render_folder_sharing(sharing, output.kept.as_ref(), ctx);
+        card.set_attribute("data-key", "files-folder-sharing").ok();
+        util::append(&main, &card);
     }
     if let Some(keep_both) = &output.keep_both {
         util::append(&main, &render_keep_both(keep_both, ctx));
@@ -147,7 +159,7 @@ pub fn render(container: &Element, output: &FilesOutput, ctx: &DomCtx, inbox: In
 
     // An open form's field takes focus when nobody holds it (the form just
     // opened). The field a person is typing in — this one, or the search box —
-    // keeps its focus across the rebuild through `util::capture_focus`.
+    // keeps its focus across the redraw: it is the same element (`B-270`).
     if let Some(input) = form_input {
         util::refocus_when_attached(&input);
     }
@@ -363,6 +375,7 @@ fn render_upload_progress(parent: &Element, p: &files::upload::Progress, ctx: &D
     let row = util::create_element("div");
     row.set_attribute("style", theme::ROW_INLINE).ok();
     row.set_attribute("data-field", "files-upload-progress").ok();
+    row.set_attribute("data-key", "files-upload-progress").ok();
     row.set_attribute("role", "status").ok();
     let text = util::create_element("span");
     util::set_text(
@@ -404,6 +417,7 @@ fn render_form(
     let focus: std::cell::RefCell<Option<Element>> = std::cell::RefCell::new(None);
     let foot = util::create_element_with_class("div", "fm-foot");
     foot.set_attribute("data-field", "files-form").ok();
+    foot.set_attribute("data-key", "files-form").ok();
     let cancel = components::button_el(&crate::i18n::t("btn.cancel", &[]), ButtonKind::Small);
     cancel.set_attribute("data-field", "files-form-cancel").ok();
     ctx.on_window_event(&cancel, "click", files::FORM_EVENT, "");
@@ -495,7 +509,10 @@ fn render_form(
             // A DOM toggle, no rebuild: the form is a draft-free footer.
             let others_box = util::create_element_with_class("span", "fm-open-with-others"); // i18n-ignore — CSS class name
             others_box.set_attribute("data-field", "files-open-with-others").ok();
-            let collapsed = ow.others_collapsed();
+            // *Try another app…* pressed is the person's, held per file in the
+            // window's view state, or a redraw folds the list away again (`B-270`).
+            let others_key = format!("files-open-with-others:{name}"); // i18n-ignore — a view-state key
+            let collapsed = ow.others_collapsed() && !ctx.view_state.is_open(&others_key);
             if collapsed {
                 others_box.set_attribute("hidden", "").ok();
             }
@@ -506,10 +523,15 @@ fn render_form(
                     if collapsed {
                         let more = components::button_el(&crate::i18n::t("files.open_with_more", &[]), ButtonKind::Secondary);
                         more.set_attribute("data-field", "files-open-with-more").ok();
-                        let (box_, me) = (others_box.clone(), more.clone());
-                        ctx.listen(&more, "click", move |_| {
-                            let _ = box_.remove_attribute("hidden");
-                            me.remove();
+                        let (box_, state, key) = (others_box.clone(), ctx.view_state.clone(), others_key.clone());
+                        ctx.listen(&more, "click", move |evt| {
+                            state.set_open(&key, true);
+                            // Live elements: in a window redrawn in place the ones this
+                            // was built on are discarded (`B-270`).
+                            let _ = morph::live(&box_).remove_attribute("hidden");
+                            if let Some(me) = evt.current_target().and_then(|t| wasm_bindgen::JsCast::dyn_into::<web_sys::Element>(t).ok()) {
+                                me.remove();
+                            }
                         });
                         util::append(&foot, &more);
                     }
@@ -622,7 +644,8 @@ fn wire_drop(wrapper: &Element, ctx: &DomCtx, adds: AddInbox) {
         let el = wrapper.clone();
         ctx.listen(wrapper, "dragover", move |ev| {
             ev.prevent_default();
-            over(&el, true);
+            // The live wrapper: in a window redrawn in place this one is discarded (`B-270`).
+            over(&morph::live(&el), true);
         });
     }
     {
@@ -633,9 +656,9 @@ fn wire_drop(wrapper: &Element, ctx: &DomCtx, adds: AddInbox) {
                 .dyn_ref::<web_sys::DragEvent>()
                 .and_then(|d| d.related_target())
                 .and_then(|t| t.dyn_into::<web_sys::Node>().ok())
-                .is_some_and(|n| el.contains(Some(&n)));
+                .is_some_and(|n| morph::live(&el).contains(Some(&n)));
             if !inside {
-                over(&el, false);
+                over(&morph::live(&el), false);
             }
         });
     }
@@ -645,7 +668,7 @@ fn wire_drop(wrapper: &Element, ctx: &DomCtx, adds: AddInbox) {
     let window_id = ctx.window_id;
     ctx.listen(wrapper, "drop", move |ev| {
         ev.prevent_default();
-        over(&el, false);
+        over(&morph::live(&el), false);
         let Some(files) = ev.dyn_ref::<web_sys::DragEvent>().and_then(|d| d.data_transfer()).and_then(|t| t.files()) else {
             return;
         };
@@ -823,6 +846,7 @@ fn render_folder_sharing(
     if !sharing.candidates.is_empty() {
         let row = util::create_element("div");
         row.set_attribute("style", theme::ROW_INLINE).ok();
+        let _ = row.set_attribute("data-key", "files-share-row");
         let options: Vec<(&str, &str)> =
             sharing.candidates.iter().map(|(pid, name)| (pid.as_str(), name.as_str())).collect();
         let picker = components::select(ctx, &options, &sharing.selected, files::SHARE_TARGET_EVENT);
@@ -880,6 +904,9 @@ fn render_person(
     };
     let _ = row.set_attribute("data-field", field);
     let _ = row.set_attribute("data-peer", pid);
+    // Keyed: a member reported or a share stopped changes who is above, and an
+    // unkeyed row would put this person's role picker on another (`B-270`).
+    let _ = row.set_attribute("data-key", &format!("person-{pid}"));
     let who = util::create_element("span");
     util::set_text(&who, &person.name);
     util::append(&row, &who);
@@ -1030,6 +1057,9 @@ fn render_conflicts(card: &Element, kept: &crate::shell::views::files::output::K
         row.set_attribute("style", theme::ROW_INLINE).ok();
         let _ = row.set_attribute("data-field", "files-conflict");
         let _ = row.set_attribute("data-file-name", &c.path);
+        // Keyed: a conflict settles on sync, and its row's buttons must not pass
+        // to the next one under a focused key press (`B-270`).
+        let _ = row.set_attribute("data-key", &format!("conflict-{}", c.path));
         let what = util::create_element("span");
         util::set_text(&what, &t("files.conflict_row", &[("name", &c.path)]));
         util::append(&row, &what);
@@ -1071,6 +1101,7 @@ fn render_keep_both(view: &crate::shell::views::files::output::KeepBothView, ctx
     let t = crate::i18n::t;
     let card = components::card("");
     let _ = card.set_attribute("data-field", "files-keep-both");
+    let _ = card.set_attribute("data-key", "files-keep-both");
     let _ = card.set_attribute("data-keep-both", if view.on { "on" } else { "off" });
     let row = util::create_element("div");
     row.set_attribute("style", theme::ROW_INLINE).ok();
@@ -1094,6 +1125,7 @@ fn render_keep_both(view: &crate::shell::views::files::output::KeepBothView, ctx
         row.set_attribute("style", theme::ROW_INLINE).ok();
         let _ = row.set_attribute("data-field", "files-keep-both-pair");
         let _ = row.set_attribute("data-file-name", original);
+        let _ = row.set_attribute("data-key", &format!("pair-{copy}"));
         let what = util::create_element("span");
         util::set_text(&what, &t("files.keep_both_pair", &[("name", original), ("copy", copy)]));
         util::append(&row, &what);
@@ -1236,15 +1268,25 @@ fn render_item(item: &crate::shell::views::files::output::Item, output: &FilesOu
             open.set_attribute("data-folder-path", path).ok();
             tr.set_attribute("data-field", "files-folder-row").ok();
             tr.set_attribute("data-folder-path", path).ok();
+            tr.set_attribute("data-key", &format!("d|{path}")).ok();
         }
         _ => {
             tr.set_attribute("data-field", "files-row").ok();
             tr.set_attribute("data-file-name", &item.name).ok();
-            if let Some(r) = &item.row {
-                tr.set_attribute("data-file-ref", &r.file.encode()).ok();
-            }
+            let key = match &item.row {
+                Some(r) => {
+                    let file = r.file.encode();
+                    tr.set_attribute("data-file-ref", &file).ok();
+                    format!("f|{file}")
+                }
+                None => format!("n|{}", item.name),
+            };
+            tr.set_attribute("data-key", &key).ok();
         }
     }
+    // ⬆ Keyed: an upload landing, a search keystroke or a rename re-sorts the
+    // rows, and an unkeyed row matched by position would carry an open *More*
+    // onto another file's actions (`B-270`).
     tr
 }
 
@@ -1261,6 +1303,16 @@ fn render_actions(item: &crate::shell::views::files::output::Item, output: &File
     if let Some(summary) = more.first_element_child() {
         summary.remove_attribute("style").ok();
     }
+    // A choice closes the menu. A window that tears down closed it on the redraw
+    // the choice caused; one redrawn in place keeps the person's `open` (`B-270`).
+    ctx.listen(&more_body, "click", |ev| {
+        use wasm_bindgen::JsCast;
+        let chose = ev.target().and_then(|t| t.dyn_into::<Element>().ok()).is_some_and(|t| t.closest("button").ok().flatten().is_some());
+        let details = ev.current_target().and_then(|t| t.dyn_into::<Element>().ok()).and_then(|b| b.parent_element());
+        if let (true, Some(details)) = (chose, details) {
+            details.remove_attribute("open").ok();
+        }
+    });
     let mut has_more = false;
     if let Some(row) = &item.row {
         for action in row.file.actions() {
@@ -1541,6 +1593,8 @@ fn render_shared_list(section: &Element, shared: &SharedOutput, ctx: &DomCtx) {
                 open.set_attribute("data-shared-folder", &value).ok();
             }
             row.tr.set_attribute("data-field", "files-shared-row").ok();
+            // Keyed: rows land as each device answers (`B-270`).
+            row.tr.set_attribute("data-key", &format!("shared-{value}")).ok();
             row.tr.set_attribute("data-role", if f.versions { "edit" } else { "view" }).ok();
             util::append(&tbody, &row.tr);
         }

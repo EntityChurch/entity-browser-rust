@@ -1187,7 +1187,7 @@ LINT_CHECKS := ./tools/ui-lint.sh ./tools/net-lint.sh ./tools/foreign-cache-lint
   "python3 tools/memory-index-check.py" "python3 tools/ref-lint.py" "python3 tools/rustlex.py" "python3 tools/new-window.py --check" \
   "python3 tools/lint-canaries.py" "python3 tools/package-export-lint.py" "python3 tools/substrate-claim-lint.py" \
   "python3 tools/derive-substrate-ops.py --check" "python3 tools/backlog-status.py --check" \
-  "python3 tools/build-knob-lint.py --check" "python3 tools/state-ledger-lint.py"
+  "python3 tools/build-knob-lint.py --check" "python3 tools/state-ledger-lint.py" "python3 tools/focus-read-lint.py"
 lint: image
 	$(call RUN,cargo clippy -- -D warnings && cargo clippy --tests -- -D warnings && cargo clippy --features e2e --tests -- -D warnings && cargo clippy -p entity-browser-backend --all-targets -- -D warnings && cargo clippy -p entity-browser-dispatch --all-targets -- -D warnings && cargo clippy -p entity-browser-convention --all-targets -- -D warnings && cargo clippy -p entity-browser-files-host --all-targets -- -D warnings && ./tools/run-parallel.sh $(LINT_CHECKS))
 
@@ -1666,6 +1666,18 @@ crossimpl-go: image
 # teardown. Without `GO_FED_ORIGIN` the gates skip loudly rather than passing.
 crossimpl-go-run:
 	$(call RUN,cargo test crossimpl_go_live -- --include-ignored --nocapture --test-threads=1,--network $(GO_FED_NET))
+
+# === app-listing-check — WHAT A FRESH VISITOR'S APPS LIST HOLDS, counted (B-282) ===
+# Per domain: the deployment document's origins, each publisher's catalog asked
+# through its signed root (B-280), and the list `read_launcher` builds — listed
+# vs declared per publisher, and any `{set}/{id}` listed twice. Fails on a
+# mismatch, a duplicate, or a publisher that could not be asked. Live: curl from
+# inside the image, a fresh profile, this host's view.
+#   make app-listing-check DOMAINS="entitychurch.org ecdeos.org"
+.PHONY: app-listing-check
+app-listing-check: image
+	@test -n "$(DOMAINS)" || { echo '!! DOMAINS= is required, e.g. make app-listing-check DOMAINS="entitychurch.org"'; exit 2; }
+	$(call RUN,cargo test --lib app_listing_live -- --include-ignored --nocapture --test-threads=1,-e APP_LISTING_DOMAINS="$(DOMAINS)")
 
 # === crossimpl-files — FILES-READ-THROUGH-THE-FOLDER between two hosts =======
 # `A-23b-3`. An entity-workbench-go files host (`tools/crossimpl/files-host`,

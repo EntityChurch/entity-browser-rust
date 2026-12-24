@@ -334,6 +334,12 @@ impl WindowView for FileTransferWindow {
         self.watch.mark_dirty();
     }
 
+    /// `B-270`: audited 12-05 (d). The picker reads its input from the event; the
+    /// tree rows, the offer rows and every card are keyed.
+    fn redraws_in_place(&self) -> bool {
+        true
+    }
+
     #[cfg(target_arch = "wasm32")]
     fn render_dom(
         &self,

@@ -72,6 +72,10 @@ pub struct DomCtx {
     pub drafts: DraftsMap,
     /// Open native file choosers ([`ChooserSlots`]) — same lifetime as `drafts`.
     pub choosers: ChooserSlots,
+    /// What the person opened in this window — a menu, a sidebar, more of a
+    /// list ([`super::view_state::ViewState`]). The render reads it back, so a
+    /// redraw in place does not close what they opened.
+    pub view_state: super::view_state::ViewState,
     /// App-owned in-memory dial transients (a dial in flight / a dial that gave
     /// up before ever connecting) — the kernel liveness surface does not model
     /// these, so the display models read them from here at render time rather
@@ -138,10 +142,12 @@ impl DomCtx {
         let rp = self.repaint.clone();
         let wid = self.window_id;
         let ev: String = event.into();
-        let sel_ref = el.clone();
-        listen(el, "change", move |_| {
-            let val = sel_ref
-                .dyn_ref::<web_sys::HtmlSelectElement>()
+        // Read from the event, never a captured element: in a window redrawn in
+        // place the element this was built on is discarded (`B-270`, `morph`).
+        listen(el, "change", move |e| {
+            let val = e
+                .current_target()
+                .and_then(|t| t.dyn_into::<web_sys::HtmlSelectElement>().ok())
                 .map(|s| s.value())
                 .unwrap_or_default();
             actions.push(crate::shell::action::Action::WindowEvent {
@@ -161,6 +167,23 @@ impl DomCtx {
             actions.push(action.clone());
             rp();
         }, &self.closures);
+    }
+
+    /// **`trigger` opens and closes `target` by `class`**, held under `key` in
+    /// the window's [`super::view_state::ViewState`] — so a redraw in place,
+    /// which makes `target` match its render, renders it open (`B-270`). For a
+    /// menu, a sidebar, a drawer: anything a click shows and a click hides. The
+    /// click does not bubble, so a surface's own click-away does not undo it.
+    pub fn toggle_class(&self, trigger: &Element, target: &Element, key: &str, class: &str) {
+        if self.view_state.is_open(key) {
+            let _ = target.class_list().add_1(class);
+        }
+        let (state, key, class, target) = (self.view_state.clone(), key.to_string(), class.to_string(), target.clone());
+        self.listen(trigger, "click", move |evt| {
+            evt.stop_propagation();
+            let open = state.flip(&key);
+            let _ = super::morph::live(&target).class_list().toggle_with_force(&class, open);
+        });
     }
 
     /// Attach a custom event handler. Use for complex handlers that need
@@ -184,6 +207,35 @@ pub fn listen(
     // Owned, so a section's rebuild frees it (`ClosureVec`, B-148) — and taken
     // off its element first ([`Listener`]).
     closures.borrow_mut().push(Box::new(Listener { target: el.clone().into(), event: event.to_string(), closure }));
+}
+
+/// Move every listener the fresh render attached to an element the morph
+/// discarded onto the live element it became (`B-270`). Listeners on elements
+/// that were inserted stay where they are.
+///
+/// A listener left on an element that is neither live nor kept is logged as
+/// [`super::morph::DISCARDED_LISTENER`]: it was attached inside a `morph::KEEP`
+/// body (whose fresh copy is discarded whole, so its listener never fires), or
+/// on an element the render never attached. Either way it is dead.
+pub fn retarget_listeners(closures: &ClosureVec, window: &str) {
+    for entry in closures.borrow_mut().iter_mut() {
+        let Some(l) = entry.downcast_mut::<Listener>() else { continue };
+        let Some(live) = super::morph::live_target(&l.target) else {
+            if l.target.dyn_ref::<web_sys::Node>().is_some_and(|n| !n.is_connected()) {
+                tracing::warn!(
+                    window = %window,
+                    event = %l.event,
+                    "{}: a listener is on an element this redraw discarded or never attached; inside a `morph::KEEP` body, the body must own it (`B-270`)",
+                    super::morph::DISCARDED_LISTENER
+                );
+            }
+            continue;
+        };
+        let f = l.closure.as_ref().unchecked_ref();
+        let _ = l.target.remove_event_listener_with_callback(&l.event, f);
+        let _ = live.add_event_listener_with_callback(&l.event, f);
+        l.target = live;
+    }
 }
 
 /// ⛔ **A listener whose closure is freed comes off its element first.** A
@@ -556,7 +608,8 @@ pub fn schedule_scroll_to_bottom(el: &Element) {
     use wasm_bindgen::closure::Closure;
     let el_for_scroll = el.clone();
     let cb = Closure::once_into_js(move || {
-        if let Ok(p) = el_for_scroll.dyn_into::<web_sys::HtmlElement>() {
+        // After the pass: in a window redrawn in place `el` may be the discarded copy.
+        if let Ok(p) = super::morph::live(&el_for_scroll).dyn_into::<web_sys::HtmlElement>() {
             p.set_scroll_top(p.scroll_height());
         }
     });
@@ -565,6 +618,18 @@ pub fn schedule_scroll_to_bottom(el: &Element) {
             cb.unchecked_ref(),
             0,
         );
+    }
+}
+
+/// ⛔ **What has focus, as seen from `node`'s root** — the shadow root the windows
+/// render in, else the document. `document.activeElement` is only the shadow
+/// HOST (`#dom-layer`) whenever anything in a window has focus, so a check that
+/// reads it is dead: it shipped three times (11-16's focus restore, `B-275`,
+/// `B-270`'s morph). Gate: `tools/focus-read-lint.py`.
+pub fn active_in(node: &web_sys::Node) -> Option<Element> {
+    match node.get_root_node().dyn_into::<web_sys::ShadowRoot>() {
+        Ok(root) => root.active_element(),
+        Err(_) => document().active_element(),
     }
 }
 
@@ -591,11 +656,7 @@ pub struct HeldFocus {
 /// keystroke* flag also fires on later rebuilds the keystroke did not cause,
 /// taking focus back after the person has left.
 pub fn capture_focus(section: &Element) -> Option<HeldFocus> {
-    let root = section.get_root_node().dyn_into::<web_sys::ShadowRoot>().ok();
-    let active = match root {
-        Some(r) => r.active_element(),
-        None => document().active_element(),
-    }?;
+    let active = active_in(section)?;
     if !section.contains(Some(&active)) {
         return None;
     }
@@ -665,6 +726,7 @@ pub fn reveal_far_edge_after_frame(el: &Element, horizontal: bool) {
     let el = el.clone();
     let outer = Closure::once_into_js(move || {
         let inner = Closure::once_into_js(move || {
+            let el = super::morph::live(&el);
             if !el.is_connected() {
                 return;
             }
@@ -768,6 +830,8 @@ const FOCUS_OFFERED_ATTR: &str = "data-focus-offered"; // i18n-ignore — attrib
 fn take_focus_when_attached(el: &Element, once: bool) {
     let el = el.clone();
     let cb = Closure::once_into_js(move || {
+        // After the pass: in a window redrawn in place `el` may be the discarded copy.
+        let el = super::morph::live(&el);
         if !el.is_connected() {
             return;
         }
@@ -782,11 +846,7 @@ fn take_focus_when_attached(el: &Element, once: bool) {
                 _ => return,
             }
         }
-        let root = el.get_root_node().dyn_into::<web_sys::ShadowRoot>().ok();
-        let active = match &root {
-            Some(r) => r.active_element(),
-            None => document().active_element(),
-        };
+        let active = active_in(&el);
         // ⚠ A focused WINDOW is nobody too. Sections take focus since the
         // keyboard slice (`DomRenderer::show_window`, and a click on a window's
         // blank space), and reading that as *someone holds focus* stopped a new
@@ -909,6 +969,18 @@ pub fn listen_for_scroll(root: &Element, marks: ScrollMarks, scope: Rc<RefCell<S
 /// kept for the rebuild that draws it. Past the end of shorter content, the
 /// browser clamps.
 pub fn restore_scroll_marks(root: &Element, marks: &ScrollMarks, scope: &str) {
+    put_back_scroll_marks(root, marks, scope, false);
+}
+
+/// [`restore_scroll_marks`] for a window redrawn in place: only a scroller
+/// that LOST its place — at its start with a mark that says otherwise, because
+/// the morph replaced it rather than kept it. One that was kept is not written:
+/// setting `scrollTop` on a scroller in motion stops a touch fling dead.
+pub fn restore_lost_scroll_marks(root: &Element, marks: &ScrollMarks, scope: &str) {
+    put_back_scroll_marks(root, marks, scope, true);
+}
+
+fn put_back_scroll_marks(root: &Element, marks: &ScrollMarks, scope: &str, only_lost: bool) {
     let marks = marks.borrow().clone();
     for (key, (top, left)) in marks {
         let Some((s, address)) = key.split_once(SCOPE_SEP) else { continue };
@@ -916,8 +988,27 @@ pub fn restore_scroll_marks(root: &Element, marks: &ScrollMarks, scope: &str) {
             continue;
         }
         if let Some(el) = find_by_scroll_address(root, address) {
+            if only_lost && (el.scroll_top() != 0 || el.scroll_left() != 0) {
+                continue;
+            }
             el.set_scroll_top(top);
             el.set_scroll_left(left);
+        }
+    }
+}
+
+/// Scroll every scroller inside `root` back to its start. A window redrawn in
+/// place keeps its elements, and with them the scroll of the place it was
+/// showing: when it navigates ([`crate::shell::windowing::window::WindowView::scroll_scope`]
+/// moves), this is what a rebuild's fresh elements would have been, before
+/// [`restore_scroll_marks`] puts back what the new place had (`B-270`).
+pub fn reset_scrolls(root: &Element) {
+    let Ok(all) = root.query_selector_all("*") else { return };
+    for i in 0..all.length() {
+        let Some(el) = all.item(i).and_then(|n| n.dyn_into::<Element>().ok()) else { continue };
+        if el.scroll_top() != 0 || el.scroll_left() != 0 {
+            el.set_scroll_top(0);
+            el.set_scroll_left(0);
         }
     }
 }

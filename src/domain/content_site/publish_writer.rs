@@ -687,6 +687,69 @@ mod tests {
         let _ = fs::remove_dir_all(&root);
     }
 
+    /// ⛔⛔ **`B-280`: a catalog the publisher dropped is unlisted, though its
+    /// old files are still served.** The in-place upload deletes nothing, so
+    /// the old `catalog.bin` pointer and its body still answer 200 after the
+    /// republish. Only the signed root can say *not bound*, and once it says
+    /// so the held copy goes. Before the root is asked, the stale pointer
+    /// re-lists the old catalog forever (red on the pointer-only path).
+    ///
+    /// And the other direction, which must not move: an origin that does not
+    /// answer keeps the held copy (`Withheld`/`Unreachable`, never `Unbound`).
+    #[test]
+    fn a_catalog_the_signed_root_no_longer_binds_is_unlisted_though_its_files_are_still_served() {
+        use crate::adapters::entity::peers::Peers;
+        use crate::domain::apps::format::{AppBundle, AppCatalog, AppEntry};
+        use crate::domain::content_site::foreign_cache::{ensure_current, held_hash, Currency, ForeignArtifact};
+
+        let out = std::env::temp_dir().join(format!("entity-browser-b280-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&out);
+        fs::create_dir_all(&out).unwrap();
+        let seed = 0xB2;
+        let projector = || RootProjector::new(entity_crypto::Keypair::from_seed([seed; 32])).unwrap();
+
+        // Publish 1: an app set, signed.
+        let mut root = projector();
+        let publisher = root.peer_id().to_string();
+        let catalog = AppCatalog { entries: vec![AppEntry { id: "calc".into(), name: "Calc".into(), ..Default::default() }] };
+        let bundles = vec![("calc".to_string(), AppBundle::new("<html>calc</html>"))];
+        emit_app_set(&out, &publisher, "apps", &catalog, &bundles, &[], "", Some(&mut root)).unwrap();
+        root.finish(&out).unwrap();
+
+        let origin = "http://publisher.example";
+        let src = FsBinSource { root: out.clone(), origin: origin.to_string() };
+        let reader = Peers::new_direct();
+        let me = reader.primary_peer_id().to_string();
+        let writer = reader.writer_handle_for(&me).unwrap();
+        let what = ForeignArtifact::AppCatalog { peer: publisher.clone(), set: "apps".into() };
+        let held = || held_hash(&reader, &me, &what);
+
+        let got = block_on(ensure_current(&src, &writer, held(), origin, &what));
+        assert!(matches!(got, Currency::Fetched(_)), "the bound catalog is fetched: {got:?}");
+        let again = block_on(ensure_current(&src, &writer, held(), origin, &what));
+        assert!(matches!(again, Currency::Unchanged), "and is current the second time: {again:?}");
+
+        // The origin goes quiet: the held copy stands.
+        let dead = FsBinSource { root: out.join("nowhere"), origin: origin.to_string() };
+        let quiet = block_on(ensure_current(&dead, &writer, held(), origin, &what));
+        assert!(matches!(quiet, Currency::Unavailable(_)), "silence is not a negative: {quiet:?}");
+        assert!(reader.get_entity(&me, &what.store_path()).is_some(), "an origin that does not answer keeps the copy");
+
+        // Publish 2: the same key, `apps = none`, uploaded in place — the old
+        // catalog files stay on disk and are still served.
+        let mut root = projector();
+        let note = entity_entity::Entity::new("primitive/any", entity_ecf::to_ecf(&entity_ecf::text("no apps"))).unwrap();
+        write_entity(&out, &publisher, "notes/about", &note, Some(&mut root)).unwrap();
+        root.finish(&out).unwrap();
+        assert!(out.join(format!("{publisher}/apps/apps/catalog.bin")).exists(), "the stale pointer is still served");
+
+        let dropped = block_on(ensure_current(&src, &writer, held(), origin, &what));
+        assert!(matches!(dropped, Currency::Unbound), "the root no longer binds it: {dropped:?}");
+        assert!(reader.get_entity(&me, &what.store_path()).is_none(), "and the held copy is gone, so it is unlisted");
+
+        let _ = fs::remove_dir_all(&out);
+    }
+
     #[test]
     fn emits_asset_blobs_that_fetch_back_through_the_consumer() {
         use crate::domain::content_site::http_poll::fetch_asset;

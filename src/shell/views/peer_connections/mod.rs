@@ -350,6 +350,14 @@ impl WindowView for PeerConnectionsWindow {
         &self.peer_id
     }
 
+    /// `B-270`: audited 12-05 (d). Meet reads its mode from the event or the
+    /// live select; the cards and rows are keyed; the QR scanner and the pairing
+    /// code live in kept containers (`morph::KEEP`), so a redraw leaves a running
+    /// camera and a shown code alone.
+    fn redraws_in_place(&self) -> bool {
+        true
+    }
+
     fn watch(&self) -> &WindowWatch {
         &self.watch
     }

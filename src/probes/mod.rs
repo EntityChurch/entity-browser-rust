@@ -53,6 +53,11 @@ mod crossimpl_go;
 /// C-7 / `COHORT-OPEN-ITEMS` §1b. Skips loudly without the rig; `make crossimpl-go`.
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod crossimpl_go_live;
+/// **A fresh visitor's Apps list per live domain, counted** (`B-282`), and `B-280`'s check that
+/// every listed publisher's signed root binds its catalog. Needs the network;
+/// `make app-listing-check`.
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod app_listing_live;
 /// **`FILES-READ-THROUGH-THE-FOLDER` between two hosts** (`A-23b-3`): our reader
 /// against an `entity-workbench-go` files host, every road to an unshared
 /// folder's bytes refused. Needs the host; `make crossimpl-files`.

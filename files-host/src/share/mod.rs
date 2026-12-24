@@ -279,9 +279,9 @@ pub struct AudienceMember {
     /// ⚠ **Provisional**, by the route the share-level field took (arch `A-131`,
     /// *"name it provisionally, build it, and send us the shape"*; routed as
     /// `history` in `ROUTING-2026-11-10-f`, renamed `versions` the same day).
-    /// `APP-CONVENTION-SHARE` has no per-entry role yet. The record's own
-    /// `versions` is now the projection *every member can edit*
-    /// ([`codec::share_entity`]).
+    /// Arch ruled it the member's (`-12-03-b` A-29c-1) and the record-level
+    /// field dropped (A-29c-2); the `APP-CONVENTION-SHARE` amendment folds after
+    /// 0.11.0.
     pub versions: bool,
 }
 
@@ -622,7 +622,7 @@ impl Share {
         //    `FILES` DRAFT 3 **F-12**, arch's `A-131` ruling.
         //
         // ⭐⭐⭐ **This is the one grant in this function that discloses bytes
-        // the person DELETED**, so it is derived from the record's own field and
+        // the person DELETED**, so it is derived from the members' own field and
         // from nothing else. `revision:fetch` walks the version history from the
         // head and `fetch-entities` serves what those versions name, so a
         // reader holding it can reach **every retained past version of every
@@ -958,14 +958,6 @@ impl Share {
             Audience::Direct(members) => members.iter().any(|m| m.grantee == grantee && m.versions),
             Audience::Public => false,
         }
-    }
-
-    /// ⭐ **Every member can edit, and there is at least one** — the record's
-    /// share-level `versions` ([`codec::share_entity`]). A reader that knows only
-    /// that field reads a mixed share as *Can view* for all: the fail-closed
-    /// direction.
-    pub fn all_versions(&self) -> bool {
-        matches!(&self.audience, Audience::Direct(members) if !members.is_empty() && members.iter().all(|m| m.versions))
     }
 
     /// The same share, saying whether the sharer has conflicts open on it

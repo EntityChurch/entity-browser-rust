@@ -13,6 +13,10 @@ use crate::shell::views::peer_management::output::{
 
 use web_sys::Element;
 
+/// The create form's two fields, held in the window's drafts (`B-270`).
+const KIND_FIELD: &str = "peer-create-kind";
+const ALIAS_FIELD: &str = "peer-alias";
+
 // All visual styling lives in `dom/style.rs` under the `.peer-table` /
 // `.peer-badge` rules. Switching to classes drops the
 // per-row format!() + set_attr("style", ...) churn that contributed
@@ -66,6 +70,12 @@ fn render_header(container: &Element, output: &PeerManagementOutput, ctx: &DomCt
     // wire — not the full (runtime × storage) matrix; the missing combos (this-tab
     // saved / native temporary) are an unexposed `PeerMode` gap, not a limit.
     let kind_select = util::create_element_with_class("select", "peer-create-kind");
+    util::set_attr(&kind_select, "data-field", KIND_FIELD);
+    // The pick is held in the window's drafts and rendered back: a redraw in
+    // place makes the select show what its render says, and before this the
+    // render said the default — so a peer coming online between the pick and
+    // *Add* created the wrong kind of peer (`B-270`, 12-06 review).
+    let picked = ctx.drafts.borrow().get(KIND_FIELD).cloned();
     // System-aware options: the model gates each mode by what THIS runtime can
     // create. Unsupported ones render **disabled with the reason appended** (e.g.
     // "Native app · saved — desktop app only"), so a config we can't build is
@@ -86,6 +96,9 @@ fn render_header(container: &Element, output: &PeerManagementOutput, ctx: &DomCt
         if !spec.available {
             util::set_attr(&opt, "disabled", "");
         }
+        if picked.as_deref() == Some(spec.value) {
+            util::set_attr(&opt, "selected", "selected");
+        }
         util::append(&kind_select, &opt);
     }
     util::append(&create_panel, &kind_select);
@@ -94,10 +107,10 @@ fn render_header(container: &Element, output: &PeerManagementOutput, ctx: &DomCt
     // display:block;width:100%, which collapses to a sliver inside the
     // flex row on narrow screens. `.peer-create-alias` keeps a
     // usable min-width and goes full-width when the panel wraps.
-    let alias_input = util::create_element_with_class("input", "peer-create-alias");
-    util::set_attr(&alias_input, "type", "text");
+    // Draft-tracked, so what was typed survives a redraw (`B-270`).
+    let alias_input = util::tracked_input_el(ctx, ALIAS_FIELD, "", "");
+    util::set_attr(&alias_input, "class", "peer-create-alias");
     util::set_attr(&alias_input, "placeholder", &crate::i18n::t("peers.alias_placeholder", &[]));
-    util::set_attr(&alias_input, "data-field", "peer-alias");
     util::append(&create_panel, &alias_input);
 
     use crate::base::peer_mode::PeerMode;
@@ -108,9 +121,11 @@ fn render_header(container: &Element, output: &PeerManagementOutput, ctx: &DomCt
         let alias_ref = alias_input.clone();
         let select_ref = kind_select.clone();
         let wid = ctx.window_id;
+        let drafts = ctx.drafts.clone();
         ctx.listen(&add_btn, "click", move |_| {
-            let label = read_alias(&alias_ref);
-            let kind = read_select_value(&select_ref);
+            // The live fields: in a window redrawn in place the ones this was built on are discarded.
+            let label = read_alias(&crate::shell::dom::morph::live(&alias_ref));
+            let kind = read_select_value(&crate::shell::dom::morph::live(&select_ref));
             let action = if kind == "native" {
                 Action::CreateBackendPeer { label }
             } else if let Some(mode) = PeerMode::from_persist_key(&kind) {
@@ -121,6 +136,9 @@ fn render_header(container: &Element, output: &PeerManagementOutput, ctx: &DomCt
                 return;
             };
             actions.push(action);
+            // The form starts empty next time, as it did when it was rebuilt.
+            drafts.borrow_mut().remove(ALIAS_FIELD);
+            drafts.borrow_mut().remove(KIND_FIELD);
             // Collapse the create card now that the peer is queued (S8) — you're
             // back to the list. Model-held close, routed via handle_action.
             actions.push(Action::WindowEvent {
@@ -137,13 +155,17 @@ fn render_header(container: &Element, output: &PeerManagementOutput, ctx: &DomCt
     // updated live on `change`. Pure DOM text — no tree write, so it never
     // triggers a snapshot rebuild that would drop the select/alias focus.
     let hint = util::create_element_with_class("span", "peer-create-hint");
-    util::set_text(&hint, &kind_description("frontend"));
+    util::set_text(&hint, &kind_description(picked.as_deref().unwrap_or("frontend")));
     {
         let hint_ref = hint.clone();
-        let select_ref = kind_select.clone();
-        ctx.listen(&kind_select, "change", move |_| {
-            let v = read_select_value(&select_ref);
-            util::set_text(&hint_ref, &kind_description(&v));
+        let drafts = ctx.drafts.clone();
+        ctx.listen(&kind_select, "change", move |e| {
+            // The changed select from the event, and the live hint: in a window redrawn
+            // in place the ones this was built on are discarded.
+            let Some(select) = e.current_target().and_then(|t| t.dyn_into::<Element>().ok()) else { return };
+            let v = read_select_value(&select);
+            util::set_text(&crate::shell::dom::morph::live(&hint_ref), &kind_description(&v));
+            drafts.borrow_mut().insert(KIND_FIELD.to_string(), v);
         });
     }
     util::append(&create_panel, &hint);
@@ -250,6 +272,9 @@ fn render_table(container: &Element, output: &PeerManagementOutput, ctx: &DomCtx
 /// faint subtitle) followed by the rows themselves.
 fn append_group(tbody: &Element, title: &str, subtitle: &str, rows: &[&PeerRow], ctx: &DomCtx) {
     let label_tr = util::create_element_with_class("tr", "peer-group");
+    // Keyed, with the rows: a peer removed above must not shift Delete or Stop
+    // onto the next row's button (`B-270`).
+    util::set_attr(&label_tr, "data-key", &format!("group-{title}"));
     let td = util::create_element("td");
     util::set_attr(&td, "colspan", "5");
     util::set_text(&td, title);
@@ -266,6 +291,7 @@ fn append_group(tbody: &Element, title: &str, subtitle: &str, rows: &[&PeerRow],
 
 fn render_row(tbody: &Element, row: &PeerRow, ctx: &DomCtx) {
     let tr = util::create_element("tr");
+    util::set_attr(&tr, "data-key", &format!("peer-{}", row.peer_id));
 
     // Glyph prefix lets you scan type without reading the badge.
     let td_id = util::create_element_with_class("td", "id");

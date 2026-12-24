@@ -196,6 +196,18 @@ CANARIES = {
            "the show-debug-apps checkbox — session-only for `search`'s reason, deferred by the operator 12-03 (e)")],
          "show_debug"),
     ],
+    # The shadow-root focus trap, shipped three times. A document read in a dom module, and one
+    # in a file the lint has never seen (the move-blindness row).
+    "python3 tools/focus-read-lint.py": [
+        ("a document focus read in a window module",
+         [("append", "src/shell/dom/settings.rs",
+           "\nfn lint_canary(d: &web_sys::Document) -> bool { d.active_element().is_some() }\n")],
+         "src/shell/dom/settings.rs"),
+        ("a focus read in a new file",
+         [("new", "src/adapters/browser/" + C,
+           "fn lint_canary(d: &web_sys::Document) -> bool { d.active_element().is_some() }\n")],
+         C),
+    ],
     "python3 tools/backlog-status.py --check": [
         # Planted at the END of the backlog, which is where a new row goes: a heading with no
         # closure token whose last subsection reads closed — the shape that made 88 look like 73.

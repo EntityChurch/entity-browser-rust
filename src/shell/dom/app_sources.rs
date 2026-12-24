@@ -93,7 +93,10 @@ pub fn render(container: &Element, ctx: &DomCtx, view: &SourcesView) {
         "",
     ]);
     for row in view.rows {
-        util::append(&body, &source_row(ctx, row, view.me));
+        let tr = source_row(ctx, row, view.me);
+        // Keyed: a publisher added or dropped moves the rows below (`B-270`).
+        util::set_attr(&tr, "data-key", &format!("source-{}", row.publisher));
+        util::append(&body, &tr);
     }
     util::append(&card, &table);
     util::append(&wrap, &card);

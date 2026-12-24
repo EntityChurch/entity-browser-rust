@@ -10,6 +10,7 @@ use wasm_bindgen::JsCast;
 
 use crate::shell::action::Action;
 use crate::shell::dom::components::{self, ConnState};
+use crate::shell::dom::morph;
 use crate::shell::dom::theme;
 use crate::shell::dom::util::{self, DomCtx};
 use crate::shell::views::peer_connections::model::generate_qr_svg;
@@ -79,6 +80,7 @@ pub fn render(container: &Element, output: &PeerConnectionsOutput, ctx: &DomCtx)
 fn render_name_form(parent: &Element, output: &PeerConnectionsOutput, ctx: &DomCtx) {
     let Some(form) = &output.name_form else { return };
     let card = components::card(&crate::i18n::t("peerconn.name_title", &[]));
+    card.set_attribute("data-key", "pc-peerconn.name_title").ok();
     card.set_attribute("data-field", "name-form").ok();
     let key = if form.then_share { "peerconn.name_before_share" } else { "peerconn.name_ask" };
     util::append(&card, &components::hint_line(&crate::i18n::t(key, &[("id", &form.short)])));
@@ -115,6 +117,7 @@ fn render_name_form(parent: &Element, output: &PeerConnectionsOutput, ctx: &DomC
 fn render_share_next(parent: &Element, output: &PeerConnectionsOutput, ctx: &DomCtx) {
     let Some(next) = &output.share_next else { return };
     let card = components::card(&crate::i18n::t("peerconn.share_title", &[("name", &next.name)]));
+    card.set_attribute("data-key", "pc-peerconn.share_title").ok();
     card.set_attribute("data-field", "share-next").ok();
     util::append(&card, &components::hint_line(&crate::i18n::t("peerconn.share_next", &[("name", &next.name)])));
     let row = util::create_element("div");
@@ -141,6 +144,7 @@ fn render_requests(parent: &Element, output: &PeerConnectionsOutput, ctx: &DomCt
         return;
     }
     let card = components::card(&crate::i18n::t("peerconn.requests", &[]));
+    card.set_attribute("data-key", "pc-peerconn.requests").ok();
     card.set_attribute("data-field", "requests").ok();
     if let Some(err) = &output.requests_error {
         // An unreadable list is not an empty one: said, with the reason dim.
@@ -166,12 +170,14 @@ fn render_earlier(parent: &Element, output: &PeerConnectionsOutput, ctx: &DomCtx
     let label = crate::i18n::t("peerconn.earlier", &[("count", &output.earlier.len().to_string())]);
     let header = components::collapsible_header(ctx, &label, output.earlier_open, "earlier_toggle");
     header.set_attribute("data-field", "earlier-toggle").ok();
+    header.set_attribute("data-key", "pc-earlier-toggle").ok();
     util::append(parent, &header);
     if !output.earlier_open {
         return;
     }
     let wrap = util::create_element("div");
     wrap.set_attribute("data-field", "earlier").ok();
+    wrap.set_attribute("data-key", "pc-earlier").ok();
     util::append(&wrap, &components::hint_line(&crate::i18n::t("peerconn.earlier_hint", &[])));
     request_table(&wrap, &output.earlier, "peerconn.not_connected", "earlier", ctx);
     util::append(parent, &wrap);
@@ -203,6 +209,9 @@ fn request_table(parent: &Element, rows: &[RequestRow], status_key: &str, field:
         util::append(&acts, &ignore);
         let tr = components::tr(vec![components::td(&who), components::td_text(&crate::i18n::t(status_key, &[])), components::td(&acts)]);
         tr.set_attribute("data-field", &format!("{field}-row")).ok();
+        // Keyed: a request answered or ignored above must not hand this row's
+        // buttons to the next one (`B-270`).
+        tr.set_attribute("data-key", &format!("{field}-{}", r.key)).ok();
         util::append(&body, &tr);
     }
     util::append(parent, &tbl);
@@ -212,6 +221,7 @@ fn request_table(parent: &Element, rows: &[RequestRow], status_key: &str, field:
 /// inside the desktop, the desktop app's own peer.
 fn render_this_device(parent: &Element, output: &PeerConnectionsOutput, ctx: &DomCtx) {
     let card = components::card(&crate::i18n::t("sysoverview.card_device", &[]));
+    card.set_attribute("data-key", "pc-sysoverview.card_device").ok();
     let rows: Vec<&KnownPeer> = output.known_peers.iter().filter(|k| k.group == RowGroup::ThisDevice).collect();
     // The FULL id, copyable: it is what a person reads out to the other side
     // when they check who they are about to share with (Q7).
@@ -245,6 +255,7 @@ fn render_group(parent: &Element, output: &PeerConnectionsOutput, ctx: &DomCtx, 
     }
     rows.sort_by_key(|k| k.display.to_lowercase());
     let card = components::card(&crate::i18n::t(title_key, &[]));
+    card.set_attribute("data-key", &format!("pc-{title_key}")).ok();
     rows_table(&card, &rows, output, ctx);
     util::append(parent, &card);
 }
@@ -255,6 +266,7 @@ fn render_group(parent: &Element, output: &PeerConnectionsOutput, ctx: &DomCtx, 
 fn render_setup(parent: &Element, output: &PeerConnectionsOutput, ctx: &DomCtx) {
     let header = components::collapsible_header(ctx, &crate::i18n::t("peerconn.setup", &[]), output.setup_open, "setup_toggle");
     header.set_attribute("data-field", "setup-toggle").ok();
+    header.set_attribute("data-key", "pc-setup-toggle").ok();
     util::append(parent, &header);
     if !output.setup_open {
         if let Some(addr) = &output.setup_summary {
@@ -491,15 +503,12 @@ fn rows_table(card: &Element, rows: &[&KnownPeer], output: &PeerConnectionsOutpu
             components::td(&wrap)
         };
 
-        util::append(
-            &body,
-            &components::tr(vec![
-                device_cell,
-                status_cell,
-                addr_cell,
-                action_cell,
-            ]),
-        );
+        let tr = components::tr(vec![device_cell, status_cell, addr_cell, action_cell]);
+        // Keyed: the rows sort by name, and a peer named or forgotten above must
+        // not hand this row's Forget to the next one (`B-270`). The address too,
+        // for a row known by its address alone.
+        tr.set_attribute("data-key", &format!("peer-{}|{}", kp.remote_pid, kp.addr)).ok();
+        util::append(&body, &tr);
     }
     util::append(card, &tbl);
 }
@@ -509,6 +518,7 @@ fn rows_table(card: &Element, rows: &[&KnownPeer], output: &PeerConnectionsOutpu
 /// "Connect to Address" + scanner become.
 fn render_connect(parent: &Element, output: &PeerConnectionsOutput, ctx: &DomCtx) {
     let card = components::card(&crate::i18n::t("peers.connect_device", &[]));
+    card.set_attribute("data-key", "pc-peers.connect_device").ok();
 
     // Draft-tracked atom (S8): typing lands in `ctx.drafts`, so an unrelated
     // repaint (e.g. a connection-health change) rebuilds the field with the
@@ -617,51 +627,82 @@ fn render_connect(parent: &Element, output: &PeerConnectionsOutput, ctx: &DomCtx
 /// The QR *scanner* — a lazy-on-open disclosure that fills the address input in
 /// the same card when it decodes a code. (Advertising *our* QR is the inbound
 /// job — [`render_pairing_qr`].)
+///
+/// ⭐ **The scanner outlives the render (`B-270`).** Its body is a kept container
+/// (`morph::KEEP`): a redraw in place leaves the scanner, its log and a live
+/// camera exactly as they are. The [`Scanner`] is held per window in [`SCANNERS`],
+/// not in the section's closures (freed on every redraw), and dropping it stops
+/// the camera: on closing the disclosure, on closing the window, and when a
+/// teardown took its container away.
 fn render_scan_qr(card: &Element, ctx: &DomCtx) {
     let (scan_details, scan_container) =
         components::disclosure(&crate::i18n::t("peers.scan_qr", &[]));
+    scan_details.set_attribute("data-key", "qr-scan").ok();
+    scan_container.set_attribute("data-key", "qr-scan-body").ok();
+    scan_container.set_attribute("data-field", "qr-scan-body").ok();
+    scan_container.set_attribute(morph::KEEP, "").ok();
 
-    let scanner_initialized = std::rc::Rc::new(std::cell::RefCell::new(false));
-    {
-        let container_ref = scan_container.clone();
-        let init_ref = scanner_initialized;
-        let scan_closures = ctx.closures.clone();
-        // Our QR payload is `{ws_addr}|{peer_id}`; take the address (before the
-        // first '|') and drop it into the connect input in this card. Write the
-        // draft too — the input's value is rebuilt FROM `ctx.drafts` and Connect
-        // submits from it, so a DOM-only fill would vanish on the next repaint.
-        let on_scan: std::rc::Rc<dyn Fn(String)> = {
-            let root = card.clone();
-            let drafts = ctx.drafts.clone();
-            std::rc::Rc::new(move |scanned: String| {
-                let addr = scanned.split('|').next().unwrap_or(&scanned).trim();
-                if addr.is_empty() {
-                    return;
-                }
-                drafts
-                    .borrow_mut()
-                    .insert(ADDRESS_FIELD.to_string(), addr.to_string());
-                if let Ok(Some(el)) = root.query_selector("[data-field='address']") {
-                    if let Ok(input) = el.dyn_into::<web_sys::HtmlInputElement>() {
-                        input.set_value(addr);
-                    }
-                }
-            })
-        };
-        let active = std::rc::Rc::new(std::cell::RefCell::new(true));
-        ctx.listen(&scan_details, "toggle", move |_| {
-            if !*init_ref.borrow() {
-                *init_ref.borrow_mut() = true;
-                crate::shell::dom::scanner::create_scanner(
-                    &container_ref,
-                    on_scan.clone(),
-                    active.clone(),
-                    &scan_closures,
-                );
-            }
-        });
+    // A teardown (`?morph=0`) cleared the section before this render: the
+    // scanner's container is gone, so is the scanner.
+    let wid = ctx.window_id;
+    let orphaned = SCANNERS.with(|s| s.borrow().get(&wid).is_some_and(|(c, _)| !c.is_connected()));
+    if orphaned {
+        retire_window_scanner(wid);
     }
+
+    // Our QR payload is `{ws_addr}|{peer_id}`; take the address (before the
+    // first '|') and drop it into the connect input in this card. Write the
+    // draft too — the input's value is rebuilt FROM `ctx.drafts` and Connect
+    // submits from it, so a DOM-only fill would vanish on the next repaint.
+    let on_scan: std::rc::Rc<dyn Fn(String)> = {
+        let root = card.clone();
+        let drafts = ctx.drafts.clone();
+        std::rc::Rc::new(move |scanned: String| {
+            let addr = scanned.split('|').next().unwrap_or(&scanned).trim();
+            if addr.is_empty() {
+                return;
+            }
+            drafts
+                .borrow_mut()
+                .insert(ADDRESS_FIELD.to_string(), addr.to_string());
+            // The live card: the scanner outlives the render that built this one.
+            if let Ok(Some(el)) = morph::live(&root).query_selector("[data-field='address']") {
+                if let Ok(input) = el.dyn_into::<web_sys::HtmlInputElement>() {
+                    input.set_value(addr);
+                }
+            }
+        })
+    };
+    ctx.listen(&scan_details, "toggle", move |e| {
+        let Some(details) = e.current_target().and_then(|t| t.dyn_into::<Element>().ok()) else { return };
+        let Ok(Some(container)) = details.query_selector("[data-field='qr-scan-body']") else { return };
+        if !details.has_attribute("open") {
+            // Closed: the camera goes off, and the next open starts clean.
+            retire_window_scanner(wid);
+            util::clear_children(&container);
+            return;
+        }
+        let held = SCANNERS.with(|s| s.borrow().get(&wid).is_some_and(|(c, _)| *c == container));
+        if !held {
+            let scanner = crate::shell::dom::scanner::create_scanner(&container, on_scan.clone());
+            let replaced = SCANNERS.with(|s| s.borrow_mut().insert(wid, (container, scanner)));
+            drop(replaced);
+        }
+    });
     util::append(card, &scan_details);
+}
+
+thread_local! {
+    /// Each window's QR scanner, with the container it was built in.
+    static SCANNERS: std::cell::RefCell<std::collections::HashMap<crate::shell::windowing::window::WindowId, (Element, crate::shell::dom::scanner::Scanner)>> =
+        std::cell::RefCell::new(std::collections::HashMap::new());
+}
+
+/// A window closed, or its scanner was put away: drop the scanner, which
+/// stops its camera. Called where the renderer drops a closed window's section.
+pub fn retire_window_scanner(id: crate::shell::windowing::window::WindowId) {
+    let gone = SCANNERS.with(|s| s.borrow_mut().remove(&id));
+    drop(gone);
 }
 
 /// Inbound: advertise *this* backend's pairing target so another device can
@@ -672,6 +713,7 @@ fn render_pairing_qr(parent: &Element, output: &PeerConnectionsOutput, ctx: &Dom
         return;
     };
     let card = components::card(&crate::i18n::t("peers.pair_qr", &[]));
+    card.set_attribute("data-key", "pc-peers.pair_qr").ok();
 
     let hint = util::create_element("p");
     hint.set_attribute("style", theme::HINT).ok();
@@ -679,16 +721,23 @@ fn render_pairing_qr(parent: &Element, output: &PeerConnectionsOutput, ctx: &Dom
     util::append(&card, &hint);
 
     let (qr_details, qr_content) = components::disclosure(&crate::i18n::t("peers.show_qr", &[]));
+    // Built on open and KEPT (`morph::KEEP`, `B-270`): a redraw in place leaves
+    // the code on screen. The payload is in the key, so a new address replaces
+    // the disclosure rather than leaving the old code showing.
+    qr_details.set_attribute("data-key", &format!("pair-qr-{payload}")).ok();
+    qr_content.set_attribute("data-key", "pair-qr-body").ok();
+    qr_content.set_attribute("data-field", "pair-qr-body").ok();
+    qr_content.set_attribute(morph::KEEP, "").ok();
     {
-        let content_ref = qr_content.clone();
-        let qr_initialized = std::rc::Rc::new(std::cell::RefCell::new(false));
-        ctx.listen(&qr_details, "toggle", move |_| {
-            if *qr_initialized.borrow() {
+        ctx.listen(&qr_details, "toggle", move |e| {
+            // The live disclosure from the event; filled once, and the fill is kept.
+            let Some(details) = e.current_target().and_then(|t| t.dyn_into::<Element>().ok()) else { return };
+            let Ok(Some(content)) = details.query_selector("[data-field='pair-qr-body']") else { return };
+            if content.first_child().is_some() {
                 return;
             }
-            *qr_initialized.borrow_mut() = true;
             let svg = generate_qr_svg(&payload);
-            content_ref.set_inner_html(&format!(
+            content.set_inner_html(&format!(
                 "<div style='background:white;display:inline-block;max-width:100%;box-sizing:border-box;\
                  padding:12px;border-radius:4px'>{}</div>\
                  <p style='margin-top:4px;max-width:100%'>\
@@ -749,6 +798,7 @@ fn meet_time_left(left: crate::shell::views::peer_connections::output::TimeLeft)
 /// invisible until someone picks a mode and reads a sentence about another one.
 fn render_meet(parent: &Element, output: &PeerConnectionsOutput, ctx: &DomCtx) {
     let card = components::card(&crate::i18n::t("peerconn.meet", &[]));
+    card.set_attribute("data-key", "pc-peerconn.meet").ok();
 
     // What a meet is and what it is not, said where the user types a name:
     // rendezvous introduces and never authorizes, a tag is public by design, and
@@ -837,18 +887,21 @@ fn render_meet(parent: &Element, output: &PeerConnectionsOutput, ctx: &DomCtx) {
         // deliberately unwired so that picking a mode cannot rebuild the card
         // and lose what the user has typed. The pick itself is recorded in
         // drafts so it survives the repaints that happen anyway.
+        //
+        // The select from the event and the note and field through `morph::live`:
+        // in a window redrawn in place the ones built here are discarded, and a
+        // discarded select reads `""` (`B-270`).
         let note = mode_note.clone();
         let field = name_field.clone();
-        let sel = mode.clone();
         let drafts = ctx.drafts.clone();
-        ctx.listen(&mode, "change", move |_| {
-            let chosen = sel
-                .clone()
-                .dyn_into::<web_sys::HtmlSelectElement>()
+        ctx.listen(&mode, "change", move |e| {
+            let chosen = e
+                .current_target()
+                .and_then(|t| t.dyn_into::<web_sys::HtmlSelectElement>().ok())
                 .map(|s| s.value())
-                .unwrap_or_else(|_| "tag".to_string());
-            util::set_text(&note, &crate::i18n::t(meet_mode_note_key(&chosen), &[]));
-            field.set_attribute("style", name_field_style(&chosen)).ok();
+                .unwrap_or_else(|| "tag".to_string());
+            util::set_text(&morph::live(&note), &crate::i18n::t(meet_mode_note_key(&chosen), &[]));
+            morph::live(&field).set_attribute("style", name_field_style(&chosen)).ok();
             drafts.borrow_mut().insert(MEET_MODE_FIELD.to_string(), chosen);
         });
     }
@@ -868,11 +921,14 @@ fn render_meet(parent: &Element, output: &PeerConnectionsOutput, ctx: &DomCtx) {
         let wid = output.window_id;
         let mode_ref = mode.clone();
         ctx.listen(&go, "click", move |_| {
-            let chosen = mode_ref
-                .clone()
+            // The live select: the one built here is discarded by a redraw in
+            // place, and a running meet redraws constantly (`B-270`).
+            let chosen = morph::live(&mode_ref)
                 .dyn_into::<web_sys::HtmlSelectElement>()
                 .map(|s| s.value())
-                .unwrap_or_else(|_| "tag".to_string());
+                .ok()
+                .filter(|v| !v.is_empty())
+                .unwrap_or_else(|| "tag".to_string());
             // Lobby's field is hidden, so whatever is left in its draft is not
             // the user's intent — a word typed before switching modes. Sending
             // it would refuse the press ("lobby takes no input") over a box
@@ -983,7 +1039,10 @@ fn render_meet(parent: &Element, output: &PeerConnectionsOutput, ctx: &DomCtx) {
             ctx.on_window_event(&btn, "click", "meet_remember", &found.peer_id);
             components::td(&btn)
         };
-        util::append(&tbody, &components::tr(vec![id_cell, action]));
+        let tr = components::tr(vec![id_cell, action]);
+        // Keyed: a running meet adds rows as it finds people (`B-270`).
+        tr.set_attribute("data-key", &format!("found-{}", found.peer_id)).ok();
+        util::append(&tbody, &tr);
     }
     util::append(&card, &table);
     // The one thing a person must know about this table: finding is not
@@ -1011,6 +1070,7 @@ fn render_meet(parent: &Element, output: &PeerConnectionsOutput, ctx: &DomCtx) {
 /// neither end of that and was reported, correctly, as meaning nothing.
 fn render_connectors(parent: &Element, output: &PeerConnectionsOutput, ctx: &DomCtx) {
     let card = components::card(&crate::i18n::t("peerconn.connectors", &[]));
+    card.set_attribute("data-key", "pc-peerconn.connectors").ok();
 
     // What a connector *is*, said where the user picks one: it introduces peers
     // and then gets out of the way. That property is what makes running a
@@ -1092,15 +1152,9 @@ fn render_connectors(parent: &Element, output: &PeerConnectionsOutput, ctx: &Dom
                 util::append(&actions, &rm_btn);
             }
 
-            util::append(
-                &tbody,
-                &components::tr(vec![
-                    id_cell,
-                    components::td_text(&c.node_addr),
-                    label_cell,
-                    components::td(&actions),
-                ]),
-            );
+            let tr = components::tr(vec![id_cell, components::td_text(&c.node_addr), label_cell, components::td(&actions)]);
+            tr.set_attribute("data-key", &format!("node-{}|{}", c.node_peer_id, c.node_addr)).ok();
+            util::append(&tbody, &tr);
         }
         util::append(&card, &table);
     }

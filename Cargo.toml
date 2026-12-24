@@ -413,6 +413,9 @@ web-sys = { version = "0.3", features = [
     "EventTarget",
     "Event",
     "MouseEvent",
+    "MutationObserver",
+    "MutationObserverInit",
+    "MutationRecord",
     # The window resize grip captures the pointer for the length of a drag
     # (src/shell/dom/mod.rs `build_size_grip`), which needs the pointer's id.
     "PointerEvent",
