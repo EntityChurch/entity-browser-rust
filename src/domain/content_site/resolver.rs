@@ -212,7 +212,11 @@ pub trait ContentResolver {
     /// page — for the O3 manifest-pinned shell (render the chrome when a
     /// page is ephemeral + offline). Default `None` (no shell); the
     /// [`MultiResolver`] overrides it to read from the durable cache.
-    fn manifest_only(&self, _peers: &Peers, _loc: &Location) -> Option<Obtained<SiteManifest>> {
+    ///
+    /// **With the site's look, from the same store**, so the shell drawn while a page loads is in the site's
+    /// theme: without it every click on a themed foreign site flashed our default look until the page arrived
+    /// (the operator's 12-22 walk).
+    fn manifest_only(&self, _peers: &Peers, _loc: &Location) -> Option<(Obtained<SiteManifest>, SiteLook)> {
         None
     }
 }
@@ -818,14 +822,23 @@ impl ContentResolver for MultiResolver {
     /// when a manifest-pinned site's page is ephemeral + the origin is
     /// unreachable, the surface still renders the chrome (title + nav) instead
     /// of a bare error — a visited site never strands you on its shell.
-    fn manifest_only(&self, peers: &Peers, loc: &Location) -> Option<Obtained<SiteManifest>> {
+    fn manifest_only(&self, peers: &Peers, loc: &Location) -> Option<(Obtained<SiteManifest>, SiteLook)> {
         let (selector, site_peer) = match loc.peer_id.as_deref() {
             Some(foreign) if foreign != self.our_peer_id => (self.our_peer_id.as_str(), foreign),
             _ => (self.our_peer_id.as_str(), self.our_peer_id.as_str()),
         };
-        peers
+        let manifest = peers
             .get_entity(selector, &paths::manifest_path(site_peer, &loc.site_id))
-            .map(|e| Obtained::decoded_from(e, SiteManifest::from_entity))
+            .map(|e| Obtained::decoded_from(e, SiteManifest::from_entity))?;
+        // `persist_to_cache` keeps a foreign site's record and sheets beside its manifest.
+        let look = SiteLook::via(
+            &manifest,
+            site_peer,
+            &loc.site_id,
+            &|p| peers.get_entity(selector, p),
+            &|h| peers.content_by_hash(selector, h),
+        );
+        Some((manifest, look))
     }
 }
 

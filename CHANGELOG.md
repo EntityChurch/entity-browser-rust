@@ -46,9 +46,12 @@ key was removed.
   *Open in Shell*, under what a command printed, shows it in a Shell — the one
   already open, or a new one. The first Shell you open continues the palette's
   session; any Shell after that starts its own.
-- **The User Guide**: a window of topics on each task, searchable. It opens on
-  its topics, has an FAQ & troubleshooting page, and shows the same task as shell
-  commands only for a person who turns them on.
+- **The User Guide**: a window of topics, each made of guides that explain how a
+  part of the app works before the steps that use it — the kinds of peer, the
+  desktop app, connecting through a rendezvous node, sharing and permissions,
+  and the window arrangements (including why a phone always scrolls). Searchable.
+  It opens on its topics, has an FAQ & troubleshooting page, and shows the same
+  task as shell commands only for a person who turns them on.
 - **Chat: groups and the lobby.** *New group* makes a closed group; a group
   shared with you can be joined from the bell. Everyone you connect to shares a
   lobby room, listed first. Each lobby message is signed by its author and
@@ -62,7 +65,31 @@ key was removed.
   not chosen an app theme sees the domain's; one who has keeps their own.
 - **Builds.** The Builds window builds a repository version from its
   `.entity/build.toml` on the desktop, follows its log while it runs, and lists
-  each output's files and the versions it was built from.
+  each output's files and the versions it was built from. A builder this page
+  is not connected to is read from its publication: its runs, each output's
+  files and the signed records about it, with *Show* and *Save* as before. A
+  link to a build, `?open=entity+ref://<builder>/app/builds/provenance/…`, opens
+  the run that made it. Long lists show 50 rows, then *More*.
+- **Building on a domain:** `make domain-build` (`entity-browser-node build`)
+  builds a published repository version as the domain's own peer, which signs
+  what it built. A build file may name other repositories the domain publishes
+  (`[steps.*.inputs.<mount>] repository = "…"`). `OUT_FILES=<dir>` writes each
+  output as a file beside its `.sha256` and a `.build` link to its record;
+  `SCRATCH=<dir>` says where the build works, outside the domain's folder by
+  default.
+- **Publishing builds:** `entity-browser publish --builds=<repository>`
+  (repeatable; `make site PUBLISH_BUILDS='…'`) publishes that repository's
+  builds: each run, the signed record about each output, its logs and its
+  files. Who asked for a build is not published. A publish that names no
+  builds stops publishing the ones published before; `--plan` says so and
+  exits 2, as it does for anything a publish would remove.
+- **Peers name themselves.** In Peer Network, *Name…* on *This browser* sets the
+  name other peers see for it. A peer you connect to is shown by the name it
+  gives itself, with the start of its key beside it (*laptop · 2KLvT…*), until
+  you name it yourself, and *Name…* offers that name for you to keep. Every peer
+  you connect to may read your name, and nothing else of yours that you have not
+  shared. A desktop names itself under *Its name* on its Status card in Peer
+  Network.
 - **A desktop with no window:** `make node` builds `entity-browser-node`, the
   desktop backend as one program with the app inside, served to your browser.
 - **Name registries** can be pinned by their address.
@@ -71,7 +98,10 @@ key was removed.
   cursor keys, paste and resizing. It is off until you turn it on, and the
   setting says plainly that a shell can do anything your account can. Closing
   the window ends the shell. Once you have typed a few keys, it shows how long a
-  key takes to appear over your link.
+  key takes to appear over your link. On a slow link, a key you type appears at
+  once, underlined until the computer's own echo replaces it; nothing is shown
+  ahead after Enter until the shell echoes, so a password is never drawn. Every
+  computer that offers you a shell is listed, not only the first.
 - **Desktop on Windows:** the backend offers files, sharing, chat and signaling.
   It offers no Terminal and no builds there, and Peer Network shows no Terminal
   switch for it.
@@ -117,6 +147,10 @@ key was removed.
 - **Windows redraw in place** instead of being rebuilt on every change. What you
   are typing, a selection, focus and a running app survive an update, *Back*
   answers at once, and the QR scanner releases the camera when it closes.
+- **Chat lists rooms and people down the side**, with the conversation you
+  pick beside them, and the side's width is dragged like any other panel. The
+  people are the ones you connect to in Connections; Chat no longer asks for a
+  typed peer id.
 - **Chat** no longer polls several times a second. Messages arrive over the
   connection's own subscription, and a reconnect picks them up again. A kept
   conversation is now stored on its own; existing profiles are converted once,
@@ -132,6 +166,8 @@ key was removed.
   open connection, and a refusal that persists pauses the retries for 30
   seconds instead of retrying at once. A refused chat follow renews and tries
   again.
+- **A device waiting to be let in** is a notification, counted by the bell,
+  instead of a bar across every window.
 - **Messages:** the doctor names a failed load in words (a site, a set, an app)
   instead of an internal key, and an origin serving someone else's tree reads
   *unreadable*.
@@ -143,6 +179,42 @@ key was removed.
 
 ### Fixed
 
+- **`make dist DIST_OS=windows` builds the Windows installer from Linux again.** It had
+  stopped at the installer step with *could not find "Win\RestartManager.nsh"*: the build
+  image's NSIS is older than the installer template expects. The build now supplies that
+  one file. The installer has not been run on Windows.
+
+- **Repositories and Builds open on the peer that has something to show.** The
+  list of peers says how many repositories each one has, and the ones with
+  repositories come first, led by the one that publishes the site you are on.
+  When your own browser has none, Repositories opens on that one. Builds opens on
+  your computer if you manage one, and otherwise on the site's publisher, not on
+  your empty browser.
+- **A published repository opens in a moment.** Opening one read every file's
+  record, one request after another, before showing anything: about 1,700
+  requests for a repository of 1,600 files. It now reads only the list of files,
+  then each file when you open it.
+- **Peers are shown by name in more places.** A peer the site's name registry
+  names (for example `entitychurch.org`) is shown by that name, with its short
+  key beside it. Connections, a device's requests and the full-access list show
+  the name a peer gives itself, as the other windows already did.
+- **A link that opens a window shows that window.** On a site whose start
+  screen is a full-screen window, a link such as `?open=…` opened its window
+  behind it. The link's window is now in front.
+- **A themed site keeps its colours while you move between its pages.** The Site
+  Browser showed the default look for a moment on every click while the next page
+  loaded. A site exported as HTML drew its menu's hover, its open dropdowns and
+  their arrows in the default colours. Both now use the site's theme.
+- **A published site's gallery links to its images.** A link to an image in a
+  site exported as HTML pointed at a page that does not exist
+  (`…/full.png.html`); it now points at the image.
+- **Notifications, the bell, the status bar and the top bars use the theme's
+  colours.** They read colours no theme defines, so every theme drew them dark.
+- **Connections: Requests names each computer it could not read**, with that
+  computer's reason, and still shows the others.
+- **Tiled windows:** switching tiles from columns to rows gives the new lines
+  their own handles, and dragging a line inside another split follows the
+  pointer.
 - **Connections: two devices on one network connect reliably through the
   desktop.** Without an address-discovery (STUN) server, a browser could offer
   only a `.local` name, and on some Wi-Fi networks the other device could

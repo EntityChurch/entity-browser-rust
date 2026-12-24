@@ -581,6 +581,8 @@ pub const GUIDE_CARD_TITLE: &str = "font-size:16px;font-weight:600;line-height:1
 /// A big card's line under the title.
 pub const GUIDE_CARD_ABOUT: &str = "font-size:12.5px;line-height:1.45;color:var(--text-muted,#9aa3b2);overflow-wrap:anywhere";
 /// A topic's heading row: its icon beside its title.
+/// A guide's paragraphs: how the thing works, before what to do (operator 12-22). Kept to a reading width.
+pub const GUIDE_BODY: &str = "display:flex;flex-direction:column;gap:10px;max-width:72ch";
 pub const GUIDE_TOPIC_HEAD: &str = "display:flex;align-items:center;gap:12px;min-width:0";
 /// A task's numbered steps.
 pub const GUIDE_STEPS: &str = "margin:0;padding-inline-start:20px;display:flex;flex-direction:column;gap:10px";

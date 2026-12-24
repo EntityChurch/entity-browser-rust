@@ -18973,6 +18973,14 @@ async fn durable_state_hash(
 /// with `durable_state_hash` rather than copying it: a probe that drifted from
 /// its twin would go quietly blind exactly the way a hardcoded database name
 /// would, which is the failure that function's own docs warn about.
+/// The two places a Shell's state is kept (`B-432`): its window's, and the default session's.
+async fn shell_state_hashes(client: &Client) -> Result<(String, String), Box<dyn std::error::Error>> {
+    Ok((
+        durable_hash_for(client, "workspace/windows/", "/state").await?,
+        durable_hash_for(client, "workspace/shell/0/", "state").await?,
+    ))
+}
+
 async fn durable_hash_for(
     client: &Client,
     frag: &str,
@@ -19580,13 +19588,18 @@ async fn shell_wd_survives_reload_scenario(
         // after it (`B-268`): it matched any `workspace/windows/` put, and the
         // window's own first write — before the `cd` — satisfied it, so the
         // reload could race the write it means to test.
-        let window_state_puts = |log: &[String]| {
-            log.iter()
-                .filter(|l| l.contains("tree put: stored") && l.contains("workspace/windows/") && l.contains("/state"))
-                .count()
+        //
+        // ⭐ `B-432` (operator 12-21 (h)): the FIRST Shell opened takes the palette's default session, whose
+        // history and directory are kept at `workspace/shell/0/state`, not at its window's
+        // `workspace/windows/{id}/state`. Either is this Shell's state; this gate watched only the second
+        // and went red on a directory that was kept (`make e2e-worker` at `2e2336b7`, 12-21 (s)).
+        let is_shell_state = |l: &str| {
+            l.contains("tree put: stored")
+                && ((l.contains("workspace/windows/") && l.contains("/state")) || l.contains("workspace/shell/0/state"))
         };
+        let window_state_puts = |log: &[String]| log.iter().filter(|l| is_shell_state(l)).count();
         let puts_before = window_state_puts(&capture_log(&client).await?);
-        let durable_before = durable_hash_for(&client, "workspace/windows/", "/state").await?;
+        let durable_before = shell_state_hashes(&client).await?;
         let out = shell_type_and_submit(&client, &format!("cd {target_wd}"), 400).await?;
         let pwd = shell_type_and_submit(&client, "pwd", 400).await?;
         let shown = last_shell_output(&pwd, "pwd").trim().to_string();
@@ -19607,8 +19620,8 @@ async fn shell_wd_survives_reload_scenario(
         while std::time::Instant::now() < deadline {
             let put = window_state_puts(&capture_log(&client).await?) > puts_before;
             let durable = query.contains("worker=1") || {
-                let h = durable_hash_for(&client, "workspace/windows/", "/state").await?;
-                !h.is_empty() && h != durable_before
+                let h = shell_state_hashes(&client).await?;
+                (!h.0.is_empty() || !h.1.is_empty()) && h != durable_before
             };
             if put && durable {
                 persisted = true;
@@ -19629,9 +19642,9 @@ async fn shell_wd_survives_reload_scenario(
             println!("  [{label}] after reload: {l}");
         }
 
-        // The restore re-opens the Shell onto its recorded id (`B-259`), so it
-        // reads its own `workspace/windows/{id}/state`. No spawn here: a second
-        // Shell would be a fresh one and `pwd` would read the wrong window.
+        // The restore re-opens the Shell onto its recorded id (`B-259`); as the first Shell it takes the
+        // default session again (`B-432`), whose directory is `workspace/shell/0/state`. No spawn here: a
+        // second Shell would be a fresh one and `pwd` would read the wrong window.
 
         // Poll for `pwd`'s OUTPUT, not for a fixed settle. A fresh window's
         // scrollback starts at "(scrollback cleared)", and reading too early
@@ -19705,10 +19718,73 @@ async fn shell_wd_survives_reload_scenario(
             }
             sleep(Duration::from_millis(200)).await;
         }
+        // ⭐ `B-432`: the first Shell opened is the palette's default session, and that session keeps its
+        // directory whatever *Restore windows* says: it is not a window being restored.
         assert!(
-            fresh_wd.starts_with('/') && !fresh_wd.contains(&target_wd),
-            "[{label}] with 'Restore windows' OFF a newly opened Shell must start fresh, \
-             not in the previous session's directory {target_wd:?}; `pwd` says {fresh_wd:?}"
+            fresh_wd.contains(&target_wd),
+            "[{label}] the first Shell is the default session, which keeps its directory (B-432); `pwd` says {fresh_wd:?}"
+        );
+        // `B-259`'s claim, on the Shell that is a window of its own: a second Shell starts fresh, never in a
+        // recorded window's directory. The Shells there now are remembered first, so the one typed into is
+        // the one just opened, whatever order the page draws them in.
+        client
+            .execute(
+                r#"
+                const root = document.getElementById('dom-layer').shadowRoot;
+                window.__e2eOldShells = new WeakSet([...root.querySelectorAll('section.window')]);
+                "#,
+                vec![],
+            )
+            .await?;
+        spawn_shell_window(&client).await?;
+        let mut second_wd = String::new();
+        let deadline = std::time::Instant::now() + ASYNC_ROUND_TRIP_BUDGET;
+        while std::time::Instant::now() < deadline {
+            let sb = client
+                .execute(
+                    r#"
+                    const root = document.getElementById('dom-layer').shadowRoot;
+                    const shells = [...root.querySelectorAll('section.window')].filter(s => {
+                        const t = s.querySelector('header h3');
+                        return t && t.textContent.trim() === 'Shell' && !window.__e2eOldShells.has(s); });
+                    if (shells.length !== 1) return '';
+                    const sec = shells[0];
+                    const input = sec.querySelector("[data-field='shell-input']");
+                    if (!input) return '';
+                    input.focus(); input.value = 'pwd';
+                    input.dispatchEvent(new Event('input', { bubbles: true }));
+                    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', bubbles: true, cancelable: true }));
+                    return '';
+                    "#,
+                    vec![],
+                )
+                .await;
+            let _ = sb;
+            sleep(Duration::from_millis(300)).await;
+            let text = client
+                .execute(
+                    r#"
+                    const root = document.getElementById('dom-layer').shadowRoot;
+                    const shells = [...root.querySelectorAll('section.window')].filter(s => {
+                        const t = s.querySelector('header h3');
+                        return t && t.textContent.trim() === 'Shell' && !window.__e2eOldShells.has(s); });
+                    if (shells.length !== 1) return '';
+                    const pre = shells[0].querySelector("[data-field='shell-scrollback']");
+                    return pre ? pre.textContent : '';
+                    "#,
+                    vec![],
+                )
+                .await?;
+            second_wd = last_shell_output(text.as_str().unwrap_or(""), "pwd").trim().to_string();
+            if second_wd.starts_with('/') {
+                break;
+            }
+            sleep(Duration::from_millis(200)).await;
+        }
+        assert!(
+            second_wd.starts_with('/') && !second_wd.contains(&target_wd),
+            "[{label}] with 'Restore windows' OFF a second Shell, a session of its own, must start fresh, \
+             not in the previous session's directory {target_wd:?}; `pwd` says {second_wd:?}"
         );
         Ok::<(), Box<dyn std::error::Error>>(())
     }
@@ -21689,9 +21765,12 @@ async fn the_user_guide_opens_from_its_button_and_a_step_runs_its_command() -> R
         assert_eq!(guide_probe(&client).await?["page"], "topic/tree", "[{label}] the tree topic did not open");
         assert!(guide_press(&client, r#"[data-guide-level="topics"]"#).await?, "[{label}] no Topics in the top row");
         assert!(guide_press(&client, r#"[data-guide-topic="themes"]"#).await?, "[{label}] no Themes card");
+        assert_eq!(guide_probe(&client).await?["page"], "topic/themes", "[{label}] the Themes topic did not open");
+        // ⭐ The guide layer (operator 12-22): Themes holds two guides; the app theme's carries the steps.
+        assert!(guide_press(&client, r#"[data-guide-guide="app"]"#).await?, "[{label}] no app-theme guide card under Themes");
         let p = guide_probe(&client).await?;
-        println!("  [{label}] themes: does={} codes={} shell={}", p["does"], p["codes"], p["shell"]);
-        assert_eq!(p["page"], "topic/themes", "[{label}] the Themes topic did not open: {p}");
+        println!("  [{label}] themes/app: does={} codes={} shell={}", p["does"], p["codes"], p["shell"]);
+        assert_eq!(p["page"], "topic/themes/app", "[{label}] the app-theme guide did not open: {p}");
         assert!(p["does"].as_array().is_some_and(|d| d.iter().any(|c| c == "open Theme Editor")), "[{label}] no step runs `open Theme Editor`: {p}");
         assert!(p["codes"].as_array().is_some_and(|d| d.iter().any(|c| c == "open Theme Editor")), "[{label}] the command is not shown: {p}");
         assert!(p["text"].as_str().is_some_and(|t| t.contains("Appearance")), "[{label}] the step does not name the control by its label: {p}");
@@ -21731,19 +21810,21 @@ async fn the_user_guide_opens_from_its_button_and_a_step_runs_its_command() -> R
         wait_for_boot(&client, 30_000).await?;
         let mut p = guide_probe(&client).await?;
         let mut tries = 0;
-        while p["page"] != "topic/themes" && tries < 40 {
+        while p["page"] != "topic/themes/app" && tries < 40 {
             sleep(Duration::from_millis(250)).await;
             p = guide_probe(&client).await?;
             tries += 1;
         }
         println!("  [{label}] after reload: page={} shell={}", p["page"], p["shell"]);
-        assert_eq!(p["page"], "topic/themes", "[{label}] the reload lost the Guide's page: {p}");
+        assert_eq!(p["page"], "topic/themes/app", "[{label}] the reload lost the Guide's page: {p}");
         assert!(p["shell"].as_array().is_some_and(|l| !l.is_empty()), "[{label}] the reload forgot the shell was on: {p}");
         assert!(guide_press(&client, r#"[data-field="guide-shell-toggle"]"#).await?, "[{label}] the shell toggle, off");
         assert_eq!(guide_probe(&client).await?["shell"], serde_json::json!([]), "[{label}] turned off, shell lines remain");
 
         // -- 5. Back goes up; the glossary; FAQ & troubleshooting; search ---------
         assert!(guide_press(&client, r#"[data-field="guide-back"]"#).await?, "[{label}] no way back");
+        assert_eq!(guide_probe(&client).await?["page"], "topic/themes", "[{label}] Back from a guide is its topic");
+        assert!(guide_press(&client, r#"[data-field="guide-back"]"#).await?, "[{label}] no way back from the topic");
         assert_eq!(guide_probe(&client).await?["page"], "topics", "[{label}] Back from a topic is Topics, one press");
         assert!(guide_press(&client, r#"[data-guide-way="glossary"]"#).await?, "[{label}] no Glossary card");
         let p = guide_probe(&client).await?;
@@ -21774,6 +21855,8 @@ async fn the_user_guide_opens_from_its_button_and_a_step_runs_its_command() -> R
         println!("  [{label}] search `terminal` from FAQ: page={} hits={}", p["page"], p["hits"]);
         assert_eq!(p["page"], "search", "[{label}] typing in the top row did not go to the results: {p}");
         assert!(p["hits"].as_array().is_some_and(|h| h.iter().any(|x| x == "topic/hosting")), "[{label}] search did not find the hosting topic: {p}");
+        // Enter opens the FIRST result, whichever it is (a guide's paragraph can outrank the hosting topic).
+        let first_hit = p["hits"].as_array().and_then(|h| h.first()).cloned().unwrap_or_default();
         let kept = client
             .execute(
                 r#"const g = document.getElementById('dom-layer').shadowRoot.querySelector('[data-view="guide"]');
@@ -21797,7 +21880,7 @@ async fn the_user_guide_opens_from_its_button_and_a_step_runs_its_command() -> R
         sleep(Duration::from_millis(400)).await;
         let p = guide_probe(&client).await?;
         println!("  [{label}] Enter on the results: page={}", p["page"]);
-        assert_eq!(p["page"], "topic/hosting", "[{label}] Enter did not open the first result: {p}");
+        assert_eq!(p["page"], first_hit, "[{label}] Enter did not open the first result: {p}");
         assert!(guide_press(&client, r#"[data-field="guide-back"]"#).await?, "[{label}] no Back on the result");
         let p = guide_probe(&client).await?;
         println!("  [{label}] Back from the result: page={} hits={}", p["page"], p["hits"]);
@@ -30336,6 +30419,51 @@ async fn the_app_reports_the_build_it_is_running() -> Result<(), Box<dyn std::er
     );
 
     println!("  C5: app reports commit={expect_commit} bundle={expect_bundle}, matching dist/");
+    Ok(())
+}
+
+/// ⛔ **A link's window is the one the visitor sees, over a deployment that boots into a maximized window**
+/// (the operator's 12-22 walk, meta `-22-e` BR-22e-1). Every estate domain but one boots a maximized Site
+/// Browser (`surface = window`), and a build link's Builds window opened UNDER it: `apply_open_links` was the one
+/// road to a window that did not release a maximize it was not. Phase 24 proves the same boot without a link
+/// leaves exactly one `.maximized`; with one, none — the link's window is in front.
+#[tokio::test]
+async fn a_link_opens_its_window_in_front_of_a_maximized_boot_surface() -> Result<(), Box<dyn std::error::Error>> {
+    let (client, _server) = setup().await?;
+    client
+        .goto(&format!(
+            "http://localhost:{}/?worker=1&boot_window=Settings&open=app:sudoku&log=trace",
+            http_server_port()
+        ))
+        .await?;
+    wait_for_boot(&client, BOOT_BUDGET_MS).await?;
+    sleep(Duration::from_millis(600)).await;
+    let log = capture_log(&client).await?;
+    let maximized = client
+        .execute(
+            r#"
+            const layer = document.getElementById('dom-layer');
+            const root = layer.shadowRoot || layer;
+            return root.querySelectorAll('section.window.maximized').length;
+            "#,
+            vec![],
+        )
+        .await?;
+    client.close().await.ok();
+
+    assert!(
+        log.iter().any(|l| l.contains("booted into maximized window surface")),
+        "the boot surface never maximized, so this proves nothing about the link"
+    );
+    assert!(
+        log.iter().any(|l| l.contains("a step opened a window") && l.contains("link")),
+        "the link opened no window"
+    );
+    assert_eq!(
+        maximized.as_i64(),
+        Some(0),
+        "the link's window opened under the maximized boot surface — it is not what the visitor sees"
+    );
     Ok(())
 }
 

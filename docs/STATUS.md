@@ -37,20 +37,21 @@ clock, and run a static name registry that issues and revokes bindings (`entity-
 ## Gate state
 
 **For 0.12.0, measured 2026-12-21:** from a fresh clone of this repository and `entity-core-rust`
-side by side, `make build` and `make test` exit 0, **3366 passed / 0 failed / 45 ignored** across
-70 test binaries; `make lint` exit 0. **The browser suite, the upgrade test and the two-browser
-runs below have not yet been re-run for 0.12.0**; the table is 0.11.0's, measured 2026-12-04 on
-the 0.11.0 candidate linked against the `entity-core-rust` 0.11.0 candidate.
+side by side, `make build` and `make test` exit 0. On the candidate as it stands at the end of that
+day, `make test` is **3395 passed / 0 failed / 46 ignored** across 71 test binaries, and `make lint`,
+`make lint-tauri` and `make wasm` exit 0. **The browser rows below were measured the same night on the
+candidate before its last change** (a peer naming itself, a Chat layout fix and two corrected tests);
+re-run them on the commit that is cut.
 
 | Gate | Result |
 |---|---|
-| `make check` | **exit 0.** Clippy, the linters below, and `make test`: **3329 passed / 0 failed / 41 ignored** across 51 test binaries. The ignored tests are fixture emitters the browser suite drives, plus tests that need a live publisher from another implementation |
-| `make lint` | **exit 0.** Clippy, the UI-atom, network, cache-policy, encoding and vocabulary linters, and the i18n set: 30 locales × 1509 keys, structurally clean. 135 of those keys changed in English after their translations were written, so some locales still show the older wording |
-| `make test-tauri` | **exit 0.** The desktop shell is compiled and linted (`make lint-tauri`); it has no tests of its own. The desktop's native peer and its services are tested inside `make test` |
-| `make wasm-release` | exit 0, from a clean tree |
-| `make e2e-worker` | **142 passed / 1 failed / 2 ignored**, 1244 s. **The invocation is part of the number:** `env -u WAYLAND_DISPLAY -u DISPLAY make e2e-worker WEBDRIVER=http://localhost:<port> E2E_HTTP_PORT=<port>`, headless, on a freshly created private Selenium node. **The failure is the known limit below:** in the experimental `?worker=1` mode a saved Knowledge Base article is lost on a reload. Every test of the default mode passed. The two ignored tests are the upgrade test (next row) and a measurement run by name |
-| `make e2e-upgrade` | **PASS.** A profile written by 0.10.0 opens in this version, converted, with its data |
-| `e2e-webrtc-comes-back` · `-chat` · `-pause` (twice) | **PASS** each: two browsers meeting through a rendezvous node. A chat comes back by itself after one side was away. Chat runs both ways over one channel. A page frozen for 150 s, as a phone in the background is, is back on *Connected* on both sides **1.1 s** after it wakes, run once with the frozen side having started the connection and once with the other side having started it; neither side showed *Connected* alone for longer than about a second |
+| `make test` | **3395 passed / 0 failed / 46 ignored** across 71 test binaries. The ignored tests are fixture emitters the browser suite drives, plus tests that need a live publisher from another implementation |
+| `make lint` | **exit 0.** Clippy, the UI-atom, network, cache-policy, encoding, theme-token and vocabulary linters, and the i18n set over 30 locales |
+| `make lint-tauri` | **exit 0.** The desktop shell is compiled and linted; it has no tests of its own. The desktop's native peer and its services are tested inside `make test` |
+| `make wasm-release` | exit 0 |
+| `make e2e-worker` | **154 passed / 4 failed / 2 ignored**, 1650 s, headless: `env -u WAYLAND_DISPLAY -u DISPLAY make e2e-worker WEBDRIVER=http://localhost:<port> E2E_HTTP_PORT=<port>`, on a private Selenium node created that night (it had served four short sessions before the run, so it was not fresh). **One failure is the known limit below** (`?worker=1` loses a saved Knowledge Base article on a reload). **Two** were the test that a Shell returns to its directory after a reload, on both storage modes: it waited for the directory at the place a Shell's state used to be kept; the directory was kept, the test is corrected, and both pass. **One** was real: Chat drawn on a 320 px phone crushed the conversation beside the new list of rooms and people; the list now sits above the conversation on a narrow window, and the phone test passes. The two ignored tests are the upgrade test (next row) and a measurement run by name |
+| `make e2e-upgrade` | **PASS, from 0.11.0.** A profile the 0.11.0 release wrote opens in this version with its data and the same peer. It checks one stored record; the one-way conversion of files and kept conversations is covered by `make test` |
+| `e2e-webrtc-chat` · `-comes-back` · `-pause` | **PASS** each: two browsers meeting through a rendezvous node. Chat runs both ways over one channel. A chat comes back by itself after one side was away. A page frozen as a phone in the background is, is back on *Connected* on both sides **1.05 s** after it wakes, run once, with one side having started the connection |
 
 **Say which suite you mean.** `make test` does not compile the browser suite at all (it is behind
 the `e2e` feature), so a green `make test` says nothing about that file. `make lint` compiles it.
@@ -60,7 +61,9 @@ the `e2e` feature), so a green `make test` says nothing about that file. `make l
 In 0.12.0: Peer Network draws every peer you have as a map you click, and Connections is only for
 connecting. Notifications collect under a bell. A command palette and a User Guide reach every
 command. Chat gained closed groups and a shared, signed lobby, and no longer polls. The desktop
-gained a terminal, repositories and builds, and runs without a window as `entity-browser-node`.
+gained a terminal, repositories and builds, and runs without a window as `entity-browser-node`;
+a domain can build its own code and publish the builds. A browser can name itself, and a peer you
+connect to is shown by that name beside its key, where it can read it.
 Themes can style sites. Much of the sharing, files, feed and chat logic moved into the shared
 Rust SDK, so the desktop and the page run the same code.
 
@@ -77,9 +80,11 @@ profile is stored in one IndexedDB database, which is a one-way conversion.
 
 - **Whether a 0.11.0 peer can still chat and exchange files with 0.12.0 has not been tested.**
   Upgrade both sides.
-- **Peer Network can say a Windows desktop offers a terminal.** It does not: on Windows the desktop
-  runs programs but gives no terminal, and opening one is refused.
+- **On Windows the desktop gives no terminal and runs no builds**, and asking it for a terminal is
+  refused with that reason.
 - **A computer you manage but cannot reach still shows its settings as if they could be changed.**
+- **A peer on an older build shows by its key alone**, because it does not let other peers read its name. It
+  shows its name once it runs this version.
 - **A peer on 0.10.0 cannot connect to this version at all**: the way two peers connect changed,
   so chat, file transfer and live updates need both sides on 0.11.0 or later. A site or feed a 0.10.0 peer
   published can still be opened and read.

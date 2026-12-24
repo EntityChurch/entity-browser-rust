@@ -79,8 +79,8 @@ use Placement::*;
 pub const APP_NOTICES: &[NoticeRow] = &[
     NoticeRow { id: "backend-silent-banner", class: Fact, belongs: TopBanner, shown_today: TopBanner, dismissible_today: false,
         about: "the native peer (B) has gone silent" },
-    NoticeRow { id: "device-auth-banner", class: Fact, belongs: TopBanner, shown_today: TopBanner, dismissible_today: false,
-        about: "a device is waiting to be authorized" },
+    NoticeRow { id: "device-auth-banner", class: Fact, belongs: Centre, shown_today: Centre, dismissible_today: false,
+        about: "somebody connected and sees nothing yet — in the centre with Review, counted by the bell (operator 12-21)" },
     NoticeRow { id: "save-failing-banner", class: Fact, belongs: TopBanner, shown_today: TopBanner, dismissible_today: false,
         about: "saving is failing: writes are not reaching disk" },
     NoticeRow { id: "storage-banner", class: Fact, belongs: TopBanner, shown_today: TopBanner, dismissible_today: false,

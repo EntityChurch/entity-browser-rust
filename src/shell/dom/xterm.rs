@@ -230,6 +230,36 @@ impl Xterm {
         self.fit.fit();
     }
 
+    /// What the screen allows a predicted key (`views::terminal::predict`): is a full-screen program on the
+    /// alternate screen, and does the cursor's line have room for `ahead + 1` more characters without pushing any
+    /// off its right edge. Read through xterm's `buffer.active` (its public API); unreadable ⇒ no room.
+    pub fn screen_for_prediction(&self, ahead: usize) -> crate::shell::views::terminal::predict::Screen {
+        use crate::shell::views::terminal::predict::Screen;
+        let get = |o: &JsValue, k: &str| js_sys::Reflect::get(o, &JsValue::from_str(k)).unwrap_or(JsValue::UNDEFINED);
+        let no = Screen { alternate: true, room: false };
+        let buffers = get(self.term.as_ref(), "buffer");
+        let active = get(&buffers, "active");
+        if active.is_undefined() {
+            return no;
+        }
+        let alternate = get(&active, "type").as_string().is_some_and(|t| t == "alternate"); // i18n-ignore — xterm's value
+        let x = get(&active, "cursorX").as_f64().unwrap_or(f64::MAX) as usize;
+        let y = get(&active, "cursorY").as_f64().unwrap_or(0.0) + get(&active, "baseY").as_f64().unwrap_or(0.0);
+        let used = js_sys::Reflect::get(&active, &JsValue::from_str("getLine"))
+            .ok()
+            .and_then(|f| f.dyn_into::<js_sys::Function>().ok())
+            .and_then(|f| f.call1(&active, &JsValue::from_f64(y)).ok())
+            .filter(|l| !l.is_undefined())
+            .and_then(|line| {
+                let f = js_sys::Reflect::get(&line, &JsValue::from_str("translateToString")).ok()?;
+                let f: js_sys::Function = f.dyn_into().ok()?;
+                f.call1(&line, &JsValue::TRUE).ok()?.as_string()
+            })
+            .map_or(usize::MAX, |s| s.chars().count());
+        let cols = self.term.cols() as usize;
+        Screen { alternate, room: x.max(used).saturating_add(ahead + 2) < cols }
+    }
+
     /// The size now, in cells.
     pub fn size(&self) -> (u16, u16) {
         (self.term.cols(), self.term.rows())

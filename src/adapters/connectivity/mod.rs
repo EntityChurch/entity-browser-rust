@@ -32,4 +32,6 @@ pub mod reachability;
 // collector is wasm-only. Read by the Shell's `net` verb.
 pub mod readiness;
 pub mod rendezvous;
+/// ⭐ What each peer calls itself, kept on this page (`B-441`).
+pub mod self_names;
 pub mod transport_profiles;

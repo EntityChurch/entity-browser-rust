@@ -809,6 +809,10 @@ async fn start_backend_peer(
     // every other entry, since each of them includes it (`policy::write`).
     let mut default = policy::doorbell_grants(&peer_id);
     default.extend(default_grants);
+    // ⭐ `B-441`: every peer that reaches B may read what B calls itself (one path, `get` only) —
+    // and, since `policy::write` composes `default` into every entry B writes, so may every peer B
+    // gave something.
+    default.extend(entity_sdk_files::share::policy::standing_grants(&peer_id));
     if let Err(e) = policy::write(&ctx, &peer_id, policy::DEFAULT_KEY, &default).await {
         log::error!("⛔ {e}");
     }
@@ -1918,6 +1922,10 @@ impl Backend {
             terminal_serving: terminal_program.is_some(),
             terminal_program,
             terminal_unavailable: NO_TERMINAL_HERE,
+            // `B-441`: the record says what B's own profile says (L0, B reading its own tree).
+            name: bp.runtime.as_ref().and_then(|rt| {
+                rt.ctx.store().get(&entity_sdk_convention::feed::profile_path(peer_id)).as_ref().and_then(entity_sdk_feed::profile::self_name)
+            }),
         })
     }
 
@@ -1980,6 +1988,27 @@ impl Backend {
     ) -> Result<crate::host_settings::Outcome, String> {
         use crate::host_settings::{Outcome, Setting};
         match setting {
+            // `B-441`: B names itself — its own feed profile, written by B (`profile::name_self`). The
+            // caller asks; nobody but B writes in B's namespace (`manager_grant` §7b).
+            Setting::Name(name) => {
+                let ctx = {
+                    let peers = self.peers.peers.lock().unwrap();
+                    peers.get(peer_id).and_then(|bp| bp.runtime.as_ref()).ok_or("this native peer is not running")?.ctx.clone()
+                };
+                let name = name.trim();
+                // `profile::self_name`'s rule: what is left without control characters, trimmed.
+                if name.chars().filter(|c| !c.is_control()).collect::<String>().trim().is_empty() {
+                    return Err("a name needs at least one letter or digit".into());
+                }
+                let d = entity_sdk_dispatch::dispatch_handle::DispatchHandle::Direct(ctx);
+                use entity_sdk_port::write::Rewrite;
+                match entity_sdk_feed::profile::name_self(d, peer_id, name, entity_sdk_files::share::now_epoch_ms()).await {
+                    Rewrite::Wrote | Rewrite::Left | Rewrite::Sent => {}
+                    other => return Err(format!("this computer's name was not written ({other:?})")),
+                }
+                self.refresh_host_settings_record(peer_id).await;
+                Ok(Outcome::Applied)
+            }
             Setting::LogLevel(level) => {
                 crate::backend_log::set_level(&level)?;
                 self.refresh_host_settings_records().await;

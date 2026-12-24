@@ -563,7 +563,7 @@ fn render_page(
 
     let (css, main, footer) = match &page_doc {
         Some((l, _)) => (
-            page_css(None) + &themed_frame_css(&l.theme),
+            themed_frame_css(&l.theme),
             body,
             String::new(),
         ),
@@ -604,28 +604,31 @@ fn write_page(path: &Path, p: ExportedPage) -> std::io::Result<()> {
 }
 
 /// The frame around a themed page, coloured by the site's core values (§5.1) and the page filling
-/// the window under it — the static half of the live frame's `site_look::frame_tokens`.
+/// the window under it — the static half of the live frame's `site_look::frame_tokens`. **Every rule of the
+/// frame is [`page_css_in`] over the site's tokens**, and only the faces and the layout are added here: the
+/// first cut appended a few colour overrides to our default sheet, so a dropdown's hover, its open state and
+/// its chevron were drawn in ours (the operator's 12-22 walk).
 fn themed_frame_css(theme: &entity_sdk_site::theme::Theme) -> String {
     use entity_sdk_site::theme::css::value;
     let mut v = crate::base::site_look::renderer_values();
     v.extend(theme.values_in_force(None));
+    let site: std::collections::BTreeMap<&str, String> =
+        crate::base::site_look::frame_token_values(&v).into_iter().collect();
+    let palette = |token: &str| site.get(token).cloned().unwrap_or_else(|| super::doc_css::frozen(None, token).to_string());
+    let scheme = theme.default_scheme.map(|s| s.as_str()).unwrap_or("dark");
     let get = |n: &str, or: &str| v.get(n).map(value).or_else(|| v.get(or).map(value)).unwrap_or_default();
-    format!(
-        "html,body{{height:100%}}\
-         body{{display:flex;flex-direction:column;background:{bg};color:{text};font-family:{font}}}\
-         .site-header{{background:{bg};border-bottom-color:{border}}}\
-         .site-title{{color:{text};font-family:{heading}}}\
-         .site-nav a{{color:{muted}}}.site-nav a:hover,.site-nav a.active{{color:{accent}}}\
-         .site-nav details.nav-group>ul{{background:{bg}}}\
-         iframe.site-page{{flex:1;width:100%;border:0;display:block}}",
-        bg = get("background", ""),
-        text = get("text", ""),
-        font = get("font_body", ""),
-        heading = get("font_heading", "font_body"),
-        border = get("border", ""),
-        muted = get("text_muted", "text"),
-        accent = get("accent", ""),
-    )
+    page_css_in(scheme, &palette, None)
+        + &format!(
+            "html,body{{height:100%}}\
+             body{{display:flex;flex-direction:column;font-family:{font}}}\
+             .site-title{{font-family:{heading}}}\
+             .site-nav a{{color:{muted}}}.site-nav a:hover,.site-nav a.active{{color:{accent}}}\
+             iframe.site-page{{flex:1;width:100%;border:0;display:block}}",
+            font = get("font_body", ""),
+            heading = get("font_heading", "font_body"),
+            muted = palette("--site-text-muted"),
+            accent = palette("--site-accent"),
+        )
 }
 
 /// The site's effective own palette for export: its manifest-declared theme
@@ -845,6 +848,15 @@ fn rewrite_hrefs(html: &str, current: &location::Location, ctx: LinkCtx) -> Stri
         match after.find('"') {
             Some(end) => {
                 let raw = &after[..end];
+                // ⛔ A link that names one of the site's assets (a thumbnail linking to its full image) is
+                // the asset's address, as its `src=` would be — never a page's, which appends `.html`
+                // (meta `-21-v` BR-21v-1: 39 dead gallery links).
+                if let Some(name) = raw.strip_prefix("./").unwrap_or(raw).strip_prefix("assets/") {
+                    let peer = current.peer_id.as_deref().unwrap_or_default();
+                    out.push_str(&esc(&static_asset_href(name, peer, &current.site_id, ctx.layout, ctx.prefix)));
+                    rest = &after[end..];
+                    continue;
+                }
                 let target = location::classify_link(raw, current);
                 let href = static_href(&target, current, ctx);
                 if let Some(audit) = ctx.audit {
@@ -1222,8 +1234,19 @@ fn esc(s: &str) -> String {
 /// its own size. **An affordance that is bigger than it looks is a defect
 /// even when every click lands.**
 fn page_css(theme: Option<&'static crate::base::theme_tokens::Theme>) -> String {
-    use super::doc_css::{doc_css, PaletteMode};
-    let frozen = |token: &str| super::doc_css::frozen(theme, token);
+    page_css_in(
+        theme.map(|t| t.scheme).unwrap_or("dark"),
+        &|token| super::doc_css::frozen(theme, token).to_string(),
+        Some(super::doc_css::PaletteMode::Frozen(theme)),
+    )
+}
+
+/// [`page_css`] over any palette: `palette` answers each `--site-*` token, so a themed frame's rules all take
+/// the site's colours, its hover and open menu among them, and none can be left in ours (`themed_frame_css`).
+/// `doc: None` leaves out the page's own rules (`main.page`), for a frame whose page is a document of its own.
+fn page_css_in(scheme: &str, palette: &dyn Fn(&str) -> String, doc: Option<super::doc_css::PaletteMode>) -> String {
+    use super::doc_css::doc_css;
+    let frozen = palette;
     format!(
         ":root{{color-scheme:{scheme}}}\
          *{{box-sizing:border-box}}\
@@ -1281,7 +1304,6 @@ fn page_css(theme: Option<&'static crate::base::theme_tokens::Theme>) -> String 
          .live-banner-dismiss{{cursor:pointer;color:#8892b0;font-size:18px;line-height:1;\
          padding:0 4px;user-select:none}}\
          .live-banner-toggle:checked + .live-banner{{display:none}}",
-        scheme = theme.map(|t| t.scheme).unwrap_or("dark"),
         bg = frozen("--site-bg"),
         text = frozen("--site-text"),
         link = frozen("--site-link"),
@@ -1292,18 +1314,45 @@ fn page_css(theme: Option<&'static crate::base::theme_tokens::Theme>) -> String 
         muted = frozen("--site-text-muted"),
         panel = frozen("--site-panel-bg"),
         faint2 = frozen("--site-text-faint-2"),
-        doc = doc_css("main.page", PaletteMode::Frozen(theme)),
+        doc = doc.map(|d| doc_css("main.page", d)).unwrap_or_default(),
         // A published page's scroll container IS the viewport, so the clamp is
         // `100vw` here where the live overlay must use `cqw` — same rule, two
         // honest answers to "how much room is there". The 40px gutter covers a
         // classic scrollbar, which `100vw` includes and `100%` does not.
-        figure = super::doc_css::figure_css("main.page", "min(1400px, calc(100vw - 40px))"),
+        figure = doc
+            .map(|_| super::doc_css::figure_css("main.page", "min(1400px, calc(100vw - 40px))"))
+            .unwrap_or_default(),
     )
 }
 
 #[cfg(test)]
 mod nav_layout_tests {
     use super::*;
+
+    /// ⛔ **The operator's 12-22 walk: hovering a themed site's menu drew it in our palette.** The frame was our
+    /// default sheet with a few colour overrides after it, and the dropdown's hover, open state, chevron and
+    /// sub-links were not among them. Every rule is now drawn over the site's tokens, so none is left in ours.
+    #[test]
+    fn a_themed_frame_draws_its_menu_states_in_the_sites_colours() {
+        let theme = entity_sdk_site::theme::Theme::from_json(
+            r##"{"title":"G","values":{"background":"#1d1b19","surface":"#32302f","text":"#ebdbb2",
+                "text_muted":"#bdae93","border":"#4a433c","accent":"#fabd2f","link":"#83a598"}}"##,
+        )
+        .unwrap();
+        let css = themed_frame_css(&theme);
+        assert!(
+            css.contains(
+                ".site-nav details.nav-group>summary:hover,\
+                 .site-nav details.nav-group[open]>summary{background:#32302f;border-color:#4a433c}"
+            ),
+            "the hover and open pill are the site's surface and border: {css}"
+        );
+        assert!(css.contains(".site-nav ul ul a:hover{color:#83a598}"), "a sub-link's hover is the site's link");
+        assert!(css.contains("summary:hover::after{border-color:#83a598}"), "the chevron's hover too");
+        for ours in ["#1b1b28", "#a6c0de", "#9fd0ff", "#9aa3b2", "#7a8294", "#101018", "#15151f", "#20202e"] {
+            assert!(!css.contains(ours), "our default {ours} is left in a themed frame: {css}");
+        }
+    }
 
     /// A nested nav must render as a **tree**, and the stylesheet must lay that
     /// tree out as columns rather than flattening it into one row.
@@ -1350,6 +1399,25 @@ mod nav_layout_tests {
         assert!(css.contains("max-width:min(1400px, calc(100vw - 40px))"), "{css}");
         // And the base clamp still governs every non-figure image.
         assert!(css.contains("main.page img{max-width:100%;height:auto;}"), "{css}");
+    }
+
+    /// A link that names an asset resolves to the asset, as its `src=` would.
+    #[test]
+    fn a_link_that_names_an_asset_is_the_assets_address_and_never_a_page() {
+        // meta `-21-v` BR-21v-1: a gallery thumbnail inside a link to its full image. Red before the fix:
+        // the href came out `…/assets/figures/full.png.html`.
+        let html = concat!(
+            "<a href=\"assets/figures/full.png\"><img src=\"assets/figures/thumb.png\" alt=\"t\" /></a>",
+            "<a href=\"./assets/doc.pdf\">a pdf</a><a href=\"about\">a page</a>"
+        );
+        let current = location::Location { peer_id: Some("p".into()), site_id: "s".into(), page: "gallery".into() };
+        let ctx = LinkCtx { layout: Layout::Projection, prefix: "", audit: None };
+        let out = rewrite_img_srcs(&rewrite_hrefs(html, &current, ctx), "p", "s", ctx.layout, ctx.prefix);
+        assert!(out.contains("href=\"/sites/p/s/assets/figures/full.png\""), "{out}");
+        assert!(out.contains("src=\"/sites/p/s/assets/figures/thumb.png\""), "{out}");
+        assert!(out.contains("href=\"/sites/p/s/assets/doc.pdf\""), "{out}");
+        assert!(!out.contains(".png.html") && !out.contains(".pdf.html"), "an asset link became a page: {out}");
+        assert!(out.contains(".html\">a page"), "a page link is still a page: {out}");
     }
 
     /// A standalone figure gets a link to its own asset; an inline image does not.

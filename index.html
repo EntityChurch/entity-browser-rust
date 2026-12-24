@@ -2427,9 +2427,9 @@
            band at all). `seg-neutral` is an app's own gauge: busy is not bad,
            and green would be as much a verdict as red. */
         #status-bar .seg-neutral { color: var(--text-dim, #888); }
-        #status-bar .seg-good { color: var(--ok, #6ec87a); }
-        #status-bar .seg-warn { color: var(--warn, #d8b24a); }
-        #status-bar .seg-bad  { color: var(--error, #d96a6a); }
+        #status-bar .seg-good { color: var(--status-ok, #6ec87a); }
+        #status-bar .seg-warn { color: var(--status-warn, #d8b24a); }
+        #status-bar .seg-bad  { color: var(--status-err, #d96a6a); }
 
         /* The notification centre (toolset model §6, ruled 12-17 (o)): the bell holds the top bar's
            right-hand group to the edge; the centre is a native popover under it — the browser opens it,
@@ -2462,7 +2462,7 @@
             box-sizing: border-box;
             border-radius: 7px;
             background: var(--accent, #5a7ad8);
-            color: #fff;
+            color: var(--accent-text, #fff);
             font-size: 10px;
             line-height: 14px;
             text-align: center;
@@ -2530,7 +2530,7 @@
             font-size: 11px;
         }
         #notice-centre-clear:empty { display: none; }
-        #notice-centre-clear:hover { color: var(--text-bright, #fff); }
+        #notice-centre-clear:hover { color: var(--text, #fff); }
         #notice-bell-modes button, #notice-popups button {
             padding: 1px 8px;
             cursor: pointer;
@@ -2545,7 +2545,7 @@
         #notice-bell-modes button:last-child, #notice-popups button:last-child { border-radius: 0 4px 4px 0; }
         #notice-bell-modes button[aria-pressed="true"], #notice-popups button[aria-pressed="true"] {
             background: var(--accent, #5a7ad8);
-            color: #fff;
+            color: var(--accent-text, #fff);
         }
         /* Past the newest three events, the drop-down holds the rest out of sight (§6b item 2): still counted. */
         .notice-entry[data-overflow] { display: none; }
@@ -2572,7 +2572,7 @@
             font-size: 12px;
         }
         #notice-centre-all:empty { display: none; }
-        #notice-centre-all:hover { color: var(--text-bright, #fff); }
+        #notice-centre-all:hover { color: var(--text, #fff); }
         #notice-centre-list { list-style: none; margin: 0; padding: 0; }
         .notice-entry {
             padding: 8px 0;
@@ -2582,10 +2582,10 @@
         .notice-entry-title { font-weight: 600; }
         /* A fact is one line until opened (`notice_centre::add`): its title is the <summary>. */
         .notice-entry summary.notice-entry-title { cursor: pointer; }
-        .notice-entry summary.notice-entry-title:hover { color: var(--text-bright, #fff); }
+        .notice-entry summary.notice-entry-title:hover { color: var(--text, #fff); }
         .notice-entry[data-pinned] .notice-entry-title { color: var(--accent-2, #c0c0e0); }
         /* A fact that also stands on the top bar — it blocks work (§6.4). */
-        .notice-entry[data-blocking] .notice-entry-title { color: var(--warn, #d8b24a); }
+        .notice-entry[data-blocking] .notice-entry-title { color: var(--status-warn, #d8b24a); }
         .notice-entry-body { color: var(--text-dim, #aaa); font-size: 12px; margin: 4px 0 0 14px; }
         .notice-entry[data-unseen] .notice-entry-text { font-weight: 600; }
         .notice-entry-actions { display: flex; gap: 8px; margin-top: 6px; }

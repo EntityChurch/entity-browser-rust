@@ -147,7 +147,8 @@ pub fn render(
 }
 
 /// Whose repositories: this device, the native peers it manages, the peers it is connected to, and
-/// the peers that publish where this deployment's registry says.
+/// the peers that publish where this deployment's registry says — in the order the model gives
+/// (`ordered`), each with **how many it lists** once that is read (`B-450`).
 fn whose_pick(ctx: &DomCtx, state: &State, whose: &[(String, Whose)], name: &dyn Fn(&str) -> String) -> Element {
     let labels: Vec<(String, String)> = whose
         .iter()
@@ -156,6 +157,11 @@ fn whose_pick(ctx: &DomCtx, state: &State, whose: &[(String, Whose)], name: &dyn
                 Whose::ThisDevice => t("sysoverview.card_device", &[]),
                 Whose::NativePeer | Whose::Connected => name(pid),
                 Whose::Published => t("repos.published_peer", &[("peer", &name(pid))]),
+            };
+            let label = match state.counts.get(pid) {
+                Some(Load::Ready(0)) => t("repos.whose_none", &[("peer", &label)]),
+                Some(Load::Ready(n)) => crate::i18n::t_plural("repos.whose_count", *n as i64, &[("n", &n.to_string()), ("peer", &label)]),
+                _ => label,
             };
             (pid.clone(), label)
         })

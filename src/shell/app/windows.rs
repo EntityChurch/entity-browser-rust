@@ -328,7 +328,13 @@ impl EntityApp {
     /// *an aim is a navigation*): a link stays in the address bar, so a reload
     /// of `?open=app:x` must not add an Apps window per reload. One open window
     /// per `open`, so a link that opens two still gets two.
-    pub(super) fn apply_open_links(&mut self, links: Vec<crate::domain::open_link::OpenLink>, system_pid: &str, carrier: &'static str) {
+    ///
+    /// ⛔ **The window a step opens is the one in front, so it releases a maximize it is not** — the rule every
+    /// other road to a window keeps (`actions.rs`: `SpawnWindow`, `OpenWindow`, …). This one did not, and a
+    /// `surface = window` deployment's maximized Site Browser covered the window a build link opened under it
+    /// (the operator's 12-22 walk, meta `-22-e` BR-22e-1). Returns whether any step opened a window.
+    pub(super) fn apply_open_links(&mut self, links: Vec<crate::domain::open_link::OpenLink>, system_pid: &str, carrier: &'static str) -> bool {
+        let mut opened = false;
         let mut reusable: Vec<(&'static str, Vec<crate::shell::windowing::window::WindowId>)> = Vec::new();
         for link in links {
             match link {
@@ -352,6 +358,17 @@ impl EntityApp {
                         }
                         None => (self.window_manager.spawn_at(window_type, system_pid, Some(&target), &self.peer_manager), false),
                     };
+                    if let Some(id) = id {
+                        opened = true;
+                        if self.maximized_window.is_some_and(|m| m != id) {
+                            self.maximized_window = None;
+                        }
+                        if reused {
+                            if let Some(dom) = self.dom.as_ref() {
+                                dom.show_window(id, false);
+                            }
+                        }
+                    }
                     tracing::info!(
                         carrier,
                         window_type,
@@ -369,6 +386,7 @@ impl EntityApp {
                 }
             }
         }
+        opened
     }
 
     /// Read the single-instance-windows preference from the global settings

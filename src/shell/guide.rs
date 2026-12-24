@@ -102,7 +102,30 @@ const fn task_shell_only(title: &'static str, steps: &'static [Step], shell: &'s
     Task { title, steps, shell, shell_note: None, shell_only: true }
 }
 
-/// One topic: an area of the app, its task cards and the windows it is about.
+/// ⭐ **One guide: the layer between a topic and its steps** (operator 12-22: *"topics then breaks into guides, and
+/// then that breaks into the individual things … we're missing a layer of hierarchy"*). A topic is an area; a guide
+/// is one thing in it explained — **how it works first** (`body`, Diátaxis's *explanation*), then the task cards that
+/// do it. Every paragraph says only what the app does today, in the words its windows already use.
+#[derive(Debug)]
+pub struct Guide {
+    /// Stable id within its topic — what a page key names (`topic/{topic}/{guide}`).
+    pub id: &'static str,
+    /// i18n keys: the title, and the one line its card shows on the topic page.
+    pub title: &'static str,
+    pub line: &'static str,
+    /// The paragraphs, in order. A [`Step`] so a paragraph can name a control by its own label; never a command.
+    pub body: &'static [Step],
+    pub tasks: &'static [Task],
+}
+
+impl Guide {
+    /// Does this guide show anything only for a person who turned the shell on?
+    pub fn has_shell(&self) -> bool {
+        self.tasks.iter().any(Task::has_shell)
+    }
+}
+
+/// One topic: an area of the app, its guides and the windows it is about.
 #[derive(Debug)]
 pub struct Topic {
     /// Stable id — what a page key and a link name.
@@ -111,9 +134,39 @@ pub struct Topic {
     /// i18n keys.
     pub title: &'static str,
     pub intro: &'static str,
-    pub tasks: &'static [Task],
+    /// ⭐ **A topic with ONE guide shows it on the topic's own page** — a card leading to the only thing under it is a
+    /// click that says nothing (`Topic::single`).
+    pub guides: &'static [Guide],
     /// Window type names (the registry's identity keys); their lines come from the window catalog.
     pub windows: &'static [&'static str],
+}
+
+impl Topic {
+    /// The guide this topic's page shows in place, when it has only one.
+    pub fn single(&self) -> Option<&'static Guide> {
+        match self.guides {
+            [only] => Some(only),
+            _ => None,
+        }
+    }
+
+    /// Every task under this topic, guide by guide.
+    #[cfg(test)]
+    pub fn tasks(&self) -> impl Iterator<Item = &'static Task> {
+        self.guides.iter().flat_map(|g| g.tasks)
+    }
+}
+
+/// Every task in the Guide.
+#[cfg(test)]
+pub fn all_tasks() -> impl Iterator<Item = &'static Task> {
+    TOPICS.iter().flat_map(Topic::tasks)
+}
+
+/// Every paragraph in the Guide.
+#[cfg(test)]
+pub fn all_paragraphs() -> impl Iterator<Item = &'static Step> {
+    TOPICS.iter().flat_map(|t| t.guides).flat_map(|g| g.body)
 }
 
 /// One glossary entry: i18n keys of the word and what it means.
@@ -127,12 +180,26 @@ const fn say(text: &'static str) -> Step {
     Step { text, names: &[], does: None }
 }
 
+const fn say_naming(text: &'static str, names: &'static [(&'static str, &'static str)]) -> Step {
+    Step { text, names, does: None }
+}
+
 const fn run(text: &'static str, line: &'static str) -> Step {
     Step { text, names: &[], does: Some(line) }
 }
 
 const fn run_naming(text: &'static str, names: &'static [(&'static str, &'static str)], line: &'static str) -> Step {
     Step { text, names, does: Some(line) }
+}
+
+/// A guide with no paragraphs of its own: its card's line says what it is about.
+const fn guide(id: &'static str, title: &'static str, line: &'static str, tasks: &'static [Task]) -> Guide {
+    Guide { id, title, line, body: &[], tasks }
+}
+
+/// A guide that explains how its thing works before its tasks.
+const fn guide_why(id: &'static str, title: &'static str, line: &'static str, body: &'static [Step], tasks: &'static [Task]) -> Guide {
+    Guide { id, title, line, body, tasks }
 }
 
 /// The topics, in the order the Topics page shows them: the tour first, then what most people come for, and how it
@@ -143,7 +210,7 @@ pub const TOPICS: &[Topic] = &[
         icon: Icon::Start,
         title: "guide.topic.start",
         intro: "guide.topic.start.intro",
-        tasks: &[
+        guides: &[guide("around", "guide.topic.start", "guide.topic.start.intro", &[
             task("guide.task.open_window", &[Step {
                 text: "guide.step.open_window",
                 // The menu's own group names, so a renamed group renames the step (operator 12-21's four groups).
@@ -157,7 +224,9 @@ pub const TOPICS: &[Topic] = &[
             ]),
             task("guide.task.notices", &[say("guide.step.notices")]),
             task("guide.task.keys", &[run_naming("guide.step.keys", &[("keybinds", "window.keybinds")], "open Keybinds")]),
-        ],
+            // Arranging windows is its own guide, under System and settings; this points there.
+            task("guide.task.arrange", &[run_naming("guide.step.arrange", &[("topic", "guide.topic.system")], "open Settings")]),
+        ])],
         windows: &["User Guide", "Notifications", "Keybinds"], // i18n-ignore — window identity keys
     },
     Topic {
@@ -165,11 +234,15 @@ pub const TOPICS: &[Topic] = &[
         icon: Icon::Apps,
         title: "guide.topic.apps",
         intro: "guide.topic.apps.intro",
-        tasks: &[
-            task("guide.task.run_app", &[run("guide.step.run_app", "open Apps")]),
-            task("guide.task.read_site", &[run("guide.step.read_site", "open Site Browser")]),
-            task("guide.task.chat", &[run("guide.step.chat.connect", "open Peer Connections"), run("guide.step.chat.start", "open Chat")]),
-            task("guide.task.follow", &[run_naming("guide.step.follow", &[("follow", "feed.follow"), ("post", "feed.compose.post")], "open Feed")]),
+        guides: &[
+            guide("run", "guide.g.apps_run", "guide.g.apps_run.line", &[
+                task("guide.task.run_app", &[run("guide.step.run_app", "open Apps")]),
+                task("guide.task.read_site", &[run("guide.step.read_site", "open Site Browser")]),
+            ]),
+            guide("people", "guide.g.apps_people", "guide.g.apps_people.line", &[
+                task("guide.task.chat", &[run("guide.step.chat.connect", "open Peer Connections"), run("guide.step.chat.start", "open Chat")]),
+                task("guide.task.follow", &[run_naming("guide.step.follow", &[("follow", "feed.follow"), ("post", "feed.compose.post")], "open Feed")]),
+            ]),
         ],
         // The File Manager first, as in the menu (operator 12-21: *"the central hub"*).
         windows: &["Files", "Apps", "Programs", "Chat", "Feed", "Site Browser"], // i18n-ignore — window identity keys
@@ -179,53 +252,118 @@ pub const TOPICS: &[Topic] = &[
         icon: Icon::Themes,
         title: "guide.topic.themes",
         intro: "guide.topic.themes.intro",
-        tasks: &[
-            task_sh(
-                "guide.task.change_theme",
-                &[run_naming("guide.step.change_theme", &[("appearance", "settings.appearance"), ("theme", "settings.theme")], "open Settings")],
-                &["cat @system/app/entity-browser/settings/ui"],
-                Some("guide.shell.settings_note"),
-            ),
-            task_sh(
-                "guide.task.make_theme",
-                &[run_naming(
-                    "guide.step.make_theme",
-                    &[("app", "theme.tab.desktop"), ("site", "theme.tab.site"), ("from", "theme.new_from")],
+        guides: &[
+            guide("app", "guide.term.app_theme", "guide.term.app_theme.means", &[
+                task_sh(
+                    "guide.task.change_theme",
+                    &[run_naming("guide.step.change_theme", &[("appearance", "settings.appearance"), ("theme", "settings.theme")], "open Settings")],
+                    &["cat @system/app/entity-browser/settings/ui"],
+                    Some("guide.shell.settings_note"),
+                ),
+                task_sh(
+                    "guide.task.make_theme",
+                    &[run_naming(
+                        "guide.step.make_theme",
+                        &[("app", "theme.tab.desktop"), ("site", "theme.tab.site"), ("from", "theme.new_from")],
+                        "open Theme Editor",
+                    )],
+                    &["ls @system/app/entity-browser/themes/", "ls @system/app/entity-browser/site-themes/"],
+                    Some("guide.shell.themes_note"),
+                ),
+            ]),
+            guide("site", "guide.term.site_theme", "guide.term.site_theme.means", &[
+                task("guide.task.edit_site_theme", &[run_naming(
+                    "guide.step.edit_site_theme",
+                    &[("sheet", "theme.site.sheet"), ("text", "theme.site.text"), ("save", "theme.site.save_text")],
                     "open Theme Editor",
-                )],
-                &["ls @system/app/entity-browser/themes/", "ls @system/app/entity-browser/site-themes/"],
-                Some("guide.shell.themes_note"),
-            ),
-            task("guide.task.edit_site_theme", &[run_naming(
-                "guide.step.edit_site_theme",
-                &[("sheet", "theme.site.sheet"), ("text", "theme.site.text"), ("save", "theme.site.save_text")],
-                "open Theme Editor",
-            )]),
-            task_sh(
-                "guide.task.theme_your_site",
-                &[run_naming("guide.step.theme_your_site", &[("site_theme", "siteeditor.theme")], "open Site Creator")],
-                &["ls @system/sites/"],
-                None,
-            ),
-            task("guide.task.read_in_theme", &[run_naming(
-                "guide.step.read_in_theme",
-                &[("show_in", "sitedir.show_in"), ("own", "theme.site_theme")],
-                "open Site Browser",
-            )]),
+                )]),
+                task_sh(
+                    "guide.task.theme_your_site",
+                    &[run_naming("guide.step.theme_your_site", &[("site_theme", "siteeditor.theme")], "open Site Creator")],
+                    &["ls @system/sites/"],
+                    None,
+                ),
+                task("guide.task.read_in_theme", &[run_naming(
+                    "guide.step.read_in_theme",
+                    &[("show_in", "sitedir.show_in"), ("own", "theme.site_theme")],
+                    "open Site Browser",
+                )]),
+            ]),
         ],
         windows: &["Settings", "Theme Editor", "Site Creator", "Site Browser"], // i18n-ignore — window identity keys
     },
+    // ⭐ Peers, in four guides (operator 12-22: *"peers is pretty complicated … doesn't cover connections, doesn't
+    // explain rendezvous, doesn't explain desktop versus peers, doesn't say anything about the different peer types"*).
     Topic {
         id: "peers",
         icon: Icon::Peers,
         title: "guide.topic.peers",
         intro: "guide.topic.peers.intro",
-        // ⭐ The menu's Peer Management group, in its order: My Peers first (operator 12-21: *"the main window"*).
-        tasks: &[
-            task("guide.task.my_peers", &[run("guide.step.my_peers", "open System Overview")]),
-            task("guide.task.meet", &[run("guide.step.meet", "open Peer Connections")]),
-            task_sh("guide.task.add_peer", &[run_naming("guide.step.add_peer", &[("add", "peers.add_a_peer")], "open Peers")], &["peer list"], None),
-            task("guide.task.identities", &[run("guide.step.identities", "open Key Manager")]),
+        guides: &[
+            guide_why(
+                "kinds",
+                "guide.g.peer_kinds",
+                "guide.g.peer_kinds.line",
+                &[
+                    say("guide.p.peer_kinds.what"),
+                    say_naming("guide.p.peer_kinds.browser", &[("browser", "mypeers.kind_browser")]),
+                    say_naming("guide.p.peer_kinds.computer", &[("computer", "mypeers.kind_computer")]),
+                    say_naming("guide.p.peer_kinds.map", &[("network", "window.system_overview")]),
+                ],
+                &[
+                    task("guide.task.my_peers", &[run("guide.step.my_peers", "open System Overview")]),
+                    task("guide.task.identities", &[run("guide.step.identities", "open Key Manager")]),
+                ],
+            ),
+            guide_why(
+                "desktop",
+                "guide.g.desktop",
+                "guide.g.desktop.line",
+                &[
+                    say("guide.p.desktop.what"),
+                    say("guide.p.desktop.browser"),
+                    say_naming("guide.p.desktop.name", &[("its_name", "sysoverview.own_name"), ("network", "window.system_overview")]),
+                ],
+                &[task("guide.task.full_access", &[
+                    run_naming(
+                        "guide.step.full_access",
+                        &[("connections", "window.peer_connections"), ("full", "peerconn.full_access")],
+                        "open Peer Connections",
+                    ),
+                    run_naming(
+                        "guide.step.full_access_back",
+                        &[("network", "window.system_overview"), ("take", "peerconn.full_access_take")],
+                        "open System Overview",
+                    ),
+                ])],
+            ),
+            guide_why(
+                "connect",
+                "guide.g.connect",
+                "guide.g.connect.line",
+                &[
+                    say("guide.p.connect.node"),
+                    say_naming("guide.p.connect.find", &[("connections", "window.peer_connections"), ("find", "peerconn.find_peers")]),
+                    say_naming("guide.p.connect.meet", &[("meet", "peerconn.meet"), ("tag", "peerconn.meet_mode_tag"), ("lobby", "peerconn.meet_mode_lobby")]),
+                    say("guide.p.connect.ice"),
+                    say_naming("guide.p.connect.requests", &[("requests", "peerconn.requests"), ("connections", "window.peer_connections")]),
+                ],
+                &[
+                    task("guide.task.connect_two", &[
+                        run_naming("guide.step.connect_two.find", &[("find", "peerconn.find_peers")], "open Peer Connections"),
+                        say_naming("guide.step.connect_two.save", &[("save", "peerconn.meet_remember"), ("name", "peerconn.name")]),
+                        run_naming("guide.step.connect_two.share", &[("share", "files.share_with")], "open Files"),
+                    ]),
+                    task("guide.task.meet", &[run("guide.step.meet", "open Peer Connections")]),
+                ],
+            ),
+            guide_why(
+                "local",
+                "guide.g.local_peers",
+                "guide.g.local_peers.line",
+                &[say("guide.p.local_peers")],
+                &[task_sh("guide.task.add_peer", &[run_naming("guide.step.add_peer", &[("add", "peers.add_a_peer")], "open Peers")], &["peer list"], None)],
+            ),
         ],
         windows: &["System Overview", "Peer Connections", "Sharing", "Peers", "Key Manager"], // i18n-ignore — window identity keys
     },
@@ -234,10 +372,26 @@ pub const TOPICS: &[Topic] = &[
         icon: Icon::Sharing,
         title: "guide.topic.sharing",
         intro: "guide.topic.sharing.intro",
-        tasks: &[
-            task("guide.task.share_folder", &[run_naming("guide.step.share_folder", &[("share", "files.share_with")], "open Files")]),
-            task("guide.task.who_sees", &[run("guide.step.who_sees", "open Sharing")]),
-            task("guide.task.get_file", &[run("guide.step.get_file", "open File Transfer")]),
+        guides: &[
+            guide_why(
+                "how",
+                "guide.g.share_how",
+                "guide.g.share_how.line",
+                &[
+                    say("guide.p.share.nothing"),
+                    say_naming("guide.p.share.what", &[("permissions", "window.sharing")]),
+                    say("guide.p.share.name"),
+                    say_naming("guide.p.share.forget", &[("connections", "window.peer_connections"), ("stop", "sharing.stop_sharing"), ("permissions", "window.sharing")]),
+                ],
+                &[
+                    task("guide.task.share_folder", &[run_naming("guide.step.share_folder", &[("share", "files.share_with")], "open Files")]),
+                    task("guide.task.who_sees", &[run("guide.step.who_sees", "open Sharing")]),
+                ],
+            ),
+            guide("files", "guide.g.share_files", "guide.g.share_files.line", &[
+                task("guide.task.get_file", &[run("guide.step.get_file", "open File Transfer")]),
+                task("guide.task.names", &[run("guide.step.names", "open Registry Browser")]),
+            ]),
         ],
         windows: &["Files", "File Transfer", "Sharing", "Registry Browser"], // i18n-ignore — window identity keys
     },
@@ -246,7 +400,7 @@ pub const TOPICS: &[Topic] = &[
         icon: Icon::Tree,
         title: "guide.topic.tree",
         intro: "guide.topic.tree.intro",
-        tasks: &[
+        guides: &[guide("tree", "guide.topic.tree", "guide.topic.tree.intro", &[
             task_sh(
                 "guide.task.see_tree",
                 &[run("guide.step.see_tree", "open Entity Tree")],
@@ -265,7 +419,7 @@ pub const TOPICS: &[Topic] = &[
                 &["cat @system/app/entity-browser/settings/ui"],
             ),
             task_shell_only("guide.task.name_peer", &[say("guide.step.name_peer")], &["pwd", "peer list"]),
-        ],
+        ])],
         windows: &["Entity Tree", "Shell", "Query Console"], // i18n-ignore — window identity keys
     },
     Topic {
@@ -273,10 +427,10 @@ pub const TOPICS: &[Topic] = &[
         icon: Icon::Making,
         title: "guide.topic.making",
         intro: "guide.topic.making.intro",
-        tasks: &[
+        guides: &[guide("making", "guide.topic.making", "guide.topic.making.intro", &[
             task("guide.task.make_site", &[run("guide.step.make_site", "open Site Creator")]),
             task_sh("guide.task.shell", &[run("guide.step.shell", "open Shell")], &["help", "help ls"], None),
-        ],
+        ])],
         windows: &[
             "Site Creator", // i18n-ignore — window identity key
             "Repositories", // i18n-ignore — window identity key
@@ -297,10 +451,10 @@ pub const TOPICS: &[Topic] = &[
         icon: Icon::Hosting,
         title: "guide.topic.hosting",
         intro: "guide.topic.hosting.intro",
-        tasks: &[
+        guides: &[guide("native", "guide.topic.hosting", "guide.topic.hosting.intro", &[
             task("guide.task.native_peer", &[run("guide.step.native_peer", "open System Overview")]),
             task("guide.task.terminal", &[run("guide.step.terminal", "open Terminal")]),
-        ],
+        ])],
         windows: &["System Overview", "Terminal"], // i18n-ignore — window identity keys
     },
     Topic {
@@ -308,9 +462,35 @@ pub const TOPICS: &[Topic] = &[
         icon: Icon::System,
         title: "guide.topic.system",
         intro: "guide.topic.system.intro",
-        tasks: &[
-            task("guide.task.preferences", &[run("guide.step.preferences", "open Settings")]),
-            task("guide.task.space", &[run("guide.step.space", "open Storage")]),
+        guides: &[
+            // ⭐ The window arrangements (operator 12-22: *"we don't explain the windowing system … desk mode …
+            // scrolling, I don't even know if you can change it on the phone"*). Each mode by its own label.
+            guide_why(
+                "windows",
+                "guide.g.windows",
+                "guide.g.windows.line",
+                &[
+                    say_naming(
+                        "guide.p.windows.where",
+                        &[("settings", "window.settings"), ("windows", "settings.windows"), ("arrangement", "settings.windowing_mode")],
+                    ),
+                    say_naming("guide.p.windows.scroll", &[("column", "settings.windowing_mode.stack"), ("row", "settings.windowing_mode.rows")]),
+                    say_naming("guide.p.windows.one", &[("one", "settings.windowing_mode.desktop")]),
+                    say_naming("guide.p.windows.tiled", &[("tiled", "settings.windowing_mode.tiled"), ("tile", "settings.tile_preset")]),
+                    say_naming("guide.p.windows.desks", &[("desks", "settings.windowing_mode.desks")]),
+                    say_naming("guide.p.windows.narrow", &[("column", "settings.windowing_mode.stack")]),
+                    say_naming("guide.p.windows.new_at", &[("new_at", "settings.new_window_at"), ("list", "windows.open_windows")]),
+                ],
+                &[task("guide.task.arrange", &[run_naming(
+                    "guide.step.arrange_settings",
+                    &[("windows", "settings.windows"), ("arrangement", "settings.windowing_mode")],
+                    "open Settings",
+                )])],
+            ),
+            guide("prefs", "guide.g.prefs", "guide.g.prefs.line", &[
+                task("guide.task.preferences", &[run("guide.step.preferences", "open Settings")]),
+                task("guide.task.space", &[run("guide.step.space", "open Storage")]),
+            ]),
         ],
         windows: &["Settings", "Storage", "System Monitor", "Access Log"], // i18n-ignore — window identity keys
     },
@@ -382,6 +562,8 @@ pub enum Page {
     #[default]
     Topics,
     Topic(&'static Topic),
+    /// ⭐ One guide in a topic: how it works, then its tasks. Under its topic.
+    Guide(&'static Topic, &'static Guide),
     /// The words, the last card under Topics.
     Glossary,
     /// FAQ & troubleshooting. A top level.
@@ -397,12 +579,20 @@ impl PartialEq for Topic {
 }
 impl Eq for Topic {}
 
+impl PartialEq for Guide {
+    fn eq(&self, other: &Self) -> bool {
+        self.id == other.id && self.title == other.title
+    }
+}
+impl Eq for Guide {}
+
 impl Page {
-    /// The page's key: `topics`, `topic/{id}`, `glossary`, `help`, `search`.
+    /// The page's key: `topics`, `topic/{id}`, `topic/{id}/{guide}`, `glossary`, `help`, `search`.
     pub fn key(self) -> String {
         match self {
             Page::Topics => "topics".into(),
             Page::Topic(t) => format!("topic/{}", t.id),
+            Page::Guide(t, g) => format!("topic/{}/{}", t.id, g.id),
             Page::Glossary => "glossary".into(),
             Page::Help => "help".into(),
             Page::Search => "search".into(),
@@ -416,7 +606,14 @@ impl Page {
             "glossary" => Page::Glossary,
             "help" => Page::Help,
             "search" => Page::Search,
-            k => k.strip_prefix("topic/").and_then(topic).map_or(Page::Topics, Page::Topic),
+            // A guide its topic shows in place, or one since removed, is its topic (`Page::of_guide`).
+            k => match k.strip_prefix("topic/").map(|rest| rest.split_once('/').unwrap_or((rest, ""))) {
+                Some((t, g)) => match topic(t) {
+                    Some(t) => t.guides.iter().find(|x| x.id == g).map_or(Page::Topic(t), |g| Page::of_guide(t, g)),
+                    None => Page::Topics,
+                },
+                None => Page::Topics,
+            },
         }
     }
 
@@ -429,7 +626,24 @@ impl Page {
     /// just take you back to the … higher level menu"*). A topic or the glossary to Topics; FAQ and the results to
     /// Topics; Topics nowhere.
     pub fn up(self) -> Page {
-        Page::Topics
+        match self {
+            Page::Guide(t, _) => Page::Topic(t),
+            _ => Page::Topics,
+        }
+    }
+
+    /// ⭐ **Where a guide is read**: its own page, or its topic's when the topic has only it ([`Topic::single`]).
+    pub fn of_guide(topic: &'static Topic, guide: &'static Guide) -> Page {
+        if topic.single().is_some() { Page::Topic(topic) } else { Page::Guide(topic, guide) }
+    }
+
+    /// The topic this page is in, if it is in one.
+    #[cfg(test)]
+    pub fn in_topic(self) -> Option<&'static Topic> {
+        match self {
+            Page::Topic(t) | Page::Guide(t, _) => Some(t),
+            _ => None,
+        }
     }
 }
 
@@ -458,8 +672,9 @@ pub struct Hit {
 }
 
 /// **Search the whole Guide** in the person's language — topic titles and intros, task titles and steps, the
-/// glossary, FAQ & troubleshooting, and the windows each topic names (their catalog line). Case-insensitive, every
-/// word of the query must appear. A task or a window leads to its topic; a word to the glossary, an answer to FAQ.
+/// guides and their paragraphs, the glossary, FAQ & troubleshooting, and the windows each topic names (their catalog
+/// line). Case-insensitive, every word of the query must appear. A guide or a task leads to where the guide is read
+/// ([`Page::of_guide`]), a window to its topic; a word to the glossary, an answer to FAQ.
 /// ⛔ **Shell lines and shell-only tasks are searched only when `shell` is on** — a hit must lead to something the
 /// person will see there. Empty query: nothing.
 pub fn search(query: &str, shell: bool) -> Vec<Hit> {
@@ -478,16 +693,26 @@ pub fn search(query: &str, shell: bool) -> Vec<Hit> {
         if matches(&format!("{title} {intro}")) {
             out.push(Hit { page: Page::Topic(topic), title: title.clone(), line: intro.clone() });
         }
-        for task in topic.tasks.iter().filter(|task| shell || !task.shell_only) {
-            let head = t(task.title);
-            let mut body: Vec<String> = task.steps.iter().map(Step::sentence).collect();
-            // Its shell lines too, for a person who shows them: searching `cat` finds the task that types it.
-            if shell {
-                body.extend(task.shell.iter().map(|l| (*l).to_string()));
-                body.extend(task.shell_note.map(t));
+        for g in topic.guides {
+            let page = Page::of_guide(topic, g);
+            let (head, line) = (t(g.title), t(g.line));
+            let body: Vec<String> = g.body.iter().map(Step::sentence).collect();
+            if topic.single().is_none() && matches(&format!("{head} {line} {}", body.join(" "))) {
+                out.push(Hit { page, title: head.clone(), line: line.clone() });
             }
-            if matches(&format!("{head} {}", body.join(" "))) {
-                out.push(Hit { page: Page::Topic(topic), title: head, line: title.clone() });
+            // The line under a task's hit names where it is: the guide, or the topic that shows it in place.
+            let under = if topic.single().is_some() { title.clone() } else { head.clone() };
+            for task in g.tasks.iter().filter(|task| shell || !task.shell_only) {
+                let head = t(task.title);
+                let mut body: Vec<String> = task.steps.iter().map(Step::sentence).collect();
+                // Its shell lines too, for a person who shows them: searching `cat` finds the task that types it.
+                if shell {
+                    body.extend(task.shell.iter().map(|l| (*l).to_string()));
+                    body.extend(task.shell_note.map(t));
+                }
+                if matches(&format!("{head} {}", body.join(" "))) {
+                    out.push(Hit { page, title: head, line: under.clone() });
+                }
             }
         }
         for name in topic.windows {
@@ -533,7 +758,12 @@ mod tests {
         let mut k = Vec::new();
         for topic in TOPICS {
             k.extend([topic.title, topic.intro]);
-            for task in topic.tasks {
+            for g in topic.guides {
+                k.extend([g.title, g.line]);
+                k.extend(g.body.iter().map(|s| s.text));
+                k.extend(g.body.iter().flat_map(|s| s.names.iter().map(|(_, key)| *key)));
+            }
+            for task in topic.tasks() {
                 k.push(task.title);
                 k.extend(task.steps.iter().map(|s| s.text));
                 k.extend(task.steps.iter().flat_map(|s| s.names.iter().map(|(_, key)| *key)));
@@ -565,7 +795,8 @@ mod tests {
     #[test]
     fn every_step_command_is_a_complete_navigate_line() {
         let registry = crate::shell::views::shell::model::registry();
-        let steps = TOPICS.iter().flat_map(|t| t.tasks).flat_map(|t| t.steps).chain(faq().map(|f| &f.answer));
+        assert!(all_paragraphs().all(|p| p.does.is_none()), "a guide's paragraph explains; a task's step does");
+        let steps = all_tasks().flat_map(|t| t.steps).chain(faq().map(|f| &f.answer));
         for line in steps.filter_map(|s| s.does) {
             let typed = classify(&registry, line).unwrap_or_else(|| panic!("{line}: no such command"));
             assert_eq!(typed.effect, Effect::Navigate, "{line}: a Guide step may only navigate unasked");
@@ -608,7 +839,7 @@ mod tests {
         let registry = crate::shell::views::shell::model::registry();
         let mut n = 0;
         for topic in TOPICS {
-            for task in topic.tasks {
+            for task in topic.tasks() {
                 for line in task.shell {
                     let typed = classify(&registry, line).unwrap_or_else(|| panic!("{line}: no such command"));
                     assert!(typed.complete, "{line}: a required parameter is missing");
@@ -640,7 +871,7 @@ mod tests {
         tokio::time::sleep(std::time::Duration::from_millis(30)).await;
 
         for topic in TOPICS {
-            for task in topic.tasks {
+            for task in topic.tasks() {
                 for line in task.shell {
                     let model = ShellModel::new(1, pid.clone());
                     model.handle_submit(line, &peers, 1, crate::adapters::entity::window_watch::WindowWatch::new().flag());
@@ -665,7 +896,18 @@ mod tests {
         for t in TOPICS {
             assert!(ids.insert(t.id), "duplicate topic id {}", t.id);
             assert_eq!(Page::from_key(&Page::Topic(t).key()), Page::Topic(t));
+            assert!(!t.guides.is_empty(), "{}: a topic with no guide", t.id);
+            let mut gids = std::collections::HashSet::new();
+            for g in t.guides {
+                assert!(gids.insert(g.id), "{}: duplicate guide id {}", t.id, g.id);
+                assert!(!g.tasks.is_empty(), "{}/{}: a guide with nothing to do", t.id, g.id);
+                let page = Page::of_guide(t, g);
+                assert_eq!(Page::from_key(&page.key()), page, "{}/{}", t.id, g.id);
+                assert_eq!(Page::from_key(&format!("topic/{}/{}", t.id, g.id)), page, "a guide's own key reads back");
+                assert_eq!(page.in_topic(), Some(t));
+            }
         }
+        assert_eq!(Page::from_key("topic/peers/gone"), Page::Topic(topic("peers").unwrap()), "a removed guide is its topic");
         for p in [Page::Topics, Page::Glossary, Page::Help, Page::Search] {
             assert_eq!(Page::from_key(&p.key()), p);
         }
@@ -680,6 +922,13 @@ mod tests {
         assert!(search("   ", false).is_empty());
         let hits = search("theme", false);
         assert!(hits.iter().any(|h| h.page == Page::Topic(topic("themes").unwrap())), "{hits:?}");
+        // ⭐ A guide's paragraph is found, and leads to the guide (operator 12-22: *"rendezvous"*, *"desk mode"*).
+        let peers = topic("peers").unwrap();
+        let connect = peers.guides.iter().find(|g| g.id == "connect").unwrap();
+        assert!(search("rendezvous", false).iter().any(|h| h.page == Page::Guide(peers, connect)), "{:?}", search("rendezvous", false));
+        let system = topic("system").unwrap();
+        let desks = crate::i18n::t("settings.windowing_mode.desks", &[]);
+        assert!(search(&desks, false).iter().any(|h| h.page.in_topic() == Some(system)), "the windows guide by a mode's name");
         assert!(hits.iter().any(|h| h.page == Page::Glossary), "the glossary's *Theme*: {hits:?}");
         let hits = search("terminal", false);
         assert!(hits.iter().any(|h| h.page == Page::Topic(topic("hosting").unwrap())), "{hits:?}");
@@ -692,16 +941,17 @@ mod tests {
     #[test]
     fn search_finds_shell_lines_only_with_the_shell_on() {
         let tree = Page::Topic(topic("tree").unwrap());
+        let themes = topic("themes");
         assert!(!search("pwd", false).iter().any(|h| h.page == tree), "a shell-only task surfaced with the shell off");
         assert!(!search("site-themes", false).iter().any(|h| h.page != Page::Glossary), "a shell line surfaced with the shell off");
         assert!(search("pwd", true).iter().any(|h| h.page == tree));
-        assert!(search("site-themes", true).iter().any(|h| h.page == Page::Topic(topic("themes").unwrap())));
+        assert!(search("site-themes", true).iter().any(|h| h.page.in_topic() == themes));
     }
 
     /// A topic carries a shell toggle only when it has something to show with it, and a shell-only task has lines.
     #[test]
     fn a_shell_only_task_has_lines() {
-        for task in TOPICS.iter().flat_map(|t| t.tasks).filter(|t| t.shell_only) {
+        for task in all_tasks().filter(|t| t.shell_only) {
             assert!(!task.shell.is_empty(), "{}: shell-only with no line to show", task.title);
         }
     }
@@ -709,11 +959,11 @@ mod tests {
     /// A step that names a control fills every slot: no `{theme}` reaches a person.
     #[test]
     fn a_step_naming_a_control_says_its_label() {
-        for step in TOPICS.iter().flat_map(|t| t.tasks).flat_map(|t| t.steps).chain(faq().map(|f| &f.answer)) {
+        for step in all_tasks().flat_map(|t| t.steps).chain(all_paragraphs()).chain(faq().map(|f| &f.answer)) {
             let said = step.sentence();
             assert!(!said.contains('{'), "{}: an unfilled slot in {said:?}", step.text);
         }
-        let theme = TOPICS.iter().flat_map(|t| t.tasks).flat_map(|t| t.steps).find(|s| s.text == "guide.step.change_theme");
+        let theme = all_tasks().flat_map(|t| t.steps).find(|s| s.text == "guide.step.change_theme");
         assert!(theme.unwrap().sentence().contains(&crate::i18n::t("settings.appearance", &[])));
     }
 

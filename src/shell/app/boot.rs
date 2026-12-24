@@ -1713,7 +1713,12 @@ impl EntityApp {
             }
             let search = web_sys::window().and_then(|w| w.location().search().ok()).unwrap_or_default();
             let links = crate::domain::open_link::expand(&crate::domain::open_link::steps_from_query(&search), layouts, &system_pid);
-            self.apply_open_links(links, &system_pid, "link");
+            // A link that opened a window is the visitor asking for THAT window, so the site overlay is set
+            // aside for this session (`SiteSurface::set_aside_for_link`; meta `-22-e` BR-22e-1). A `?site=` in the
+            // same link names the surface outright and still wins (1.5 below).
+            if self.apply_open_links(links, &system_pid, "link") {
+                self.site.set_aside_for_link();
+            }
         }
         // (1.5) Deep-link override: `?site={peer}/{site}/{page}` boots straight
         // into the site overlay at that page — the static→live round-trip ([F3]).

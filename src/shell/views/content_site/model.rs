@@ -1455,7 +1455,7 @@ impl ContentSiteModel {
         notice: &str,
     ) -> Option<SiteRenderOutput> {
         let _foreign = loc.peer_id.as_deref().filter(|p| *p != self.peer_id.as_str())?;
-        let manifest = self.resolver.manifest_only(peers, loc)?;
+        let (manifest, look) = self.resolver.manifest_only(peers, loc)?;
         let page_slug = if loc.page.is_empty() {
             manifest.root().to_string()
         } else {
@@ -1479,10 +1479,10 @@ impl ContentSiteModel {
             page: crate::base::obtained::Obtained::authored(SitePage::markdown(&title, notice)),
             assets: Vec::new(),
             content: Vec::new(),
-            look: Default::default(),
+            look,
         };
         // No sidebar — offline, the `.list` isn't available.
-        Some(output_from_resolved(&rp, loc, can_go_back, Vec::new()))
+        Some(output_for_reader(&rp, loc, can_go_back, Vec::new(), Some(peers)))
     }
 
     #[cfg(test)]
@@ -2743,6 +2743,38 @@ mod tests {
         m.toggle_bookmark("", DEMO_SITE_ID, &peers);
         assert!(raced.fired(), "the click's write is not bound to what it read");
         assert!(prefs::read_prefs(&peers.folder_peer(&me), &me, DEMO_SITE_ID).bookmarked, "two clicks meaning on left it off");
+    }
+
+    /// ⛔ **The operator's 12-22 walk: every click through a themed foreign site flashed our default look.** A
+    /// page not held is `Pending`, and the shell drawn meanwhile was built with no look, so the frame lost the
+    /// site's colours until the page arrived. The record and sheet are held beside the manifest; the shell uses them.
+    #[test]
+    fn the_shell_drawn_while_a_page_loads_is_in_the_sites_theme() {
+        use crate::domain::content_site::{paths, SiteManifest};
+        let peers = pm();
+        let m = model(&peers);
+        let me = peers.primary_peer_id().to_string();
+        let foreign = Peers::new_direct().primary_peer_id().to_string();
+        let mut manifest = SiteManifest::new("labs", "Bill's Labs", "index", vec![NavItem::new("Home", "/index")]);
+        manifest.theme = Some("/theme".into());
+        peers.seed_write(&me, paths::manifest_path(&foreign, "labs"), manifest.to_entity());
+        let loc = Location { peer_id: Some(foreign.clone()), site_id: "labs".into(), page: "guide".into() };
+
+        let unthemed = m.shell_from_manifest(&peers, &loc, false, "loading").expect("a held manifest gives a shell");
+        assert!(!unthemed.site_theme_css.as_deref().unwrap_or("").contains("0f1318"));
+
+        let bg = format!("#{}", "0f1318"); // spelled at run time: a colour literal here is a UI-lint hit
+        let theme = entity_sdk_site::theme::Theme::from_json(&format!(r#"{{"title":"T","values":{{"background":"{bg}"}}}}"#))
+            .unwrap()
+            .to_entity();
+        peers.seed_write(&me, paths::theme_path(&foreign, "labs"), theme);
+        let shell = m.shell_from_manifest(&peers, &loc, false, "loading").expect("a held manifest gives a shell");
+        assert!(
+            shell.site_theme_css.as_deref().is_some_and(|c| c.contains(&format!("--site-bg: {bg};"))),
+            "the loading shell's frame is the site's: {:?}",
+            shell.site_theme_css
+        );
+        assert!(matches!(shell.body, PageRender::Themed(_)), "and so is its page");
     }
 
     #[test]

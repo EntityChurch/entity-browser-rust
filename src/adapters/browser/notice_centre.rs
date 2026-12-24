@@ -46,6 +46,58 @@ pub fn show_blocking(banner_id: &str, title: &str, body: &str) {
     add(&entry_id(banner_id), banner_id, title, body, Rank::Blocking);
 }
 
+/// ⭐ **A fact that asks something of the person, in the centre and nowhere else** (operator 12-21: a device
+/// waiting is a notification, not a bar across every window). Listed with the blocking facts, with one button
+/// that does what the fact asks, and **counted by the bell while it holds** (`data-needs`, [`recount`]). Its
+/// closure is returned for the caller to own (AP1); replacing the entry drops the old one with it.
+#[cfg(target_arch = "wasm32")]
+pub fn show_needing(
+    id: &str,
+    title: &str,
+    body: &str,
+    button: (&str, &str),
+    data: &[(&str, String)],
+    on_click: std::rc::Rc<dyn Fn()>,
+) -> Option<wasm_bindgen::closure::Closure<dyn FnMut()>> {
+    add(id, id, title, body, Rank::Blocking);
+    let doc = web_sys::window().and_then(|w| w.document())?;
+    let entry = doc.get_element_by_id(id)?;
+    let _ = entry.set_attribute("data-needs", "");
+    for (k, v) in data {
+        let _ = entry.set_attribute(k, v);
+    }
+    let row = doc.create_element("div").ok()?;
+    let _ = row.set_attribute("class", "notice-entry-actions");
+    let btn = doc.create_element("button").ok()?;
+    let _ = btn.set_attribute("type", "button");
+    let _ = btn.set_attribute("data-field", button.1);
+    btn.set_text_content(Some(button.0));
+    let closure = wasm_bindgen::closure::Closure::<dyn FnMut()>::new(move || {
+        // The centre is a popover: acting closes it, as a click outside would.
+        if let Some(c) = web_sys::window().and_then(|w| w.document()).and_then(|d| d.get_element_by_id("notice-centre"))
+        {
+            if let Some(f) = js_sys::Reflect::get(&c, &"hidePopover".into()).ok().and_then(|f| f.dyn_into::<js_sys::Function>().ok()) {
+                let _ = f.call0(&c);
+            }
+        }
+        on_click()
+    });
+    let _ = btn.add_event_listener_with_callback("click", closure.as_ref().unchecked_ref());
+    let _ = row.append_child(&btn);
+    let _ = entry.append_child(&row);
+    recount();
+    Some(closure)
+}
+
+/// The fact `id` ([`show_needing`]) stopped holding.
+#[cfg(target_arch = "wasm32")]
+pub fn remove_needing(id: &str) {
+    if let Some(el) = web_sys::window().and_then(|w| w.document()).and_then(|d| d.get_element_by_id(id)) {
+        el.remove();
+    }
+    recount();
+}
+
 /// The banner `banner_id` stopped holding: its entry goes with it.
 #[cfg(target_arch = "wasm32")]
 pub fn remove_blocking(banner_id: &str) {
@@ -225,14 +277,15 @@ pub fn clear_events() {
     recount();
 }
 
-/// The bell's count: the unseen events. `data-count` on `#notice-bell` (drawn by CSS), absent at zero.
+/// The bell's count: the unseen events, and the facts that ask something of the person ([`show_needing`]).
+/// `data-count` on `#notice-bell` (drawn by CSS), absent at zero.
 #[cfg(target_arch = "wasm32")]
 pub fn recount() {
     let Some(doc) = web_sys::window().and_then(|w| w.document()) else { return };
     let Some(bell) = doc.get_element_by_id(BELL_ID) else { return };
     let n = doc
         .get_element_by_id(LIST_ID)
-        .and_then(|l| l.query_selector_all(":scope > [data-unseen]").ok())
+        .and_then(|l| l.query_selector_all(":scope > [data-unseen], :scope > [data-needs]").ok())
         .map_or(0, |all| all.length());
     if n == 0 {
         let _ = bell.remove_attribute("data-count");

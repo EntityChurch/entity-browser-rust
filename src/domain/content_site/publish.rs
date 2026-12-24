@@ -310,6 +310,11 @@ pub fn run(args: &[String]) -> ExitCode {
     let repo_raw: Vec<String> =
         args.iter().filter_map(|a| a.strip_prefix("--repo=").map(str::to_string)).collect();
     let repo_store: Option<PathBuf> = args.iter().find_map(|a| a.strip_prefix("--repo-store=").map(PathBuf::from));
+    // `--builds=<repository id>` or `--builds=<peer>/<repository id>` (repeatable), the sixth axis
+    // (`B-407` BR-18d-2): that repository's builds, from the same store a domain build writes
+    // (`backend/src/domain_build.rs`). Only what is named is published.
+    let builds_raw: Vec<String> =
+        args.iter().filter_map(|a| a.strip_prefix("--builds=").map(str::to_string)).collect();
     // `--prefix=<path>` is the per-peer hosting scope: everything (`.html`
     // projection, `.bin` content data, deployment-config origin) nests under
     // `{out}/{PREFIX}/…`. Empty (the default) = the domain root, byte-identical
@@ -401,6 +406,20 @@ pub fn run(args: &[String]) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    let builds_flags = match builds_raw.iter().map(|r| publisher_repos::parse_builds_flag(r)).collect::<Result<Vec<_>, _>>() {
+        Ok(f) => f,
+        Err(e) => {
+            eprintln!("publish --builds: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    if !builds_flags.is_empty() && site_shaped {
+        eprintln!(
+            "publish --builds: builds are published as entities, which {} does not emit — drop one.",
+            if bare_root { "--bare-root" } else { "--html-only" }
+        );
+        return ExitCode::FAILURE;
+    }
     if !repo_flags.is_empty() && site_shaped {
         eprintln!(
             "publish --repo: a repository is published as entities, which {} does not emit — drop one.",
@@ -627,7 +646,8 @@ pub fn run(args: &[String]) -> ExitCode {
     };
 
     let carries_nothing = repo_flags.is_empty()
-        && crate::domain::publish_axes::axes(&peer_id, &sites, &app_sets, feed.as_ref(), &mirrors, None)
+        && builds_flags.is_empty()
+        && crate::domain::publish_axes::axes(&peer_id, &sites, &app_sets, feed.as_ref(), &mirrors, None, None)
             .iter()
             .all(|a| a.incoming() == 0);
     if sites.is_empty() && (site_shaped || carries_nothing) {
@@ -739,6 +759,7 @@ pub fn run(args: &[String]) -> ExitCode {
             feed.as_ref(),
             &mirrors,
             &repo_flags.iter().map(|f| f.id.as_str().to_string()).collect::<Vec<_>>(),
+            builds_flags.len(),
             !html_only,
         );
     }
@@ -782,7 +803,7 @@ pub fn run(args: &[String]) -> ExitCode {
         };
         // The repositories are kept (a version when a directory changed) before the clean, so a
         // repository that cannot be kept stops the publish with the projection untouched.
-        let repos = if repo_flags.is_empty() {
+        let repos = if repo_flags.is_empty() && builds_flags.is_empty() {
             None
         } else {
             let now = published_at.unwrap_or_else(|| {
@@ -791,12 +812,12 @@ pub fn run(args: &[String]) -> ExitCode {
             let root = repo_store
                 .clone()
                 .unwrap_or_else(|| publisher_repos::default_root(&entity_sdk::peer_folders::data_root(None)));
-            match publisher_repos::keep_and_plan(&publisher_key, &root, &repo_flags, now) {
+            match publisher_repos::keep_and_plan(&publisher_key, &root, &repo_flags, &builds_flags, now) {
                 Ok(kept) => {
                     for line in &kept.report {
                         eprintln!("publish --repo: {line}");
                     }
-                    Some(kept.publication)
+                    Some(kept)
                 }
                 Err(e) => {
                     eprintln!("publish --repo: {e}");
@@ -815,7 +836,8 @@ pub fn run(args: &[String]) -> ExitCode {
             &app_sets,
             feed.as_ref(),
             &mirrors,
-            repos.as_ref(),
+            repos.as_ref().filter(|_| !repo_flags.is_empty()).map(|k| &k.publication),
+            repos.as_ref().map(|k| &k.builds),
             publisher_key,
             strict_links,
             published_at,
@@ -3047,6 +3069,7 @@ fn run_plan(
     feed: Option<&crate::domain::feed::feed_tree::OwnedFeed>,
     mirrors: &[crate::domain::feed::feed_mirror::MirrorPlan],
     repo_ids: &[String],
+    builds_named: usize,
     emit_bin: bool,
 ) -> ExitCode {
     // Bare-root renders ONE site at the domain root and owns no `sites/{peer}/`
@@ -3202,11 +3225,21 @@ fn run_plan(
         Vec::new()
     };
 
+    // The builds (`B-407`): the clean covers `{peer}/app/builds/**`, so a publish naming none removes
+    // every published run and record. Whether one named still carries each is the store's, read at publish.
+    let builds_removed = emit_bin
+        && builds_named == 0
+        && paths::prefixed_root(out_dir, prefix).join(peer_id).join("app/builds").is_dir();
+    if builds_removed {
+        eprintln!("publish --plan: published builds present, none named — REMOVED (pass --builds=<repository id> to keep them)");
+    }
+
     if removed.is_empty()
         && app_removed.is_empty()
         && feed_removed == 0
         && mirrors_removed == 0
         && repos_removed.is_empty()
+        && !builds_removed
     {
         // ⭐ **The verdict, not just the counts.** A bare *"nothing would be
         // removed"* is the sentence the release-coordination seat's `B-5` is
@@ -3285,6 +3318,7 @@ fn run_projection(
     feed: Option<&crate::domain::feed::feed_tree::OwnedFeed>,
     mirrors: &[crate::domain::feed::feed_mirror::MirrorPlan],
     repos: Option<&entity_sdk_repos::publish::Publication>,
+    builds: Option<&entity_sdk_builds_handler::publish::Publication>,
     publisher_key: entity_crypto::Keypair,
     strict_links: bool,
     // `--published-at=<ms>`, or `None` for the wall clock — see
@@ -3472,7 +3506,7 @@ fn run_projection(
         // An axis with nothing to publish is not an error — most publishers use
         // one convention — so a `None` report line is silence, not a skip that
         // needs explaining.
-        for axis in crate::domain::publish_axes::axes(peer_id, sites, app_sets, feed, mirrors, repos) {
+        for axis in crate::domain::publish_axes::axes(peer_id, sites, app_sets, feed, mirrors, repos, builds) {
             match axis.project(out_dir, peer_id, prefix, &mut root) {
                 Ok(Some(line)) => println!("  {line}"),
                 Ok(None) => {}
@@ -5746,6 +5780,40 @@ mod tests {
         // about the omission, not about feeds existing.
         assert_eq!(call(&["--plan", &with_feed]), ExitCode::SUCCESS);
 
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    /// meta `-21-y` §2: **a publish naming no builds removes the builds published before**, so the plan
+    /// of one EXITS destructive, as an omitted feed's does, and is never a reassuring zero. What a
+    /// runsheet's `PLAN=1` gates on. Falsify: drop `!builds_removed` from the verdict ⇒ `SUCCESS`, RED.
+    #[test]
+    fn a_plan_that_omits_the_builds_exits_destructive() {
+        let tmp = std::env::temp_dir().join(format!("entity-publish-plan-builds-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+        let out = tmp.join("out");
+        let call = |extra: &[&str]| {
+            let mut args = vec![
+                "publish".to_string(),
+                "--demo-sites".into(),
+                out.to_string_lossy().to_string(),
+                "--demo-identity".into(),
+            ];
+            args.extend(extra.iter().map(|s| s.to_string()));
+            run(&args)
+        };
+        assert_eq!(call(&[]), ExitCode::SUCCESS);
+        assert_eq!(call(&["--plan"]), ExitCode::SUCCESS, "precondition: no builds, nothing removed");
+        // A builds axis an earlier publish projected (its contents are the store's; presence is the fact).
+        let pid = entity_crypto::Keypair::from_seed(DEMO_PUBLISH_SEED).peer_id().to_string();
+        let builds = out.join(&pid).join("app/builds");
+        std::fs::create_dir_all(&builds).unwrap();
+        assert_eq!(
+            call(&["--plan"]),
+            ExitCode::from(PLAN_DESTRUCTIVE_EXIT),
+            "a plan that names no builds over published ones must not report a safe publish"
+        );
+        assert!(builds.is_dir(), "the plan wrote nothing");
         let _ = std::fs::remove_dir_all(&tmp);
     }
 

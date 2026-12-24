@@ -1,7 +1,7 @@
 //! **A live fact at the top of the layout, whatever window is open** — the one
-//! banner body the desktop's app-wide watchers share: a device waiting
-//! (`device_authorizations`, `B-107`) and B gone silent (`backend_silence`,
-//! `B-223`).
+//! banner body the desktop's app-wide watchers share: B gone silent
+//! (`backend_silence`, `B-223`). (A device waiting moved to the notification
+//! centre, 12-21: `notice_centre::show_needing`.)
 //!
 //! Present while the fact holds, **gone when it does not**, and replaced in
 //! place by id — and **listed in the notification centre for exactly as long**
@@ -61,8 +61,9 @@ pub fn show(banner: &TopBanner<'_>, on_click: std::rc::Rc<dyn Fn()>) -> Option<w
     let _ = el.set_attribute(
         "style",
         "display:flex;align-items:center;gap:12px;padding:8px 14px;\
-         background:var(--surface-warn, #3a2a00);color:var(--text, #eee);\
-         border-bottom:1px solid var(--border-warn, #a80);\
+         background:var(--surface-header, #1e1e3e);\
+         background:color-mix(in srgb, var(--status-warn, #d8b24a) 18%, var(--surface-header, #1e1e3e));\
+         color:var(--text, #eee);border-bottom:1px solid var(--status-warn, #d8b24a);\
          font:13px/1.4 system-ui,-apple-system,sans-serif;",
     );
     if let Ok(text) = doc.create_element("span") {

@@ -783,6 +783,8 @@ dependencies = [
  "entity-handler",
  "entity-sdk-convention",
  "entity-sdk-dispatch",
+ "entity-sdk-feed",
+ "entity-sdk-port",
 ]
 
 [[package]]
@@ -1521,6 +1523,7 @@ dependencies = [
  "entity-sdk",
  "entity-sdk-content-handler",
  "entity-sdk-dispatch",
+ "entity-sdk-file-bundle",
  "entity-sdk-published",
  "entity-sdk-records",
  "entity-sdk-repos",
@@ -1871,6 +1874,7 @@ dependencies = [
  "entity-store",
  "entity-tree",
  "entity-types",
+ "futures-util",
  "tracing",
 ]
 

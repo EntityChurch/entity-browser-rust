@@ -53,6 +53,9 @@ pub const FORGET_ASK_EVENT: &str = "mypeers_forget_ask";
 pub const FULL_ACCESS_EVENT: &str = "mypeers_full_access";
 /// Close the open form, or what the last press said.
 pub const PANEL_CLOSE_EVENT: &str = "mypeers_panel_close";
+/// *Its name* on a computer's Status card (`B-441`): `"{peer}\x1f{name}"`, asked of that computer as
+/// `Setting::Name`.
+pub const OWN_NAME_EVENT: &str = "sb_set_name";
 /// Apply a remedy. `value` is the remedy's stable key
 /// ([`crate::shell::doctor::Remedy::key`]) — resolved through `Remedy::from_key`,
 /// which returns `None` for anything unrecognised rather than guessing.
@@ -237,9 +240,11 @@ impl SystemOverviewWindow {
         #[cfg(not(target_arch = "wasm32"))]
         let pause = || std::future::ready(());
         let mirrored = host.clone();
+        // ⭐ `B-441`: a computer just renamed is read back at once, so its label says the new name.
+        let keep = crate::adapters::connectivity::self_names::own_writer(peers);
         // ~30 reads: a restart is a few seconds, and the reconnect after it up to ~10.
         crate::shell::windowing::act::act(
-            async move { entity_browser_host_settings::set_and_confirm(&dispatch, &host, &setting, 30, pause).await },
+            async move { entity_browser_host_settings::set_and_confirm_keeping(&dispatch, keep, &host, &setting, 30, pause).await },
             move |done: Result<entity_browser_host_settings::Confirmation, String>| {
                 let host = mirrored;
                 // Applied: the row keeps *turning on/off* until the mirror written here repaints it
@@ -306,6 +311,12 @@ impl WindowView for SystemOverviewWindow {
             // ⭐ **B's settings are asked of B, by grant** (`B-376`): the level, the rendezvous,
             // the app server and port mapping are one call, `app/host-settings` `set`, on the peer
             // whose settings the window shows, from the WebView peer or a browser peer alike.
+            // ⭐ `B-441`: what the computer calls itself — asked of it, written by it.
+            OWN_NAME_EVENT => {
+                if let Some((pid, name)) = value.split_once('\u{1f}') {
+                    self.change_setting(peers, pid.to_string(), entity_browser_host_settings::Setting::Name(name.to_string()));
+                }
+            }
             "sb_set_level" => {
                 if let Some(host) = self.model.settings_host() {
                     self.change_setting(peers, host, entity_browser_host_settings::Setting::LogLevel(value.clone()));

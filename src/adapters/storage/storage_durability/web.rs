@@ -141,12 +141,12 @@ pub fn show_storage_banner(status: BootStorageStatus, in_tauri: bool) {
         // same as Worker mode. The tiny abrupt-kill window is covered by
         // checkpoint-flush on identity ops.
         BootStorageStatus::DurableDirectIdb => return,
-        BootStorageStatus::EphemeralDirect => ("durability.ephemeral_direct", "#3a2e10", "#9a7d22"),
+        BootStorageStatus::EphemeralDirect => ("durability.ephemeral_direct", "var(--surface-header, #1e1e3e);background:color-mix(in srgb, var(--status-warn, #d8b24a) 18%, var(--surface-header, #1e1e3e))", "var(--status-warn, #9a7d22)"),
         BootStorageStatus::DowngradedToDirect => {
-            ("durability.storage_unavailable", "#4a1e1e", "#a23a3a")
+            ("durability.storage_unavailable", "var(--surface-header, #1e1e3e);background:color-mix(in srgb, var(--status-err, #a23a3a) 18%, var(--surface-header, #1e1e3e))", "var(--status-err, #a23a3a)")
         }
         BootStorageStatus::SecondaryTabEphemeral => {
-            ("durability.secondary_tab", "#3a2e10", "#9a7d22")
+            ("durability.secondary_tab", "var(--surface-header, #1e1e3e);background:color-mix(in srgb, var(--status-warn, #d8b24a) 18%, var(--surface-header, #1e1e3e))", "var(--status-warn, #9a7d22)")
         }
     };
     let msg = crate::i18n::t(key, &[]);
@@ -195,7 +195,7 @@ pub fn refuse_newer_profile(found: u32) {
         "style",
         "position:fixed;inset:0;display:flex;flex-direction:column;justify-content:center;\
          gap:14px;padding:32px max(32px, calc(50% - 300px));background:var(--bg, #14161a);\
-         color:var(--fg, #e8e8e8);font:15px/1.5 system-ui,-apple-system,sans-serif;z-index:2147483647;",
+         color:var(--text, #e8e8e8);font:15px/1.5 system-ui,-apple-system,sans-serif;z-index:2147483647;",
     );
     for (tag, text) in [
         ("h1", crate::i18n::t("profile.newer.title", &[])),
@@ -289,7 +289,7 @@ pub(crate) fn inject_banner_with_id(id: &str, msg: &str, bg: &str, border: &str)
         "style",
         &format!(
             "display:flex;align-items:center;gap:12px;padding:8px 14px;background:{bg};\
-             color:#eee;border-bottom:1px solid {border};\
+             color:var(--text, #eee);border-bottom:1px solid {border};\
              font:13px/1.4 system-ui,-apple-system,sans-serif;"
         ),
     );
@@ -305,7 +305,7 @@ pub(crate) fn inject_banner_with_id(id: &str, msg: &str, bg: &str, border: &str)
         btn.set_text_content(Some(&crate::i18n::t("btn.dismiss", &[])));
         let _ = btn.set_attribute(
             "style",
-            "padding:3px 10px;cursor:pointer;background:transparent;color:#eee;\
+            "padding:3px 10px;cursor:pointer;background:transparent;color:inherit;\
              border:1px solid currentColor;border-radius:4px;font-size:12px;",
         );
         // Inline JS — no Rust Closure to manage/leak (D12 / AP1). Walks up to
@@ -446,8 +446,9 @@ fn render_save_banner(verdict: &SaveVerdict) {
     let _ = banner.set_attribute(
         "style",
         "display:flex;align-items:center;gap:12px;padding:8px 14px;\
-         background:var(--surface-danger, #4a1e1e);color:var(--text, #eee);\
-         border-bottom:1px solid var(--border-danger, #a23a3a);\
+         background:var(--surface-header, #1e1e3e);\
+         background:color-mix(in srgb, var(--status-err, #a23a3a) 18%, var(--surface-header, #1e1e3e));\
+         color:var(--text, #eee);border-bottom:1px solid var(--status-err, #a23a3a);\
          font:13px/1.4 system-ui,-apple-system,sans-serif;",
     );
     banner.set_text_content(Some(&msg));

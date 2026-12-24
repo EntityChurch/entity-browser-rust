@@ -19,6 +19,7 @@ use crate::shell::dom::theme;
 use crate::shell::dom::util::{self, DomCtx};
 use crate::shell::dom::xterm::Xterm;
 use crate::shell::views::terminal::echo::{Echo, EchoClock};
+use crate::shell::views::terminal::predict::{Predictor, EXPIRE_MS, SLOW_ECHO_MS};
 use crate::shell::views::terminal::{Offer, HANG_UP_EVENT, OPEN_EVENT};
 
 /// One open shell's screen on the page: an element kept across redraws, and the xterm inside it,
@@ -27,6 +28,11 @@ pub struct Pane {
     session: Rc<Session>,
     /// Each keystroke to the first output after it (`B-426`): what the status line says of this link.
     echo: Rc<RefCell<EchoClock>>,
+    /// Keys drawn before their echo comes back, on a slow link (`B-426`, mosh's prediction).
+    predict: RefCell<Predictor>,
+    me: std::rc::Weak<Pane>,
+    /// Takes unconfirmed guesses back ([`Predictor::expire`]); scheduled after each guess.
+    _on_expire: Closure<dyn FnMut()>,
     screen: Element,
     term: RefCell<Option<Xterm>>,
     observer: Option<web_sys::ResizeObserver>,
@@ -42,9 +48,9 @@ impl Pane {
         util::set_attr(&screen, crate::shell::dom::morph::KEEP, "");
         Rc::new_cyclic(|me: &std::rc::Weak<Pane>| {
             // The element's size changed: fit xterm to it, which reports the cells to the session.
-            let me = me.clone();
+            let resizing = me.clone();
             let on_resize = Closure::wrap(Box::new(move || {
-                let Some(p) = me.upgrade() else { return };
+                let Some(p) = resizing.upgrade() else { return };
                 let opened = p.term.borrow().is_some();
                 if opened {
                     if let Some(t) = p.term.borrow().as_ref() {
@@ -58,7 +64,27 @@ impl Pane {
             if let Some(o) = &observer {
                 o.observe(&screen);
             }
-            Pane { session, echo: Rc::default(), screen, term: RefCell::new(None), observer, _on_resize: Some(on_resize) }
+            let expiring = me.clone();
+            let on_expire = Closure::wrap(Box::new(move || {
+                let Some(p) = expiring.upgrade() else { return };
+                let undo = p.predict.borrow_mut().expire(crate::base::clock::now_ms());
+                if !undo.is_empty() {
+                    if let Some(t) = p.term.borrow().as_ref() {
+                        t.write(&undo);
+                    }
+                }
+            }) as Box<dyn FnMut()>);
+            Pane {
+                session,
+                echo: Rc::default(),
+                predict: RefCell::default(),
+                me: me.clone(),
+                _on_expire: on_expire,
+                screen,
+                term: RefCell::new(None),
+                observer,
+                _on_resize: Some(on_resize),
+            }
         })
     }
 
@@ -72,11 +98,15 @@ impl Pane {
             return;
         }
         let Some(el) = self.screen.dyn_ref::<web_sys::HtmlElement>() else { return };
-        let (typing, echo) = (self.session.clone(), self.echo.clone());
+        let (typing, echo, me) = (self.session.clone(), self.echo.clone(), self.me.clone());
         let sizing = self.session.clone();
         let on_keys = move |bytes: &[u8]| {
-            echo.borrow_mut().typed(crate::base::clock::now_ms());
+            let now = crate::base::clock::now_ms();
+            echo.borrow_mut().typed(now);
             typing.type_bytes(bytes);
+            if let Some(p) = me.upgrade() {
+                p.predicted(bytes, now);
+            }
         };
         match Xterm::open(el, on_keys, move |cols, rows| sizing.resize(cols, rows)) {
             Ok(t) => {
@@ -90,11 +120,30 @@ impl Pane {
         }
     }
 
-    /// ⭐ **What the program printed**, onto the screen (`pushed`: the doorbell carried it). Returns whether
-    /// the echo the status line shows moved.
+    /// A key was typed: on a slow link, draw it at once (`predict`), and take it back if no echo confirms it.
+    fn predicted(&self, bytes: &[u8], now: f64) {
+        let term = self.term.borrow();
+        let Some(t) = term.as_ref() else { return };
+        let slow = self.echo.borrow().echo().is_some_and(|e| e.ms >= SLOW_ECHO_MS);
+        let ahead = self.predict.borrow().pending();
+        let draw = self.predict.borrow_mut().typed(bytes, t.screen_for_prediction(ahead), slow, now);
+        if draw.is_empty() {
+            return;
+        }
+        t.write(&draw);
+        if let Some(w) = web_sys::window() {
+            let _ = w.set_timeout_with_callback_and_timeout_and_arguments_0(
+                self._on_expire.as_ref().unchecked_ref(),
+                EXPIRE_MS as i32 + 10,
+            );
+        }
+    }
+
+    /// ⭐ **What the program printed**, onto the screen (`pushed`: the doorbell carried it), with any keys drawn
+    /// ahead of it taken back first ([`Predictor::output`]). Returns whether the echo the status line shows moved.
     pub fn write(&self, bytes: &[u8], pushed: bool) -> bool {
         match self.term.borrow().as_ref() {
-            Some(t) => t.write(bytes),
+            Some(t) => t.write(&self.predict.borrow_mut().output(bytes)),
             None => return false,
         }
         self.echo.borrow_mut().shown(crate::base::clock::now_ms(), pushed)
@@ -139,14 +188,20 @@ pub fn render(
     let status = util::create_element("div");
     util::set_attr(&status, "style", theme::ROW_INLINE);
     match session {
-        None => match offers.first() {
-            None => util::append(&body, &components::empty(&t("terminal.none", &[]))),
-            Some(o) => {
+        // ⭐ **Every computer that offers a shell, one row each** (operator 12-21 (r): two desktops connected, the
+        // window offered only the first — it drew `offers.first()`).
+        None if offers.is_empty() => util::append(&body, &components::empty(&t("terminal.none", &[]))),
+        None => {
+            for o in offers {
+                let row = util::create_element("div");
+                util::set_attr(&row, "style", theme::ROW_INLINE);
+                util::set_attr(&row, "data-field", "terminal-offer");
+                util::set_attr(&row, "data-host", &o.host);
                 let line = util::create_element("span");
                 util::set_text(&line, &t("terminal.on_host", &[("program", &o.program), ("peer", &name(&o.host))]));
-                util::append(&status, &line);
+                util::append(&row, &line);
                 util::append(
-                    &status,
+                    &row,
                     &components::button_value(
                         ctx,
                         &t("terminal.open", &[]),
@@ -155,8 +210,9 @@ pub fn render(
                         &format!("{}\u{1f}{}", o.host, o.program),
                     ),
                 );
+                util::append(&body, &row);
             }
-        },
+        }
         Some(s) => {
             let line = util::create_element("span");
             util::set_text(&line, &t("terminal.on_host", &[("program", s.program()), ("peer", &name(s.host()))]));
@@ -195,8 +251,8 @@ pub fn render(
                     &components::button(ctx, &t("terminal.hang_up", &[]), components::ButtonKind::Small, HANG_UP_EVENT),
                 ),
                 State::Ended(_) | State::Failed(_) => {
-                    let again = offers.iter().find(|o| o.host == s.host()).or(offers.first());
-                    if let Some(o) = again {
+                    // Again on THIS computer only: another one is a row of its own once this shell is closed.
+                    if let Some(o) = offers.iter().find(|o| o.host == s.host()) {
                         util::append(
                             &status,
                             &components::button_value(

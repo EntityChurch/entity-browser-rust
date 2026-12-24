@@ -470,13 +470,25 @@ pub fn hosts(peers: &Peers, system_pid: &str) -> Vec<(String, Whose)> {
 }
 
 /// The host a new window opens on: the first native peer this device manages, which is where
-/// builds run, and this device when it manages none.
-pub fn first_host(hosts: &[(String, Whose)], system_pid: &str) -> String {
+/// builds run; else **the peer this origin serves** (`here`, `repos::served_here`), whose published
+/// builds a visitor came for (`B-450`: the operator's Builds *"just doesn't show anything"* — it
+/// opened on the visitor's own browser); and this device when there is neither.
+pub fn first_host(hosts: &[(String, Whose)], system_pid: &str, here: Option<&str>) -> String {
     hosts
         .iter()
         .find(|(_, w)| *w == Whose::NativePeer)
+        .or_else(|| hosts.iter().find(|(p, _)| Some(p.as_str()) == here))
         .map(|(p, _)| p.clone())
         .unwrap_or_else(|| system_pid.to_string())
+}
+
+/// ⭐ **Where `host` is read from**: `None` live, when this page reaches it; else the origin its
+/// publication is served at (DX §6.2's order, as [`BuildsWindow::pick`] and the Repositories window
+/// pick). A window that opens on a published host takes the same road (`B-450`: it opened live on
+/// the peer served here, and its runs sat on *Loading…*).
+pub fn origin_of(peers: &Peers, system_pid: &str, host: &str) -> Option<String> {
+    let live = hosts(peers, system_pid).iter().any(|(p, w)| p == host && *w != Whose::Published);
+    (!live).then(|| crate::domain::content_site::origins::get_origin(peers, system_pid, host)).flatten()
 }
 
 /// What the records about an output are evidence of: each read (`review::read`), grouped by key, and
@@ -500,14 +512,15 @@ impl BuildsWindow {
             scope: crate::shell::windowing::window::WindowScope::System,
             create: |id, _peer_id, pm| {
                 let sys = pm.system_peer_id().to_string();
-                let host = first_host(&hosts(pm, &sys), &sys);
+                let host = first_host(&hosts(pm, &sys), &sys, crate::shell::views::repos::served_here(pm, &sys).as_deref());
+                let origin = origin_of(pm, &sys, &host);
                 let pressed_here = last_press().0 > 0 && last_press().1 == host;
                 let seen_grant = crate::adapters::connectivity::grant_follower::held_token(pm, &sys, &host);
                 let mut window = BuildsWindow {
                     window_id: id,
                     peer_id: sys.clone(),
                     watch: WindowWatch::new(),
-                    state: Rc::new(RefCell::new(State::on(host))),
+                    state: Rc::new(RefCell::new(State { origin, ..State::on(host) })),
                     seen_press: last_press().0,
                     seen_started: last_started().0,
                     seen_grant,
@@ -538,6 +551,9 @@ impl BuildsWindow {
                 // …and what this page holds on each: a changed grant reads again (`tick`).
                 pm.watch_prefix(&mut window.watch, &sys, crate::app_paths::held_grants_prefix(crate::app_paths::APP_ID, &sys));
                 window.load(pm);
+                // A publisher known only from the deployment is named by its registry (`B-450`).
+                let dirty = window.watch.flag();
+                crate::shell::registry_names::start_pass(pm, Some(id), move || dirty.mark());
                 Box::new(window)
             },
         }
@@ -627,7 +643,8 @@ impl BuildsWindow {
     fn follow_grants(&mut self, peers: &Peers) {
         let host = self.state.borrow().host.clone();
         if !self.picked && host == self.peer_id {
-            let first = first_host(&hosts(peers, &self.peer_id), &self.peer_id);
+            let here = crate::shell::views::repos::served_here(peers, &self.peer_id);
+            let first = first_host(&hosts(peers, &self.peer_id), &self.peer_id, here.as_deref());
             if first != host {
                 self.seen_grant = crate::adapters::connectivity::grant_follower::held_token(peers, &self.peer_id, &first);
                 return self.pick(peers, &first);
@@ -646,8 +663,7 @@ impl BuildsWindow {
         if self.state.borrow().host == host {
             return;
         }
-        let live = hosts(peers, &self.peer_id).iter().any(|(p, w)| p == host && *w != Whose::Published);
-        let origin = (!live).then(|| crate::domain::content_site::origins::get_origin(peers, &self.peer_id, host)).flatten();
+        let origin = origin_of(peers, &self.peer_id, host);
         {
             let mut s = self.state.borrow_mut();
             s.host = host.to_string();
@@ -1426,7 +1442,9 @@ impl WindowView for BuildsWindow {
 
     #[cfg(target_arch = "wasm32")]
     fn render_dom(&self, container: &web_sys::Element, peers: &Peers, ctx: &crate::shell::dom::DomCtx) {
-        let hosts = hosts(peers, &self.peer_id);
+        // The peer this origin serves leads the picker (`B-450`), as it leads Repositories'.
+        let here = crate::shell::views::repos::served_here(peers, &self.peer_id);
+        let hosts = crate::shell::views::repos::ordered(hosts(peers, &self.peer_id), &Default::default(), here.as_deref());
         let name = |pid: &str| crate::shell::views::display_name(peers, pid);
         crate::shell::dom::builds::render(container, ctx, &self.state.borrow(), &hosts, &name);
     }
@@ -1449,8 +1467,23 @@ mod tests {
             ("B".into(), Whose::NativePeer),
             ("C".into(), Whose::Connected),
         ];
-        assert_eq!(first_host(&hosts, "me"), "B");
-        assert_eq!(first_host(&hosts[..1], "me"), "me", "no native peer: this device");
+        assert_eq!(first_host(&hosts, "me", Some("P")), "B", "a native peer first, even over the peer served here");
+        assert_eq!(first_host(&hosts[..1], "me", None), "me", "no native peer: this device");
+        // ⭐ `B-450`: a visitor manages no computer; the window opens on the peer this origin serves.
+        assert_eq!(first_host(&[hosts[0].clone(), hosts[1].clone()], "me", Some("P")), "P");
+        assert_eq!(first_host(&hosts[..1], "me", Some("P")), "me", "a peer served here that is not a host is not opened");
+    }
+
+    /// ⭐ `B-450`: a host read from its publication is read from where the deployment serves it, from
+    /// the first read — a window that opened on it live sat on *Loading…*; this device is read live.
+    #[test]
+    fn a_published_host_is_read_from_its_origin_and_this_device_live() {
+        let peers = Peers::new_direct();
+        let sys = peers.system_peer_id().to_string();
+        let publisher = "2KGMVrFZSACajPoRt2KxKnhH4CsaFqZWSUm8B8wEipKaPh";
+        crate::domain::content_site::origins::seed_deployment_origin(&peers, &sys, publisher, "https://entitychurch.org/");
+        assert_eq!(origin_of(&peers, &sys, publisher).as_deref(), Some("https://entitychurch.org"));
+        assert_eq!(origin_of(&peers, &sys, &sys), None);
     }
 
     /// *Not shared* is never *nothing there* (S5): a `403` is a refusal, any other error a failure.
@@ -1787,16 +1820,17 @@ mod tests {
         .unwrap();
         let record_key = format!("{}provenance/{}/{}", published::BUILDS_KEY, name.to_hex(), record.content_hash.to_hex());
         {
-            use crate::domain::content_site::{paths, publish_writer, signed_root::RootProjector};
+            // Through the publish's own `builds` axis, as `publish --builds=` projects it.
+            use crate::domain::content_site::{paths, signed_root::RootProjector};
+            use crate::domain::publish_axes::{BuildsAxis, PublishAxis};
+            let planned = entity_sdk_builds_handler::publish::Publication {
+                keyed: BTreeMap::from([(run_key.clone(), run.clone()), (record_key.clone(), record.clone())]),
+                by_hash: by_hash.clone(),
+                groups: vec![entity_sdk_builds_handler::publish::Group { h: h.into(), runs: 1, outputs: 1, records: 1 }],
+            };
             let mut root = RootProjector::new(kp).unwrap().with_published_at(Some(3_000));
-            let base = paths::prefixed_root(&out, "");
-            for (key, entity) in [(&run_key, &run), (&record_key, &record)] {
-                publish_writer::write_entity(&base, &peer, key, entity, Some(&mut root)).unwrap();
-            }
-            for entity in &by_hash {
-                root.put_only(entity);
-            }
-            root.finish(&base).expect("the root signs");
+            BuildsAxis { publication: Some(&planned) }.project(&out, &peer, "", &mut root).expect("the axis projects");
+            root.finish(&paths::prefixed_root(&out, "")).expect("the root signs");
         }
 
         let bin = Rc::new(DirBin(out.clone()));

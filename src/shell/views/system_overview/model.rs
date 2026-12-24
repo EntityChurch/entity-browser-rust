@@ -242,6 +242,7 @@ impl SystemOverviewModel {
                 terminal: rec.terminal_serving,
                 terminal_program: rec.terminal_program,
                 terminal_unavailable: rec.terminal_unavailable,
+                own_name: record.as_ref().map(|r| r.name.clone().unwrap_or_default()),
             }
         });
         let app_server = record
@@ -297,7 +298,25 @@ impl SystemOverviewModel {
             log_open: inner.log_open,
             my_peers,
             selected_note,
-            here: HereCard { selected: here_selected, desktop: is_tauri_runtime() },
+            here: HereCard {
+                selected: here_selected,
+                desktop: is_tauri_runtime(),
+                self_name: crate::adapters::connectivity::self_names::self_name_of(peers, &here_id),
+                name_form: match &inner.panel {
+                    Some(PanelForm::Name { peer, refused, .. }) if *peer == here_id => {
+                        Some(crate::shell::views::peer_connections::output::NameForm {
+                            peer: here_id.clone(),
+                            short: crate::shell::views::short_pid(&here_id),
+                            current: crate::adapters::connectivity::self_names::self_name_of(peers, &here_id).unwrap_or_default(),
+                            then_share: false,
+                            refused: *refused,
+                            own: true,
+                        })
+                    }
+                    _ => None,
+                },
+                peer_id: here_id.clone(),
+            },
             map,
             map_narrow,
             seen_before,
@@ -330,6 +349,9 @@ impl SystemOverviewModel {
     pub fn save_name(&self, peers: &Peers, value: &str) {
         use crate::shell::views::peer_connections::model::{save_name_step, NameStep};
         let Some((peer, name)) = value.split_once('\u{1f}') else { return };
+        if peer == peers.system_peer_id() {
+            return self.name_self(peers, name);
+        }
         let mut inner = self.inner.lock().unwrap();
         let then_share = matches!(&inner.panel, Some(PanelForm::Name { peer: p, then_share: true, .. }) if p == peer);
         match save_name_step(name, then_share) {
@@ -349,6 +371,27 @@ impl SystemOverviewModel {
                 };
             }
         }
+    }
+
+    /// ⭐ **This peer names itself** (`B-441`): its profile at `/{me}/app/feed/profile`, which the peers
+    /// that can read it show beside its key. An empty name is refused in the form, as Connections'.
+    fn name_self(&self, peers: &Peers, name: &str) {
+        let mut inner = self.inner.lock().unwrap();
+        if name.trim().is_empty() {
+            if let Some(PanelForm::Name { refused, .. }) = inner.panel.as_mut() {
+                *refused = true;
+            }
+            return;
+        }
+        inner.panel = None;
+        drop(inner);
+        let me = peers.system_peer_id().to_string();
+        let Some(writer) = crate::adapters::connectivity::self_names::own_writer(peers) else { return };
+        let (name, now) = (name.trim().to_string(), crate::base::clock::now_ms() as u64);
+        crate::shell::windowing::act::act(
+            async move { entity_sdk_feed::profile::name_self(writer, &me, &name, now).await },
+            |r| tracing::info!(written = ?r, "this peer named itself"),
+        );
     }
 
     /// Close whatever form is open, and what the last press said.
@@ -688,9 +731,10 @@ fn picked_acts(peers: &Peers, c: &PeerCard, inner: &Inner) -> PickedActs {
         Some(PanelForm::Name { peer, then_share, refused }) if peer == pid => Some(NameForm {
             peer: pid.to_string(),
             short: crate::shell::views::short_pid(pid),
-            current: crate::adapters::connectivity::connections::read_name(peers, pid).unwrap_or_default(),
+            current: crate::shell::views::peer_connections::model::named_or_offered(peers, pid),
             then_share: *then_share,
             refused: *refused,
+            own: false,
         }),
         _ => None,
     };
@@ -1014,6 +1058,7 @@ mod tests {
             terminal_serving: true,
             terminal_program: Some("/bin/bash".into()),
             terminal_unavailable: false,
+            name: None,
         }
     }
 
@@ -1172,6 +1217,30 @@ mod tests {
 
         model.select("REMOTE_B");
         assert!(!model.render_output(&peers, &dials).here.selected, "the person's pick wins");
+    }
+
+    /// ⭐ **This peer names itself** (`B-441`): *Name…* on *You* opens the form in its own words, an empty
+    /// name is refused there, and a name is written to this peer's profile, which the panel then shows.
+    #[test]
+    fn this_peer_names_itself_from_its_own_panel() {
+        let peers = crate::adapters::entity::peers::PeerHost::new(Peers::new_direct());
+        let dials = crate::adapters::connectivity::dial_markers::DialMarkers::new();
+        let model = SystemOverviewModel::new();
+        let me = peers.system_peer_id().to_string();
+        model.select(&me);
+        assert_eq!(model.render_output(&peers, &dials).here.self_name, None, "premise: not named");
+
+        model.open_name(&me);
+        let form = model.render_output(&peers, &dials).here.name_form.expect("the form is open on *You*");
+        assert!(form.own && form.current.is_empty());
+        model.save_name(&peers, &format!("{me}\u{1f}  "));
+        assert!(model.render_output(&peers, &dials).here.name_form.expect("still open").refused, "an empty name is refused");
+
+        model.save_name(&peers, &format!("{me}\u{1f}laptop"));
+        let out = model.render_output(&peers, &dials);
+        assert!(out.here.name_form.is_none(), "saved: the form closes");
+        assert_eq!(out.here.self_name.as_deref(), Some("laptop"));
+        assert_eq!(crate::adapters::connectivity::connections::read_name(&peers, &me), None, "a self-name is not a name kept for a peer");
     }
 
     /// A plain browser that manages no computer has nothing else to show: this peer's checks are the

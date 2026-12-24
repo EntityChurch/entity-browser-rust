@@ -133,6 +133,9 @@ pub struct NameForm {
     pub then_share: bool,
     /// The last press was refused because the name was empty.
     pub refused: bool,
+    /// ⭐ **This peer naming itself** (`B-441`): the name other peers read at its profile, not a name
+    /// kept here for somebody else. Its own words, because *kept on this device only* is untrue of it.
+    pub own: bool,
 }
 
 /// *Forget…*, asked under the row (S10).

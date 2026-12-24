@@ -72,7 +72,7 @@ impl PeerDuties {
     /// interrupted).
     pub fn new(peers: &Peers, peer_id: &str) -> Self {
         Self {
-            duties: entity_sdk_duties::Duties::new(&peers.folder_peer(peer_id), crate::domain::kept::page_extra_kinds()),
+            duties: entity_sdk_duties::Duties::new(&peers.folder_peer(peer_id), crate::domain::kept::page_extra_kinds()).owning_default(), // B-441: only writer of `default`
             take_back: TakeBack::new(peers, peer_id),
             move_out: MoveOut::new(peers, peer_id),
         }
@@ -120,16 +120,16 @@ impl PeerDuties {
 mod tests {
     use super::*;
 
-    /// ⭐ **`B-341` 1c: the page runs B's roster, plus exactly its one named extra.** The standard kinds
+    /// ⭐ **`B-341` 1c: the page runs B's roster, plus exactly its named extras.** The standard kinds
     /// come from `peer-duties` on both hosts (B runs `entity_sdk_duties::native::start`, which passes none); the page adds the adopted
-    /// apps' catalogs and nothing else. A kind added on one host only is this test's red.
+    /// apps' catalogs and its connections' profiles (`B-441`, declared by app records B does not hold) and nothing else.
     #[test]
     fn the_page_and_b_run_the_same_standard_kinds() {
         let peers = Peers::new_direct();
         let me = peers.primary_peer_id().to_string();
         let standard: Vec<&str> = entity_sdk_duties::standard_kinds().iter().map(|k| k.kind()).collect();
         let mut want = standard.clone();
-        want.push(crate::domain::kept::APP_CATALOG);
+        want.extend([crate::domain::kept::APP_CATALOG, crate::adapters::connectivity::self_names::KIND]);
         assert_eq!(PeerDuties::new(&peers, &me).kinds(), want);
     }
 }

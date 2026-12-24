@@ -2853,58 +2853,11 @@ impl AppWindow {
     /// [`registry_walk::STALE_AFTER_MS`]: crate::domain::apps::registry_walk::STALE_AFTER_MS
     #[cfg(target_arch = "wasm32")]
     fn walk_registry(&self, peers: &Peers) {
-        use crate::domain::apps::registry_walk;
-        if self.fetching.borrow().contains(WALK_KEY) || !self.refreshed.borrow_mut().insert(WALK_KEY.to_string()) {
+        if crate::shell::registry_names::walking() || !self.refreshed.borrow_mut().insert(WALK_KEY.to_string()) {
             return;
         }
-        let Some((pin, _)) = crate::shell::session_config::pinned_registry() else { return };
-        let Some(session) = crate::domain::content_site::session_cache::session_for(&pin.peer_id, &pin.origin) else {
-            tracing::warn!(registry = %pin.peer_id, "registry walk: the pin carries no key");
-            return;
-        };
-        let Some(writer) = peers.dispatch_handle(&self.peer_id) else { return };
-        let me = self.peer_id.clone();
-        let names = registry_walk::names(&peers.folder_peer(&me), &pin.peer_id);
-        let reads = registry_walk::reads(&peers.folder_peer(&me), &pin.peer_id);
-        // What I hold of every catalog a walked publisher or a route names —
-        // captured now, because nothing borrows `Peers` across the await.
-        let mut held = std::collections::BTreeMap::new();
-        let known = reads
-            .values()
-            .filter_map(|r| r.publisher.clone())
-            .chain(crate::domain::content_site::origins::list_origins_marked(peers, &me).into_iter().map(|(p, _, _)| p));
-        for p in known {
-            let art = crate::domain::content_site::foreign_cache::ForeignArtifact::ApplicationCatalog { peer: p.clone() };
-            held.insert(p, crate::domain::content_site::foreign_cache::held_hash_at(&peers.folder_peer(&me), &art));
-        }
-        let pass = registry_walk::Pass {
-            me,
-            registry: pin.peer_id.clone(),
-            session,
-            names,
-            reads,
-            held,
-            writer,
-            policy: crate::domain::content_site::named_site::ResolverPolicy {
-                max_ttl_ms: crate::shell::session_config::active_resolver_ceiling_ms(),
-            },
-            now: now_ms(),
-            chunk: registry_walk::CHUNK,
-        };
-        self.fetching.borrow_mut().insert(WALK_KEY.to_string());
-        let fetching = self.fetching.clone();
         let dirty = self.watch.flag();
-        let window_id = self.window_id;
-        wasm_bindgen_futures::spawn_local(async move {
-            let src = crate::shell::monitor::CountingSource::new(
-                crate::domain::content_site::http_poll::FetchBinSource,
-                crate::shell::monitor::window_note(Some(window_id)),
-            );
-            let n = registry_walk::run_pass(&src, pass, || dirty.mark()).await;
-            tracing::info!(read = n, "registry walk: pass done");
-            fetching.borrow_mut().remove(WALK_KEY);
-            dirty.mark();
-        });
+        crate::shell::registry_names::start_pass(peers, Some(self.window_id), move || dirty.mark());
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -2914,7 +2867,7 @@ impl AppWindow {
     #[cfg(target_arch = "wasm32")]
     fn walk_line(&self, peers: &Peers) -> stage::WalkLine {
         use crate::domain::apps::registry_walk;
-        let reading = self.fetching.borrow().contains(WALK_KEY);
+        let reading = crate::shell::registry_names::walking();
         let status = pinned_registry_id().and_then(|reg| {
             registry_walk::names(&peers.folder_peer(&self.peer_id), &reg)
                 .map(|names| registry_walk::status(&names, &registry_walk::reads(&peers.folder_peer(&self.peer_id), &reg)))

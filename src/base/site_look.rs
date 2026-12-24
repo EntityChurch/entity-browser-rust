@@ -88,16 +88,26 @@ const FRAME: &[(&str, &[&str])] = &[
     ("--site-control-border", &["border"]),
 ];
 
+/// Each frame `--site-*` token a site's values colour, with its value: what [`frame_tokens`] declares on the
+/// live wrapper and the static export freezes into every rule of its frame, hover and open menu included (the
+/// operator's 12-22 walk: those fell back to our default palette on a themed site).
+pub fn frame_token_values(values: &Values) -> Vec<(&'static str, String)> {
+    FRAME
+        .iter()
+        .filter_map(|(token, names)| {
+            names.iter().find_map(|n| values.get(*n).filter(|v| v.as_color().is_some())).map(|v| (*token, css::value(v)))
+        })
+        .collect()
+}
+
 /// The frame's container-scoped `--site-*` declarations from a site's values in force, in the same
 /// form as `theme_tokens::site_container_block` (bare `--site-x: v;` pairs for the wrapper's style).
 /// Only colours reach it: a value's form is checked (`entity_sdk_site::theme::clean`) before it
 /// gets here, so nothing a site wrote can close the declaration.
 pub fn frame_tokens(values: &Values) -> String {
     let mut out = String::new();
-    for (token, names) in FRAME {
-        if let Some(v) = names.iter().find_map(|n| values.get(*n).filter(|v| v.as_color().is_some())) {
-            out.push_str(&format!("{token}: {};", css::value(v)));
-        }
+    for (token, value) in frame_token_values(values) {
+        out.push_str(&format!("{token}: {value};"));
     }
     if let Some(f) = values.get("font_body").filter(|v| matches!(v, ThemeValue::Font(_))) {
         // A declaration, not a `--site-*` token: the face is no palette's, so it has no

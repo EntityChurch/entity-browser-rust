@@ -11,8 +11,9 @@
 //! live (DX §6.2's order: live first). The same `read` ops, over the signed root
 //! (`entity_sdk_feed::origin::OriginFeedSource`), and a version from the content route
 //! (`bundle::version_files_in`), so a published repository is browsed as a live one is. The window
-//! says which source answered (workflow C6). A published version is read whole: a static origin
-//! answers no listing, and §13a's listing records have no writer yet.
+//! says which source answered (workflow C6). A static origin answers no listing, and §13a's listing
+//! records have no writer yet, so ⭐ a published version is listed from its trie alone
+//! (`bundle::version_bindings_in`, `B-450`) and a file's entry read when it is shown.
 //!
 //! ⛔ **A folder at a time, never the whole version** (operator 12-15: *"wtf do you load every file
 //! in one fell swoop"*). The head's files are bound in the publisher's tree under the repository's
@@ -150,8 +151,14 @@ pub struct Opened {
     pub log: Load<Option<LogView>>,
     /// The version shown: the head until another is picked.
     pub version: Option<Hash>,
-    /// An older version's files, fetched whole: no tree binds them. `None` on the head.
+    /// An older version's files, fetched whole: no tree binds them. `None` on the head, and on any
+    /// version read from a publication, which is [`Opened::listed`].
     pub whole: Option<Load<VersionFiles>>,
+    /// ⭐ **A published version's paths, from its trie alone** (`B-450`; the operator, 12-22: *"I click
+    /// on a repo, it goes to loading … takes forever"*): each folder is cut from it, and a file's entry
+    /// is read when the file is shown. It was read whole, one request per file, one after another —
+    /// ~1,700 before entity-core-rust's first folder drew. `None` when read live.
+    pub listed: Option<Load<entity_sdk_repos::bundle::VersionBindings>>,
     /// ⭐ **Each folder read so far**, keyed `""` (the top) or ending in `/`, folders first. A folder
     /// is read when it is first opened and kept while the version is shown.
     pub folders: BTreeMap<String, Load<Vec<Child>>>,
@@ -262,6 +269,10 @@ pub struct State {
     pub origin: Option<String>,
     pub catalog: Load<Option<Vec<CatalogRow>>>,
     pub opened: Option<Opened>,
+    /// ⭐ **How many repositories each publisher in the picker lists** (`B-450`; the operator, 12-22:
+    /// *"I have to click through every peer … I can't tell the number"*): each catalog read once when
+    /// the window opens and on Refresh, so the picker says it and leads with the ones that have some.
+    pub counts: BTreeMap<String, Load<usize>>,
 }
 
 pub struct ReposWindow {
@@ -276,6 +287,8 @@ pub struct ReposWindow {
     /// ⭐ The grant this page held on the peer shown when it was last read (`grant_follower`): a
     /// changed one reads its repositories again (AUDIT-2026-12-17-a).
     seen_grant: Option<String>,
+    /// The person picked whose repositories to show, or a link aimed the window: it is never moved.
+    picked: bool,
 }
 
 /// ⭐ **Whose repositories this window can show**: this device first, then each native peer this
@@ -311,6 +324,85 @@ pub enum Whose {
     Connected,
     /// Read from its published origin.
     Published,
+}
+
+/// ⭐ **The peer that publishes on the origin this page was loaded from** (`B-450`): the origin
+/// registry's row whose origin is this page's own (`""`, `self`, or this origin spelled out). Derived
+/// from the rows the deployment wrote, never from `home_site`, which the person may change.
+/// Natively there is no page origin: `None`.
+#[cfg(target_arch = "wasm32")]
+pub fn served_here(peers: &Peers, system_pid: &str) -> Option<String> {
+    let here = crate::shell::deployment_config::same_origin()?;
+    crate::domain::content_site::origins::list_origins(peers, system_pid)
+        .into_iter()
+        .find(|(_, origin)| crate::shell::deployment_config::expand_origin(origin).as_deref() == Some(here.as_str()))
+        .map(|(peer, _)| peer)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub fn served_here(_peers: &Peers, _system_pid: &str) -> Option<String> {
+    None
+}
+
+/// ⭐ **The picker's order** (`B-450`): the peer this origin serves first unless it lists none, then
+/// every peer known to list some, then the ones not read yet or not readable, then the ones that list
+/// none — each group in [`publishers`]' order. A refusal is not *none*, so it is never sorted last.
+pub fn ordered(
+    whose: Vec<(String, Whose)>,
+    counts: &BTreeMap<String, Load<usize>>,
+    here: Option<&str>,
+) -> Vec<(String, Whose)> {
+    let rank = |pid: &str| match counts.get(pid) {
+        Some(Load::Ready(0)) => 3,
+        _ if Some(pid) == here => 0,
+        Some(Load::Ready(_)) => 1,
+        _ => 2,
+    };
+    let mut out = whose;
+    out.sort_by_key(|(pid, _)| rank(pid));
+    out
+}
+
+/// ⭐ **Where a window that opened on an empty device goes** (`B-450`): this device listed no
+/// repositories, so the first peer in the picker's order that lists some. `None`: stay.
+pub fn better_start(
+    whose: Vec<(String, Whose)>,
+    counts: &BTreeMap<String, Load<usize>>,
+    here: Option<&str>,
+    system_pid: &str,
+) -> Option<String> {
+    if counts.get(system_pid) != Some(&Load::Ready(0)) {
+        return None;
+    }
+    ordered(whose, counts, here)
+        .into_iter()
+        .find(|(pid, _)| matches!(counts.get(pid), Some(Load::Ready(n)) if *n > 0))
+        .map(|(pid, _)| pid)
+}
+
+/// **The records `whose` is read through**: live over `d`, or from its publication at `origin`.
+/// `None`: published, and this host has no reader (natively there is none); `Some(Err)`: a publisher
+/// whose id does not carry its key, so its tree could not be verified.
+fn records_of(
+    peers: &Peers,
+    system_pid: &str,
+    d: &crate::adapters::entity::dispatch_handle::DispatchHandle,
+    whose: &str,
+    origin: Option<String>,
+) -> Option<Result<Source, String>> {
+    let Some(origin) = origin else {
+        return Some(Ok(Source::Live(entity_sdk_repos::live::source(d, whose))));
+    };
+    let bin = entity_sdk_port::port::HostPeer::bytes(&peers.folder_peer(system_pid))?;
+    Some(entity_sdk_repos::source::Published::new(&origin, whose, bin).map(Source::Published))
+}
+
+/// A catalog read, as the picker counts it: no catalog is none, a refusal is not.
+fn count_of<C, E: std::fmt::Display>(read: Result<Option<(C, Vec<CatalogRow>)>, E>) -> Load<usize> {
+    match read {
+        Ok(c) => Load::Ready(c.map_or(0, |(_, rows)| rows.len())),
+        Err(e) => Load::Failed(e.to_string()),
+    }
 }
 
 /// Where `repo`'s files are bound on `whose`: the versioned prefix as a directory
@@ -368,10 +460,12 @@ impl ReposWindow {
                         origin: None,
                         catalog: Load::Loading,
                         opened: None,
+                        counts: BTreeMap::new(),
                     })),
                     #[cfg(target_arch = "wasm32")]
                     view: Rc::new(RefCell::new(None)),
                     seen_grant: None,
+                    picked: false,
                 };
                 // This device's repositories change by its own writes; the native peers it manages
                 // come and go by their ledger. Another peer's repositories change with no signal
@@ -392,6 +486,10 @@ impl ReposWindow {
                 // …and what this page holds on each: a changed grant reads again (`tick`).
                 pm.watch_prefix(&mut window.watch, &sys, crate::app_paths::held_grants_prefix(crate::app_paths::APP_ID, &sys));
                 window.load_catalog(pm);
+                window.count_all(pm);
+                // A publisher known only from the deployment is named by its registry (`B-450`).
+                let dirty = window.watch.flag();
+                crate::shell::registry_names::start_pass(pm, Some(id), move || dirty.mark());
                 Box::new(window)
             },
         }
@@ -399,26 +497,52 @@ impl ReposWindow {
 
     /// The road every read takes: the system peer's handle, and the publisher's records over it, live
     /// or from its publication.
+    /// The system peer's handle: the reader every read is made as.
+    fn reader(&self, peers: &Peers) -> Option<crate::adapters::entity::dispatch_handle::DispatchHandle> {
+        peers.dispatch_handle(&self.peer_id)
+    }
+
     fn road(&self, peers: &Peers) -> Option<Road> {
-        let d = peers.dispatch_handle(&self.peer_id)?;
+        let d = self.reader(peers)?;
         let (whose, origin) = {
             let s = self.state.borrow();
             (s.whose.clone(), s.origin.clone())
         };
-        let records = match origin {
-            None => Source::Live(entity_sdk_repos::live::source(&d, &whose)),
-            Some(origin) => {
-                let bin = entity_sdk_port::port::HostPeer::bytes(&peers.folder_peer(&self.peer_id))?;
-                match entity_sdk_repos::source::Published::new(&origin, &whose, bin) {
-                    Ok(p) => Source::Published(p),
-                    Err(why) => {
-                        self.state.borrow_mut().catalog = Load::Failed(why);
-                        return None;
-                    }
-                }
+        let records = match records_of(peers, &self.peer_id, &d, &whose, origin)? {
+            Ok(records) => records,
+            Err(why) => {
+                self.state.borrow_mut().catalog = Load::Failed(why);
+                return None;
             }
         };
         Some(Road { records, d, whose, state: self.state.clone(), dirty: self.watch.flag() })
+    }
+
+    /// ⭐ **Count every publisher's repositories** (`B-450`), each over the road [`Self::pick`] would
+    /// take to it: one catalog read each, landing as it answers.
+    fn count_all(&mut self, peers: &Peers) {
+        let Some(d) = self.reader(peers) else { return };
+        let all = publishers(peers, &self.peer_id);
+        for (pid, w) in all {
+            let origin = (w == Whose::Published)
+                .then(|| crate::domain::content_site::origins::get_origin(peers, &self.peer_id, &pid))
+                .flatten();
+            let (state, dirty) = (self.state.clone(), self.watch.flag());
+            let records = match records_of(peers, &self.peer_id, &d, &pid, origin) {
+                Some(Ok(r)) => r,
+                Some(Err(why)) => {
+                    state.borrow_mut().counts.insert(pid, Load::Failed(why));
+                    continue;
+                }
+                None => continue,
+            };
+            state.borrow_mut().counts.insert(pid.clone(), Load::Loading);
+            act(async move { entity_sdk_repos::read::catalog(&records).await }, move |read| {
+                state.borrow_mut().counts.insert(pid, count_of(read));
+                dirty.mark();
+            });
+        }
+        self.watch.mark_dirty();
     }
 
     fn load_catalog(&mut self, peers: &Peers) {
@@ -438,6 +562,12 @@ impl ReposWindow {
                     Ok(c) => Load::Ready(c.map(|(_, rows)| rows)),
                     Err(e) => Load::Failed(e.to_string()),
                 };
+                let n = match &s.catalog {
+                    Load::Ready(rows) => Load::Ready(rows.as_ref().map_or(0, Vec::len)),
+                    Load::Failed(e) => Load::Failed(e.clone()),
+                    Load::Loading => Load::Loading,
+                };
+                s.counts.insert(whose.clone(), n);
             }
             dirty.mark();
             if let Some(d) = live {
@@ -454,6 +584,7 @@ impl ReposWindow {
             log: Load::Loading,
             version: None,
             whole: None,
+            listed: None,
             folders: BTreeMap::new(),
             expanded: BTreeSet::new(),
             pages: Default::default(),
@@ -517,11 +648,14 @@ impl ReposWindow {
             o.expanded.clear();
             o.pages.reset();
             o.whole = if o.head == Some(v) { None } else { Some(Load::Loading) };
+            o.listed = None;
             o.head == Some(v)
         };
         self.watch.mark_dirty();
         let Some(r) = self.road(peers) else { return };
-        if head && !r.published() {
+        if r.published() {
+            r.listing(&id, repo, v);
+        } else if head {
             r.list(&id, &repo, String::new());
         } else {
             set_opened(&self.state, &id, |o| o.whole = Some(Load::Loading));
@@ -640,8 +774,12 @@ impl ReposWindow {
                 let listing = children_of(&f.entries, &folder);
                 o.folders.insert(folder.clone(), Load::Ready(listing));
                 false
+            } else if let Some(Load::Ready(l)) = &o.listed {
+                let listing = children_of(&l.bindings, &folder);
+                o.folders.insert(folder.clone(), Load::Ready(listing));
+                false
             } else {
-                o.whole.is_none()
+                o.whole.is_none() && o.listed.is_none()
             }
         };
         self.watch.mark_dirty();
@@ -714,13 +852,19 @@ impl ReposWindow {
         let content = {
             let mut s = self.state.borrow_mut();
             let Some(o) = s.opened.as_mut() else { return };
-            let content = match &o.whole {
-                Some(Load::Ready(f)) => match f.entries.get(&rel) {
-                    Some(BundleEntry::File { content, .. }) => Some(*content),
+            let content = match (&o.whole, &o.listed) {
+                (Some(Load::Ready(f)), _) => match f.entries.get(&rel) {
+                    Some(BundleEntry::File { content, .. }) => Some(Ok(*content)),
                     _ => return,
                 },
-                Some(_) => return,
-                None => None,
+                (Some(_), _) => return,
+                // A published version: the entry its trie binds there, read now.
+                (None, Some(Load::Ready(l))) => match l.bindings.get(&rel) {
+                    Some(h) => Some(Err(*h)),
+                    None => return,
+                },
+                (None, Some(_)) => return,
+                (None, None) => None,
             };
             o.file = Some((rel.clone(), Load::Loading));
             (content, o.version)
@@ -729,7 +873,8 @@ impl ReposWindow {
         self.watch.mark_dirty();
         let Some(r) = self.road(peers) else { return };
         match content {
-            Some(c) => r.older_bytes(&id, repo, rel, version, c),
+            Some(Ok(c)) => r.older_bytes(&id, repo, rel, version, c),
+            Some(Err(entry)) => r.listed_file(&id, repo, rel, version, entry),
             None => r.entry(&id, repo, rel),
         }
     }
@@ -951,10 +1096,9 @@ impl Road {
             r.set(&id, |o| {
                 o.head = head;
                 o.version = head;
-                o.whole = published.then_some(Load::Loading);
             });
             match head {
-                Some(v) if published => r.whole(&id, repo, v),
+                Some(v) if published => r.listing(&id, repo, v),
                 Some(_) => r.list(&id, &repo, String::new()),
                 None => {}
             }
@@ -1029,7 +1173,7 @@ impl Road {
             move |read| {
                 let mut readme = None;
                 r.set(&id, |o| {
-                    if o.whole.is_none() && o.folders.contains_key(&folder) {
+                    if o.whole.is_none() && o.listed.is_none() && o.folders.contains_key(&folder) {
                         let listing = match read {
                             Ok(l) => Load::Ready(children_of_listing(l)),
                             Err(e) => Load::Failed(e.to_string()),
@@ -1046,6 +1190,62 @@ impl Road {
     }
 
     /// An older version, fetched whole (no tree binds it); its top folder drawn, its README opened.
+    /// ⭐ **A published version's paths, from its trie alone** (`B-450`): the top folder is cut from
+    /// them at once, and its README opened as a whole version's is.
+    fn listing(&self, id: &RepoId, repo: Repo, v: Hash) {
+        let Source::Published(p) = self.records.clone() else { return };
+        set_opened(&self.state, id, |o| {
+            o.listed = Some(Load::Loading);
+            o.folders.insert(String::new(), Load::Loading);
+        });
+        let (r, id) = (self.clone(), id.clone());
+        act(async move { entity_sdk_repos::bundle::version_bindings_in(&p.content(), &v).await }, move |read| {
+            let mut readme = None;
+            r.set(&id, |o| {
+                if o.version != Some(v) {
+                    return;
+                }
+                match read {
+                    Ok(l) => {
+                        let top = Load::Ready(children_of(&l.bindings, ""));
+                        if let Some(rel) = open_readme(o, "", &top) {
+                            readme = l.bindings.get(&rel).map(|h| (rel, *h));
+                        }
+                        o.folders.insert(String::new(), top);
+                        o.listed = Some(Load::Ready(l));
+                    }
+                    Err(e) => {
+                        o.folders.insert(String::new(), Load::Failed(e.to_string()));
+                        o.listed = Some(Load::Failed(e.to_string()));
+                    }
+                }
+            });
+            if let Some((rel, entry)) = readme {
+                r.listed_file(&id, repo, rel, Some(v), entry);
+            }
+        });
+    }
+
+    /// A published version's file: the entry its trie binds under `entry`, then the file's bytes, or
+    /// what it is instead (a link is named, never followed).
+    fn listed_file(&self, id: &RepoId, repo: Repo, rel: String, version: Option<Hash>, entry: Hash) {
+        let Source::Published(p) = self.records.clone() else { return };
+        let (r, id, asked) = (self.clone(), id.clone(), rel.clone());
+        act(async move { entity_sdk_repos::bundle::entry_in(&p.content(), &entry, &asked).await }, move |read| match read {
+            Ok(BundleEntry::File { content, .. }) => r.older_bytes(&id, repo, rel, version, content),
+            Ok(BundleEntry::Link { target }) => r.shown(&id, &rel, Ok(Shown::Link(String::from_utf8_lossy(&target).into_owned()))),
+            // An empty folder is listed as a name with nothing under it: open it, as the live road does.
+            Ok(BundleEntry::Directory) => r.set(&id, |o| {
+                if matches!(&o.file, Some((shown, _)) if *shown == rel) {
+                    o.file = None;
+                    o.expanded.insert(format!("{rel}/"));
+                    o.folders.insert(format!("{rel}/"), Load::Ready(Vec::new()));
+                }
+            }),
+            Err(e) => r.shown(&id, &rel, Err(e.to_string())),
+        });
+    }
+
     fn whole(&self, id: &RepoId, repo: Repo, v: Hash) {
         set_opened(&self.state, id, |o| {
             o.folders.insert(String::new(), Load::Loading);
@@ -1205,6 +1405,19 @@ impl WindowView for ReposWindow {
     fn tick(&mut self, peers: &Peers) {
         let whose = self.state.borrow().whose.clone();
         if whose == self.peer_id {
+            // ⭐ Opened on this device and it lists none (`B-450`): show the first peer that lists some.
+            if !self.picked && self.state.borrow().counts.get(&self.peer_id) == Some(&Load::Ready(0)) {
+                let to = better_start(
+                    publishers(peers, &self.peer_id),
+                    &self.state.borrow().counts,
+                    served_here(peers, &self.peer_id).as_deref(),
+                    &self.peer_id,
+                );
+                if let Some(to) = to {
+                    self.picked = true;
+                    self.pick(peers, &to);
+                }
+            }
             return;
         }
         let held = crate::adapters::connectivity::grant_follower::held_token(peers, &self.peer_id, &whose);
@@ -1225,6 +1438,7 @@ impl WindowView for ReposWindow {
         if target.peer().is_empty() {
             return Aim::Unusable("names no publisher, and a catalog is somebody's"); // i18n-ignore — a D13 field
         }
+        self.picked = true;
         self.pick(peers, target.peer());
         let first = payload.trim_start_matches('/').split('/').next().unwrap_or_default();
         if let Ok(id) = RepoId::parse(first) {
@@ -1241,7 +1455,10 @@ impl WindowView for ReposWindow {
             return;
         }
         match event.as_str() {
-            WHOSE_EVENT => self.pick(peers, value),
+            WHOSE_EVENT => {
+                self.picked = true;
+                self.pick(peers, value);
+            }
             OPEN_EVENT if value.is_empty() => {
                 self.state.borrow_mut().opened = None;
                 self.watch.mark_dirty();
@@ -1270,6 +1487,7 @@ impl WindowView for ReposWindow {
             REFRESH_EVENT => {
                 let opened = self.state.borrow().opened.as_ref().map(|o| o.id.clone());
                 self.load_catalog(peers);
+                self.count_all(peers);
                 if let Some(id) = opened {
                     self.open(peers, id);
                 }
@@ -1286,9 +1504,10 @@ impl WindowView for ReposWindow {
 
     #[cfg(target_arch = "wasm32")]
     fn render_dom(&self, container: &web_sys::Element, peers: &Peers, ctx: &crate::shell::dom::DomCtx) {
-        let whose = publishers(peers, &self.peer_id);
+        let state = self.state.borrow();
+        let whose = ordered(publishers(peers, &self.peer_id), &state.counts, served_here(peers, &self.peer_id).as_deref());
         let name = |pid: &str| crate::shell::views::display_name(peers, pid);
-        crate::shell::dom::repos::render(container, ctx, &self.state.borrow(), &whose, &name, &self.view);
+        crate::shell::dom::repos::render(container, ctx, &state, &whose, &name, &self.view);
     }
 }
 
@@ -1334,6 +1553,66 @@ mod tests {
         assert_eq!(Shown::of(vec![0x89, b'P', b'N', b'G', 0, 1]), Shown::Binary(6));
         assert_eq!(Shown::of(vec![0xff, 0xfe, b'a']), Shown::Binary(3));
         assert_eq!(Shown::of(vec![b'a'; VIEW_LIMIT + 1]), Shown::TooLarge(VIEW_LIMIT + 1));
+    }
+
+    /// ⭐ `B-450` (the operator, 12-22: *"I have to click through every peer"*): the peer this origin
+    /// serves leads, then every peer that lists repositories, then the unread and the refused, and the
+    /// ones that list none last; a refusal is never sorted as none.
+    #[test]
+    fn the_picker_leads_with_the_peer_served_here_then_whoever_lists_repositories() {
+        let whose = vec![
+            ("me".to_string(), Whose::ThisDevice),
+            ("A".into(), Whose::Published),
+            ("B".into(), Whose::Published),
+            ("HERE".into(), Whose::Published),
+            ("C".into(), Whose::Connected),
+            ("D".into(), Whose::Published),
+        ];
+        let counts: BTreeMap<String, Load<usize>> = [
+            ("me".to_string(), Load::Ready(0)),
+            ("A".into(), Load::Ready(0)),
+            ("B".into(), Load::Failed("refused".into())),
+            ("HERE".into(), Load::Loading),
+            ("C".into(), Load::Ready(2)),
+        ]
+        .into_iter()
+        .collect();
+        let order: Vec<String> = ordered(whose.clone(), &counts, Some("HERE")).into_iter().map(|(p, _)| p).collect();
+        assert_eq!(order, ["HERE", "C", "B", "D", "me", "A"]);
+        // The peer served here, read and found empty, goes with the empty ones.
+        let mut empty_here = counts.clone();
+        empty_here.insert("HERE".into(), Load::Ready(0));
+        let order: Vec<String> = ordered(whose, &empty_here, Some("HERE")).into_iter().map(|(p, _)| p).collect();
+        assert_eq!(order, ["C", "B", "D", "me", "A", "HERE"]);
+    }
+
+    /// ⭐ `B-450`: a window that opened on this device, which lists none, moves to the first peer that
+    /// lists some — the peer served here first — and stays while this device is unread or lists some.
+    #[test]
+    fn a_window_on_an_empty_device_moves_to_the_first_peer_with_repositories() {
+        let whose = vec![
+            ("me".to_string(), Whose::ThisDevice),
+            ("C".into(), Whose::Connected),
+            ("HERE".into(), Whose::Published),
+        ];
+        let mut counts: BTreeMap<String, Load<usize>> =
+            [("me".to_string(), Load::Ready(0)), ("C".into(), Load::Ready(1)), ("HERE".into(), Load::Ready(6))].into_iter().collect();
+        assert_eq!(better_start(whose.clone(), &counts, Some("HERE"), "me").as_deref(), Some("HERE"));
+        assert_eq!(better_start(whose.clone(), &counts, None, "me").as_deref(), Some("C"));
+        counts.insert("me".into(), Load::Loading);
+        assert_eq!(better_start(whose.clone(), &counts, Some("HERE"), "me"), None, "this device not read yet: stay");
+        counts.insert("me".into(), Load::Ready(3));
+        assert_eq!(better_start(whose.clone(), &counts, Some("HERE"), "me"), None, "this device lists some: stay");
+        let none: BTreeMap<String, Load<usize>> = [("me".to_string(), Load::Ready(0)), ("C".into(), Load::Failed("x".into()))].into_iter().collect();
+        assert_eq!(better_start(whose, &none, Some("HERE"), "me"), None, "nobody known to list any: stay");
+    }
+
+    /// A catalog that is not there is none; a refusal is not a count.
+    #[test]
+    fn a_missing_catalog_counts_none_and_a_refusal_counts_nothing() {
+        assert_eq!(count_of::<(), String>(Ok(None)), Load::Ready(0));
+        assert_eq!(count_of::<(), String>(Ok(Some(((), Vec::new())))), Load::Ready(0));
+        assert_eq!(count_of::<(), String>(Err("403".into())), Load::Failed("403".into()));
     }
 
     #[test]
@@ -1396,6 +1675,7 @@ mod tests {
             log: Load::Loading,
             version: None,
             whole: None,
+            listed: None,
             folders: BTreeMap::new(),
             expanded: BTreeSet::new(),
             pages: Default::default(),

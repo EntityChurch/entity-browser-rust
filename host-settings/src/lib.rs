@@ -48,6 +48,11 @@ pub enum Setting {
     LogLevel(String),
     /// Serve `host/process` and grant the manager a shell on this host (`B-375`). On restart.
     Terminal(bool),
+    /// ⭐ **What this peer calls itself** (`B-441`; arch's FEED F-6 draft): B writes it as the `title`
+    /// of its own feed profile, `/{B}/app/feed/profile`, which every peer that connects may read. Live.
+    /// Asked by a call, never written into B's tree by the caller (the manager writes nothing in B's
+    /// own namespace, `manager_grant` §7b).
+    Name(String),
 }
 
 impl Setting {
@@ -59,6 +64,7 @@ impl Setting {
             Setting::AppServer(_) => "app_server",
             Setting::LogLevel(_) => "log_level",
             Setting::Terminal(_) => "terminal",
+            Setting::Name(_) => "name",
         }
     }
 
@@ -67,7 +73,7 @@ impl Setting {
             Setting::SignalingNode(b) | Setting::PortMapping(b) | Setting::AppServer(b) | Setting::Terminal(b) => {
                 Value::Bool(*b)
             }
-            Setting::LogLevel(l) => text(l.clone()),
+            Setting::LogLevel(l) | Setting::Name(l) => text(l.clone()),
         }
     }
 }
@@ -102,6 +108,7 @@ pub fn decode_params(params: &Entity) -> Result<Setting, String> {
         "app_server" => Setting::AppServer(flag()?),
         "log_level" => Setting::LogLevel(v.as_text().ok_or("`log_level` takes a level name")?.to_string()),
         "terminal" => Setting::Terminal(flag()?),
+        "name" => Setting::Name(v.as_text().ok_or("`name` takes a name")?.to_string()),
         other => return Err(format!("no setting called `{other}`")),
     })
 }
@@ -146,6 +153,9 @@ pub struct HostSettingsRecord {
     /// `os_refused`). A screen offers no switch for it. Absent on the wire from an older B, which
     /// reads as `false`: every B before this field could serve one.
     pub terminal_unavailable: bool,
+    /// What this peer calls itself (its feed profile's `title`, `B-441`). Absent: it names itself
+    /// nothing, or the record is an older B's.
+    pub name: Option<String>,
 }
 
 impl HostSettingsRecord {
@@ -160,6 +170,7 @@ impl HostSettingsRecord {
             Setting::AppServer(on) => self.app_server == *on && (*on || self.app_server_url.is_none()),
             Setting::LogLevel(level) => self.log_level == *level,
             Setting::Terminal(on) => self.terminal == *on && self.terminal_serving == *on,
+            Setting::Name(n) => self.name.as_deref() == Some(n.trim()),
         }
     }
 
@@ -182,6 +193,7 @@ impl HostSettingsRecord {
             (text("terminal_serving"), Value::Bool(self.terminal_serving)),
             (text("terminal_program"), opt(&self.terminal_program)),
             (text("terminal_unavailable"), Value::Bool(self.terminal_unavailable)),
+            (text("name"), opt(&self.name)),
         ]));
         Entity::new(RECORD_TYPE, data).map_err(|e| format!("host-settings record: {e}"))
     }
@@ -212,6 +224,7 @@ impl HostSettingsRecord {
             terminal_serving: flag("terminal_serving"),
             terminal_program: opt("terminal_program"),
             terminal_unavailable: flag("terminal_unavailable"),
+            name: opt("name"),
         })
     }
 }
@@ -251,6 +264,9 @@ impl Outcome {
 
 /// What reading a peer's settings found.
 #[derive(Debug, Clone, PartialEq, Eq)]
+// One read's answer, handed back and matched at once, never held in bulk: boxing the record would
+// buy nothing and churn every caller (it crossed clippy's threshold with `name`, `B-441`).
+#[allow(clippy::large_enum_variant)]
 pub enum Read {
     /// The record.
     Record(HostSettingsRecord),
@@ -330,12 +346,37 @@ pub struct Confirmation {
     pub applied: bool,
 }
 
+/// ⭐ [`set_and_confirm`], and when the setting is [`Setting::Name`] and took effect, **read the name back from
+/// `host` and keep its profile at the same path on `keep`** (`B-441`; the page's kept copy,
+/// `/{host}/app/feed/profile`), so a label that shows what `host` calls itself says the new name at once
+/// rather than at the kept duty's next pass. A read that fails keeps what was held: the duty reads it later.
+pub async fn set_and_confirm_keeping<P: std::future::Future<Output = ()>>(
+    dispatch: &entity_sdk_dispatch::dispatch_handle::DispatchHandle,
+    keep: Option<entity_sdk_dispatch::dispatch_handle::DispatchHandle>,
+    host: &str,
+    setting: &Setting,
+    tries: u32,
+    pause: impl FnMut() -> P,
+) -> Result<Confirmation, String> {
+    let done = set_and_confirm(dispatch, host, setting, tries, pause).await?;
+    if let (Some(keep), Setting::Name(_), true) = (keep, setting, done.applied) {
+        if let Ok(Some(read)) = entity_sdk_feed::profile::read_profile(&dispatch.open_only(), host).await {
+            let at = entity_sdk_feed::profile::profile_path(host);
+            entity_sdk_port::write::rewrite_awaited(keep, at, move |held| {
+                (held.map(|e| e.content_hash) != Some(read.content_hash)).then(|| read.clone())
+            })
+            .await;
+        }
+    }
+    Ok(done)
+}
+
 /// ⭐ **Ask `host` for one setting, then read its record until it shows the setting in effect**,
 /// or `tries` reads have not. A restarting setting drops the caller's connection for seconds, so a
 /// screen that showed only the answer showed nothing happening (operator's desktop, 12-13: *"I
 /// turned it off and it did nothing"*, while B had). `pause` is the caller's timer, called between
 /// reads: this package has none of its own and runs on both sides.
-pub async fn set_and_confirm<P: std::future::Future<Output = ()>>(
+async fn set_and_confirm<P: std::future::Future<Output = ()>>(
     dispatch: &entity_sdk_dispatch::dispatch_handle::DispatchHandle,
     host: &str,
     setting: &Setting,
@@ -371,6 +412,7 @@ mod tests {
             Setting::AppServer(true),
             Setting::LogLevel("debug".into()),
             Setting::Terminal(true),
+            Setting::Name("home desktop".into()),
         ] {
             assert_eq!(decode_params(&set_params(&s).unwrap()).unwrap(), s);
         }
@@ -380,6 +422,16 @@ mod tests {
         assert!(decode_params(&named("enabled", Value::Bool(false))).is_err(), "run-this-peer is not a host setting");
         assert!(decode_params(&named("app_server", text("yes"))).is_err());
         assert!(decode_params(&named("log_level", Value::Bool(true))).is_err());
+        assert!(decode_params(&named("name", Value::Bool(true))).is_err());
+    }
+
+    /// `B-441`: a name is in effect when B's record says it — B's own profile, trimmed.
+    #[test]
+    fn a_name_shows_when_the_record_says_it() {
+        let r = HostSettingsRecord { name: Some("home desktop".into()), ..Default::default() };
+        assert!(r.shows(&Setting::Name(" home desktop ".into())));
+        assert!(!r.shows(&Setting::Name("laptop".into())));
+        assert!(!HostSettingsRecord::default().shows(&Setting::Name("home desktop".into())), "an older B says no name");
     }
 
     /// A setting is in effect only when the running half agrees with the configured half: a record
@@ -418,6 +470,7 @@ mod tests {
             terminal_serving: true,
             terminal_program: Some("/bin/bash".into()),
             terminal_unavailable: true,
+            name: Some("home desktop".into()),
         };
         assert_eq!(HostSettingsRecord::from_entity(&r.to_entity().unwrap()).unwrap(), r);
     }

@@ -87,6 +87,8 @@ entity-sdk-dispatch = { path = "../../entity-core-rust/bindings/sdk-conventions/
 # The app's tree addresses: the manager grant names the keep and status prefixes
 # (S4.3) from the one place they are spelled, not a copy.
 entity-sdk-convention = { path = "../../entity-core-rust/bindings/sdk-conventions/convention" }
+# `profile`: B names itself (`Setting::Name`, `B-441`).
+entity-sdk-feed = { path = "../../entity-core-rust/bindings/sdk-conventions/feed" }
 # B keeps the feeds its tree follows (B-324 4f): the duty, the pass, and reading a published tree
 # over HTTP (`native-http`: wasm never links it).
 entity-sdk-duties = { path = "../../entity-core-rust/bindings/sdk-conventions/duties" }

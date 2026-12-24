@@ -132,6 +132,23 @@ async fn a_granted_peer_changes_bs_settings_and_reads_them_and_a_stranger_does_n
     let bad = set(&manager, &b, &Setting::LogLevel("loud".into())).await;
     assert_eq!(bad.status, 400, "an unknown level is refused, not stored");
 
+    // --- `B-441`: B names itself, asked by the manager; every connected peer reads the name ------
+    let named = set(&manager, &b, &Setting::Name("home desktop".into())).await;
+    assert_eq!((named.status, outcome(&named).as_str()), (200, "applied"), "{:?}", named.result);
+    assert!(record_at_b(&backend, &b).await.unwrap().shows(&Setting::Name("home desktop".into())));
+    let blank = set(&manager, &b, &Setting::Name("   ".into())).await;
+    assert_eq!(blank.status, 400, "a blank name is refused, not stored");
+    let renamed = set(&stranger, &b, &Setting::Name("evil twin".into())).await;
+    assert_eq!(renamed.status, 403, "a peer holding nothing renames B");
+    // The stranger holds no grant of B's, and still reads what B calls itself — that one path only
+    // (`default`'s standing floor); the settings record above stayed 403.
+    let profile = stranger
+        .execute(&format!("entity://{b}/system/tree"), "get", empty(), on(entity_sdk_convention::feed::profile_path(&b)))
+        .await
+        .expect("the dispatch lands");
+    assert_eq!(profile.status, 200, "a connected peer cannot read B's name: {:?}", profile.result);
+    assert_eq!(entity_sdk_feed::profile::self_name(&profile.result).as_deref(), Some("home desktop"));
+
     // A host started without an app has none to serve, and says so rather than pretending.
     let app = set(&manager, &b, &Setting::AppServer(true)).await;
     assert_eq!(app.status, 400, "{:?}", app.result);

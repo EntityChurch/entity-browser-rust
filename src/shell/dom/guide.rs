@@ -5,10 +5,12 @@
 //!   and the search box.
 //! - **Topics**, where the Guide opens (operator 12-21): a card per topic, its icon, title and one line, and the
 //!   glossary as the last card.
-//! - **A topic**: its intro; a card per task with its steps, a step that can be done carrying an *Open …* button
+//! - **A topic**: its intro; a card per guide (operator 12-22: the layer between a topic and its steps), or the only
+//!   guide in place; then the windows it is about. **A guide**: how it works, in paragraphs; then a card per task
+//!   with its steps, a step that can be done carrying an *Open …* button
 //!   that runs the step's command through the palette's road (`Action::PaletteRun`) and shows the command itself,
-//!   so the person learns what to type next time; then the windows the topic is about, one line each. ⛔ **The shell
-//!   is opt-in** (operator 12-21): a topic with shell lines carries *Show shell commands*, and only then does a card
+//!   so the person learns what to type next time. ⛔ **The shell
+//!   is opt-in** (operator 12-21): a guide with shell lines carries *Show shell commands*, and only then does a card
 //!   show the same task in the shell, or a task only the shell does appear.
 //! - **FAQ & troubleshooting**: *something's wrong* first, then common questions; an answer a window settles carries
 //!   its *Open …* button.
@@ -23,7 +25,7 @@ use crate::shell::dom::icons::guide_icon;
 use crate::shell::dom::theme;
 use crate::shell::dom::util;
 use crate::shell::dom::DomCtx;
-use crate::shell::guide::{self, Faq, Icon, Page, Step, Topic};
+use crate::shell::guide::{self, Faq, Guide, Icon, Page, Step, Topic};
 use crate::shell::views::guide::{BACK_EVENT, PAGE_EVENT, SEARCH_ENTER_EVENT, SEARCH_EVENT, SEARCH_FIELD, SHELL_EVENT};
 
 fn t(key: &str) -> String {
@@ -40,6 +42,7 @@ pub fn render(container: &Element, ctx: &DomCtx, page: Page, query: &str, shell:
     match page {
         Page::Topics => topics(&wrap, ctx),
         Page::Topic(topic) => one_topic(&wrap, ctx, topic, shell),
+        Page::Guide(topic, g) => one_guide(&wrap, ctx, topic, g, shell),
         Page::Glossary => glossary(&wrap),
         Page::Help => help(&wrap, ctx),
         Page::Search => search(&wrap, ctx, query, shell),
@@ -109,39 +112,30 @@ fn step_row(ctx: &DomCtx, step: &Step) -> Element {
     row
 }
 
-fn one_topic(wrap: &Element, ctx: &DomCtx, topic: &'static Topic, shell: bool) {
+fn page_head(wrap: &Element, icon: Icon, title: &str, intro: &str) {
     let head = util::create_element("div");
     util::set_attr(&head, "style", theme::GUIDE_TOPIC_HEAD);
-    util::append(&head, &guide_icon(topic.icon));
-    util::append(&head, &heading(&t(topic.title)));
+    util::append(&head, &guide_icon(icon));
+    util::append(&head, &heading(title));
     util::append(wrap, &head);
-    util::append(wrap, &line(&t(topic.intro), theme::GUIDE_GREETING));
-    // ⛔ Opt-in (operator 12-21: *"maybe like an advanced button that … expands it"*): offered only where there is
-    // something to show, and remembered once chosen.
-    if topic.tasks.iter().any(guide::Task::has_shell) {
-        let (label, to) = if shell { ("guide.shell.hide", "off") } else { ("guide.shell.show", "on") };
-        let kind = if shell { ButtonKind::SmallCurrent } else { ButtonKind::Small };
-        let toggle = components::button_value(ctx, &t(label), kind, SHELL_EVENT, to);
-        util::set_attr(&toggle, "data-field", "guide-shell-toggle");
-        util::set_attr(&toggle, "aria-pressed", if shell { "true" } else { "false" });
-        util::append(wrap, &toggle);
-    }
+    util::append(wrap, &line(intro, theme::GUIDE_GREETING));
+}
 
-    for task in topic.tasks.iter().filter(|task| shell || !task.shell_only) {
-        let card = components::card(&t(task.title));
-        util::set_attr(&card, "data-guide-task", task.title);
-        let steps = util::create_element("ol");
-        util::set_attr(&steps, "style", theme::GUIDE_STEPS);
-        for step in task.steps {
-            let li = util::create_element("li");
-            util::append(&li, &step_row(ctx, step));
-            util::append(&steps, &li);
+/// A topic: its intro, then its guides — a card each, or the only one in place ([`Topic::single`]) — then the
+/// windows it is about.
+fn one_topic(wrap: &Element, ctx: &DomCtx, topic: &'static Topic, shell: bool) {
+    page_head(wrap, topic.icon, &t(topic.title), &t(topic.intro));
+    match topic.single() {
+        Some(only) => guide_body(wrap, ctx, only, shell),
+        None => {
+            let g = grid();
+            for guide in topic.guides {
+                let card = components::card_button(ctx, guide_icon(topic.icon), &t(guide.title), &t(guide.line), PAGE_EVENT, &Page::Guide(topic, guide).key());
+                util::set_attr(&card, "data-guide-guide", guide.id);
+                util::append(&g, &card);
+            }
+            util::append(wrap, &g);
         }
-        util::append(&card, &steps);
-        if shell && (!task.shell.is_empty() || task.shell_note.is_some()) {
-            util::append(&card, &in_the_shell(task));
-        }
-        util::append(wrap, &card);
     }
 
     util::append(wrap, &components::subheading(&t("guide.windows")));
@@ -158,6 +152,56 @@ fn one_topic(wrap: &Element, ctx: &DomCtx, topic: &'static Topic, shell: bool) {
         util::append(&body, &row);
     }
     util::append(wrap, &table);
+}
+
+/// ⭐ **One guide, on its own page** (operator 12-22): the topic it is in, how it works, then what to do.
+fn one_guide(wrap: &Element, ctx: &DomCtx, topic: &'static Topic, guide: &'static Guide, shell: bool) {
+    // Where it is, as one line: the topic's title, which *Back* goes to.
+    util::append(wrap, &components::hint_line(&t(topic.title)));
+    page_head(wrap, topic.icon, &t(guide.title), &t(guide.line));
+    guide_body(wrap, ctx, guide, shell);
+}
+
+/// A guide's paragraphs, the shell toggle where it has something to show, and its task cards.
+fn guide_body(wrap: &Element, ctx: &DomCtx, guide: &'static Guide, shell: bool) {
+    if !guide.body.is_empty() {
+        let about = util::create_element("div");
+        util::set_attr(&about, "style", theme::GUIDE_BODY);
+        util::set_attr(&about, "data-guide-body", guide.id);
+        for paragraph in guide.body {
+            let p = line(&paragraph.sentence(), theme::GUIDE_GREETING);
+            util::set_attr(&p, "data-guide-paragraph", paragraph.text);
+            util::append(&about, &p);
+        }
+        util::append(wrap, &about);
+    }
+    // ⛔ Opt-in (operator 12-21: *"maybe like an advanced button that … expands it"*): offered only where there is
+    // something to show, and remembered once chosen.
+    if guide.has_shell() {
+        let (label, to) = if shell { ("guide.shell.hide", "off") } else { ("guide.shell.show", "on") };
+        let kind = if shell { ButtonKind::SmallCurrent } else { ButtonKind::Small };
+        let toggle = components::button_value(ctx, &t(label), kind, SHELL_EVENT, to);
+        util::set_attr(&toggle, "data-field", "guide-shell-toggle");
+        util::set_attr(&toggle, "aria-pressed", if shell { "true" } else { "false" });
+        util::append(wrap, &toggle);
+    }
+
+    for task in guide.tasks.iter().filter(|task| shell || !task.shell_only) {
+        let card = components::card(&t(task.title));
+        util::set_attr(&card, "data-guide-task", task.title);
+        let steps = util::create_element("ol");
+        util::set_attr(&steps, "style", theme::GUIDE_STEPS);
+        for step in task.steps {
+            let li = util::create_element("li");
+            util::append(&li, &step_row(ctx, step));
+            util::append(&steps, &li);
+        }
+        util::append(&card, &steps);
+        if shell && (!task.shell.is_empty() || task.shell_note.is_some()) {
+            util::append(&card, &in_the_shell(task));
+        }
+        util::append(wrap, &card);
+    }
 }
 
 /// ⭐ **The same task in the shell** (operator 12-21): the lines a person types in the Shell window, one per row, as
@@ -233,7 +277,7 @@ fn top_row(ctx: &DomCtx, page: Page, query: &str) -> Element {
     }
     util::append(&row, &back);
     for (label, to) in [("guide.topics", Page::Topics), ("guide.help", Page::Help)] {
-        let here = page == to || (to == Page::Topics && matches!(page, Page::Topic(_) | Page::Glossary));
+        let here = page == to || (to == Page::Topics && matches!(page, Page::Topic(_) | Page::Guide(..) | Page::Glossary));
         let kind = if here { ButtonKind::SmallCurrent } else { ButtonKind::Small };
         let b = components::button_value(ctx, &t(label), kind, PAGE_EVENT, &to.key());
         util::set_attr(&b, "data-guide-level", &to.key());

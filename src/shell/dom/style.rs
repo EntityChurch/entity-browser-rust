@@ -306,6 +306,20 @@ select optgroup {
     height: 100%;
     min-height: 360px;
     box-sizing: border-box;
+    container-type: inline-size;
+}
+/* S9 (`B-427`, found by `every_window_fits_a_phone` at 320 px, 12-21 (s)): below the narrow token the side
+   panel sits above the conversation, full width, and the bar goes; the conversation had been crushed to
+   32 px beside a 240 px side. `!important` because the side's width is an inline style the bar writes. */
+@container (max-width: NARROW_CONTENT) {
+    .pane-split { flex-direction: column; }
+    .pane-split > :first-child {
+        width: auto !important;
+        max-height: 40%;
+        border-inline-end: none;
+        border-bottom: 1px solid var(--border, #2a2a3a);
+    }
+    .pane-grip { display: none; }
 }
 .chat-side {
     display: flex;

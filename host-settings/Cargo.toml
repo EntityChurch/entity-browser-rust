@@ -20,6 +20,9 @@ ciborium = "0.2"
 # The two verbs (`read`, `set`) run over the caller's own dispatch, so the app's screen and a native
 # test run one body.
 entity-sdk-dispatch = { path = "../../entity-core-rust/bindings/sdk-conventions/dispatch" }
+# `set_and_confirm_keeping` (`B-441`): a computer just renamed is read back and its profile kept.
+entity-sdk-feed = { path = "../../entity-core-rust/bindings/sdk-conventions/feed" }
+entity-sdk-port = { path = "../../entity-core-rust/bindings/sdk-conventions/port" }
 entity-handler = { path = "../../entity-core-rust/core/handler" }
 entity-capability = { path = "../../entity-core-rust/core/capability" }
 # *Give full access* (`access`): the key a peer's policy entry is filed under.

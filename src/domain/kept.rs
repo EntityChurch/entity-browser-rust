@@ -1,11 +1,11 @@
-//! ⭐ **What this peer keeps current, on the page** — the standard kinds (`peer-duties`) plus the one
-//! kind only the page can keep yet (`DESIGN-2026-12-08-j` §3; `DESIGN-2026-12-07-g` §12).
+//! ⭐ **What this peer keeps current, on the page** — the standard kinds (`peer-duties`) plus the two
+//! kinds only the page can keep yet (`DESIGN-2026-12-08-j` §3; `DESIGN-2026-12-07-g` §12).
 //!
 //! ⚠ **The asymmetry is here and nowhere else (D7):** an adopted app's publisher catalog is kept
 //! through `foreign_cache` and declared by an adoption, and both are still the app crate's, so the
 //! page adds [`AppCatalogKind`] as a **named extra** and B does not. `B-341` step 3 moves them to a
 //! package and the extra becomes a standard kind. ⭐ The kind is written over the port like every
-//! other one, so that move is a file move.
+//! other one, so that move is a file move. The second, the connections' profiles (`B-441`), is page-only too.
 
 use std::rc::Rc;
 
@@ -29,9 +29,9 @@ pub fn app_catalog_subject(publisher: &str) -> KeptSubject {
     KeptSubject::new(APP_CATALOG, publisher, publisher)
 }
 
-/// The page's named extras: the kinds it keeps beyond the standard ones (`peer-duties`).
+/// The page's named extras beyond the standard kinds (`peer-duties`); profiles are `B-441`'s.
 pub fn page_extra_kinds() -> Vec<Rc<dyn KeptKind<HostPorts>>> {
-    vec![Rc::new(AppCatalogKind)]
+    vec![Rc::new(AppCatalogKind), Rc::new(crate::adapters::connectivity::self_names::ProfileKind)]
 }
 
 /// Every kind the page keeps: the standard ones, then its extras. (The roster composes the same.)

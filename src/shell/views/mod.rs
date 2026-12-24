@@ -76,8 +76,10 @@ pub fn format_day(ms: u64) -> String {
 
 /// User-facing peer identity, first that exists (`REFERENCE-CONNECTIONS-UI` §2):
 /// **what the person named them** (`B-232` item 7) → the peer's metadata
-/// `label` (the alias set at create time, or a label the peer carries) → the
-/// truncated peer id. Never a full key.
+/// `label` (the alias set at create time, or a label the peer carries) → **the
+/// name the peer gives itself**, read from it, with its short key beside it
+/// ([`self_named`], `B-441`) → **the name the pinned registry binds to it**, the same way (a publisher
+/// known only from the deployment, `B-450`) → the truncated peer id. Never a full key.
 ///
 /// ⛔ The person's name comes first, and that order is the reference's: a
 /// remote peer with metadata (the desktop's B) and a name read as its metadata
@@ -91,7 +93,17 @@ pub fn display_name(peers: &crate::adapters::entity::peers::Peers, pid: &str) ->
                 .map(|l| l.trim().to_string())
                 .filter(|l| !l.is_empty())
         })
+        .or_else(|| crate::adapters::connectivity::self_names::self_name_of(peers, pid).map(|n| self_named(&n, pid)))
+        // A publisher known only from the deployment: the name its pinned registry binds to it (`B-450`).
+        .or_else(|| crate::shell::registry_names::registry_name_of(peers, pid).map(|n| self_named(&n, pid)))
         .unwrap_or_else(|| short_pid(pid))
+}
+
+/// ⭐ **The name a peer gives itself, with its key beside it** (`B-441`; the FEED profile draft's R-P2,
+/// and the operator, 12-21 (q): *"a hybrid key/name form … while we see what works"*): `laptop · 2KLvT…`.
+/// The person's own name for a peer is shown alone, so the two never read alike.
+pub fn self_named(name: &str, pid: &str) -> String {
+    format!("{name} · {}…", pid.chars().take(5).collect::<String>())
 }
 
 /// Semantic category for one event-log message — used by the renderer

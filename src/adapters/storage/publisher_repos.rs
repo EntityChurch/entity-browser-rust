@@ -67,9 +67,30 @@ pub fn parse_flag(raw: &str) -> Result<RepoFlag, String> {
     Ok(RepoFlag { id, dir, name })
 }
 
+/// One `--builds=` flag: whose repository, and which. `<id>` is the publisher's own, `<peer>/<id>` one
+/// it keeps (a domain building another's code, `B-407`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BuildsFlag {
+    pub publisher: Option<String>,
+    pub id: RepoId,
+}
+
+/// `--builds=<id>` or `--builds=<peer>/<id>`.
+pub fn parse_builds_flag(raw: &str) -> Result<BuildsFlag, String> {
+    let (publisher, id) = match raw.rsplit_once('/') {
+        Some((p, id)) if !p.is_empty() && !p.contains('/') => (Some(p.to_string()), id),
+        Some(_) => return Err(format!("{raw}: expected <repository id> or <peer>/<repository id>")),
+        None => (None, raw),
+    };
+    let id = RepoId::parse(id).map_err(|e| format!("{raw}: {e}"))?;
+    Ok(BuildsFlag { publisher, id })
+}
+
 /// What keeping the named repositories did, and what publishing them holds.
 pub struct Kept {
     pub publication: Publication,
+    /// The builds of each `--builds=` repository, from the same store (`B-407` BR-18d-2).
+    pub builds: entity_sdk_builds_handler::publish::Publication,
     /// One line per repository, then each name its staging refused.
     pub report: Vec<String>,
 }
@@ -86,6 +107,7 @@ pub fn keep_and_plan(
     keypair: &entity_crypto::Keypair,
     repos_root: &Path,
     flags: &[RepoFlag],
+    builds: &[BuildsFlag],
     now_ms: u64,
 ) -> Result<Kept, String> {
     let rt = tokio::runtime::Builder::new_multi_thread()
@@ -141,10 +163,33 @@ pub fn keep_and_plan(
             report.extend(staged.refused.iter().map(|n| format!("{id}: ⚠ not versioned, its name is not UTF-8: {n}")));
         }
         let ids: Vec<RepoId> = flags.iter().map(|f| f.id.clone()).collect();
-        let publication = publish::plan(&DispatchHandle::Direct(ctx.clone()), &ids)
+        let dispatch = DispatchHandle::Direct(ctx.clone());
+        let publication = publish::plan(&dispatch, &ids)
             .await
             .map_err(|e| format!("the publication: {e}"))?;
-        Ok(Kept { publication, report })
+        // `{H}` of each repository whose builds are named: its record, where this store holds it.
+        let mut groups = Vec::new();
+        let mut builds_named = Vec::new();
+        for b in builds {
+            let publisher = b.publisher.clone().unwrap_or_else(|| peer.clone());
+            let named = format!("{publisher}/{}", b.id.as_str());
+            let at = format!("/{publisher}/{}", entity_sdk_repos::records::repo_key(&b.id));
+            let record = dispatch
+                .load_at(&at)
+                .await
+                .map_err(|e| format!("--builds={named}: {e}"))?
+                .ok_or_else(|| format!("--builds={named}: this store holds no such repository"))?;
+            let repo = Repo::from_entity(&record).map_err(|e| format!("--builds={named}: {e}"))?;
+            groups.push(entity_sdk_repos::kept::subject_of(&publisher, &repo));
+            builds_named.push(named);
+        }
+        let builds = entity_sdk_builds_handler::publish::plan(&dispatch, &groups)
+            .await
+            .map_err(|e| format!("the builds: {e}"))?;
+        for (g, b) in builds.groups.iter().zip(builds_named.iter()) {
+            report.push(format!("builds of {b}: {} run(s), {} output(s), {} record(s)", g.runs, g.outputs, g.records));
+        }
+        Ok(Kept { publication, builds, report })
     })
 }
 
@@ -167,6 +212,17 @@ mod tests {
     #[test]
     fn the_domain_store_is_where_a_build_opens_it() {
         assert_eq!(default_root(Path::new("/d")).join("P"), PathBuf::from("/d/publish/repos/P"));
+    }
+
+    #[test]
+    fn a_builds_flag_names_a_repository_and_optionally_whose() {
+        let own = parse_builds_flag("entity-browser-rust").unwrap();
+        assert_eq!((own.publisher, own.id.as_str()), (None, "entity-browser-rust"));
+        let kept = parse_builds_flag("2KPub/demo").unwrap();
+        assert_eq!((kept.publisher.as_deref(), kept.id.as_str()), (Some("2KPub"), "demo"));
+        for bad in ["/demo", "a/b/demo", "Bad_Id", ""] {
+            assert!(parse_builds_flag(bad).is_err(), "{bad}");
+        }
     }
 
     #[test]
@@ -195,12 +251,12 @@ mod tests {
         let demo = parse_flag(src.to_str().unwrap()).unwrap();
 
         let both = [demo.clone(), parse_flag(other.to_str().unwrap()).unwrap()];
-        let first = keep_and_plan(&kp, &root, &both, 1_000).unwrap();
+        let first = keep_and_plan(&kp, &root, &both, &[], 1_000).unwrap();
         let v1 = first.publication.repos[0].head;
         assert!(first.report[0].contains("created"), "{:?}", first.report);
 
         write(&src, "README.md", b"# two\n");
-        let second = keep_and_plan(&kp, &root, std::slice::from_ref(&demo), 2_000).unwrap();
+        let second = keep_and_plan(&kp, &root, std::slice::from_ref(&demo), &[], 2_000).unwrap();
         let published = &second.publication.repos;
         assert_eq!(published.len(), 1);
         assert_eq!(published[0].versions, 2, "the history is the store's: {:?}", second.report);
@@ -210,7 +266,7 @@ mod tests {
             "a repository not named this time is not published"
         );
 
-        let third = keep_and_plan(&kp, &root, std::slice::from_ref(&demo), 3_000).unwrap();
+        let third = keep_and_plan(&kp, &root, std::slice::from_ref(&demo), &[], 3_000).unwrap();
         assert!(third.report[0].contains("unchanged"), "{:?}", third.report);
         assert_eq!(third.publication.repos[0].head, published[0].head);
     }

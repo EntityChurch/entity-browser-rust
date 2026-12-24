@@ -1,0 +1,4 @@
+#!/bin/sh
+# `makensis` for a cross build whose NSIS lacks `Win\RestartManager.nsh` (tools/nsis/README.md). Tauri runs
+# `makensis` from PATH with NSISDIR removed, so the header's directory is handed over as an include path.
+exec /usr/bin/makensis "-X!addincludedir $(dirname "$0")/Include" "$@"

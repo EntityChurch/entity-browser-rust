@@ -43,6 +43,18 @@ const CREATED: u64 = 1_760_000_000_000;
 const ADDED: u64 = 1_760_000_000_001;
 const ME: &str = "MEPID";
 
+/// ⭐ `B-441`: the standing floor every key the reconcile writes carries — `get` on the owner's feed
+/// profile, so every admitted peer can read its name. An entry with nothing shared is this, not empty.
+fn floor() -> Vec<GrantEntry> {
+    entity_sdk_files::share::policy::standing_grants(ME)
+}
+
+/// `grants` less [`floor`]: what a share itself derived.
+fn without_floor(grants: &[GrantEntry]) -> Vec<GrantEntry> {
+    let f = floor();
+    grants.iter().filter(|g| !f.contains(g)).cloned().collect()
+}
+
 fn blob_hash() -> Hash {
     Hash::compute("system/content/blob", b"some file bytes")
 }
@@ -497,10 +509,12 @@ fn a_records_audience_authorizes_every_member_separately() {
         // The share's own handler entries and nothing derived — there is no
         // delivery callback since deliver-token DRAFT 2 (`B-191`).
         assert_eq!(
-            grants.len(),
+            without_floor(grants).len(),
             3,
             "the share's tree and watch entries (a site keeps no bytes, `B-188`) and its signature `get`"
         );
+        // …and the floor, in every member's own entry: an entry suppresses `default` (`B-441`).
+        assert!(floor().iter().all(|g| grants.contains(g)), "a member's entry without the floor");
     }
 }
 
@@ -642,22 +656,18 @@ fn withdrawing_the_last_publication_leaves_the_request_path_where_it_found_it() 
     assert_eq!(after.len(), 1);
     assert_eq!(after[0].0, key);
     assert_eq!(
-        after[0].1, base,
+        after[0].1,
+        [base, floor()].concat(),
         "the last publication going must revoke the publication and NOTHING ELSE"
     );
 
-    // **STATED BOUND, pinned rather than hidden.** With no baseline the
-    // same withdrawal still writes an empty `default`. The correct end
-    // state is *no entry at all* — absent is a ceiling of nothing, which
-    // is the safe direction — and `system/capability:configure` has no
-    // removal verb, so reaching it is a convention question, routed rather
-    // than decided here. This assertion exists so the day it is answered,
-    // the answer has a test to change.
+    // **The stated bound, changed by `B-441` (12-21 (r)).** With no baseline the same withdrawal
+    // wrote an EMPTY `default` — a ceiling of nothing for every peer with no entry of its own. It now
+    // writes the standing floor (`get` on the owner's feed profile) and nothing else: never empty, and
+    // never wider than the floor. *No entry at all* is still not expressible (`configure` has no removal
+    // verb); this assertion is the one to change the day it is.
     let unmitigated = policy_writes_for(&[], ME, std::slice::from_ref(&key), &[]);
-    assert!(
-        unmitigated[0].1.is_empty(),
-        "today's behaviour, and the reason the baseline matters"
-    );
+    assert_eq!(unmitigated[0].1, floor(), "the floor, and nothing a publication granted");
 }
 
 #[test]
@@ -1095,7 +1105,7 @@ fn two_shares_with_the_same_audience_share_one_policy_entry_and_both_survive() {
     let (key, grants) = &entries[0];
     assert_eq!(key, "default", "public files under the fallback segment");
     assert_eq!(
-        grants.len(),
+        without_floor(grants).len(),
         6,
         "both shares' grants are present — the file's four and the site's three (a site \
          keeps no bytes, `B-188`), the signature `get` both derive kept ONCE"
@@ -1120,11 +1130,11 @@ fn audiences_are_filed_under_separate_policy_keys() {
     let by_key: std::collections::BTreeMap<&str, &Vec<GrantEntry>> =
         entries.iter().map(|(k, g)| (k.as_str(), g)).collect();
     assert_eq!(
-        by_key["ALICE"].len(),
+        without_floor(by_key["ALICE"]).len(),
         3,
         "the site share's tree and watch entries (no bytes, `B-188`) and its signature `get`"
     );
-    assert_eq!(by_key["default"].len(), 4, "one share: tree, bytes, watch, signature `get`");
+    assert_eq!(without_floor(by_key["default"]).len(), 4, "one share: tree, bytes, watch, signature `get`");
 }
 
 #[test]
@@ -1209,7 +1219,7 @@ fn withdrawing_the_last_share_for_an_audience_still_writes_an_empty_entry() {
     let before = policy_writes_for(&[alice], "MEPID", std::slice::from_ref(&key), &[]);
     assert_eq!(before.len(), 1);
     assert_eq!(
-        before[0].1.len(),
+        without_floor(&before[0].1).len(),
         3,
         "one share: tree, watch (a site has no bytes entry, `B-188`), signature `get`"
     );
@@ -1223,9 +1233,10 @@ fn withdrawing_the_last_share_for_an_audience_still_writes_an_empty_entry() {
         "the key must still be written — a vanished key is a stale grant"
     );
     assert_eq!(after[0].0, key);
-    assert!(
-        after[0].1.is_empty(),
-        "an empty grants array IS the revocation"
+    assert_eq!(
+        after[0].1,
+        floor(),
+        "the floor and nothing else IS the revocation (`B-441`: the peer may still read the name)"
     );
 }
 
@@ -1237,7 +1248,7 @@ fn withdrawing_one_of_two_shares_leaves_the_other_granted() {
     let key = "default".to_string();
 
     let after = policy_writes_for(std::slice::from_ref(&a), "MEPID", std::slice::from_ref(&key), &[]);
-    assert_eq!(after[0].1.len(), 4, "b withdrawn, a survives — all its entries");
+    assert_eq!(without_floor(&after[0].1).len(), 4, "b withdrawn, a survives — all its entries");
     let res: Vec<String> = after[0].1.iter().flat_map(|g| g.resources.include.clone()).collect();
     assert!(
         !res.contains(&"/MEPID/sites/blog/*".to_string()),
@@ -1284,8 +1295,8 @@ fn a_grant_in_the_entry_with_no_record_of_writing_it_is_still_revoked() {
     let entries = [(key.clone(), Fact::Here(in_entry.clone()))].into_iter().collect();
     let steps = plan_steps(&[], ME, &ledger, &entries, true, &[]);
     assert_eq!(steps.len(), 1);
-    assert!(steps[0].write.is_empty());
-    assert!(same_grants(&steps[0].withdrawn, &in_entry), "every grant the write removes");
+    assert_eq!(steps[0].write, floor(), "down to the floor (`B-441`)");
+    assert!(same_grants(&steps[0].withdrawn, &without_floor(&in_entry)), "every grant the write removes");
     assert!(in_entry.len() > recorded.len(), "the fixture has an unrecorded grant");
 }
 
@@ -1338,7 +1349,7 @@ fn a_reconcile_pass_rewrites_a_key_whose_last_share_was_withdrawn() {
     let key = policy_keys(&alice.audience).remove(0);
     let had = entry_for(std::slice::from_ref(&alice), &key);
     let steps = { let l = ledger_of(vec![settled(&key, had.clone())]); plan_steps(&[], ME, &l, &as_written(&[], &l), true, &[]) };
-    assert_eq!(steps, vec![KeyStep { key, write: Vec::new(), withdrawn: had }]);
+    assert_eq!(steps, vec![KeyStep { key, write: floor(), withdrawn: without_floor(&had) }]);
 }
 
 #[test]
@@ -1374,7 +1385,7 @@ fn an_interrupted_step_is_resumed_even_when_its_grants_already_match() {
     let gone = entry_for(&[file_share()], POLICY_FALLBACK_SEGMENT);
     let rec = LedgerRecord { key: key.clone(), grants: Vec::new(), withdrawing: gone.clone(), settled: false, last_error: None };
     let steps = { let l = ledger_of(vec![rec]); plan_steps(&[], ME, &l, &as_written(&[], &l), true, &[]) };
-    assert_eq!(steps, vec![KeyStep { key, write: Vec::new(), withdrawn: gone }]);
+    assert_eq!(steps, vec![KeyStep { key, write: floor(), withdrawn: without_floor(&gone) }]);
 }
 
 #[test]
@@ -1433,18 +1444,18 @@ fn a_withdrawal_is_not_changed_then_revoking_then_settled_and_never_ended_early(
         KeyStatus::NotChangedYet { failed: None }
     );
     // The pass wrote its pending record; configure has not answered.
-    let pending = LedgerRecord { key: key.clone(), grants: Vec::new(), withdrawing: had.clone(), settled: false, last_error: None };
+    let pending = LedgerRecord { key: key.clone(), grants: floor(), withdrawing: without_floor(&had), settled: false, last_error: None };
     assert_eq!(status(Fact::Here(pending.clone()), Fact::Here(had.clone())), KeyStatus::NotChangedYet { failed: None });
-    // The entry is emptied, the revokes are not answered: *no new access*, not *ended*.
-    assert_eq!(status(Fact::Here(pending.clone()), Fact::Here(Vec::new())), KeyStatus::Revoking { failed: None });
+    // The entry is down to the floor (`B-441`), the revokes are not answered: *no new access*, not *ended*.
+    assert_eq!(status(Fact::Here(pending.clone()), Fact::Here(floor())), KeyStatus::Revoking { failed: None });
     // A revoke failed, and the failure is in the record.
     let failed = LedgerRecord { last_error: Some("revoke: status 500".into()), ..pending };
     assert_eq!(
-        status(Fact::Here(failed), Fact::Absent),
+        status(Fact::Here(failed), Fact::Here(floor())),
         KeyStatus::Revoking { failed: Some("revoke: status 500".into()) }
     );
     // Done: the pass removed the record of a key that grants nothing.
-    assert_eq!(status(Fact::Absent, Fact::Here(Vec::new())), KeyStatus::Settled);
+    assert_eq!(status(Fact::Absent, Fact::Here(floor())), KeyStatus::Settled);
     // Any fact not read yet is *loading*, never absence.
     assert_eq!(status(Fact::Loading, Fact::Absent), KeyStatus::Loading);
     assert_eq!(status(Fact::Absent, Fact::Loading), KeyStatus::Loading);

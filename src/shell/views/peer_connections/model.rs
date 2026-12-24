@@ -21,11 +21,15 @@ use super::output::{
 };
 
 /// §2's label, first that exists: the name the person gave → the label the
-/// peer declares → kind and a short id. ⛔ **Never the full key** (§7.1).
-pub fn row_label(name: Option<&str>, declared: Option<&str>, pid: &str) -> String {
+/// peer declares → **the name it gives itself, with its key beside it**
+/// (`B-441`, [`crate::shell::views::self_named`]; until `B-450` these rows
+/// skipped it and said *peer 2KLvT…*) → kind and a short id. ⛔ **Never the
+/// full key** (§7.1).
+pub fn row_label(name: Option<&str>, declared: Option<&str>, self_name: Option<&str>, pid: &str) -> String {
     let given = |s: Option<&str>| s.map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
     given(name)
         .or_else(|| given(declared))
+        .or_else(|| given(self_name).map(|n| crate::shell::views::self_named(&n, pid)))
         .unwrap_or_else(|| crate::i18n::t("peerconn.peer_short", &[("id", &crate::shell::views::short_pid(pid))]))
 }
 
@@ -647,7 +651,7 @@ impl PeerConnectionsModel {
                 label: r
                     .remote_pid
                     .as_deref()
-                    .map(|pid| row_label(None, None, pid))
+                    .map(|pid| row_label(None, None, crate::adapters::connectivity::self_names::self_name_of(peers, pid).as_deref(), pid))
                     .unwrap_or_else(|| crate::i18n::t("peerconn.request_checking", &[])),
                 key: r.peer_id,
                 host: managed.clone(),
@@ -669,7 +673,8 @@ impl PeerConnectionsModel {
             } else {
                 peers.peer_metadata(&kp.remote_pid).and_then(|m| m.label)
             };
-            kp.display = row_label(kp.name.as_deref(), declared.as_deref(), &kp.remote_pid);
+            let self_name = crate::adapters::connectivity::self_names::self_name_of(peers, &kp.remote_pid);
+            kp.display = row_label(kp.name.as_deref(), declared.as_deref(), self_name.as_deref(), &kp.remote_pid);
             kp.group = group_of(kp.name.as_deref(), own_desktop);
             kp.sees_nothing = sees_nothing.contains(&kp.remote_pid);
             kp.full_access_host = (!own_desktop)
@@ -832,10 +837,11 @@ impl PeerConnectionsModel {
             requests_errors,
             name_form: self.name_form.lock().unwrap().clone().map(|ask| NameForm {
                 short: crate::shell::views::short_pid(&ask.peer),
-                current: crate::adapters::connectivity::connections::read_name(peers, &ask.peer).unwrap_or_default(),
+                current: named_or_offered(peers, &ask.peer),
                 peer: ask.peer,
                 then_share: ask.then_share,
                 refused: ask.refused,
+                own: false,
             }),
             setup_open,
             share_next: self.share_next.lock().unwrap().clone().map(|peer| ShareNext {
@@ -1233,6 +1239,15 @@ pub(crate) fn connector_rows(
         },
     );
     rows
+}
+
+/// *Name…*'s starting value: what the person calls the peer, else **the name it gives itself, offered**
+/// (`B-441`; the FEED profile draft's R-P1: a self-name enters a name of the person's only when they
+/// confirm it in this field, never on arrival).
+pub fn named_or_offered(peers: &Peers, peer: &str) -> String {
+    crate::adapters::connectivity::connections::read_name(peers, peer)
+        .or_else(|| crate::adapters::connectivity::self_names::self_name_of(peers, peer))
+        .unwrap_or_default()
 }
 
 #[cfg(test)]
@@ -2211,9 +2226,10 @@ mod connections_list_tests {
     #[test]
     fn a_row_is_labelled_by_its_name_then_its_label_then_a_short_id_never_the_key() {
         let pid = "2KabcdefghijklmnopqrstuvwxyzABCDEFGH";
-        assert_eq!(row_label(Some("Ana"), Some("Firefox tab"), pid), "Ana");
-        assert_eq!(row_label(Some("  "), Some("Firefox tab"), pid), "Firefox tab");
-        let short = row_label(None, None, pid);
+        assert_eq!(row_label(Some("Ana"), Some("Firefox tab"), Some("laptop"), pid), "Ana");
+        assert_eq!(row_label(Some("  "), Some("Firefox tab"), Some("laptop"), pid), "Firefox tab");
+        assert_eq!(row_label(None, None, Some("laptop"), pid), crate::shell::views::self_named("laptop", pid), "B-450: the self-name, with its key");
+        let short = row_label(None, None, Some("  "), pid);
         assert!(!short.contains(pid), "the full peer id is on the row: {short}");
         assert!(short.contains(&crate::shell::views::short_pid(pid)), "{short}");
     }
@@ -2283,7 +2299,7 @@ mod connections_list_tests {
         crate::adapters::connectivity::connections::ConnectionsWriter::new(&peers).set_name("2KDesk", "Home desktop");
         tokio::task::yield_now().await;
         assert_eq!(crate::shell::views::display_name(&peers, "2KDesk"), "Home desktop");
-        assert_eq!(row_label(Some("Home desktop"), Some("system-backend"), "2KDesk"), "Home desktop");
+        assert_eq!(row_label(Some("Home desktop"), Some("system-backend"), None, "2KDesk"), "Home desktop");
     }
 
     /// ⭐ S10 (operator 12-19): *Forget…* asks first, saying what it keeps, and a

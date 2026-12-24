@@ -219,6 +219,8 @@ const KEPT_KINDS: &[(&str, &str, &[&str])] = &[
     ("RepositoryKind", "../entity-core-rust/bindings/sdk-conventions/repos/src/kept.rs", &["kind_prefix", "armed"]),
     // A named room followed from one holder (B-415, CHAT §6a.3): `named-room-follows/{id}/{holder}`.
     ("FollowKind", "../entity-core-rust/bindings/sdk-conventions/chat/src/lobby.rs", &["named_room_follows_prefix"]),
+    // What each connection calls itself, read from it (B-441): declared by the person's connections.
+    ("ProfileKind", "src/adapters/connectivity/self_names.rs", &["connections_prefix"]),
 ];
 
 /// Every shipped `impl KeptKind<…> for X`, by file.

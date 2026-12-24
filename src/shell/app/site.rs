@@ -42,6 +42,10 @@ pub(super) struct SiteSurface {
     /// `SiteSurface::apply` ORs this into the per-frame `active`, so a normal
     /// reload (no `?site=`) honors the persisted surface.
     deeplink_active: bool,
+    /// Set when an `?open=` link opened a window at boot ([`SiteSurface::set_aside_for_link`]): the overlay is
+    /// off for THIS session so the window the link names is what the visitor sees. Never persisted, so a plain
+    /// reload honours the deployment's surface. A `?site=` hold and a locked deployment both win over it.
+    link_aside: bool,
     /// Set when the URL carries `?chrome=1` ([`chrome_override`]) — the operator
     /// escape out of a locked (strict-site) deployment. Forces the chrome
     /// surface + exposes the toggle + bypasses the lock guard for this session
@@ -85,6 +89,7 @@ impl SiteSurface {
             last_state: None,
             overlay,
             deeplink_active: false,
+            link_aside: false,
             // Read the escape hatch synchronously at boot so it's honored from
             // the first frame (a locked deployment must be recoverable even if
             // boot_load is slow / the home is unreachable).
@@ -109,9 +114,15 @@ impl SiteSurface {
         self.deeplink_active = self.overlay.is_some();
     }
 
-    /// An explicit toggle releases the `?site=` hold (see `ToggleSiteMode`).
+    /// Set the overlay aside for this session: an `?open=` link opened a window (the link's own intent).
+    pub(super) fn set_aside_for_link(&mut self) {
+        self.link_aside = true;
+    }
+
+    /// An explicit toggle releases the `?site=` hold and an `?open=` link's set-aside (see `ToggleSiteMode`).
     pub(super) fn release_deeplink(&mut self) {
         self.deeplink_active = false;
+        self.link_aside = false;
     }
 }
 
@@ -266,6 +277,10 @@ impl SiteSurface {
         // without persisting — OR it into the per-frame `active` read.
         if self.deeplink_active {
             cfg.active = true;
+        } else if self.link_aside && !cfg.site_mode.locked {
+            // An `?open=` link's window, not the site, is what this visit asked for. Not over a locked
+            // (strict-site) deployment: that has no road back to the site, and `?chrome=1` is its escape.
+            cfg.active = false;
         }
         // `?chrome=1` ([`chrome_override`]) is the operator escape from a locked
         // deployment: force the chrome surface AND expose the toggle/site so the

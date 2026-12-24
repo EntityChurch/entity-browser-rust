@@ -269,6 +269,15 @@ CANARIES = {
     ],
     # The shadow-root focus trap, shipped three times. A document read in a dom module, and one
     # in a file the lint has never seen (the move-blindness row).
+    "python3 tools/theme-token-lint.py": [
+        ("an undefined colour token in the page's stylesheet",
+         [("replace", "index.html", "var(--status-warn, #d8b24a)", "var(--warn, #d8b24a)")],
+         "--warn is defined by no theme"),
+        ("an undefined colour token in a new module",
+         [("new", "src/adapters/browser/" + C,
+           "const S: &str = \"background:var(--surface-lint-canary, #000)\";\n")],
+         "--surface-lint-canary"),
+    ],
     "python3 tools/focus-read-lint.py": [
         ("a document focus read in a window module",
          [("append", "src/shell/dom/settings.rs",

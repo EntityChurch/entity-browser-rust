@@ -8,6 +8,7 @@
 //! to turn it on, and offers nothing.
 
 pub mod echo;
+pub mod predict;
 
 use std::cell::RefCell;
 use std::rc::Rc;

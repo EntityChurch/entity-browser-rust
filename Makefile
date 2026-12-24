@@ -1298,7 +1298,7 @@ LINT_CHECKS := ./tools/ui-lint.sh ./tools/net-lint.sh ./tools/foreign-cache-lint
   "python3 tools/memory-index-check.py" "python3 tools/ref-lint.py" "python3 tools/rustlex.py" "python3 tools/new-window.py --check" \
   "python3 tools/lint-canaries.py" "python3 tools/package-export-lint.py" "python3 tools/substrate-claim-lint.py" \
   "python3 tools/derive-substrate-ops.py --check" "python3 tools/backlog-status.py --check" \
-  "python3 tools/build-knob-lint.py --check" "python3 tools/state-ledger-lint.py" "python3 tools/focus-read-lint.py" "python3 tools/window-logic-lint.py" "python3 tools/convention-ns-lint.py" "python3 tools/peer-folders-lint.py" "python3 tools/peers-port-ratchet.py" "python3 tools/auto-reclaim.py --self-test" "python3 tools/domain-shrink-ratchet.py" "python3 tools/handoff-ruled-order-lint.py"
+  "python3 tools/build-knob-lint.py --check" "python3 tools/state-ledger-lint.py" "python3 tools/focus-read-lint.py" "python3 tools/window-logic-lint.py" "python3 tools/convention-ns-lint.py" "python3 tools/peer-folders-lint.py" "python3 tools/peers-port-ratchet.py" "python3 tools/auto-reclaim.py --self-test" "python3 tools/domain-shrink-ratchet.py" "python3 tools/handoff-ruled-order-lint.py" "python3 tools/theme-token-lint.py"
 lint: image
 	@./tools/make-recipe-lint.sh
 	$(call RUN,cargo clippy -- -D warnings && cargo clippy --tests -- -D warnings && cargo clippy --features e2e --tests -- -D warnings && $(foreach p,$(MEMBER_PKGS),cargo clippy -p $(p) --all-targets -- -D warnings &&) ./tools/run-parallel.sh $(LINT_CHECKS))
@@ -3349,6 +3349,10 @@ APPS_STAGED_FLAG   = $(if $(APPS_DIST),--ingest-apps=$(APPS_STAGE),)
 FEED_STAGED_FLAG   = $(if $(FEED),--ingest-feed=$(FEED_STAGE),)
 GATHER_STAGED_FLAG = $(foreach g,$(GATHER),--gather=$(call gather_peer,$(g))@$(GATHER_STAGE)/$(call gather_peer,$(g)))
 REPOS_STAGED_FLAG  = $(foreach r,$(PUBLISH_REPOS),--repo=$(if $(findstring =,$(r)),$(call repo_stage_name,$(r))=,)$(REPOS_STAGE)/$(call repo_stage_name,$(r)))
+# The SIXTH axis (`B-407` BR-18d-2): PUBLISH_BUILDS='<repository id> <peer>/<repository id> …' → --builds=…
+# each. Nothing to stage: the builds are read from the store `make domain-build` wrote, the publisher's
+# own (`{ENTITY_DATA_DIR}/publish/repos/{peer}/`). Only the repositories named have their builds published.
+BUILDS_FLAG = $(foreach b,$(PUBLISH_BUILDS),--builds=$(b))
 
 # THE ONE publish flag list: every make knob that maps to a `publish` flag, in one
 # place. `site`, `site-serve` and `_tauri-bundle` each kept their own copy, and the
@@ -3359,7 +3363,7 @@ REPOS_STAGED_FLAG  = $(foreach r,$(PUBLISH_REPOS),--repo=$(if $(findstring =,$(r
 #   PUBLISH_LIVE_FLAG  `--live=$(LIVE)` only when LIVE is set; site-serve always passes
 #                   it, because an EMPTY --live= is its relative "open in live" banner
 PUBLISH_LIVE_FLAG = $(if $(LIVE),--live=$(LIVE),)
-PUBLISH_FLAGS = $(if $(PLAN),--plan,) $(if $(VERIFY),--verify,) $(SITE_ARM_FLAG) $(APPS_STAGED_FLAG) $(FEED_STAGED_FLAG) $(GATHER_STAGED_FLAG) $(REPOS_STAGED_FLAG) $(if $(PREFIX),--prefix=$(PREFIX),) $(PUBLISH_LIVE_FLAG) $(if $(HTML_ONLY),--html-only,) $(if $(filter-out 0,$(DEPLOY_CONFIG)),--deployment-config,) $(if $(REGISTRY_PIN),--registry-pin=$(REGISTRY_PIN),) $(REGISTER_ORIGIN_FLAGS) $(REGISTER_APPS_ORIGIN_FLAGS) $(SUPERSEDE_FLAGS) $(if $(ALLOW_OUT_OF_SET_LINKS),--allow-out-of-set-links,) $(if $(SURFACE),--surface=$(SURFACE),) $(if $(APP_THEME),--app-theme=$(APP_THEME),) $(if $(WINDOW_TYPE),--window-type=$(WINDOW_TYPE),) $(if $(WINDOW_TARGET),--window-target=$(WINDOW_TARGET),) $(if $(LOCKED),--locked,) $(if $(CONFIG_SITE),--config-site=$(CONFIG_SITE),) $(if $(SET_HOME),--set-home,) $(if $(IDENTITY_SEED),--identity-seed=$(IDENTITY_SEED),) $(if $(DEMO_IDENTITY),--demo-identity,) $(if $(PUBLISHED_AT),--published-at=$(PUBLISHED_AT),)
+PUBLISH_FLAGS = $(if $(PLAN),--plan,) $(if $(VERIFY),--verify,) $(SITE_ARM_FLAG) $(APPS_STAGED_FLAG) $(FEED_STAGED_FLAG) $(GATHER_STAGED_FLAG) $(REPOS_STAGED_FLAG) $(BUILDS_FLAG) $(if $(PREFIX),--prefix=$(PREFIX),) $(PUBLISH_LIVE_FLAG) $(if $(HTML_ONLY),--html-only,) $(if $(filter-out 0,$(DEPLOY_CONFIG)),--deployment-config,) $(if $(REGISTRY_PIN),--registry-pin=$(REGISTRY_PIN),) $(REGISTER_ORIGIN_FLAGS) $(REGISTER_APPS_ORIGIN_FLAGS) $(SUPERSEDE_FLAGS) $(if $(ALLOW_OUT_OF_SET_LINKS),--allow-out-of-set-links,) $(if $(SURFACE),--surface=$(SURFACE),) $(if $(APP_THEME),--app-theme=$(APP_THEME),) $(if $(WINDOW_TYPE),--window-type=$(WINDOW_TYPE),) $(if $(WINDOW_TARGET),--window-target=$(WINDOW_TARGET),) $(if $(LOCKED),--locked,) $(if $(CONFIG_SITE),--config-site=$(CONFIG_SITE),) $(if $(SET_HOME),--set-home,) $(if $(IDENTITY_SEED),--identity-seed=$(IDENTITY_SEED),) $(if $(DEMO_IDENTITY),--demo-identity,) $(if $(PUBLISHED_AT),--published-at=$(PUBLISHED_AT),)
 # SUPERSEDE="OLD=NEW OLD2=NEW2" → --supersede=… each (it had no make knob at all).
 SUPERSEDE_FLAGS = $(foreach x,$(SUPERSEDE),--supersede=$(x))
 _tauri-bundle: DEPLOY_CONFIG := 1
@@ -4124,6 +4128,13 @@ ifneq ($(DIST_OS),$(_host_os))
   endif
 endif
 
+# Tauri's NSIS template (tauri-cli 2.12.6) includes `Win\RestartManager.nsh`, which NSIS added in 3.10,
+# and the image's Debian bookworm `nsis` is 3.08: a cross-built installer stopped at makensis with
+# *could not find "Win\RestartManager.nsh"* after the compile succeeded (12-22 (y); `B-451`). Tauri runs
+# `makensis` from PATH and strips NSISDIR, so a cross build puts `tools/nsis/makensis` first on PATH: the image's
+# makensis with NSIS 3.11's header as an include path. Only when cross-building, only while the image lacks it.
+DIST_NSIS_PREP := $(if $(DIST_CROSS),{ [ -e /usr/share/nsis/Include/Win/RestartManager.nsh ] || export PATH=$$PWD/../tools/nsis:$$PATH; } &&,)
+
 # cargo puts a cross build under target/<triple>/, a host build directly under
 # target/ — the staging step has to be told which.
 DIST_BUNDLE_ROOT := src-tauri/$(CARGO_TARGET)$(if $(DIST_TARGET),/$(DIST_TARGET),)/release/bundle
@@ -4229,7 +4240,7 @@ dist: dist-preflight $(DIST_IMAGE_DEP)
 	$(check_native_toolchain)
 	@echo "==> dist $(DIST_NAME) $(DIST_VERSION) — $(DIST_OS)/$(DIST_ARCH) [$(DIST_BUNDLES)]$(if $(DIST_TARGET), cross → $(DIST_TARGET),)$(if $(NATIVE), (native runner),)"
 	$(call DIST_RUN,$(WASM_RELEASE_CMD))
-	$(call DIST_RUN,touch src-tauri/src/lib.rs && cd src-tauri && APPIMAGE_EXTRACT_AND_RUN=1 NO_STRIP=1 XWIN_ACCEPT_LICENSE=$(XWIN_ACCEPT_LICENSE) cargo tauri build $(DIST_CROSS) --bundles $(DIST_BUNDLES))
+	$(call DIST_RUN,touch src-tauri/src/lib.rs && cd src-tauri && $(DIST_NSIS_PREP) APPIMAGE_EXTRACT_AND_RUN=1 NO_STRIP=1 XWIN_ACCEPT_LICENSE=$(XWIN_ACCEPT_LICENSE) cargo tauri build $(DIST_CROSS) --bundles $(DIST_BUNDLES))
 	$(if $(filter appimage,$(subst $(comma), ,$(DIST_BUNDLES))),$(call DIST_RUN,./tools/appimage-repack.sh $(DIST_BUNDLE_ROOT) $(DIST_VERSION)))
 	@./tools/dist-stage.sh "$(DIST_NAME)" "$(DIST_VERSION)" "$(DIST_OS)" "$(DIST_ARCH)" "$(DIST_BUNDLE_ROOT)" "$(ARTIFACTS)"
 

@@ -48,6 +48,10 @@ pub fn render(
     // found something is the badge on *You*, never a card that opens by itself
     // (operator 12-21 (c)).
     if output.here.selected {
+        // The desktop window's own peer is reached by nobody (B is), so naming it would name nothing seen.
+        if !output.here.desktop {
+            render_self_name(&wrapper, &output.here, ctx);
+        }
         render_health(&wrapper, health, ctx);
         finish(container, &wrapper, output, ctx);
         return;
@@ -423,7 +427,46 @@ fn render_status_card(
     if let Some(path) = &output.share_path {
         add_row(&card, &crate::i18n::t("sysoverview.shared_folder", &[]), path, Some(path), None);
     }
+    if let Some(current) = &b.own_name {
+        render_own_name(&card, &b.peer_id, current, ctx);
+    }
     util::append(parent, &card);
+}
+
+/// ⭐ **What this computer calls itself** (`B-441`): asked of it as a setting (`Setting::Name`), which it
+/// applies by writing its own feed profile, so every peer that connects shows the name beside its key.
+/// Inline, as the other settings are; the picked peer's *Name…* is the person's own name for it, and
+/// stays a different act.
+fn render_own_name(card: &Element, peer: &str, current: &str, ctx: &DomCtx) {
+    let wrap = util::create_element("div");
+    wrap.set_attribute("data-field", "own-name").ok();
+    let field_id = format!("own_name:{peer}");
+    let input = components::text_input(ctx, &field_id, current, &crate::i18n::t("sysoverview.own_name_placeholder", &[]));
+    input.set_attribute("data-field", "own-name-input").ok();
+    util::append(
+        &wrap,
+        &components::field(&crate::i18n::t("sysoverview.own_name", &[]), &crate::i18n::t("sysoverview.own_name_hint", &[]), &input),
+    );
+    let save = components::button_el(&crate::i18n::t("btn.save", &[]), components::ButtonKind::Secondary);
+    save.set_attribute("data-field", "own-name-save").ok();
+    {
+        let (actions, rp, drafts, wid) = (ctx.actions.clone(), ctx.repaint.clone(), ctx.drafts.clone(), ctx.window_id);
+        let (peer, initial) = (peer.to_string(), current.to_string());
+        ctx.listen(&save, "click", move |_| {
+            let name = drafts.borrow().get(&field_id).cloned().unwrap_or_else(|| initial.clone());
+            actions.push(crate::shell::action::Action::WindowEvent {
+                window_id: wid,
+                event: crate::shell::views::system_overview::OWN_NAME_EVENT.to_string(),
+                value: format!("{peer}\u{1f}{}", name.trim()),
+            });
+            rp();
+        });
+    }
+    let row = util::create_element("div");
+    row.set_attribute("style", theme::BTN_ROW).ok();
+    util::append(&row, &save);
+    util::append(&wrap, &row);
+    util::append(card, &wrap);
 }
 
 /// **Card B — Other devices.** The three switches, each carrying the string it
@@ -998,6 +1041,31 @@ fn render_panel_head(parent: &Element, output: &SystemOverviewOutput) {
             util::append(parent, &components::hint_line(&crate::i18n::t(key, &[])));
         }
     }
+}
+
+/// ⭐ **What this peer calls itself** (`B-441`): its name as the peers that can read it see it, beside its
+/// key, and *Name…*, which writes its profile. The form is Connections' (`name_form_body`) in its own words.
+fn render_self_name(parent: &Element, here: &crate::shell::views::system_overview::output::HereCard, ctx: &DomCtx) {
+    use crate::shell::dom::peer_connections as pc;
+    use crate::shell::views::system_overview as so;
+    let wrap = util::create_element("div");
+    wrap.set_attribute("data-field", "self-name").ok();
+    let short = crate::shell::views::short_pid(&here.peer_id);
+    let line = match &here.self_name {
+        Some(name) => crate::i18n::t("mypeers.self_named", &[("name", name), ("id", &short)]),
+        None => crate::i18n::t("mypeers.self_unnamed", &[("id", &short)]),
+    };
+    util::append(&wrap, &components::hint_line(&line));
+    if let Some(form) = &here.name_form {
+        let panel = components::card(&crate::i18n::t("mypeers.self_name_title", &[]));
+        pc::name_form_body(&panel, form, ctx.window_id, ctx, so::NAME_SAVE_EVENT, so::PANEL_CLOSE_EVENT);
+        util::append(&wrap, &panel);
+    } else {
+        let b = components::button_value(ctx, &crate::i18n::t("peerconn.name", &[]), components::ButtonKind::Secondary, so::NAME_OPEN_EVENT, &here.peer_id);
+        b.set_attribute("data-field", "self-name-open").ok();
+        util::append(&wrap, &b);
+    }
+    util::append(parent, &wrap);
 }
 
 /// ⭐ **The picked peer's acts** (`DESIGN-2026-12-21-b` §3): how it is reached, then *Reconnect* ·

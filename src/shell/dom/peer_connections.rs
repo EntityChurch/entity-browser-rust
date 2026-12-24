@@ -110,7 +110,13 @@ pub fn name_form_body(
 ) {
     card.set_attribute("data-field", "name-form").ok();
     let card = card.clone();
-    let key = if form.then_share { "peerconn.name_before_share" } else { "peerconn.name_ask" };
+    let key = if form.own {
+        "mypeers.self_name_ask"
+    } else if form.then_share {
+        "peerconn.name_before_share"
+    } else {
+        "peerconn.name_ask"
+    };
     util::append(&card, &components::hint_line(&crate::i18n::t(key, &[("id", &form.short)])));
     if form.refused {
         util::append(&card, &components::error(&crate::i18n::t("peerconn.name_needed", &[])));

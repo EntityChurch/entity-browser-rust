@@ -35,6 +35,10 @@ pub struct BackendStatusView {
     pub terminal_program: Option<String>,
     /// This computer has no terminal to offer (Windows): no row, no switch.
     pub terminal_unavailable: bool,
+    /// ⭐ **What this computer calls itself** (`B-441`), as its settings record says: `None` before the
+    /// record is read (no field — there is nothing to ask yet), `Some("")` when it names itself nothing.
+    /// Every peer that connects reads it (the standing floor) and shows it beside the key.
+    pub own_name: Option<String>,
 }
 
 /// The *Problems* section — Entity Doctor's checks: the panel of *My Peers'*
@@ -160,6 +164,12 @@ pub struct HereCard {
     pub selected: bool,
     /// The desktop app's window, not a browser tab: the row says *This window*.
     pub desktop: bool,
+    /// The name this peer gives itself (`B-441`), as its own profile holds it.
+    pub self_name: Option<String>,
+    /// *Name…* on this peer, open.
+    pub name_form: Option<crate::shell::views::peer_connections::output::NameForm>,
+    /// This peer's id, what *Name…* names.
+    pub peer_id: String,
 }
 
 /// The "serve the app from here" row.
@@ -379,6 +389,7 @@ mod connect_tests {
             terminal: false,
             terminal_program: None,
             terminal_unavailable: false,
+            own_name: None,
         }
     }
 
@@ -494,6 +505,7 @@ mod pairing_tests {
             terminal: false,
             terminal_program: None,
             terminal_unavailable: false,
+            own_name: None,
         }
     }
 

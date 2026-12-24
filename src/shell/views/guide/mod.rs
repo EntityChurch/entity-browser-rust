@@ -85,6 +85,9 @@ pub struct GuideWindow {
     /// the results goes back to the results, not to Topics. This session's only — exempt like the search: after a
     /// reload, *Back* goes [`Page::up`].
     parent: Option<Page>,
+    /// ⭐ **The page shown was reached by going DOWN from the one above it** — a guide from its topic (operator 12-22,
+    /// the guide layer). *Back* then goes to that topic and keeps [`Self::parent`] for the topic's own *Back*.
+    descended: bool,
 }
 
 impl GuideWindow {
@@ -97,6 +100,7 @@ impl GuideWindow {
             hydrated: Arc::new(AtomicBool::new(false)),
             query: String::new(),
             parent: None,
+            descended: false,
         }
     }
 
@@ -170,6 +174,12 @@ impl GuideWindow {
         if !self.go(page, peers) {
             return false;
         }
+        // Down one level, from the page above: Back retraces it, and the branch's top level stays as it was.
+        if !page.is_top() && !from.is_top() && page.up() == from {
+            self.descended = true;
+            return true;
+        }
+        self.descended = false;
         self.parent = if page.is_top() {
             None
         } else if from.is_top() {
@@ -244,7 +254,11 @@ impl WindowView for GuideWindow {
             }
             // ⭐ Up one level (operator 12-21), or to the top level this page was opened from; nothing from Topics.
             BACK_EVENT => {
-                let to = self.parent.take().unwrap_or_else(|| self.page().up());
+                let to = if std::mem::take(&mut self.descended) {
+                    self.page().up()
+                } else {
+                    self.parent.take().unwrap_or_else(|| self.page().up())
+                };
                 if !self.go(to, peers) {
                     return;
                 }
@@ -408,6 +422,21 @@ mod tests {
         assert_eq!(w.page(), Page::Topics, "then up, not to the topic the search started on");
         w.handle_action(&ev(SEARCH_ENTER_EVENT, "  "), &peers);
         assert_eq!(w.page(), Page::Topics, "Enter on a blank box moves nothing");
+
+        // ⭐ The guide layer (operator 12-22): a guide goes back to its topic, then the topic to where it was opened.
+        w.handle_action(&go("help"), &peers);
+        w.handle_action(&go("topic/peers"), &peers);
+        w.handle_action(&go("topic/peers/connect"), &peers);
+        assert_eq!(w.page().key(), "topic/peers/connect");
+        w.handle_action(&ev(BACK_EVENT, ""), &peers);
+        assert_eq!(w.page().key(), "topic/peers", "Back from a guide is its topic");
+        w.handle_action(&ev(BACK_EVENT, ""), &peers);
+        assert_eq!(w.page(), Page::Help, "and the topic still goes back to where it was opened");
+        // A guide opened from the results goes back to them.
+        w.handle_action(&ev(SEARCH_ENTER_EVENT, "rendezvous"), &peers);
+        w.handle_action(&go("topic/peers/connect"), &peers);
+        w.handle_action(&ev(BACK_EVENT, ""), &peers);
+        assert_eq!(w.page(), Page::Search, "a guide opened from the results goes back to them");
     }
 
     #[test]

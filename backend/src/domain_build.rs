@@ -174,10 +174,18 @@ pub async fn run(ask: &Ask, progress: &dyn Fn(&str)) -> Result<Started, String> 
         crate::builds::install(&ctx, None, scratch.join("workload-runs"), scratch.join("workload-images")).await?;
 
     let (repo, version) = keep_published(&ctx, ask, progress).await?;
+    // ⚠ A domain that is its own code host (12-21: the builder IS the code host) builds its own
+    // repository, and `build` holds only a kept one's version. `publish --repo` versions a directory
+    // and holds nothing, so without this the step's input is *not held here* (measured 12-21 (p)).
+    // Idempotent, so a kept repository's build is unchanged.
+    crate::builds::hold_version(&ctx, &version).await?;
+    let dispatch = DispatchHandle::Direct(ctx.clone());
+    for line in hold_inputs(&ctx, &dispatch, &me, &ask.author, &repo, &version).await? {
+        progress(&line);
+    }
 
     // Built here, from the copy held at the code host's address: `build` names the record's absolute
     // path, files the build under its `{H}`, and holds the version as a bundle itself (`B-408`; Am. 6).
-    let dispatch = DispatchHandle::Direct(ctx.clone());
     let key = entity_sdk_process::client::fresh_key("domain-build");
     let started = entity_sdk_builds_handler::build(&dispatch, &me, &ask.author, &repo, &version, &key)
         .await
@@ -191,6 +199,33 @@ pub async fn run(ask: &Ask, progress: &dyn Fn(&str)) -> Result<Started, String> 
     }
     drop(served);
     Ok(ended)
+}
+
+/// ⭐ **Hold every further repository the build file names, as [`run`] holds the version built**
+/// (meta `-22-b` BR-22b-1). `publish --repo` holds none of the domain's repositories, so a step
+/// binding `[steps.*.inputs.core] repository = "entity-core-rust"` was refused *that bundle is not
+/// held here* at its first step. Resolved by `prepare_of`, as the handler resolves them, so the
+/// version held is the one the step is handed. Answers a line per input.
+///
+/// ⚠ `Prepared::others` is one source per mount NAME: two steps that bind one mount name to two
+/// different repositories hold only the first. No build file of ours does.
+async fn hold_inputs(
+    ctx: &Arc<PeerContext>,
+    dispatch: &DispatchHandle,
+    me: &str,
+    publisher: &str,
+    repo: &Repo,
+    version: &Hash,
+) -> Result<Vec<String>, String> {
+    let prepared = entity_sdk_repos::build::prepare_of(dispatch, me, publisher, repo, version)
+        .await
+        .map_err(|e| format!("build {} at {}: {e}", repo.id.as_str(), version.to_hex()))?;
+    let mut said = Vec::new();
+    for (mount, source) in prepared.others() {
+        crate::builds::hold_version(ctx, &source.version).await?;
+        said.push(format!("held input `{mount}`: {} at {}", source.repo.as_str(), source.version.to_hex()));
+    }
+    Ok(said)
 }
 
 /// ⭐ **Every output of an ended build, as plain files under `out`** (meta BR-18d-3: the AppImage as
@@ -433,5 +468,70 @@ mod tests {
         let v = Hash::compute("t", b"x");
         let ok = Ask::parse(&args(&["--data=/d", "--origin=o", "--author=P", "--repo=r", &format!("--version={}", v.to_hex())]));
         assert_eq!(ok.unwrap().version, Some(v));
+    }
+
+    /// meta `-22-b` BR-22b-1: a build file that names a second repository has it held before the
+    /// build starts, at the version `prepare_of` hands the step. ⛔ **Falsify** by dropping the
+    /// `hold_inputs` call from [`run`]: meta measured `step deps: Failed — 404 content_not_found
+    /// (input core: that bundle is not held here)`; here, `held_files` is `None`.
+    #[tokio::test]
+    async fn every_repository_a_build_file_names_is_held_before_it_starts() {
+        use entity_sdk_repos::records::BranchName;
+        let ctx = Arc::new(
+            PeerContextBuilder::new().keypair(entity_crypto::Keypair::from_seed([7; 32])).build().expect("a peer"),
+        );
+        ctx.start_engines();
+        let me = ctx.peer_id().to_string();
+        let dispatch = DispatchHandle::Direct(ctx.clone());
+        let tmp = tempfile::tempdir().expect("tmp");
+        let repo = |id: &str| Repo {
+            id: RepoId::new(id).unwrap(),
+            name: id.into(),
+            description: None,
+            prefix: format!("{}{id}/", crate::manager_grant::REPOS_ROOT),
+            default_branch: BranchName::parse("main").unwrap(),
+            readme: None,
+            license: None,
+            upstream: None,
+        };
+        let write = |dir: &str, files: &[(&str, &str)]| {
+            let at = tmp.path().join(dir);
+            for (rel, body) in files {
+                let f = at.join(rel);
+                std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+                std::fs::write(f, body).unwrap();
+            }
+            at
+        };
+        let core = repo("core-lib");
+        let core_dir = write("core", &[("lib.rs", "pub fn core() {}\n")]);
+        let core_made = entity_sdk_repos::dir::create_from_dir(&ctx, &core, &core_dir, None, 1).await.expect("core");
+        let app = repo("app");
+        let build = r#"
+[steps.make]
+command = ["sh", "/in/src/build.sh"]
+[steps.make.environment.container]
+oci = "sha256:790a10b1b100c07264a3b23ffc46ba54cd77e7a52a4c8c9ed462815e761d7703"
+[steps.make.mounts.src]
+dir = "in"
+at = "/in/src"
+[steps.make.mounts.core]
+dir = "in"
+at = "/in/core"
+[steps.make.mounts.out]
+dir = "out"
+at = "/out"
+[steps.make.inputs.core]
+repository = "core-lib"
+"#;
+        let app_dir = write("app", &[("build.sh", "echo built\n"), (".entity/build.toml", build)]);
+        let app_made = entity_sdk_repos::dir::create_from_dir(&ctx, &app, &app_dir, None, 2).await.expect("app");
+
+        let held = || entity_sdk_workload::client::held_files(&dispatch, &me, &core_made.bundle);
+        assert!(held().await.expect("reads").is_none(), "nothing holds the input before the build");
+        let said = hold_inputs(&ctx, &dispatch, &me, &me, &app, &app_made.committed.version).await.expect("held");
+        assert_eq!(said.len(), 1, "{said:?}");
+        assert!(said[0].contains("`core`") && said[0].contains("core-lib"), "{said:?}");
+        assert!(held().await.expect("reads").is_some(), "the input the step binds is held");
     }
 }

@@ -548,29 +548,27 @@ impl PendingDevices {
     }
 }
 
-/// The banner itself — present while somebody is waiting, **gone when nobody
-/// is** ([`top_banner`](crate::adapters::desktop::top_banner), which says why
-/// it has no dismiss). Its button OPENS the window the decision lives in.
+/// The notification — present while somebody is waiting, **gone when nobody
+/// is**, never dismissed. ⛔ **In the notification centre, counted by the bell,
+/// and NOT a bar across the top** (operator 12-21: it showed through everywhere, and it belongs in the
+/// notification system). Its button OPENS
+/// the window the decision lives in.
 #[cfg(target_arch = "wasm32")]
 fn render_banner(
     pending: usize,
     on_review: std::rc::Rc<dyn Fn()>,
 ) -> Option<wasm_bindgen::closure::Closure<dyn FnMut()>> {
-    use crate::adapters::desktop::top_banner;
+    use crate::adapters::browser::notice_centre;
     if pending == 0 {
-        top_banner::remove(BANNER_ID);
+        notice_centre::remove_needing(BANNER_ID);
         return None;
     }
-    top_banner::show(
-        &top_banner::TopBanner {
-            id: BANNER_ID,
-            field: "device-auth-banner",
-            data: &[("data-pending", pending.to_string())],
-            title: &crate::i18n::t("notice.device_waiting_label", &[]),
-            text: &crate::i18n::t("deviceauth.connected", &[]),
-            button_label: &crate::i18n::t("deviceauth.review", &[]),
-            button_field: "device-auth-review",
-        },
+    notice_centre::show_needing(
+        BANNER_ID,
+        &crate::i18n::t("notice.device_waiting_label", &[]),
+        &crate::i18n::t("deviceauth.connected", &[]),
+        (&crate::i18n::t("deviceauth.review", &[]), "device-auth-review"),
+        &[("data-pending", pending.to_string()), ("data-field", "device-auth-banner".to_string())],
         on_review,
     )
 }
