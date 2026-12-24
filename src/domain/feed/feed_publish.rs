@@ -468,19 +468,19 @@ pub(crate) mod tests {
         /// the thing you forgot to ask for cannot notice that you forgot*, in
         /// the direction where the double supplies **nothing** and the
         /// production gap is invisible.
-        fn blob(
+        fn blob_closure(
             &self,
             blob: entity_hash::Hash,
         ) -> std::pin::Pin<
-            Box<dyn std::future::Future<Output = Result<Option<Vec<u8>>, crate::domain::feed::feed_body::BlobMiss>>>,
+            Box<dyn std::future::Future<Output = Result<Option<Vec<Entity>>, crate::domain::feed::feed_body::BlobMiss>>>,
         > {
             let path = self.path.clone();
             // **The production classifier, called — not a second copy of it.**
-            // See `feed_fetch::resolve_blob_over`: a gate that measured its own
+            // See `feed_fetch::fetch_closure_over`: a gate that measured its own
             // re-implementation of *which failure is whose* would go green while
             // the shipped one drifted.
             Box::pin(async move {
-                crate::domain::feed::feed_fetch::resolve_blob_over(&Origin(path), "", blob).await
+                entity_sdk_feed::origin::fetch_closure_over(&Origin(path), "", blob).await.map(Some)
             })
         }
     }
@@ -568,6 +568,35 @@ pub(crate) mod tests {
         publish_feed(dir.path(), &mut root, &entries(&author, n), &[], 3, NOW).unwrap();
         root.finish(dir.path()).expect("the root signs over the whole feed");
         (dir, author)
+    }
+
+    /// [`published_origin`] with one more entry whose body is over EMBED §3's inline ceiling, so it
+    /// takes the pointer arm (`B-338`). Answers the dir, the author and the long post's own text.
+    pub(crate) fn published_origin_with_a_long_post() -> (tempfile::TempDir, String, String) {
+        use entity_store::{ContentStore, MemoryContentStore};
+        let dir = tempfile::tempdir().unwrap();
+        let mut root = RootProjector::new(identity()).unwrap();
+        let author = root.peer_id().to_string();
+        let mut long_md = String::from("# The long one\n\n");
+        long_md.push_str(&"held by hash\n".repeat(2000));
+        assert!(long_md.len() > crate::base::embed::INLINE_PAYLOAD_MAX, "the control: over the inline ceiling");
+        let scratch: std::sync::Arc<dyn ContentStore> = std::sync::Arc::new(MemoryContentStore::new());
+        let staged = crate::adapters::storage::asset_store::stage(
+            crate::domain::feed::feed_body::MARKDOWN_MEDIA_TYPE,
+            long_md.into_bytes(),
+            &scratch,
+        )
+        .unwrap();
+        let pointer = staged.asset.pointer().expect("oversized bytes take the pointer arm");
+        let node = EmbedNode::new(
+            crate::domain::feed::feed_body::MARKDOWN_MEDIA_TYPE,
+            EmbedData::new(EmbedPayload::Pointer(pointer), "FALLBACK-ONLY-SENTINEL"),
+        );
+        let mut all = entries(&author, 2);
+        all.push(FeedEntry::new(&author, NOW + 1, node));
+        publish_feed(dir.path(), &mut root, &all, &staged.content, 3, NOW).unwrap();
+        root.finish(dir.path()).expect("the root signs over the whole feed");
+        (dir, author, "held by hash".to_string())
     }
 
     /// Publish the first `n` fixture entries into `dir` again, as the same author. A second publish

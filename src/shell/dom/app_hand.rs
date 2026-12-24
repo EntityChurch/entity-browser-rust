@@ -194,6 +194,17 @@ impl Io {
         Some(json!({ "out": { "handle": g.handle, "name": out.name, "kind": "folder", "mode": "read" } }))
     }
 
+    /// Each output file's size, for `take`'s limit. A bundle file's comes from
+    /// its blob's manifest (`size_of`); one that cannot be read counts as over
+    /// the limit, so the folder is kept rather than read into memory.
+    async fn sizes_of(&self, folder: &str, files: &[(String, crate::domain::files::person_files::FileRecord)]) -> Vec<u64> {
+        let mut sizes = Vec::with_capacity(files.len());
+        for (_, record) in files {
+            sizes.push(crate::domain::files::person_files::size_of(&self.dispatch, folder, record).await.unwrap_or(u64::MAX));
+        }
+        sizes
+    }
+
     async fn remove_out(&self, out: &OutFolder, receiver: Option<&str>) {
         if let Some(r) = receiver {
             let _ = self.dispatch.remove(app_fs::grant_path(&self.me, r, &out.handle)).await;
@@ -1101,7 +1112,7 @@ impl HandHost {
                 let files = hand::out_files(&self.io.writer, &self.io.me, &o.folder, &o.path);
                 if files.is_empty() {
                     self.io.remove_out(o, rec.to.as_deref()).await;
-                } else if hand::takes(files.iter().map(|(_, r)| r.size)) {
+                } else if hand::takes(self.io.sizes_of(&o.folder, &files).await) {
                     let mut got = Vec::new();
                     for (p, r) in &files {
                         match crate::domain::files::person_files::read_bytes(&self.io.dispatch, &o.folder, r).await {

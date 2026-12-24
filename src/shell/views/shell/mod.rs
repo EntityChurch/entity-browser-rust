@@ -59,7 +59,7 @@ impl ShellWindow {
                 // `connections::read_connected` resolves it, whichever peer
                 // this shell is bound to. **Read here and subscribed by
                 // nothing until 2026-10-29**, in two places:
-                // `PeersBinding::connected_peers` (what the `peers` verb
+                // `PeersSession::connected_peers` (what the `peers` verb
                 // reports, and the enumeration the binding's own doc calls
                 // *"the source of truth for currently connected remotes"*) and
                 // `complete_alias` (tab-completing a connected peer's label).

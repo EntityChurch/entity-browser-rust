@@ -1838,6 +1838,7 @@ dependencies = [
  "entity-entity",
  "entity-handler",
  "entity-hash",
+ "entity-protocol",
  "entity-store",
  "entity-tree",
  "entity-types",
@@ -1845,6 +1846,7 @@ dependencies = [
  "tokio",
  "tracing",
  "wasm-bindgen-futures",
+ "web-time",
 ]
 
 [[package]]

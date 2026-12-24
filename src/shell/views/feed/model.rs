@@ -40,9 +40,11 @@ use super::output::{
 
 pub struct FeedModel {
     window_id: WindowId,
-    /// The authors this window has asked a pass for this session (B-324 4e). **Runtime**: the copy a
-    /// pass produces is in the tree; this only stops a render from asking twice for one look.
-    asked: std::collections::BTreeSet<String>,
+    /// The authors this window has asked a pass for this session (B-324 4e), each with the route the
+    /// pass was built over. **Runtime**: the copy a pass produces is in the tree; this only stops an
+    /// act from asking twice for one look. ⛔ Keyed by route, not by author alone (`B-350`): a pass
+    /// asked before a write is kept is built without it, and a later act must see the route move.
+    asked: std::collections::BTreeMap<String, crate::domain::feed::feed_keep::RouteKey>,
     selected: Option<String>,
     notice: Option<Notice>,
     /// What the last compose act was. **Session-only** — see
@@ -144,17 +146,24 @@ impl FeedModel {
     /// run through `act`. What it holds lands in the tree, where this window's watch sees it; the
     /// window itself fetches nothing.
     fn ask(&mut self, peers: &Peers, our_peer_id: &str, author: &str, trigger: Trigger, now: f64) {
-        if let Some(pass) = crate::domain::feed::feed_keep::window_pass(&peers.folder_peer(our_peer_id), author, trigger, now) {
-            self.asked.insert(author.to_string());
+        let port = peers.folder_peer(our_peer_id);
+        let route = crate::domain::feed::feed_keep::route_key(&port, author);
+        if let Some(pass) = crate::domain::feed::feed_keep::window_pass(&port, author, &route, trigger, now) {
+            self.asked.insert(author.to_string(), route);
             crate::shell::windowing::act::act(pass, |report| tracing::debug!(?report, "feed: the window's pass"));
         }
     }
 
-    /// The selected author has been asked once this session (a look is a `Need`). Called after every
-    /// act and aim, so the render path never fetches.
+    /// The selected author has been asked once over the route there is now (a look is a `Need`).
+    /// Called after every act and aim, so the render path never fetches.
+    ///
+    /// ⚠ **Bound:** a route that moves with no act after it (a gatherer's row kept while the person
+    /// does nothing) is asked at their next act, not before. Adding a gatherer happens on *Manage
+    /// sources*, so reading the feed again is itself an act.
     pub fn ensure_asked(&mut self, peers: &Peers, our_peer_id: &str, now: f64) {
         if let Some(author) = self.selected.clone() {
-            if !self.asked.contains(&author) {
+            let route = crate::domain::feed::feed_keep::route_key(&peers.folder_peer(our_peer_id), &author);
+            if self.asked.get(&author) != Some(&route) {
                 self.ask(peers, our_peer_id, &author, Trigger::Need, now);
             }
         }
@@ -295,31 +304,32 @@ impl FeedModel {
 
     /// Read other authors through this peer from now on.
     ///
-    /// ⭐ **Adding a gatherer asks again for every author**, and that is the whole
-    /// reason the method is not two lines. A new gatherer changes the legs for
-    /// **every** author, but what is held is an answer to the old ones, and would be
-    /// served without a new pass. Somebody who adds
-    /// a gatherer precisely because an author would not load would otherwise
-    /// press the button, see the identical *"could not read"* panel, and have no
-    /// way to know their change took effect. It does not select anybody: naming
-    /// a source is not asking to read them.
+    /// ⭐ **Adding a gatherer asks again for every author.** A new gatherer changes the legs for
+    /// **every** author, but what is held is an answer to the old ones, and would be served without
+    /// a new pass. Somebody who adds a gatherer precisely because an author would not load would
+    /// otherwise see the identical *"could not read"* panel, and have no way to know their change
+    /// took effect. It does not select anybody: naming a source is not asking to read them.
+    ///
+    /// ⛔ **Nothing is cleared here; the route key does it** (`B-350`). The row is readable once it
+    /// is kept, which on IndexedDB and on Worker is after this act, so a pass asked now would be
+    /// built without the gatherer and its `NotLooked` would stand. [`Self::ensure_asked`] compares
+    /// the route, so the first act that can see the gatherer asks over it.
     pub fn add_gatherer(&mut self, peers: &Peers, our_peer_id: &str, typed: &str, now: u64) {
         let mark = peers.written_so_far(our_peer_id);
         let outcome = feed_gatherers::add(&peers.folder_peer(our_peer_id), typed.trim(), now);
         self.notice = Some(gatherer_notice(outcome));
         if matches!(outcome, AddOutcome::Added) {
             self.notice_saved = Some((gatherer_notice(outcome), self.saved(mark)));
-            self.asked.clear();
         }
     }
 
     /// Stop reading other authors through this peer.
     ///
     /// **Also asks again**, for the mirror image of the reason above: the legs
-    /// changed, so the held answer is to a question that no longer applies.
+    /// changed, so the held answer is to a question that no longer applies. The
+    /// route key sees it, as for [`Self::add_gatherer`].
     pub fn remove_gatherer(&mut self, peers: &Peers, our_peer_id: &str, gatherer: &str) {
         feed_gatherers::remove(&peers.folder_peer(our_peer_id), gatherer);
-        self.asked.clear();
         self.notice = None;
     }
 
@@ -1329,7 +1339,7 @@ mod tests {
             hash,
             entry,
             attribution: Attribution::Signed,
-            obtained: Obtained { entity, signature: None },
+            obtained: Obtained { entity, signature: None, body: Vec::new() },
             body_blob: crate::domain::feed::feed_body::BodyBlob::Inline,
         };
         let gatherers = [crate::domain::feed::feed_route::Gatherer { peer_id: gatherer.clone(), origin: "http://g.example".into() }];
@@ -1372,27 +1382,40 @@ mod tests {
         }
     }
 
-    /// ⛔ **Changing the gatherer list asks again** (B-324 4e).
+    /// ⛔ **A route that moves after the act that asked is asked over at the next act** (B-324 4e,
+    /// `B-350`).
     ///
-    /// A new gatherer changes the legs for **every** author at once, but what is
-    /// held is an answer to the *old* legs. Somebody who adds a gatherer precisely
-    /// because an author would not load would otherwise press the button and see
-    /// no new pass at all. The held answer stays on screen until the new pass lands.
+    /// A new gatherer changes the legs for **every** author at once, but what is held is an answer
+    /// to the *old* legs. Before `B-350` the add cleared *asked* and asked again in the same act,
+    /// and nothing asked after that. In the browser that act cannot see the gatherer's row (it is
+    /// readable once kept), so the pass had no mirror leg, said `NotLooked`, and the panel read
+    /// *Reading this feed…* for the session. ⚠ A native store keeps the row in the act, so that
+    /// timing is the e2e's (`a_gathered_feed_reaches_a_browser_that_cannot_reach_its_author`); here
+    /// the route moves late the way a native store can show: the gatherer's origin is learned after
+    /// the act. Falsify: compare authors, not routes, in `ensure_asked` (the second assertion).
     #[test]
-    fn changing_the_gatherer_list_asks_again() {
+    fn a_route_that_moves_after_the_act_is_asked_over_at_the_next_act() {
         let (mut m, peers, me) = model();
         let them = peer_id(65);
         let gatherer = peer_id(66);
         route(&peers, &me, &them);
         m.select(&them);
-        m.asked.insert(them.clone());
+        m.ensure_asked(&peers, &me, 1.0);
+        let before = m.asked.get(&them).cloned().expect("the selected author is asked");
 
         m.add_gatherer(&peers, &me, &gatherer, NOW_MS);
-        assert!(!m.asked.contains(&them), "the route changed and the next act asks again");
+        m.ensure_asked(&peers, &me, 2.0);
+        assert_eq!(m.asked.get(&them), Some(&before), "an unrouted gatherer contributes no leg: nothing new to ask over");
 
-        m.asked.insert(them.clone());
+        route(&peers, &me, &gatherer);
+        m.ensure_asked(&peers, &me, 3.0);
+        let now = crate::domain::feed::feed_keep::route_key(&peers.folder_peer(&me), &them);
+        assert_ne!(now, before, "the measure is void: the routed gatherer did not move the route");
+        assert_eq!(m.asked.get(&them), Some(&now), "the next act asks over the route that has the gatherer");
+
         m.remove_gatherer(&peers, &me, &gatherer);
-        assert!(!m.asked.contains(&them), "and removing one asks again too");
+        m.ensure_asked(&peers, &me, 4.0);
+        assert_eq!(m.asked.get(&them), Some(&before), "and removing one asks again too");
     }
 
     /// A gatherer with no route **stays on screen and says so**. Dropping the
@@ -1489,7 +1512,7 @@ mod tests {
             hash,
             entry,
             attribution: Attribution::Unattributed(Unattributed::NoSignature),
-            obtained: Obtained { entity, signature: None },
+            obtained: Obtained { entity, signature: None, body: Vec::new() },
             body_blob: crate::domain::feed::feed_body::BodyBlob::Inline,
         });
 

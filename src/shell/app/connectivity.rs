@@ -396,7 +396,7 @@ impl EntityApp {
             match dispatch.execute(uri, "get".into(), params, opts).await {
                 Ok(result) => log.log(format!(
                     "Remote types: {}",
-                    crate::base::format::format_handler_result(&result)
+                    entity_shell_port::format::handler_result(&result)
                 )),
                 Err(e) => log.log(format!("Type fetch failed: {}", e)),
             }

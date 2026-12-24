@@ -643,7 +643,7 @@ pub fn describe(t: &dyn FsTree, me: &str, app_key: &str, at: &str, folder_ok: bo
     if entries.is_empty() {
         return Err(Reason::NotFound);
     }
-    let (listing, label) = app_fs::listing_from(entries);
+    let (listing, label) = app_fs::listing_from(entries, &|h| t.content_get(h));
     let snap = app_fs::snapshot(&listing);
     let node = snap.get(&path).ok_or(Reason::NotFound)?;
     if node.kind == Kind::Folder && !folder_ok {
@@ -728,7 +728,8 @@ pub fn out_files(t: &dyn FsTree, me: &str, folder: &str, rel: &str) -> Vec<(Stri
 
 /// `take`: the files go back as bytes when they fit in [`TAKE_MAX`] together.
 pub fn takes(sizes: impl IntoIterator<Item = u64>) -> bool {
-    sizes.into_iter().sum::<u64>() <= TAKE_MAX
+    // Saturating: a size that could not be read is `u64::MAX` (over the limit).
+    sizes.into_iter().fold(0u64, u64::saturating_add) <= TAKE_MAX
 }
 
 // ---------------------------------------------------------------------------

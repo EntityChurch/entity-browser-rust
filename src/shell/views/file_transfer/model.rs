@@ -34,7 +34,7 @@ pub use crate::domain::files::local_files::SHARE_PREFIX;
 /// Classify the target's access from the event-log results — the honest,
 /// ground-truth signal. Scans newest-first for the most recent operation
 /// against `entity://{target}/local/files` and reads its `status=` (the
-/// `format_handler_result` prefix): a `403`/`401` (or an explicit refusal
+/// `entity_shell_port::format::handler_result` prefix): a `403`/`401` (or an explicit refusal
 /// word) ⇒ `Some(false)` (denied); a `2xx` ⇒ `Some(true)` (allowed). Returns
 /// `None` when nothing has been tried yet (unknown — never alarm). Connection
 /// errors (`✗ … → <transport error>`, no `status=`) are skipped, not treated
@@ -401,7 +401,7 @@ mod tests {
         assert!(decode_listing(&[]).is_empty());
     }
 
-    // The result-line shape from `format_handler_result` via `handle_execute`:
+    // The result-line shape from `entity_shell_port::format::handler_result` via `handle_execute`:
     //   `← entity://{target}/local/files {op} → status={N} type="..." ...`
     fn ok_line(t: &str) -> String {
         format!("← entity://{t}/local/files list → status=200 type=\"dir\" size=12 bytes")

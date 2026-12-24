@@ -315,7 +315,7 @@ fn inspect_help_lists_all_subs_in_consumer_path() {
 
 // Substrate-driven end-to-end exercise (`inspect chain` finding a
 // real marker bound at the canonical path) lives in
-// `tests/inspectability_e2e.rs` via the real `PeersBinding` — the
+// `tests/inspectability_e2e.rs` via the real `PeersSession` (`ShellBinding`) — the
 // stub binding here can't drive a substrate. The two tests above
 // cover the dispatcher-reachability + help-text-discoverability
 // claims that ARE provable from a stub.
@@ -401,7 +401,9 @@ fn stub_session() -> (entity_shell::Shell, StubBinding, StubActionSink) {
 
 struct StubBinding;
 
-impl entity_shell::PeerBinding for StubBinding {
+// C5: `PeerBinding` is `PeerSession + PeerData` by a blanket impl, so a stub
+// implements the two halves.
+impl entity_shell::PeerSession for StubBinding {
     fn peer_id(&self) -> &str {
         "p1"
     }
@@ -417,6 +419,9 @@ impl entity_shell::PeerBinding for StubBinding {
     fn peer_label(&self, _: &str) -> Option<String> {
         None
     }
+}
+
+impl entity_shell::PeerData for StubBinding {
     fn tree_listing(&self, _: &str, _: &str) -> Vec<entity_shell::TreeListingEntry> {
         Vec::new()
     }

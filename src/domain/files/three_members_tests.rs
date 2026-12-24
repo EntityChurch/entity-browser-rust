@@ -126,7 +126,7 @@ async fn three_members(first_files: &[(&str, &[u8])]) -> ([Member; 3], String) {
 async fn pull(at: &Member, from: &Member, id: &str) -> PullOutcome {
     // Same id on both sides (A7-1). Both sides hold the default rule, so the
     // agreed rule is the default, passed whole (F-13).
-    pull_folder(&at.d, &from.pid, id, id, &agreed_rule(None, None, false)).await
+    pull_folder(&at.d, &from.pid, id, id).await
 }
 
 /// One round of the ring. Returns every outcome, for the failure message.

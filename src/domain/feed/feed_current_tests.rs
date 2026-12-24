@@ -39,8 +39,41 @@ fn pass<B: BinSource + 'static>(peers: &Peers, author: &str, legs: Legs<B>, trig
     block_on(ensure_feed_current(&dispatch, author, legs, &Intent::None, trigger, &Unlimited, 1_000.0))
 }
 
-fn held_count(peers: &Peers, author: &str) -> usize {
-    read_held(&peers.folder_peer(peers.primary_peer_id()), author).entries.len()
+fn held_count(port: &dyn entity_sdk_port::port::HostPeer, author: &str) -> usize {
+    read_held(port, author).entries.len()
+}
+
+/// ⭐ **`B-338`: a held long post reads back AS ITS BODY with its origin gone.** EMBED §3 sends every
+/// post over 16 KiB to the pointer arm, so its bytes are a blob and chunks, not part of the entry.
+/// The pass keeps the closure the published leg served, by hash, and `read_held` reassembles it from
+/// this peer's own store. Before `B-338` the closure was dropped after the read and `HeldSource` could
+/// not resolve a blob, so the Feed window drew the post's title (`B-350`'s published-feed red).
+/// Falsify: drop `hold_body`'s call in `hold` (the body reads as `SourceCannot`).
+#[test]
+fn a_held_long_post_reads_back_as_its_body_with_its_origin_gone() {
+    use crate::domain::feed::feed_body::{decide_with, BodyBlob, BodyRender};
+    use crate::domain::feed::feed_publish::tests::published_origin_with_a_long_post;
+    let (dir, author, text) = published_origin_with_a_long_post();
+    let peers = Peers::new_direct();
+
+    let report = pass(&peers, &author, published(dir.path(), &author), Trigger::Need);
+    assert_eq!(report.outcome, PassOutcome::Updated, "{report:?}");
+    drop(dir); // the origin is gone
+
+    let held = read_held(&peers.folder_peer(peers.primary_peer_id()), &author);
+    assert_eq!(held.entries.len(), 3, "every entry reads back from this peer's own tree");
+    let long: Vec<_> = held
+        .entries
+        .iter()
+        .filter(|e| matches!(e.entry.body.data.payload, crate::base::embed::EmbedPayload::Pointer(_)))
+        .collect();
+    assert_eq!(long.len(), 1, "the control: exactly one held entry took the pointer arm");
+    assert!(matches!(long[0].body_blob, BodyBlob::Resolved(_)), "the held body did not resolve: {:?}", long[0].body_blob);
+    let BodyRender::Markup(html) = decide_with(&long[0].entry.body, &long[0].body_blob) else {
+        panic!("the held long post is not drawn as markup");
+    };
+    assert!(html.contains(&text), "the body is what a person reads");
+    assert!(!html.contains("FALLBACK-ONLY-SENTINEL"), "the title reached the screen instead of the body");
 }
 
 /// ⭐ **A feed read once is held in the tree, signed, and reads back with its origin gone.**
@@ -97,7 +130,7 @@ fn a_rolled_back_root_is_refused_and_the_held_copy_stands_on_every_later_pass() 
 
     let peers = Peers::new_direct();
     assert_eq!(pass(&peers, &author, published(dir.path(), &author), Trigger::Need).outcome, PassOutcome::Updated);
-    assert_eq!(held_count(&peers, &author), 4);
+    assert_eq!(held_count(&peers.folder_peer(peers.primary_peer_id()), &author), 4);
     let me = peers.primary_peer_id().to_string();
     let floor = peers
         .get_entity(&me, &crate::domain::content_site::cache::published_root_floor_path(&me, &author))
@@ -107,7 +140,7 @@ fn a_rolled_back_root_is_refused_and_the_held_copy_stands_on_every_later_pass() 
     for _ in 0..2 {
         let report = pass(&peers, &author, published(old.path(), &author), Trigger::Need);
         assert_eq!(report.outcome, PassOutcome::Current, "an older root is behind, never newer: {report:?}");
-        assert_eq!(held_count(&peers, &author), 4, "the held copy stands");
+        assert_eq!(held_count(&peers.folder_peer(peers.primary_peer_id()), &author), 4, "the held copy stands");
     }
     let after = peers
         .get_entity(&me, &crate::domain::content_site::cache::published_root_floor_path(&me, &author))
@@ -132,7 +165,7 @@ fn no_feed_is_an_answer_and_it_removes_nothing_held() {
          which is neither an outage nor a claim that they have posted nothing"
     );
     assert!(report.looked, "and it looked");
-    assert_eq!(held_count(&peers, &author), 3, "and it removes nothing");
+    assert_eq!(held_count(&peers.folder_peer(peers.primary_peer_id()), &author), 3, "and it removes nothing");
 }
 
 /// ⭐ **A timer pass never dials** (DX §6.0): an HTTP leg is not asked, and the pass says it did
@@ -201,7 +234,7 @@ async fn a_followed_feed_is_kept_current_with_no_feed_window_open() {
     let inner = peers.folder_peer(&me);
     let port = entity_sdk_port::port::WithBytes { inner: &inner, bytes: Some(Rc::new(AtOrigin { origin, dir: Origin(dir.path().into()) })) };
     let mut duty = KeptCurrent::new(&port, page_kinds());
-    assert_eq!(held_count(&peers, &author), 0, "nothing is held before the duty runs");
+    assert_eq!(held_count(&peers.folder_peer(peers.primary_peer_id()), &author), 0, "nothing is held before the duty runs");
 
     duty.plan(&port, 0.0).expect("the start-up pass is due").await;
     let held = read_held(&peers.folder_peer(&me), &author);
@@ -215,7 +248,7 @@ async fn a_followed_feed_is_kept_current_with_no_feed_window_open() {
     duty.plan(&port, at).expect("the timer is due").await;
     let s = duty.status()[&kept_subject(&author)].clone();
     assert!(s.trigger == Trigger::Timer && !s.looked, "a timer pass fetches nothing over HTTP and says so: {s:?}");
-    assert_eq!(held_count(&peers, &author), 3, "and the held copy stands");
+    assert_eq!(held_count(&peers.folder_peer(peers.primary_peer_id()), &author), 3, "and the held copy stands");
 }
 
 /// A peer id that sorts before `than`, so a serial pass would reach it first.
@@ -289,11 +322,11 @@ async fn a_slow_origin_does_not_hold_up_the_others() {
         .run_until(async {
             let started = std::time::Instant::now();
             let running = tokio::task::spawn_local(pass);
-            while held_count(&peers, &author) < 2 && started.elapsed() < std::time::Duration::from_secs(5) {
+            while held_count(&peers.folder_peer(peers.primary_peer_id()), &author) < 2 && started.elapsed() < std::time::Duration::from_secs(5) {
                 tokio::time::sleep(std::time::Duration::from_millis(20)).await;
             }
             let at = started.elapsed();
-            assert_eq!(held_count(&peers, &author), 2, "the fast author was never held");
+            assert_eq!(held_count(&peers.folder_peer(peers.primary_peer_id()), &author), 2, "the fast author was never held");
             assert!(at < std::time::Duration::from_secs(1), "the fast author was held behind the slow one: {at:?}");
             assert!(!running.is_finished(), "the measure is void: the slow author's pass was not still running");
             eprintln!("[measure] the fast author held after {at:?}, the slow one still being asked");
@@ -343,7 +376,7 @@ async fn a_re_key_record_moves_where_the_page_looks_and_never_whose_posts_it_hol
     duty.plan(&port, 0.0).expect("the start-up pass is due").await;
     peer_supersession::set_all(Default::default());
 
-    assert_eq!(held_count(&peers, &successor), 3, "the control: Y's feed is held from that origin");
+    assert_eq!(held_count(&peers.folder_peer(peers.primary_peer_id()), &successor), 3, "the control: Y's feed is held from that origin");
     let x = read_held(&peers.folder_peer(&me), &retired);
     let named = held_record(&peers.folder_peer(&me), &me, &retired).map(|r| r.entries.len());
     let said = format!("{:?}", x.last.as_ref().map(|l| &l.attempts));

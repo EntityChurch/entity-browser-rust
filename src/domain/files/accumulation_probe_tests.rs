@@ -95,7 +95,7 @@ async fn share_with(m: &Member, other: &Member, id: &str) {
 }
 
 async fn pull(at: &Member, from: &Member, id: &str) -> PullOutcome {
-    pull_folder(&at.d, &from.pid, id, id, &agreed_rule(None, None, false)).await
+    pull_folder(&at.d, &from.pid, id, id).await
 }
 
 /// [`pull_folder`]'s four steps, timed apart: suspend · `revision:pull` · resume
@@ -108,13 +108,12 @@ async fn pull_phased(at: &Member, from: &Member, id: &str) -> [Duration; 3] {
         .ok()
         .flatten()
         .map(|e| e.content_hash);
-    let params = entity_sdk::revision::build_pull_params_with_rule(
+    let params = entity_sdk::revision::build_pull_params(
         folder_prefix(&me, id),
         from.pid.clone(),
         Some(folder_prefix(&from.pid, id)),
         Some(1000),
         since,
-        &agreed_rule(None, None, false),
     );
     let t = Instant::now();
     let suspended = PullVersioning::suspend(&at.d, id).await;

@@ -101,9 +101,10 @@ impl Folder {
         self.files.len() + self.folders.iter().map(Folder::file_count).sum::<usize>()
     }
 
-    /// Total bytes at or below this folder.
+    /// Total bytes at or below this folder — of the files whose size is known
+    /// (a file-bundle entry whose blob is not here yet has none, FILES A14-1).
     pub fn total_size(&self) -> u64 {
-        self.files.iter().map(|f| f.size).sum::<u64>()
+        self.files.iter().filter_map(|f| f.size).sum::<u64>()
             + self.folders.iter().map(Folder::total_size).sum::<u64>()
     }
 
@@ -380,7 +381,7 @@ pub fn as_directory(folder: &Folder) -> crate::domain::files::local_files::Direc
         name: f.name.clone(),
         entity_path: base(&f.name),
         entry_type: ENTRY_FILE.to_string(),
-        size: Some(f.size),
+        size: f.size,
         // `when_ms` is milliseconds; §2's `modified_at` is SECONDS, the same
         // asymmetry `file_kinds::list` already documents in the other
         // direction. Converted here rather than carried wrong.
@@ -406,7 +407,7 @@ mod tests {
     fn work(set: &str, app: &str, path: &str, size: u64) -> FileRow {
         FileRow {
             name: path.to_string(),
-            size,
+            size: Some(size),
             owner: format!("{set}/{app}"),
             when_ms: None,
             blob_hex: None,
@@ -418,7 +419,7 @@ mod tests {
     fn mine(name: &str, size: u64) -> FileRow {
         FileRow {
             name: name.to_string(),
-            size,
+            size: Some(size),
             owner: String::new(),
             when_ms: None,
             blob_hex: None,
@@ -429,7 +430,7 @@ mod tests {
     fn kept(set: &str, app: &str, name: &str) -> FileRow {
         FileRow {
             name: name.to_string(),
-            size: 1,
+            size: Some(1),
             owner: app.to_string(),
             when_ms: None,
             blob_hex: None,
@@ -506,7 +507,7 @@ mod tests {
     fn the_persons_folders_are_keyed_by_id_read_by_label_and_exist_while_empty() {
         let in_folder = |folder: &str, rel: &str, size: u64| FileRow {
             name: rel.rsplit('/').next().unwrap_or(rel).to_string(),
-            size,
+            size: Some(size),
             owner: String::new(),
             when_ms: None,
             blob_hex: Some("00ab".into()),
@@ -548,7 +549,7 @@ mod tests {
             mine("photo.jpg", 2),
             FileRow {
                 name: "chess.json".into(),
-                size: 10,
+                size: Some(10),
                 owner: "games/chess".into(),
                 when_ms: None,
                 blob_hex: None,
@@ -556,7 +557,7 @@ mod tests {
             },
             FileRow {
                 name: "shared.txt".into(),
-                size: 1,
+                size: Some(1),
                 owner: String::new(),
                 when_ms: None,
                 blob_hex: None,

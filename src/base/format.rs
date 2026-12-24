@@ -72,20 +72,3 @@ pub fn format_entity_data(data: &[u8]) -> String {
         }
     }
 }
-
-/// Format a HandlerResult for display in event log.
-pub fn format_handler_result(result: &entity_handler::HandlerResult) -> String {
-    let mut out = format!(
-        "status={} type=\"{}\" hash={} size={} bytes", // i18n-ignore — protocol dump for the developer event log
-        result.status,
-        result.result.entity_type,
-        result.result.content_hash,
-        result.result.data.len(),
-    );
-    if !result.included.is_empty() {
-        out.push_str(&format!(" +{} included", result.included.len()));
-    }
-    out.push('\n');
-    out.push_str(&format_entity_data(&result.result.data));
-    out
-}

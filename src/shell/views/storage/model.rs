@@ -96,7 +96,7 @@ fn build_peer(peers: &Peers, pid: &str, sizes: &mut std::collections::HashMap<en
             (!here.is_empty()).then(|| PlaceUsage {
                 place: *place,
                 files: here.len(),
-                bytes: here.iter().map(|r| r.size).sum(),
+                bytes: here.iter().filter_map(|r| r.size).sum(),
             })
         })
         .collect();

@@ -31,12 +31,9 @@ const HOME_FILE: &str = "src/adapters/entity/peers.rs";
 /// `Peers::seed_write` and no longer touch the hatch. The sole remaining
 /// caller is genuinely Direct-only and degrades gracefully on Worker.
 const DIRECT_PEER_CONTEXT_ALLOWED: &[&str] = &[
-    // Shell identity ops (bootstrap / status / export / restore): the SDK's L0
-    // ceremony signs with the peer's keypair, which on Worker lives in the
-    // worker, so a Worker road is new worker-protocol requests, not a wrapper.
-    // Until then it refuses ("not supported on Worker-arm peer"), never a wrong
-    // answer. Reviewed and kept, `B-193` risk 4 step 2 (2026-11-25).
-    "src/shell/views/shell/binding.rs",
+    // (`views/shell/binding.rs` left 12-10 (g), `B-357`: the shell's identity ops are
+    // `entity_shell_port::ShellBinding`'s, which takes the context from the port's
+    // `DispatchHandle::Direct` and refuses on any other arm.)
     // (`views/chat/delivery.rs` left 2026-11-25, `B-193`: its follow goes
     // through `Peers::follow_remote`, deleted 12-10 (f) with the follow, `B-294` S3.)
 ];

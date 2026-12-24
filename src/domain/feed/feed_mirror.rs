@@ -735,6 +735,7 @@ mod tests {
             obtained: crate::domain::feed::feed_read::Obtained {
                 entity: published.clone(),
                 signature: Some(sig.clone()),
+                body: Vec::new(),
             },
             body_blob: crate::domain::feed::feed_body::BodyBlob::Inline,
         };
@@ -800,7 +801,7 @@ mod tests {
             hash: entity.content_hash,
             entry,
             attribution: crate::domain::feed::feed_read::Attribution::Signed,
-            obtained: crate::domain::feed::feed_read::Obtained { entity, signature: None },
+            obtained: crate::domain::feed::feed_read::Obtained { entity, signature: None, body: Vec::new() },
             // Nobody resolved it: this row exists to prove `plan_mirror` refuses
             // to gather an entry whose blob closure it does not hold.
             body_blob: crate::domain::feed::feed_body::BodyBlob::Unresolved(

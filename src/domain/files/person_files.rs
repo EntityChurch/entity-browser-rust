@@ -23,11 +23,30 @@ use crate::base::bytes::MAX_OFFER_BYTES;
 /// The handler that serves a folder's bytes through the folder (`B-189`).
 pub mod handler;
 
-/// `app/files/file` and F-2's record live in the files handler's package, which
-/// reads them on both arms (`entity_sdk_files_handler`).
-pub use entity_sdk_files_handler::{FileRecord, FILE_TYPE};
+/// F-2's record (the read view of either generation) lives in the files handler's
+/// package, which reads it on both arms (`entity_sdk_files_handler`). `FILE_TYPE`
+/// arrives with the glob above.
+pub use entity_sdk_files_handler::FileRecord;
 #[cfg(test)] // used only by this file's tests, through `use super::*`
 use entity_sdk_files_handler::{body_of, field};
+
+/// A pre-A14 `app/files/file` record, spelled by hand for the rows that read
+/// one: **nothing in this host encodes it since `B-328` step 3**, so a row that
+/// needs an old record has to say so.
+#[cfg(test)]
+pub(crate) fn legacy_record_entity(record: &FileRecord) -> Entity {
+    let mut fields = vec![
+        (text("content"), entity_ecf::bytes(record.content.to_bytes())),
+        (text("size"), entity_ecf::integer(record.size.expect("a legacy record has its size") as i64)),
+    ];
+    if let Some(mt) = &record.media_type {
+        fields.push((text("media_type"), text(mt.clone())));
+    }
+    if let Some(ms) = record.modified_at {
+        fields.push((text("modified_at"), entity_ecf::integer(ms as i64)));
+    }
+    Entity::new(FILE_TYPE, to_ecf(&Value::Map(fields))).unwrap()
+}
 
 /// Every folder in this peer's `files/` domain, by id, sorted by id so rows do
 /// not reshuffle between reads.
@@ -65,20 +84,62 @@ pub fn list_folders(peers: &crate::adapters::entity::peers::Peers, peer_id: &str
     found.into_iter().map(|(id, label)| FolderEntry { id, label }).collect()
 }
 
+/// A file's size in bytes. A legacy record carries it; a file-bundle entry does
+/// not (FILES A14-1), so it is read from the blob's manifest: one read, no chunk,
+/// on either arm. ⛔ **Every size limit asks this, never `record.size`**: a
+/// guard that read an unknown size as `0` would let any bundle file past it.
+/// `Err` is F-6's (*never arrived in this folder*) or a manifest that would not
+/// read.
+pub async fn size_of(dispatch: &DispatchHandle, folder_id: &str, record: &FileRecord) -> Result<u64, String> {
+    match record.size {
+        Some(size) => Ok(size),
+        None => read_range(dispatch, folder_id, record, 0, 0).await.map(|(_, size)| size),
+    }
+}
+
 /// Read one folder's contents. Files sorted by path; unreadable rows reported
 /// (F-8).
+///
+/// **Both generations of a file** (FILES Amendment 14, `B-328` step 1): a legacy
+/// `app/files/file` reads as it always has; a file-bundle entry takes its size
+/// from its blob where this peer holds it (`None` = not known yet, never `0`)
+/// and its writer's time and media type from the lowest declaration beside it
+/// (A14-2). ⛔ **Nothing at or below `.folder` is a file** — this scan is
+/// recursive, so it collects the declarations there instead of listing them.
 pub fn read_folder(peers: &crate::adapters::entity::peers::Peers, peer_id: &str, folder_id: &str) -> FolderListing {
     let prefix = folder_prefix(peer_id, folder_id);
     let mut out = FolderListing::default();
+    // `{entry_hex}` → the declaration segments bound under it.
+    let mut declared: std::collections::BTreeMap<String, Vec<String>> = Default::default();
+    // `(index into out.files, entry_hex)` of each bundle file.
+    let mut bundle_keys: Vec<(usize, String)> = Vec::new();
     for entry in peers.tree_listing(peer_id, &prefix) {
         let Some(rel) = entry.path.strip_prefix(&prefix) else { continue };
-        if rel.is_empty() || rel == FOLDER_RECORD {
+        if let Some((entry_hex, segment)) =
+            rel.strip_prefix(DECLARED_DIR).and_then(|rest| rest.split_once('/'))
+        {
+            declared.entry(entry_hex.to_string()).or_default().push(segment.to_string());
+            continue;
+        }
+        if rel.is_empty() || is_folder_reserved(rel) {
             continue;
         }
         let Some(entity) = peers.get_entity(peer_id, &entry.path) else { continue };
         match read_record(&entity) {
-            Ok(Record::File(record)) => out.files.push(FolderFile { rel: rel.to_string(), record }),
+            Ok(Record::File(mut record)) => {
+                if FileRecord::is_bundle_entry(&entity) {
+                    record.size = peers
+                        .content_by_hash(peer_id, &record.content)
+                        .and_then(|blob| crate::adapters::storage::blob::blob_layout(&blob).ok())
+                        .map(|(total, _)| total);
+                    if let Some(key) = floor_key(&entity) {
+                        bundle_keys.push((out.files.len(), key));
+                    }
+                }
+                out.files.push(FolderFile { rel: rel.to_string(), record })
+            }
             Ok(Record::Directory) => out.empty_directories.push(rel.to_string()),
+            Ok(Record::Link(target)) => out.links.push((rel.to_string(), target)),
             // A folder record below the top of the folder is not this folder's
             // label — a nested folder is not a thing F-1 has, so it is reported
             // rather than read as anything.
@@ -88,8 +149,23 @@ pub fn read_folder(peers: &crate::adapters::entity::peers::Peers, peer_id: &str,
             Err(why) => out.unreadable.push((rel.to_string(), why)),
         }
     }
+    // A14-2: the lowest declaration, compared as bytes, is the one every host
+    // shows. One that does not decode costs its fields, never the file.
+    for (index, key) in bundle_keys {
+        let Some(segments) = declared.get(&key) else { continue };
+        let Some(lowest) = lowest_declaration(segments.iter().map(String::as_str)) else { continue };
+        let path = format!("{}{lowest}", declared_prefix(&prefix, &key));
+        if let Some(declaration) = peers
+            .get_entity(peer_id, &path)
+            .and_then(|e| Declaration::from_entity(&e).ok())
+        {
+            let file = &mut out.files[index];
+            file.record = file.record.clone().declared(&declaration);
+        }
+    }
     out.files.sort_by(|a, b| a.rel.cmp(&b.rel));
     out.empty_directories.sort();
+    out.links.sort();
     out.unreadable.sort();
     out
 }
@@ -229,35 +305,36 @@ pub async fn relabel(dispatch: &DispatchHandle, folder_id: &str, label: &str) ->
     let label = label.to_string();
     let derive = move |now: Option<&Entity>| {
         let Some(now) = now else { return Folder::labelled(label.clone()).to_entity().ok() };
-        // F-13: the rule is the person's, and a rename does not touch it.
-        let merge = Folder::from_entity(now).ok().and_then(|f| f.merge);
-        let renamed = Folder { label: label.clone(), merge };
+        let renamed = Folder::labelled(label.clone());
         (Folder::from_entity(now).ok().as_ref() != Some(&renamed)).then(|| renamed.over(now).ok()).flatten()
     };
     written(crate::adapters::entity::peers::rewrite_awaited(crate::adapters::entity::dispatch_handle::DispatchHandle::from_dispatch(dispatch), path, derive).await)
 }
 
-/// ⭐ **Set or clear the folder's merge rule — the person's act, and only that**
-/// (F-13). `None` removes the field rather than writing the default. The record
-/// is under the folder's prefix, so the rule travels to every device with the
-/// next pull; until both records agree, pulls carry the disagreement rule.
-/// Written over the record as it is, as [`relabel`] is.
-pub async fn set_merge_rule(dispatch: &DispatchHandle, folder_id: &str, rule: Option<MergeRule>) -> Result<(), String> {
+/// ⭐ **Set the folder's merge rule — the person's act** (F-13, `B-362` R3): the
+/// rule record at [`MERGE_RULE`], under the folder's prefix, so it travels with
+/// the next pull. ⚠ **It decides a merge only once a merge BASE holds it**
+/// (REVISION DRAFT 2 §4.2): between one person's devices, after the next
+/// exchange; with another person, once they have taken this change. A file
+/// bound there from before the name was reserved is refused, never overwritten.
+pub async fn set_merge_rule(dispatch: &DispatchHandle, folder_id: &str, rule: MergeRule) -> Result<(), String> {
     if !valid_folder_id(folder_id) {
         return Err(format!("not a folder id: {folder_id:?}"));
     }
-    let path = folder_record_path(&dispatch.local_peer_id(), folder_id);
-    read_own_entity(dispatch, &path)
+    let me = dispatch.local_peer_id();
+    read_own_entity(dispatch, &folder_record_path(&me, folder_id))
         .await?
         .ok_or_else(|| "this folder has no record".to_string())
         .and_then(|e| Folder::from_entity(&e))?;
-    let derive = move |now: Option<&Entity>| {
-        let mut folder = Folder::from_entity(now?).ok()?;
-        if folder.merge == rule {
-            return None;
-        }
-        folder.merge = rule.clone();
-        folder.over(now?).ok()
+    let path = merge_rule_path(&me, folder_id);
+    let is_rule = |e: &Entity| entity_revision::merge::BaseRule::from_entity(e).is_some();
+    if read_own_entity(dispatch, &path).await?.is_some_and(|e| !is_rule(&e)) {
+        return Err(format!("{MERGE_RULE} in this folder is a file, not its merge rule"));
+    }
+    let record = rule.to_record()?;
+    let derive = move |now: Option<&Entity>| match now {
+        Some(now) if *now == record || !is_rule(now) => None,
+        _ => Some(record.clone()),
     };
     written(crate::adapters::entity::peers::rewrite_awaited(crate::adapters::entity::dispatch_handle::DispatchHandle::from_dispatch(dispatch), path, derive).await)
 }
@@ -487,8 +564,8 @@ mod two_peer_tests {
             ("b187.txt", b187_namespace(&id), b"placed by a B-187 dev build".to_vec()),
         ] {
             let blob = file_offer::ingest_into(&dispatch_a, &ns, &raw).await.expect("ingest");
-            let record = FileRecord { content: blob.content_hash, size: raw.len() as u64, media_type: None, modified_at: None };
-            dispatch_a.put(file_path(&pid_owner, &id, rel), record.to_entity().unwrap()).await.expect("record bound");
+            let record = FileRecord { content: blob.content_hash, size: Some(raw.len() as u64), executable: false, media_type: None, modified_at: None };
+            dispatch_a.put(file_path(&pid_owner, &id, rel), legacy_record_entity(&record)).await.expect("record bound");
             placed.push((rel, record, raw));
         }
 
@@ -529,6 +606,176 @@ mod two_peer_tests {
         }
     }
 
+
+    // ── FILES Amendment 14, the reader's half (`B-328` step 1) ──────────────
+
+    /// Binds one folder holding every shape A14 gives a reader, through the
+    /// peer's own dispatch: a legacy record, an executable bundle file whose blob
+    /// is here, a bundle file whose blob is not, a link, an empty bundle
+    /// directory, two declarations for one entry, and junk under `.folder/`.
+    /// Returns `(folder id, run.sh's bytes, the modified_at every reader must show)`.
+    async fn bind_a14_folder(dispatch: &DispatchHandle, pid: &str) -> (String, Vec<u8>, u64) {
+        let id = create_folder(dispatch, "Mixed").await.expect("a folder").id;
+        let old = b"a legacy record";
+        let old_blob = file_offer::ingest_into(dispatch, NAMESPACE, old).await.expect("ingest");
+        mark_delivered(dispatch, &id, &old_blob.content_hash).await.expect("delivered");
+        let old = FileRecord { content: old_blob.content_hash, size: Some(old.len() as u64), executable: false, media_type: None, modified_at: None };
+        dispatch.put(file_path(pid, &id, "old.txt"), legacy_record_entity(&old)).await.expect("legacy");
+        let run = b"#!/bin/sh\necho hi\n".to_vec();
+        let blob = file_offer::ingest_into(dispatch, NAMESPACE, &run).await.expect("ingest");
+        mark_delivered(dispatch, &id, &blob.content_hash).await.expect("delivered");
+        let entry = BundleEntry::File { content: blob.content_hash, executable: true }.to_entity().unwrap();
+        let elsewhere = Hash::sha256_over_bytes(b"a blob this peer never held");
+        let far = BundleEntry::File { content: elsewhere, executable: false }.to_entity().unwrap();
+        let link = Entity::new(
+            BUNDLE_LINK_TYPE,
+            to_ecf(&Value::Map(vec![(text("target"), entity_ecf::bytes(b"run.sh\xff".to_vec()))])),
+        )
+        .unwrap();
+        let dir = Entity::new(BUNDLE_DIRECTORY_TYPE, to_ecf(&Value::Map(vec![]))).unwrap();
+        let prefix = folder_prefix(pid, &id);
+        let key = floor_key(&entry).expect("a floor entry has a key");
+        let one = Declaration { media_type: Some("text/x-sh".into()), modified_at: Some(1_000) }.to_entity().unwrap();
+        let two = Declaration { media_type: None, modified_at: Some(2_000) }.to_entity().unwrap();
+        let shown = if one.content_hash.to_bytes() < two.content_hash.to_bytes() { 1_000 } else { 2_000 };
+        for (path, entity) in [
+            (file_path(pid, &id, "run.sh"), entry.clone()),
+            (file_path(pid, &id, "far.bin"), far),
+            (file_path(pid, &id, "latest"), link),
+            (file_path(pid, &id, "empty"), dir),
+            (format!("{}{}", declared_prefix(&prefix, &key), two.content_hash.to_hex()), two.clone()),
+            (format!("{}{}", declared_prefix(&prefix, &key), one.content_hash.to_hex()), one.clone()),
+            // ⛔ Nothing at or below `.folder` is a file, a declaration or not.
+            (format!("{prefix}.folder/declared/junk/x"), Entity::new("app/something-else", to_ecf(&Value::Map(vec![]))).unwrap()),
+            (format!("{prefix}.folder/other"), one),
+        ] {
+            dispatch.put(path, entity).await.expect("bound");
+        }
+        (id, run, shown)
+    }
+
+    /// ⭐ **Every reader takes both generations, and nothing under the folder
+    /// record is a file** (A14-1, A14-2, `DESIGN-2026-12-10-h` rows 1, 3, 4, 6).
+    /// The sync listing (the Files window), the async walk (a folder read
+    /// through a dispatch) and the app's snapshot (`x-fs`) read one folder.
+    ///
+    /// **Falsify:** skip only `rel == ".folder"` in `read_folder` (the
+    /// pre-A14 test) and the unreadable rows fill with the declarations; pick
+    /// the highest declaration and the time is the other one; drop the blob read
+    /// and run.sh's size is `None`.
+    #[tokio::test]
+    async fn every_reader_takes_both_generations_and_nothing_under_the_folder_record_is_a_file() {
+        let registry = MemoryTransportRegistry::new();
+        let (peers, pid, h) = spawn_peer_on_registry(registry);
+        tokio::task::yield_now().await;
+        let dispatch = peers.dispatch_handle(&pid).expect("routed");
+        let (id, run, shown) = bind_a14_folder(&dispatch, &pid).await;
+
+        // 1. The sync listing.
+        let listing = read_folder(&peers, &pid, &id);
+        let names: Vec<&str> = listing.files.iter().map(|f| f.rel.as_str()).collect();
+        assert_eq!(names, ["far.bin", "old.txt", "run.sh"], "{listing:?}");
+        assert!(listing.unreadable.is_empty(), "something under .folder was read as a row: {:?}", listing.unreadable);
+        assert_eq!(listing.empty_directories, ["empty"]);
+        assert_eq!(listing.links, [("latest".to_string(), b"run.sh\xff".to_vec())], "a link is listed with its target, as bytes");
+        let file = |l: &[FolderFile], rel: &str| l.iter().find(|f| f.rel == rel).unwrap().record.clone();
+        let sh = file(&listing.files, "run.sh");
+        assert!(sh.executable);
+        assert_eq!(sh.size, Some(run.len() as u64), "a held blob gives a bundle file its size");
+        assert_eq!(sh.modified_at, Some(shown), "the lowest declaration is the one shown");
+        assert_eq!(file(&listing.files, "far.bin").size, None, "a blob not here: not known yet, never 0");
+        let old = file(&listing.files, "old.txt");
+        assert_eq!((old.size, old.executable), (Some(15), false), "a legacy record reads as it always has");
+
+        // 2. The async walk.
+        let walked = read_own_folder(&dispatch, &id).await.expect("the walk");
+        let walked_names: Vec<&str> = walked.files.iter().map(|f| f.rel.as_str()).collect();
+        assert_eq!(walked_names, names);
+        assert!(walked.unreadable.is_empty(), "{:?}", walked.unreadable);
+        assert_eq!(walked.links, listing.links);
+        let sh_walked = file(&walked.files, "run.sh");
+        assert_eq!((sh_walked.executable, sh_walked.modified_at), (true, Some(shown)));
+
+        // 3. The app's snapshot.
+        let snap = crate::domain::apps::app_fs::folder_snapshot(&dispatch, &pid, &id).expect("a snapshot");
+        assert!(snap.keys().all(|k| !k.starts_with(".folder")), "{:?}", snap.keys().collect::<Vec<_>>());
+        assert_eq!(snap["run.sh"].size, run.len() as u64);
+        assert_eq!(snap["run.sh"].mtime, shown);
+        h.abort();
+    }
+
+    /// ⭐ **A bundle file opens through its folder for the peer it is shared
+    /// with** (`DESIGN-2026-12-10-h` row 7, D7): the handler's `get-request` and
+    /// the ledger's first admission read a file of either generation. Without
+    /// this, every file of a desktop-mounted folder is `404` to its members once
+    /// the bridge writes bundle entries.
+    ///
+    /// **Falsify:** make `FileRecord::from_entity` legacy-only and the read is
+    /// refused.
+    #[tokio::test]
+    async fn a_bundle_file_opens_through_its_folder_for_the_peer_it_is_shared_with() {
+        let registry = MemoryTransportRegistry::new();
+        let (owner, pid_owner, h_a) = spawn_peer_on_registry(registry.clone());
+        let (reader, pid_reader, h_b) = spawn_peer_on_registry(registry.clone());
+        tokio::task::yield_now().await;
+        let dispatch_a = owner.dispatch_handle(&pid_owner).expect("the owner is routed");
+        let id = create_folder(&dispatch_a, "Bundle").await.expect("a folder").id;
+        let raw = b"bytes a bridge bound as a file-bundle entry".to_vec();
+        let blob = file_offer::ingest_into(&dispatch_a, NAMESPACE, &raw).await.expect("ingest");
+        let entry = BundleEntry::File { content: blob.content_hash, executable: true }.to_entity().unwrap();
+        dispatch_a.put(file_path(&pid_owner, &id, "tool"), entry.clone()).await.expect("entry bound");
+
+        let writer = owner.dispatch_handle(&pid_owner).expect("a writer");
+        let share = crate::domain::share::Share::folder(
+            &pid_owner,
+            &id,
+            "Bundle",
+            vec![crate::domain::share::AudienceMember::direct(&pid_reader, NOW)],
+            NOW,
+        );
+        crate::domain::share::publish_share(&writer, &pid_owner, &share).expect("the share encodes");
+        let mut sync = crate::domain::share::ShareSync::new(&owner, &pid_owner);
+        for _ in 0..4 {
+            if !sync.sync_awaited(&owner).await.wrote.is_empty() {
+                break;
+            }
+            crate::adapters::entity::dispatch_handle::delay_ms(20).await;
+        }
+        // The ledger's first admission takes a bundle file as it takes a record.
+        let Some(crate::adapters::entity::dispatch_handle::DispatchHandle::Direct(ctx)) = owner.dispatch_handle(&pid_owner) else {
+            panic!("a Direct owner")
+        };
+        dispatch_a.remove(entity_sdk_files_handler::ledger_begun_path(&pid_owner)).await.expect("the ledger un-begun");
+        assert_eq!(entity_sdk_files_handler::admit_what_is_bound(&ctx, &pid_owner).await.expect("admitted"), 1);
+
+        reader.connect_peer(&pid_reader, format!("memory://{pid_owner}")).await.expect("connect");
+        let dispatch_b = reader.dispatch_handle(&pid_reader).expect("the reader is routed");
+        let theirs = read_peer_folder(&dispatch_b, &pid_owner, &id).await.expect("the reader lists it");
+        let tool = &theirs.files.iter().find(|f| f.rel == "tool").expect("listed").record;
+        assert!(tool.executable && tool.size.is_none(), "{tool:?}");
+        let got = read_peer_file_bytes(&dispatch_b, &pid_owner, &id, "tool", tool).await;
+        assert_eq!(got.as_deref(), Ok(raw.as_slice()), "a bundle file did not open through its folder");
+
+        // ── `B-328` step 3, A14-6: *Save a copy* carries the flag, the link and
+        // the writer's time (falsify: copy with `executable: false`, or skip
+        // the links, and the copy reads otherwise).
+        let declared = Declaration { media_type: None, modified_at: Some(4_242) }.to_entity().unwrap();
+        let key = floor_key(&entry).expect("a floor key");
+        let at = format!("{}{}", declared_prefix(&folder_prefix(&pid_owner, &id), &key), floor_key(&declared).unwrap());
+        dispatch_a.put(at, declared).await.expect("declared");
+        let link = BundleEntry::Link { target: b"tool".to_vec() }.to_entity().unwrap();
+        dispatch_a.put(file_path(&pid_owner, &id, "latest"), link).await.expect("a link");
+        let copy = copy_peer_folder(&dispatch_b, &pid_owner, &id, "Mine").await.expect("a copy");
+        assert!(copy.failed.is_empty(), "{:?}", copy.failed);
+        let mine = read_own_folder(&dispatch_b, &copy.folder_id).await.expect("the copy lists");
+        let tool = &mine.files.iter().find(|f| f.rel == "tool").expect("copied").record;
+        assert!(tool.executable, "the copy dropped the flag: {tool:?}");
+        assert_eq!(tool.modified_at, Some(4_242), "the copy dropped the writer's time");
+        assert_eq!(mine.links, [("latest".to_string(), b"tool".to_vec())], "the copy dropped the link");
+        for h in [h_a, h_b] {
+            h.abort();
+        }
+    }
 
     /// ⭐⭐⭐ **A shares a folder with B, and B reads the files AND the bytes —
     /// through the product's own act, the product's own reconcile, and the
@@ -614,8 +861,13 @@ mod two_peer_tests {
         let files = &listing.files;
         let names: Vec<&str> = files.iter().map(|f| f.rel.as_str()).collect();
         assert_eq!(names, ["notes.md", "trip/photo.bin"], "the folder did not list as authored");
-        assert_eq!(files[0].record, one);
-        assert_eq!(files[1].record, two);
+        // A file-bundle entry carries no size (A14-1): a whole-folder walk says
+        // *not known yet* until the blob is here. The window's paged reader
+        // asks the blob (`read_peer_level`, below).
+        assert_eq!(files[0].record, FileRecord { size: None, ..one.clone() });
+        assert_eq!(files[1].record, FileRecord { size: None, ..two.clone() });
+        let level = read_peer_level(&dispatch_b, &pid_owner, &id, "", 0).await.expect("the top level");
+        assert_eq!(level.files[0].record, one, "the window's reader did not size the file from its blob");
         assert!(!listing.truncated, "the walk hit a cap on a two-file folder");
         assert!(listing.unreadable.is_empty(), "{:?}", listing.unreadable);
 
@@ -800,7 +1052,7 @@ mod two_peer_tests {
         assert_eq!(names(&trip), (vec!["trip/2024".to_string()], vec!["trip/a.bin".to_string()]));
         let deep = read_peer_level(&dispatch_b, &pid_owner, &id, "trip/2024", 0).await.expect("two down");
         assert_eq!(names(&deep), (Vec::<String>::new(), vec!["trip/2024/b.bin".to_string()]));
-        assert_eq!(deep.files[0].record.size, 4, "a file row carries its record");
+        assert_eq!(deep.files[0].record.size, Some(4), "a file row carries its record");
 
         // ── A long level pages, and no row is on two pages.
         let p0 = read_peer_level(&dispatch_b, &pid_owner, &id, "many", 0).await.expect("page one");
@@ -1130,10 +1382,9 @@ mod two_peer_tests {
     ///    here has no head to merge into and the pull is **`400 no_head`**.
     ///    Measured: that is the exact refusal without these two calls. This is
     ///    `B-114`'s F-1 id adoption, standing in for the surface that will do it.
-    /// 3. **The app tier's own `fetch` runs first** — `handle_pull` reports
-    ///    every outbound failure as `502 remote_fetch_failed`, folding *no
-    ///    route*, *the grant refused us* and *the remote has nothing* into one
-    ///    status. Without this arm a `502` is unattributable.
+    /// 3. **The app tier's own `fetch` runs first** — so a failed pull is
+    ///    attributed to the grant or to the pull itself before its codes are
+    ///    read (H-14: `remote_refused` carries the remote's own status).
     async fn pull_road(registry: std::sync::Arc<MemoryTransportRegistry>) -> PullRoad {
         let (owner, pid_owner, h_a) = spawn_peer_on_registry(registry.clone());
         let (follower, pid_follower, h_b) = spawn_peer_on_registry(registry.clone());
@@ -1251,7 +1502,7 @@ mod two_peer_tests {
         // The same folder id on both devices — two agents of one person (S4/S5)
         // — so only the peer-id in the prefix differs, which is exactly why
         // `remote_prefix` is never `None` here.
-        let outcome = pull_folder(&dispatch_b, &pid_owner, &made.id, &made.id, &agreed_rule(None, None, false)).await;
+        let outcome = pull_folder(&dispatch_b, &pid_owner, &made.id, &made.id).await;
         eprintln!("[B-103/1] app-tier fetch at the owner = {direct_fetch}");
         eprintln!("[B-103/1] pull outcome = {outcome:?}");
 
@@ -1345,7 +1596,7 @@ mod two_peer_tests {
             PullOutcome::Merged { status, .. } => status.clone(),
             other => panic!(
                 "the pull did not merge: {other:?}. A `Refused` naming `502 \
-                 remote_fetch_failed … status=403 capability_denied` is `K-27` REGRESSED — \
+                 remote_refused … status=403 capability_denied` is `K-27` REGRESSED — \
                  either `system/revision` has lost its `internal_scope()`, or a dial road has \
                  stopped calling `keep_the_held_connection_grant`, and those are two different \
                  reverts in `entity-core-rust` (their `-11-a` §1 names the mutation row for \
@@ -1461,19 +1712,23 @@ mod versioning_tests {
         let dispatch = peers.dispatch_handle(&pid).expect("routed");
         let made = create_folder(&dispatch, "Photos").await.expect("made");
         let path = folder_record_path(&pid, &made.id);
+        let legacy = Value::Map(vec![(text("strategy"), text("three-way"))]);
         let newer = Entity::new(
             FOLDER_TYPE,
-            to_ecf(&Value::Map(vec![(text("label"), text("Photos")), (text("x-colour"), text("teal"))])),
+            to_ecf(&Value::Map(vec![(text("label"), text("Photos")), (text("x-colour"), text("teal")), (text("merge"), legacy)])),
         )
         .unwrap();
         dispatch.put(path.clone(), newer).await.expect("a newer device's record");
         relabel(&dispatch, &made.id, "Holiday").await.expect("renamed");
-        set_merge_rule(&dispatch, &made.id, Some(MergeRule::choose())).await.expect("rule set");
+        set_merge_rule(&dispatch, &made.id, MergeRule::choose()).await.expect("rule set");
         let now = read_own_entity(&dispatch, &path).await.unwrap().expect("the record");
         let body = body_of(&now, FOLDER_TYPE).unwrap();
         assert_eq!(field(&body, "x-colour").and_then(|v| v.as_text()), Some("teal"), "a field this host does not know was dropped");
-        let folder = Folder::from_entity(&now).unwrap();
-        assert_eq!((folder.label.as_str(), folder.merge), ("Holiday", Some(MergeRule::choose())));
+        // R3: the retired `merge` is a field this host no longer writes, so it is kept too.
+        assert_eq!(legacy_merge(&now), Some(MergeRule::choose()), "the retired rule field was dropped");
+        assert_eq!(Folder::from_entity(&now).unwrap().label, "Holiday");
+        let rule = read_own_entity(&dispatch, &merge_rule_path(&pid, &made.id)).await.unwrap();
+        assert_eq!(rule, Some(MergeRule::choose().to_record().unwrap()), "the rule is the rule record's, not the folder record's");
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1795,19 +2050,23 @@ mod versioning_tests {
         //    bookkeeping alongside the person's files. What a folder's versioning
         //    must not do is multiply the **person's** paths, and that is what
         //    this now checks, at the folder's own prefix.
+        //    The folder's own records (`.folder`, and since `B-362` R3 the rule
+        //    record a made folder carries) are not the person's paths.
         for (label, folder) in [("versioning on", &versioned.id), ("control", &plain_id)] {
+            let prefix = folder_prefix(&pid, folder);
             let paths: Vec<String> = peers
-                .tree_listing(&pid, &folder_prefix(&pid, folder))
+                .tree_listing(&pid, &prefix)
                 .into_iter()
-                .map(|e| e.path)
+                .filter_map(|e| e.path.strip_prefix(&prefix).map(str::to_string))
+                .filter(|rel| !is_folder_reserved(rel))
                 .collect();
             assert_eq!(
-                paths.len(),
-                2,
-                "{label}: the folder holds {} path(s) after {EDITS} edits of ONE file, not the \
-                 `.folder` record plus `notes.md`: {paths:?}. A version is not a new path in the \
-                 person's folder — if it has become one, the engine is writing versions INTO the \
-                 tracked prefix and a listing will show the person their own versions as files",
+                paths,
+                ["notes.md"],
+                "{label}: the folder holds {} path(s) of the person's after {EDITS} edits of ONE \
+                 file, not `notes.md`: {paths:?}. A version is not a new path in the person's \
+                 folder — if it has become one, the engine is writing versions INTO the tracked \
+                 prefix and a listing will show the person their own versions as files",
                 paths.len()
             );
         }
@@ -1838,43 +2097,69 @@ mod tests {
 
     // ── F-13 ────────────────────────────────────────────────────────────
 
+    /// ⭐ `B-362` R3: **the rule record is read by the engine's own reader**, and
+    /// says what each rule means for a file, at any depth, and for the folder's
+    /// own records. Two writes of one rule are one entity.
     #[test]
-    fn a_folder_record_carries_a_rule_only_when_one_was_set() {
-        let plain = Folder::labelled("Notes");
-        assert_eq!(Folder::from_entity(&plain.to_entity().unwrap()).unwrap(), plain);
-        let ruled = Folder { label: "Notes".into(), merge: Some(MergeRule::keep_both()) };
-        assert_eq!(Folder::from_entity(&ruled.to_entity().unwrap()).unwrap(), ruled);
-        assert_ne!(plain.to_entity().unwrap().data, ruled.to_entity().unwrap().data);
-        // An unknown value is held verbatim, so agreement can refuse it.
-        let odd = Folder { label: "N".into(), merge: Some(MergeRule { strategy: "lww".into(), deletion_resolution: None }) };
-        assert_eq!(Folder::from_entity(&odd.to_entity().unwrap()).unwrap(), odd);
+    fn the_rule_record_says_to_the_engine_what_the_person_chose() {
+        use entity_revision::merge::{BaseRule, DeletionResolution, MergeStrategy};
+        let read = |r: &MergeRule| BaseRule::from_entity(&r.to_record().unwrap()).expect("a rule record");
+        let (kb, choose) = (read(&MergeRule::keep_both()), read(&MergeRule::choose()));
+        for path in ["notes.md", "trip/2024/a.jpg"] {
+            assert_eq!(kb.strategy_for(path), MergeStrategy::KeepBoth, "{path}");
+            assert_eq!(choose.strategy_for(path), MergeStrategy::ThreeWay, "{path}");
+            assert_eq!(kb.deletion_resolution_for(path), DeletionResolution::PreserveOnConflict);
+        }
+        for own in [FOLDER_RECORD, MERGE_RULE] {
+            assert_eq!(choose.strategy_for(own), MergeStrategy::KeepBoth, "{own} would be a conflict no surface offers");
+        }
+        let deletes = MergeRule { strategy: "three-way".into(), deletion_resolution: Some("deletion-wins".into()) };
+        assert_eq!(read(&deletes).deletion_resolution_for("a"), DeletionResolution::DeletionWins);
+        assert_eq!(MergeRule::keep_both().to_record().unwrap(), MergeRule::keep_both().to_record().unwrap());
+        assert_ne!(MergeRule::keep_both().to_record().unwrap(), MergeRule::choose().to_record().unwrap());
     }
 
+    /// What the toggle shows: the rule record when there is one, read as a merge
+    /// reads it; before R3's record, the folder record's rule, else the default.
     #[test]
-    fn the_agreed_rule_is_both_halves_and_only_on_agreement() {
-        let rule = |s: &str, d: &str| entity_sdk::revision::PerCallMergeRule { strategy: Some(s.into()), deletion_resolution: Some(d.into()) };
-        let kb = MergeRule::keep_both();
-        let explicit_default = MergeRule { strategy: "keep-both".into(), deletion_resolution: Some("preserve-on-conflict".into()) };
-        let choose = MergeRule::choose();
-        // ⭐ DRAFT 6: both absent is keep-both, BOTH halves passed.
-        assert_eq!(agreed_rule(None, None, false), rule("keep-both", "preserve-on-conflict"));
-        // Absent == explicit default, in both spellings.
-        assert_eq!(agreed_rule(None, Some(&explicit_default), false), rule("keep-both", "preserve-on-conflict"));
-        assert_eq!(agreed_rule(None, Some(&kb), false), rule("keep-both", "preserve-on-conflict"));
-        assert_eq!(agreed_rule(Some(&choose), Some(&choose), false), rule("three-way", "preserve-on-conflict"));
-        // Disagreement, an unknown value, or their record unread: nothing resolved by guessing.
-        let disagree = rule("three-way", "three-way-fallthrough");
-        assert_eq!(agreed_rule(Some(&choose), None, false), disagree);
-        assert_eq!(agreed_rule(Some(&kb), Some(&kb), true), disagree);
-        let lww = MergeRule { strategy: "lww".into(), deletion_resolution: None };
-        assert_eq!(agreed_rule(Some(&lww), Some(&lww), false), disagree);
+    fn the_toggle_reads_the_rule_record_and_before_it_the_folder_record() {
+        let record = |r: MergeRule| r.to_record().unwrap();
+        let legacy = |merge: Option<&str>| {
+            let mut fields = vec![(text("label"), text("N"))];
+            if let Some(m) = merge {
+                fields.push((text("merge"), Value::Map(vec![(text("strategy"), text(m))])));
+            }
+            Entity::new(FOLDER_TYPE, to_ecf(&Value::Map(fields))).unwrap()
+        };
+        assert!(rule_keeps_both(Some(&record(MergeRule::keep_both())), Some(&legacy(Some("three-way")))));
+        assert!(!rule_keeps_both(Some(&record(MergeRule::choose())), None));
+        let a_file = Entity::new(BUNDLE_FILE_TYPE, to_ecf(&Value::Map(vec![(text("content"), entity_ecf::bytes(vec![0; 32]))]))).unwrap();
+        assert!(!rule_keeps_both(Some(&a_file), None), "a file at .merge-rule is no rule, and nothing keeps both");
+        assert!(rule_keeps_both(None, None));
+        assert!(rule_keeps_both(None, Some(&legacy(None))));
+        assert!(!rule_keeps_both(None, Some(&legacy(Some("three-way")))));
+        assert_eq!(legacy_merge(&legacy(Some("manual"))).map(|r| r.strategy), Some("manual".into()));
+        assert_eq!(legacy_merge(&legacy(None)), None);
+    }
+
+    /// `.merge-rule` is the folder's at its top, and an ordinary name below it.
+    #[test]
+    fn the_rule_record_name_is_reserved_at_the_top_of_a_folder_only() {
+        assert!(normalize_relative(MERGE_RULE).is_err());
+        assert!(normalize_relative(&format!("{MERGE_RULE}/x")).is_err());
+        assert_eq!(normalize_relative(&format!("notes/{MERGE_RULE}")).unwrap(), format!("notes/{MERGE_RULE}"));
+        assert!(is_folder_reserved(MERGE_RULE));
+        assert!(!is_folder_reserved(&format!("notes/{MERGE_RULE}")));
+        assert!(!is_folder_reserved(".merge-rules"));
     }
 
     #[test]
     fn a_keep_both_copy_names_its_original() {
-        assert_eq!(keep_both_original("notes.md.keep-both-0a1b2c3d"), Some("notes.md"));
-        assert_eq!(keep_both_original("trip/a.keep-both-ABCDEF01"), Some("trip/a"));
-        assert_eq!(keep_both_original(".folder.keep-both-00000000"), Some(".folder"));
+        assert_eq!(keep_both_original("notes.keep-both-0a1b2c3d.md").as_deref(), Some("notes.md"));
+        assert_eq!(keep_both_original("notes.md.keep-both-0a1b2c3d").as_deref(), Some("notes.md"), "a copy made before H-8 item 4");
+        assert_eq!(keep_both_original("trip/a.keep-both-ABCDEF01").as_deref(), Some("trip/a"));
+        assert_eq!(keep_both_original(".folder.keep-both-00000000").as_deref(), Some(".folder"));
+        assert_eq!(keep_both_original(".merge-rule.keep-both-00000000").as_deref(), Some(".merge-rule"));
         for not in ["notes.md", "x.keep-both-123", "x.keep-both-0a1b2c3g", ".keep-both-0a1b2c3d"] {
             assert_eq!(keep_both_original(not), None, "{not}");
         }
@@ -1885,7 +2170,8 @@ mod tests {
     fn file_record(bytes: &[u8]) -> FileRecord {
         FileRecord {
             content: Hash::sha256_over_bytes(bytes),
-            size: bytes.len() as u64,
+            size: Some(bytes.len() as u64),
+            executable: false,
             media_type: None,
             modified_at: None,
         }
@@ -1936,22 +2222,31 @@ mod tests {
         // ⚠ The expected ORDER is canonical ECF's — length, then lexical — not
         // the order this file writes the fields in. `to_ecf` canonicalizes and
         // the encoder gets no say (`tools/ecf-lint.sh`).
+        // `B-328` step 3: what a writer binds is A14-1's entry — its bytes and
+        // whether it runs. The size is the blob's; the writer's media type and
+        // time go beside it as a declaration (A14-2).
         let bare = file_record(b"hello");
-        let keys = keys_of(&bare.to_entity().unwrap());
-        assert_eq!(keys, ["size", "content"], "a bare file record grew a field: {keys:?}");
-
         let full = FileRecord {
             media_type: Some("text/markdown".into()),
             modified_at: Some(1_762_300_000_000),
             ..file_record(b"hello")
         };
-        let keys = keys_of(&full.to_entity().unwrap());
-        assert_eq!(keys, ["size", "content", "media_type", "modified_at"], "{keys:?}");
-        for forbidden in ["path", "name", "written", "mode", "permissions"] {
-            assert!(!keys.contains(&forbidden.to_string()), "{forbidden} is a disk's observation");
+        let entry = full.entry().to_entity().unwrap();
+        assert_eq!(entry.entity_type, BUNDLE_FILE_TYPE);
+        let keys = keys_of(&entry);
+        assert_eq!(keys, ["content"], "a file entry grew a field: {keys:?}");
+        assert_eq!(entry, bare.entry().to_entity().unwrap(), "what was declared reached the entry");
+        let runs = FileRecord { executable: true, ..bare.clone() };
+        assert_eq!(keys_of(&runs.entry().to_entity().unwrap()), ["content", "executable"]);
+        let declared = full.declaration().expect("a declaration").to_entity().unwrap();
+        assert_eq!(keys_of(&declared), ["media_type", "modified_at"]);
+        assert_eq!(bare.declaration(), None, "nothing declared, nothing written");
+        for forbidden in ["path", "name", "written", "mode", "permissions", "size"] {
+            assert!(!keys.contains(&forbidden.to_string()), "{forbidden} is not the file's");
         }
-        assert_eq!(FileRecord::from_entity(&full.to_entity().unwrap()).unwrap(), full);
-        assert_eq!(FileRecord::from_entity(&bare.to_entity().unwrap()).unwrap(), bare);
+        // A legacy record still reads as it always has.
+        assert_eq!(FileRecord::from_entity(&legacy_record_entity(&full)).unwrap(), full);
+        assert_eq!(FileRecord::from_entity(&legacy_record_entity(&bare)).unwrap(), bare);
     }
 
     /// Canonical ECF sorts keys (length, then lexical), so this reads the keys
@@ -1990,7 +2285,8 @@ mod tests {
         // …and the three tags do not decode as each other.
         let folder = Folder::labelled("Photos").to_entity().unwrap();
         assert!(FileRecord::from_entity(&folder).is_err());
-        assert!(Folder::from_entity(&file_record(b"x").to_entity().unwrap()).is_err());
+        assert!(Folder::from_entity(&file_record(b"x").entry().to_entity().unwrap()).is_err());
+        assert!(Folder::from_entity(&legacy_record_entity(&file_record(b"x"))).is_err());
         assert_eq!(read_record(&directory_entity().unwrap()), Ok(Record::Directory));
         // A zero-valued record is not the absence of a record (F-8): an
         // `app/files/file` with no fields is an ERROR, not an empty file.
@@ -2042,6 +2338,12 @@ mod tests {
         // a write — that is the field-level half of the no-bounce rule.
         let redeclared = FileRecord { media_type: Some("text/plain".into()), modified_at: Some(9), ..bound.clone() };
         assert!(!needs_rebind(Some(&redeclared), &bound.content));
+        // A14-3: F-3 compares the whole ENTRY. A change to the flag alone is a
+        // write; a declaration is not part of the entry.
+        assert!(!entry_changed(Some(&bound), &redeclared), "a re-declaration rebound the path");
+        let runs = FileRecord { executable: true, ..bound.clone() };
+        assert!(entry_changed(Some(&bound), &runs), "a flag-only change was not a write");
+        assert!(entry_changed(None, &bound), "a first write must bind");
     }
 
     /// `FILES-FOLDER-ID` (§6) — **a relabel changes only `files/{id}`'s record;
@@ -2053,8 +2355,8 @@ mod tests {
         let pid = peers.primary_peer_id().to_string();
         let id = mint_folder_id();
         peers.seed_write(&pid, folder_record_path(&pid, &id), Folder::labelled("Photos").to_entity().unwrap());
-        peers.seed_write(&pid, file_path(&pid, &id, "a.txt"), file_record(b"a").to_entity().unwrap());
-        peers.seed_write(&pid, file_path(&pid, &id, "trip/b.txt"), file_record(b"b").to_entity().unwrap());
+        peers.seed_write(&pid, file_path(&pid, &id, "a.txt"), file_record(b"a").entry().to_entity().unwrap());
+        peers.seed_write(&pid, file_path(&pid, &id, "trip/b.txt"), file_record(b"b").entry().to_entity().unwrap());
 
         let before: Vec<String> =
             peers.tree_listing(&pid, &folder_prefix(&pid, &id)).into_iter().map(|e| e.path).collect();
@@ -2079,8 +2381,9 @@ mod tests {
         let pid = peers.primary_peer_id().to_string();
         let id = mint_folder_id();
         peers.seed_write(&pid, folder_record_path(&pid, &id), Folder::labelled("Work").to_entity().unwrap());
-        peers.seed_write(&pid, file_path(&pid, &id, "notes.md"), file_record(b"n").to_entity().unwrap());
-        peers.seed_write(&pid, file_path(&pid, &id, "src/main.rs"), file_record(b"fn main(){}").to_entity().unwrap());
+        peers.seed_write(&pid, merge_rule_path(&pid, &id), MergeRule::keep_both().to_record().unwrap());
+        peers.seed_write(&pid, file_path(&pid, &id, "notes.md"), file_record(b"n").entry().to_entity().unwrap());
+        peers.seed_write(&pid, file_path(&pid, &id, "src/main.rs"), file_record(b"fn main(){}").entry().to_entity().unwrap());
         peers.seed_write(&pid, file_path(&pid, &id, "empty"), directory_entity().unwrap());
         peers.seed_write(
             &pid,
@@ -2094,10 +2397,12 @@ mod tests {
         assert_eq!(listing.empty_directories, ["empty"]);
         assert_eq!(listing.unreadable.len(), 1, "{:?}", listing.unreadable);
         assert_eq!(listing.unreadable[0].0, "mystery");
-        // ⛔ The folder's own label record is not one of its files.
-        assert!(!names.contains(&FOLDER_RECORD));
+        // ⛔ The folder's own label record and rule record are not its files,
+        // nor unreadable ones (`B-362` R3).
+        assert!(!names.contains(&FOLDER_RECORD) && !names.contains(&MERGE_RULE));
         // …and the file record's name is its path, so the nested one keeps it.
-        assert_eq!(listing.files[1].record.size, 11);
+        assert_eq!(listing.files[1].record.content, Hash::sha256_over_bytes(b"fn main(){}"));
+        assert_eq!(listing.files[1].record.size, None, "a blob not here: not known yet, never 0");
     }
 
     /// `FILES-TWO-SAME-LABEL` (§6), the surface half — **two folders with one
@@ -2223,7 +2528,7 @@ mod tests {
         let record = place_bytes(&dispatch, &id, "trip/notes.md", b"the bytes", None, Some(7), None)
             .await
             .expect("the file is placed");
-        assert_eq!(record.size, 9);
+        assert_eq!(record.size, Some(9));
         assert_eq!(record.modified_at, Some(7));
         assert_eq!(record.media_type, None, "a guessed media type was written (F-2)");
         assert_eq!(read_bytes(&dispatch, &id, &record).await.unwrap(), b"the bytes");
@@ -2249,5 +2554,102 @@ mod tests {
         assert!(place_bytes(&dispatch, &id, "a//b", b"x", None, None, None).await.is_err());
         assert!(place_bytes(&dispatch, "a/b", "x", b"x", None, None, None).await.is_err());
         assert!(create_folder(&dispatch, "   ").await.is_err());
+    }
+
+    /// Every entity bound under the person's `files/` domain, by type.
+    fn types_under_files(peers: &Peers, pid: &str) -> Vec<(String, String)> {
+        peers
+            .tree_listing(pid, &domain_prefix(pid))
+            .into_iter()
+            .filter_map(|e| peers.get_entity(pid, &e.path).map(|x| (e.path, x.entity_type)))
+            .collect()
+    }
+
+    fn declarations_in(peers: &Peers, pid: &str, id: &str) -> Vec<String> {
+        let at = format!("{}{DECLARED_DIR}", folder_prefix(pid, id));
+        peers.tree_listing(pid, &at).into_iter().map(|e| e.path).collect()
+    }
+
+    /// ⛔⛔ **`B-328` step 3's gate: no `app/files/file` is written anywhere.**
+    /// Every writer this host has — a placed file, an edit, a second name for the
+    /// same bytes, an app's output, an empty directory — binds A14-1's entry,
+    /// and what the writer declares goes beside it, **once per entry** (A14-3).
+    ///
+    /// The compiler holds most of it: there is no encoder for the retired types.
+    /// This row holds the rest. **Falsify:** write the declaration on every save
+    /// (drop `declare`'s *has one already* check) and the count reds; bind the
+    /// entry without its declaration and the times read `None`.
+    #[tokio::test]
+    async fn every_writer_binds_a_bundle_entry_and_declares_once_and_no_retired_type_is_written() {
+        let peers = Peers::new_direct();
+        let pid = peers.primary_peer_id().to_string();
+        let dispatch = peers.dispatch_handle(&pid).expect("routed");
+        let id = create_folder(&dispatch, "Work").await.expect("a folder").id;
+
+        let first = place_bytes(&dispatch, &id, "a.txt", b"one", Some("text/plain".into()), Some(5), None).await.expect("placed");
+        let edited = place_bytes(&dispatch, &id, "a.txt", b"two", None, Some(6), Some(&first)).await.expect("edited");
+        place_bytes(&dispatch, &id, "plain.txt", b"undeclared", None, None, None).await.expect("placed");
+        dispatch.put(file_path(&pid, &id, "empty"), directory_entity().unwrap()).await.expect("a directory");
+        let output = crate::domain::files::app_output::place(&dispatch, "My files", "App output", "Test app", "out.txt", b"from an app", Some("text/plain".into()), 7)
+            .await
+            .expect("an app's output");
+        assert_eq!(declarations_in(&peers, &pid, &id).len(), 2, "one per declared entry: a.txt's two versions");
+
+        // F-3: the same bytes again, declared otherwise, write neither an entry nor a declaration.
+        let again = place_bytes(&dispatch, &id, "a.txt", b"two", None, Some(99), Some(&edited)).await.expect("a re-save");
+        assert_eq!(again.content, edited.content);
+        // FILES-RECORD-PORTABLE: the same bytes at a second name are the same entry,
+        // and it is declared already, so the second writer adds nothing.
+        place_bytes(&dispatch, &id, "copy.txt", b"two", None, Some(100), None).await.expect("a second name");
+        assert_eq!(declarations_in(&peers, &pid, &id).len(), 2, "a writer added a declaration to an entry that had one");
+        assert_eq!(
+            peers.get_entity(&pid, &file_path(&pid, &id, "copy.txt")).map(|e| e.content_hash),
+            peers.get_entity(&pid, &file_path(&pid, &id, "a.txt")).map(|e| e.content_hash),
+            "two writers of the same bytes bound two entities"
+        );
+
+        let listing = read_folder(&peers, &pid, &id);
+        let file = |rel: &str| listing.files.iter().find(|f| f.rel == rel).unwrap_or_else(|| panic!("{rel}: {listing:?}")).record.clone();
+        assert_eq!((file("a.txt").modified_at, file("copy.txt").modified_at), (Some(6), Some(6)), "the time is the entry's, wherever it is bound");
+        assert_eq!(file("plain.txt").modified_at, None);
+        assert_eq!(listing.empty_directories, ["empty"]);
+
+        let all = types_under_files(&peers, &pid);
+        for (path, ty) in &all {
+            assert!(ty != FILE_TYPE && ty != DIRECTORY_TYPE, "{path} was written as {ty}, a retired type");
+        }
+        for rel in ["a.txt", "plain.txt", "copy.txt"] {
+            let at = file_path(&pid, &id, rel);
+            assert!(all.iter().any(|(p, t)| *p == at && t == BUNDLE_FILE_TYPE), "{rel} is not a bundle entry: {all:?}");
+        }
+        let out = file_path(&pid, &output.folder, &output.rel);
+        assert!(all.iter().any(|(p, t)| *p == out && t == BUNDLE_FILE_TYPE), "the app's output is not a bundle entry: {all:?}");
+        assert_eq!(declarations_in(&peers, &pid, &output.folder).len(), 1, "the app's output declared its type and time");
+    }
+
+    /// A14-6: **an edit keeps the flag.** A file a disk bound as executable and a
+    /// person then edited in this host's UI still runs — the mixed window
+    /// between core-rust's L1 and this step, closed. **Falsify:** bind
+    /// `executable: false` on every place and this reds.
+    #[tokio::test]
+    async fn an_edit_keeps_the_flag_and_a_flag_only_change_is_a_write() {
+        let peers = Peers::new_direct();
+        let pid = peers.primary_peer_id().to_string();
+        let dispatch = peers.dispatch_handle(&pid).expect("routed");
+        let id = create_folder(&dispatch, "Tools").await.expect("a folder").id;
+        let raw = b"#!/bin/sh\necho one\n";
+        let blob = file_offer::ingest_into(&dispatch, NAMESPACE, raw).await.expect("ingest");
+        mark_delivered(&dispatch, &id, &blob.content_hash).await.expect("delivered");
+        let runs = BundleEntry::File { content: blob.content_hash, executable: true }.to_entity().unwrap();
+        dispatch.put(file_path(&pid, &id, "run.sh"), runs).await.expect("a disk's entry");
+
+        let bound = read_folder(&peers, &pid, &id).files.into_iter().find(|f| f.rel == "run.sh").expect("listed").record;
+        assert!(bound.executable, "fixture");
+        let edited = place_bytes(&dispatch, &id, "run.sh", b"#!/bin/sh\necho two\n", None, Some(9), Some(&bound)).await.expect("edited");
+        assert!(edited.executable, "the edit dropped the flag");
+        let now = peers.get_entity(&pid, &file_path(&pid, &id, "run.sh")).expect("bound");
+        assert_eq!(now.entity_type, BUNDLE_FILE_TYPE);
+        assert!(FileRecord::from_entity(&now).unwrap().executable, "the bound entry lost the flag");
+        assert!(entry_changed(Some(&bound), &FileRecord { executable: false, ..bound.clone() }), "a flag-only change is a write");
     }
 }

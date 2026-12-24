@@ -1119,6 +1119,12 @@ fn render_keep_both(view: &crate::shell::views::files::output::KeepBothView, ctx
     ctx.on_window_event(&toggle, "click", files::shared::KEEP_BOTH_RULE_EVENT, &format!("{value}|{}", view.folder_id));
     util::append(&row, &toggle);
     util::append(&card, &row);
+    // R-4: a changed rule decides only once a merge base holds it (`B-362`).
+    let when = util::create_element("div");
+    when.set_attribute("style", theme::HINT).ok();
+    let _ = when.set_attribute("data-field", "files-keep-both-applies");
+    util::set_text(&when, &t("files.keep_both_applies", &[]));
+    util::append(&card, &when);
 
     for (original, copy) in &view.pairs {
         let row = util::create_element("div");
@@ -1243,9 +1249,18 @@ fn render_list(output: &FilesOutput, ctx: &DomCtx) -> Element {
 }
 
 fn render_item(item: &crate::shell::views::files::output::Item, output: &FilesOutput, ctx: &DomCtx) -> Element {
-    let size = match item.count {
-        Some(n) => crate::i18n::t_plural("files.items", n as i64, &[("n", &n.to_string())]),
-        None => crate::base::bytes::human_bytes(item.size),
+    if let Some(target) = &item.link {
+        let row = link_row(ctx, &item.name, item.detail.as_deref(), target);
+        row.set_attribute("data-field", "files-link-row").ok();
+        row.set_attribute("data-key", &format!("l|{}", item.name)).ok();
+        return row;
+    }
+    let size = match (item.count, item.row.as_ref().map(|r| r.size)) {
+        (Some(n), _) => crate::i18n::t_plural("files.items", n as i64, &[("n", &n.to_string())]),
+        // A file-bundle entry whose blob has not arrived carries no size (FILES
+        // A14-1): say so, never `0 B`.
+        (None, Some(None)) => crate::i18n::t("apps.v_not_held", &[]),
+        _ => crate::base::bytes::human_bytes(item.size),
     };
     let row = components::file_row(
         ctx,
@@ -1288,6 +1303,28 @@ fn render_item(item: &crate::shell::views::files::output::Item, output: &FilesOu
     // rows, and an unkeyed row matched by position would carry an open *More*
     // onto another file's actions (`B-270`).
     tr
+}
+
+/// ⭐ A link's row (FILES A14-1, `B-328` step 1b): its name and *link →
+/// target*. ⛔ **No open, no download, no size** — a link is never followed,
+/// and it has no bytes of its own to count.
+fn link_row(ctx: &DomCtx, name: &str, detail: Option<&str>, target: &str) -> Element {
+    let row = components::file_row(
+        ctx,
+        components::FileRow {
+            group: crate::base::file_types::Group::Other,
+            name,
+            detail,
+            cells: vec![
+                components::FileCell::Text { text: String::new(), numeric: false },
+                components::FileCell::Text { text: String::new(), numeric: true },
+            ],
+            open: None,
+            actions: None,
+        },
+    );
+    row.tr.set_attribute("data-link-target", target).ok();
+    row.tr
 }
 
 /// A row's acts: the common ones in sight (Download, Rename, Move, Delete),
@@ -1738,7 +1775,7 @@ fn render_shared_folder(
         el.set_attribute("data-field", "files-unreadable").ok();
         util::append(section, &el);
     }
-    if level.dirs.is_empty() && level.files.is_empty() {
+    if level.dirs.is_empty() && level.files.is_empty() && level.links.is_empty() {
         let el = components::empty(&crate::i18n::t("files.empty", &[]));
         el.set_attribute("data-field", "files-empty").ok();
         util::append(section, &el);
@@ -1790,7 +1827,11 @@ fn render_shared_folder(
                 cells: vec![
                     components::FileCell::Text { text: crate::i18n::t(group.label_key(), &[]), numeric: false },
                     components::FileCell::Text {
-                        text: crate::base::bytes::human_bytes(file.record.size),
+                        text: file
+                            .record
+                            .size
+                            .map(crate::base::bytes::human_bytes)
+                            .unwrap_or_else(|| crate::i18n::t("apps.v_not_held", &[])),
                         numeric: true,
                     },
                 ],
@@ -1801,6 +1842,15 @@ fn render_shared_folder(
         row.tr.set_attribute("data-field", "files-shared-file").ok();
         row.tr.set_attribute("data-file-name", &file.rel).ok();
         util::append(&tbody, &row.tr);
+    }
+    // ⭐ `B-328` step 1b: a link in their folder, as one in ours.
+    for (rel, target) in &level.links {
+        let target = String::from_utf8_lossy(target);
+        let detail = crate::i18n::t("files.link_to", &[("target", &target)]);
+        let row = link_row(ctx, &leaf(rel), Some(&detail), &target);
+        row.set_attribute("data-field", "files-shared-link").ok();
+        row.set_attribute("data-file-name", rel).ok();
+        util::append(&tbody, &row);
     }
     util::append(section, &table);
 

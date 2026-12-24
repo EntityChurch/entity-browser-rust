@@ -705,8 +705,9 @@ def copies_of(base, sid, name):
 
 def keep_both_phase(checks, sa, sb):
     """B-136 §2, in the browsers: the rule is the person's act on ONE device,
-    travels with the folder record, and from then on an edit on both sides is a
-    pair of files, not a conflict; keeping one travels back."""
+    travels with the folder as its rule record (B-362 R3), and once B has taken
+    it (a merge base holds it) an edit on both sides is a pair of files, not a
+    conflict; keeping one travels back."""
     print(f"\n── 12k. A turns on keep-both; both edit {KB} ──")
     click(A_BASE, sa, '[data-field="files-keep-both-toggle"]')
     on_a = poll(lambda: keep_both_state(A_BASE, sa) == "on", 20)
@@ -899,6 +900,9 @@ def sync_phases(checks, sa, sb, pa, pb, folder_id):
             time.sleep(3)
     raised = bool(where)
     print(f"  conflict surfaced on: {where or 'NEITHER'} after {time.time() - t0:.1f}s")
+    for side, (b_, s_) in (("A", (A_BASE, sa)), ("B", (B_BASE, sb))):
+        n_ = ex(b_, s_, q('[data-field="files-kept"]') + "return e?e.getAttribute('data-conflicts'):null;")
+        print(f"  B-370: {side}'s conflicts right after: {n_!r}")
     X, Y = (where, "B" if where == "A" else "A") if where else ("B", "A")
     xb, xs, _ = sides[X]
     yb, ys, y_own = sides[Y]
@@ -955,6 +959,13 @@ def sync_phases(checks, sa, sb, pa, pb, folder_id):
         both_y = poll(lambda: exists(yb, ys, row_sel(NOTE)) and exists(yb, ys, row_sel(COPY)), 150, every=3)
         print(f"  on {Y}: {NOTE}={text(yb, ys, row_sel(NOTE))!r:.60}  {COPY}={text(yb, ys, row_sel(COPY))!r:.60}")
         checks["both versions reach the other side (Keep both travels)"] = bool(both_y)
+        # ⛔ B-370: both members' doorbells pull at once, so BOTH can record the
+        # conflict. Settling it on X must leave Y holding none, or Y's share says
+        # `unsettled` forever and X is held behind Y (kept-version §3f.2).
+        y_conf = lambda: ex(yb, ys, q('[data-field="files-kept"]') + "return e?e.getAttribute('data-conflicts'):null;")
+        y_open = poll(lambda: y_conf() == "0", 60, every=3)
+        print(f"  {Y}'s own conflicts once {X} settled: {y_conf()!r}")
+        checks["once one side settles, the other holds no conflict of its own (B-370, §3f.2)"] = bool(y_open)
 
     # ── 12. A deletes the first file ─────────────────────────────────
     print(f"\n── 12. A deletes {NAME} ────────────────────────")
@@ -969,6 +980,17 @@ def sync_phases(checks, sa, sb, pa, pb, folder_id):
     travelled = sync_until(B_BASE, sb, lambda: exists(B_BASE, sb, '[data-field="files-kept"]')
                            and not exists(B_BASE, sb, row_sel(NAME)), label=f"{NAME} gone on B")
     checks["a delete on A travels to B (K-31)"] = bool(removed_a) and travelled
+    if not travelled:
+        # B-370: B's pull answered *Held: A has a conflict open* with no conflict on
+        # A's screen. Say what A's own record of its conflicts holds, and what A
+        # logged when it marked its share.
+        a_conf = ex(A_BASE, sa, q('[data-field="files-kept"]') + "return e?e.getAttribute('data-conflicts'):null;")
+        a_rows = ex(A_BASE, sa, _files() + "if(!w)return null;"
+                    "return [...w.querySelectorAll('[data-field=\"files-conflict\"]')].map(r=>r.getAttribute('data-file-name'));")
+        print(f"  A's kept card: state={kept_state(A_BASE, sa)!r} conflicts={a_conf!r} conflict rows={a_rows!r}")
+        needles = ("marked our share", "folder-sync: pulled", "folder-sync: kept", "resolved", "conflicts = [")
+        for l in [l for l in meet.log_lines(A_BASE, sa) if any(k in l for k in needles)][-40:]:
+            print(f"    A @12: {l[:700]}")
 
     # ── 12b. B adds a file; it comes back to A (two-way) ─────────────
     # No press on A: A's background job finds B's copy of A's folder (B's

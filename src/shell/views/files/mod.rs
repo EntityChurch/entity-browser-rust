@@ -659,13 +659,20 @@ impl FilesWindow {
         // is not a path. Only in *My files*, which is the place the person's own
         // files are a lens over.
         let root = crate::domain::files::person_files::root_folder_id(peers, &self.peer_id);
+        // Each folder's link paths: a folder row counts them as it counts its
+        // files (`AP83`: the row says what opening it shows).
+        let mut link_rels: std::collections::BTreeMap<String, Vec<String>> = Default::default();
         let folder_labels = if place == Place::MyFiles {
             let listed = crate::domain::files::person_files::list_folders(peers, &self.peer_id);
-            // ⭐ `B-131`: empty directories, which no file row can produce.
+            // ⭐ `B-131`: empty directories, which no file row can produce —
+            // nor can a link, so a directory holding only links is one too.
             for f in &listed {
-                for dir in crate::domain::files::person_files::read_folder(peers, &self.peer_id, &f.id).empty_directories {
+                let listing = crate::domain::files::person_files::read_folder(peers, &self.peer_id, &f.id);
+                let link_dirs = listing.links.iter().filter_map(|(rel, _)| rel.rsplit_once('/').map(|(d, _)| d.to_string()));
+                for dir in listing.empty_directories.into_iter().chain(link_dirs) {
                     crate::domain::files::file_tree::add_folder_path(&mut tree, &format!("{}/{dir}", f.id));
                 }
+                link_rels.insert(f.id.clone(), listing.links.into_iter().map(|(rel, _)| rel).collect());
             }
             let labels = crate::domain::files::person_files::display_labels(&listed);
             crate::domain::files::file_tree::label_folders(&mut tree, &labels);
@@ -703,7 +710,7 @@ impl FilesWindow {
             let mut s = self.folder_sharing(peers, id, &folder_labels);
             s.is_root = root.as_deref() == Some(id.as_str());
             s.within = within.trim_matches('/').to_string();
-            s.files = listing.as_ref().map(|l| l.files.len()).unwrap_or(0);
+            s.files = listing.as_ref().map(|l| l.files.len() + l.links.len()).unwrap_or(0);
             s
         });
         let kept = crate::domain::files::folder_sync::members(peers, &self.peer_id);
@@ -722,6 +729,36 @@ impl FilesWindow {
             }
         }
         let mut browse = self.browse(place, &rows, &folder, &cwd, &folder_labels, root.as_deref());
+        for item in browse.items.iter_mut() {
+            let (Some(path), Some(n)) = (&item.open_path, item.count.as_mut()) else { continue };
+            let Some((id, within)) = self.open_folder(path, &folder_labels, root.as_deref()) else { continue };
+            let below = format!("{}/", within.trim_matches('/'));
+            *n += link_rels.get(&id).map_or(0, |rels| rels.iter().filter(|r| below == "/" || r.starts_with(&below)).count());
+        }
+        // ⭐ `B-328` step 1b: the links directly in the open level, after its
+        // files. Listed by every reader since step 1 and drawn here; a search
+        // finds files, so a search shows none.
+        if let (Some((_, within)), Some(listing)) = (&open, &listing) {
+            if browse.search.is_empty() && browse.find.is_none() {
+                let within = within.trim_matches('/');
+                browse.items.extend(listing.links.iter().filter_map(|(rel, target)| {
+                    let (dir, name) = rel.rsplit_once('/').unwrap_or(("", rel));
+                    (dir == within).then(|| output::Item {
+                        entry: None,
+                        name: name.to_string(),
+                        group: crate::base::file_types::Group::Other,
+                        size: 0,
+                        count: None,
+                        when_ms: None,
+                        detail: Some(crate::i18n::t("files.link_to", &[("target", &String::from_utf8_lossy(target))])),
+                        open_path: None,
+                        row: None,
+                        apps: 0,
+                        link: Some(String::from_utf8_lossy(target).into_owned()),
+                    })
+                }));
+            }
+        }
         for item in browse.items.iter_mut().filter(|i| i.detail.is_none()) {
             if let Some((_, names)) = synced_with.iter().find(|(id, _)| Some(id.as_str()) == item.open_path.as_deref()) {
                 item.detail = Some(crate::i18n::t("files.synced_with", &[("names", &names.join(", "))])); // i18n-ignore — a separator between names
@@ -831,9 +868,9 @@ impl FilesWindow {
     /// The open folder's keep-both rule and pairs (`B-136` §2). L0 reads of our
     /// own folder, which the window already watches.
     fn keep_both_view(&self, peers: &Peers, folder_id: &str) -> output::KeepBothView {
-        let record = peers
-            .get_entity(&self.peer_id, &crate::domain::files::person_files::folder_record_path(&self.peer_id, folder_id))
-            .and_then(|e| crate::domain::files::person_files::Folder::from_entity(&e).ok());
+        use crate::domain::files::person_files::{folder_record_path, merge_rule_path, rule_keeps_both};
+        let rule = peers.get_entity(&self.peer_id, &merge_rule_path(&self.peer_id, folder_id));
+        let record = peers.get_entity(&self.peer_id, &folder_record_path(&self.peer_id, folder_id));
         let pairs = crate::domain::files::folder_sync::keep_both_pairs(&crate::domain::files::person_files::read_folder(peers, &self.peer_id, folder_id).files);
         let compare = self
             .compare
@@ -843,7 +880,7 @@ impl FilesWindow {
             .map(|(_, c)| c.clone());
         output::KeepBothView {
             folder_id: folder_id.to_string(),
-            on: crate::domain::files::person_files::MergeRule::keeps_both(record.as_ref().and_then(|f| f.merge.as_ref())),
+            on: rule_keeps_both(rule.as_ref(), record.as_ref()),
             pairs,
             compare,
         }
@@ -853,11 +890,8 @@ impl FilesWindow {
     fn set_keep_both(&self, peers: &Peers, value: &str) {
         let Some((on, folder_id)) = value.split_once('|') else { return };
         let rule = match on {
-            // ⭐ DRAFT 6: keeping both IS the default, so *on* clears the field
-            // (an absent rule equals the explicit default, F-13) and *off*
-            // writes the one rule that differs from it.
-            "on" => None,
-            "off" => Some(crate::domain::files::person_files::MergeRule::choose()),
+            "on" => crate::domain::files::person_files::MergeRule::keep_both(),
+            "off" => crate::domain::files::person_files::MergeRule::choose(),
             _ => return,
         };
         let Some(_dispatch) = peers.dispatch_handle(&self.peer_id) else {
@@ -888,7 +922,7 @@ impl FilesWindow {
             "copy" => true,
             _ => return,
         };
-        let Some(original) = crate::domain::files::person_files::keep_both_original(copy).map(str::to_string) else { return };
+        let Some(original) = crate::domain::files::person_files::keep_both_original(copy) else { return };
         let Some(_dispatch) = peers.dispatch_handle(&self.peer_id) else {
             self.say(FilesNotice::Error(crate::domain::files::file_offer::not_routed_message(&self.peer_id)));
             return;
@@ -915,7 +949,7 @@ impl FilesWindow {
             *self.compare.borrow_mut() = None;
             return;
         };
-        let Some(original) = crate::domain::files::person_files::keep_both_original(copy).map(str::to_string) else { return };
+        let Some(original) = crate::domain::files::person_files::keep_both_original(copy) else { return };
         let Some(_dispatch) = peers.dispatch_handle(&self.peer_id) else {
             self.say(FilesNotice::Error(crate::domain::files::file_offer::not_routed_message(&self.peer_id)));
             return;
@@ -1080,13 +1114,15 @@ impl FilesWindow {
             entry: Some(output::Entry::File(row.file.clone())),
             name: row.name.clone(),
             group: group_of(&row.name),
-            size: row.size,
+            // A folder's total counts the bytes known; a row says when its own are not.
+            size: row.size.unwrap_or(0),
             count: None,
             when_ms: row.when_ms,
             detail,
             open_path: None,
             row: Some(row.clone()),
             apps: 0,
+            link: None,
         };
         let owner_detail = |row: &crate::domain::files::file_kinds::FileRow| -> Option<String> {
             let mut parts = Vec::new();
@@ -1144,6 +1180,7 @@ impl FilesWindow {
                     open_path: Some(f.path.clone()),
                     row: None,
                     apps: 0,
+                    link: None,
                 })
                 .collect();
             out.extend(folder.files.iter().map(|r| file_item(r, owner_detail(r))));
@@ -1762,7 +1799,9 @@ impl FilesWindow {
                         (format!("{key}/{path}"), secs, source)
                     }
                 };
-                (item, row.size)
+                // `None` = its blob is not here (a held one gives `read_folder` its
+                // size), so the file cannot be read into the archive either.
+                (item, row.size.unwrap_or(0))
             })
             .collect()
     }
@@ -2638,6 +2677,9 @@ impl crate::domain::apps::app_fs::FsTree for PeersFs<'_> {
     fn list(&self, prefix: &str) -> Vec<String> {
         self.peers.tree_listing(self.peer_id, prefix).into_iter().map(|e| e.path).collect()
     }
+    fn content_get(&self, hash: &entity_hash::Hash) -> Option<Entity> {
+        self.peers.content_by_hash(self.peer_id, hash)
+    }
     fn put_detached(&self, path: String, entity: Entity) {
         DispatchExt::put_detached(&self.writer, path, entity)
     }
@@ -3236,7 +3278,7 @@ mod tests {
     #[test]
     fn a_sync_that_never_reached_the_owner_says_so_and_names_why() {
         use crate::domain::files::folder_sync::{Status, SyncReport};
-        use crate::domain::files::person_files::PullOutcome;
+        use crate::domain::files::person_files::{PullOutcome, Refusal};
         let report = |pull| SyncReport {
             pull,
             files: 0,
@@ -3248,7 +3290,7 @@ mod tests {
             unlisted: None,
             remote_unversioned: false,
         };
-        let r = report(PullOutcome::Refused("connect to 2KBgg4xa timed out".into()));
+        let r = report(PullOutcome::Refused(Refusal::here("connect to 2KBgg4xa timed out")));
         let status = Status::after(&r, None);
         assert!(!status.kept && !status.landed, "the precondition: {status:?}");
         // The catalogue wraps each placeholder in bidi isolates; read the words.
@@ -3482,14 +3524,15 @@ mod tests {
             peers.seed_write(
                 pid,
                 crate::domain::files::person_files::file_path(pid, &id, rel),
-                crate::domain::files::person_files::FileRecord {
+                // Pre-A14 records, still in people's folders: they carry their size
+                // without the bytes being here, which the export rows below rely on.
+                crate::domain::files::person_files::legacy_record_entity(&crate::domain::files::person_files::FileRecord {
                     content: entity_hash::Hash::sha256_over_bytes(bytes),
-                    size: bytes.len() as u64,
+                    size: Some(bytes.len() as u64),
+                    executable: false,
                     media_type: None,
                     modified_at: None,
-                }
-                .to_entity()
-                .unwrap(),
+                }),
             );
         }
         id
@@ -3988,6 +4031,57 @@ mod tests {
         assert_eq!(out.folder.files[0].name, "notes.md");
         assert_eq!(out.unreadable.len(), 1);
         assert_eq!(out.unreadable[0].0, "mystery");
+    }
+
+    /// ⭐ **`B-328` step 1b — a link is drawn, at its level, and never
+    /// followed** (FILES A14-1, `DESIGN-2026-12-10-h` D6). Every reader lists
+    /// links since step 1; this is the row a person sees. A directory holding
+    /// only a link is reachable, as an empty one is (`B-131`).
+    ///
+    /// **Falsify:** drop the `browse.items.extend` in `output` and no link row
+    /// is drawn; drop the `link_dirs` chain and `bin` cannot be opened; drop
+    /// the `link_rels` count and `bin` says 0 items.
+    #[tokio::test]
+    async fn a_link_is_a_row_at_its_level_with_its_target_and_no_open() {
+        let peers = Peers::new_direct();
+        let pid = peers.primary_peer_id().to_string();
+        let id = seed_person_folder(&peers, &pid, "Work", &[("notes.md", b"n")]);
+        let link = |target: &[u8]| {
+            Entity::new(
+                crate::domain::files::person_files::BUNDLE_LINK_TYPE,
+                entity_ecf::to_ecf(&entity_ecf::Value::Map(vec![(
+                    entity_ecf::text("target"),
+                    entity_ecf::bytes(target.to_vec()),
+                )])),
+            )
+            .unwrap()
+        };
+        let path = |rel: &str| crate::domain::files::person_files::file_path(&pid, &id, rel);
+        peers.seed_write(&pid, path("latest"), link(b"notes.md\xff"));
+        peers.seed_write(&pid, path("bin/current"), link(b"../notes.md"));
+
+        let mut w = FilesWindow::new(1, pid.clone());
+        w.handle_action(&event(PLACE_EVENT, Place::MyFiles.key()), &peers);
+        let count = |w: &FilesWindow, name: &str| w.output(&peers).browse.items.iter().find(|i| i.name == name).and_then(|i| i.count);
+        assert_eq!(count(&w, "Work"), Some(3), "AP83: a folder's row counts what opening it shows, links too");
+        w.handle_action(&event(FOLDER_EVENT, &id), &peers);
+        let out = w.output(&peers);
+        assert!(out.unreadable.is_empty(), "a link is not an unreadable row: {:?}", out.unreadable);
+        assert_eq!(count(&w, "bin"), Some(1), "a directory holding only a link is not 0 items");
+        assert_eq!(out.folder_sharing.as_ref().map(|s| s.files), Some(3), "a share hands over the links too");
+        assert_eq!(rows_named(&w, &peers), ["bin", "notes.md", "latest"], "folders, files, then the level's links");
+        let latest = out.browse.items.iter().find(|i| i.name == "latest").unwrap();
+        assert_eq!(latest.link.as_deref(), Some("notes.md\u{FFFD}"), "the target as written, lossy");
+        assert!(latest.detail.as_deref().is_some_and(|d| d.contains("notes.md")), "{:?}", latest.detail);
+        assert!(latest.entry.is_none() && latest.row.is_none() && latest.open_path.is_none(), "a link is never followed");
+
+        let bin = out.browse.items.iter().find(|i| i.name == "bin").and_then(|i| i.open_path.clone()).expect("bin opens");
+        w.handle_action(&event(FOLDER_EVENT, &bin), &peers);
+        assert_eq!(rows_named(&w, &peers), ["current"], "the sub-folder's link, and only it");
+
+        w.handle_action(&event(FOLDER_EVENT, &id), &peers);
+        w.handle_action(&event(SEARCH_EVENT, "latest"), &peers);
+        assert!(w.output(&peers).browse.items.iter().all(|i| i.link.is_none()), "a search finds files");
     }
 
     /// An export of *My files* holds the person's directory structure, under the

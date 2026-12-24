@@ -159,15 +159,17 @@ async fn files_prefix_is_the_callers_a_share_of_the_same_id_binds_nothing_until_
     eprintln!("[measure] (b) same id: R's folder left alone for {WATCH:?}: {left:?}");
     assert!(left.is_ok(), "(b) a share of the same id bound something under R's files/{{X}}/ with no pull by R's caller: {left:?}");
 
-    // ── (a): R's person pulls it. Two histories with no common ancestor: the
-    // folder's rule applies, and no identity check refuses the graft.
+    // ── (a): R's person pulls it. Two histories with no common ancestor: no
+    // merge base, so no rule record decides (R-4); the two labels collide and
+    // the sync settles the folder's own record as the merge left it (`B-362`
+    // R3), and no identity check refuses the graft.
     r.d.put(members::member_path(&r.pid, &x, &s.pid), members::member_entity()).await.expect("the member record");
     let grafted = within(BUDGET, || async { rels_on(&r, &x).await == ["r.md", "s.md"] }).await;
     eprintln!("[measure] (a) after R's caller pulled: {grafted:?}, files {:?}", rels_on(&r, &x).await);
     assert!(grafted.is_some(), "(a) the caller's pull from an unrelated history of the same id did not graft both files");
     let label = person_files::read_own_entity(&r.d, &person_files::folder_record_path(&r.pid, &x)).await.expect("read").expect("a record");
     eprintln!("[measure] (a) R's folder record after the graft: {:?}", person_files::Folder::from_entity(&label).map(|f| f.label));
-    assert_eq!(conflict_entities(&r, &x), Vec::<String>::new(), "(a) a conflict entity at R: the rule is keep-both");
+    assert_eq!(conflict_entities(&r, &x), Vec::<String>::new(), "(a) a conflict entity at R: the folder's own record is settled by the sync, and no file collided");
 
     for n in [r, s] {
         backend.stop_backend_peer(n.pid).expect("stop");

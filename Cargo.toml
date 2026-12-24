@@ -190,6 +190,9 @@ entity-sdk = { path = "../entity-core-rust/bindings/sdk", default-features = fal
 # shipped the renderer-consumes-`VerbOutput` adapter; 18
 # verbs Tier C/E live in the crate.
 entity-shell = { path = "../entity-core-rust/bindings/shell" }
+# ⭐ **The shell's data half, implemented once over the port** (core-rust C2, `B-357`):
+# `ShellBinding` is our `PeerBinding`; we supply only the session and the ladder.
+entity-shell-port = { path = "../entity-core-rust/bindings/shell-port" }
 
 # ⭐ **The arm-agnostic dispatch floor, ours** — `DispatchHandle` · `fence` ·
 # `remote_read`, re-exported by `adapters::entity` at their old paths so no call

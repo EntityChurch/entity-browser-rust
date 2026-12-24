@@ -10,7 +10,7 @@
 //! ⭐ **The window only asks** (`B-294`, `DESIGN-2026-12-10-e` S3). The other members' messages arrive
 //! by the conversation kind's pass, which the peer's duty runs on every host whatever window is open
 //! (`entity_sdk_chat::kept`), brought forward by the kind's doorbell when a member writes
-//! (`entity_sdk_chat::doorbell`). The window raises the conversation's subjects when it is opened
+//! (`entity_sdk_exchange::doorbell`, every kind's). The window raises the conversation's subjects when it is opened
 //! (`Trigger::Need`) and when a message is sent (`Trigger::Person`), and holds no delivery of its own,
 //! on either arm: since worker protocol v21 (S4) the doorbell's remote subscribe crosses the worker
 //! boundary too, and the 5 Hz poll that lived in `delivery.rs` is gone.

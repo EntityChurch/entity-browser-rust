@@ -777,5 +777,75 @@ mod live_tests {
             h.abort();
         }
     }
-}
 
+    /// ⭐ **`B-364`, the live half: a long post read over a live link is its body, not its title.**
+    /// EMBED §3 sends every post over 16 KiB to the pointer arm, so the entry names a blob and
+    /// carries no bytes. The reader asks its source for the blob's closure
+    /// (`TreeSource::blob_closure`), and before `B-364` the live source answered *cannot*: the Feed
+    /// window drew the authored fallback, held or not. The share and its policy are the product's
+    /// (`apply_default`, `ShareSync`), as in [`a_strangers_live_read_of_a_public_feed_is_attributed`].
+    #[tokio::test]
+    #[ignore = "B-364: red today (SourceCannot; the reader holds no blob). Un-ignore with the fix"]
+    async fn a_long_post_read_live_is_its_body_not_its_title() {
+        use crate::domain::feed::feed_body::BodyBlob;
+        let registry = MemoryTransportRegistry::new();
+        let (author, pid_author, h_a) = spawn_peer_on_registry(registry.clone());
+        let (reader, pid_reader, h_b) = spawn_peer_on_registry(registry.clone());
+        tokio::task::yield_now().await;
+
+        let mut long = String::from("# The long one\n\n");
+        long.push_str(&"read over the link\n".repeat(1500));
+        assert!(long.len() > crate::base::embed::INLINE_PAYLOAD_MAX, "the control: over the inline ceiling");
+        let scratch: std::sync::Arc<dyn entity_store::ContentStore> = std::sync::Arc::new(entity_store::MemoryContentStore::new());
+        let staged = crate::adapters::storage::asset_store::stage("text/plain", long.into_bytes(), &scratch).unwrap();
+        let pointer = staged.asset.pointer().expect("oversized bytes take the pointer arm");
+        for e in &staged.content {
+            author.seed_content_kept(&pid_author, e.clone()).await.expect("the author holds its post's bytes");
+        }
+        let node = EmbedNode::new("text/plain", EmbedData::new(EmbedPayload::Pointer(pointer), "FALLBACK-ONLY-SENTINEL"));
+        let hashes = vec![
+            seed_entry(&author, &pid_author, &FeedEntry::new(pid_author.clone(), NOW, body("short"))).await,
+            seed_entry(&author, &pid_author, &FeedEntry::new(pid_author.clone(), NOW + 1000, node)).await,
+        ];
+        seed_index(&author, &pid_author, &hashes).await;
+
+        let writer = author.dispatch_handle(&pid_author).expect("the author can write");
+        assert!(crate::domain::feed::feed_disclosure::apply_default(&author, &writer, &pid_author, NOW));
+        let mut sync = crate::domain::share::ShareSync::new(&author, &pid_author);
+        let mut wrote = 0;
+        for _ in 0..4 {
+            wrote += sync.sync_awaited(&author).await.wrote.len();
+            if wrote > 0 {
+                break;
+            }
+            crate::adapters::entity::dispatch_handle::delay_ms(20).await;
+        }
+        assert!(wrote > 0, "the reconcile authored no policy entry");
+
+        tokio::time::timeout(Duration::from_secs(2), reader.connect_peer(&pid_reader, format!("memory://{pid_author}")))
+            .await
+            .expect("connect_peer timed out")
+            .expect("connect_peer must succeed");
+        let dispatch = reader.dispatch_handle(&pid_reader).unwrap();
+        let src = PeerTreeSource::new(dispatch.clone(), &pid_author);
+        let read = read_feed(&src, &pid_author, 10).await.expect("a stranger reads a public feed");
+        assert_eq!(read.len(), 2);
+        let row = read.iter().find(|r| r.hash == hashes[1]).expect("the long post came back");
+        let BodyBlob::Resolved(bytes) = &row.body_blob else {
+            panic!(
+                "the long post read live is not its body: {:?} (reader holds the blob: {:?})",
+                row.body_blob,
+                dispatch.content_held(&pointer).await
+            );
+        };
+        assert!(String::from_utf8_lossy(bytes).contains("read over the link"), "the body is what a person reads");
+        assert!(
+            row.obtained.body.iter().any(|e| e.content_hash == pointer),
+            "the closure is carried as served, so a pass can keep it (B-338)"
+        );
+
+        for h in [h_a, h_b] {
+            h.abort();
+        }
+    }
+}

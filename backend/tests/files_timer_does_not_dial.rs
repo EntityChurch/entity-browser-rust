@@ -4,10 +4,11 @@
 //! Two SDK peers on two in-memory transports, so every dial is counted where
 //! it lands: the follower F dials the holder H only through `to_h`, and H dials
 //! F only through `to_f` (`MemoryTransportRegistry::dial_count` counts every
-//! attempt, answered or not). F runs the folder loop exactly as B does —
-//! [`KeptSync`] over a [`DirectPeer`], on a `LocalSet` with the host's spawner
-//! installed — and the test drives its clock, so *several timer periods* is
-//! four periods, not two minutes.
+//! attempt, answered or not). F runs the duty exactly as B does — the shared
+//! `KeptCurrent` over B's standard kinds (a folder is one since `B-358`) on a
+//! [`DirectPeer`], on a `LocalSet` with the host's spawner installed — and the
+//! test drives its clock, so *several timer periods* is four periods, not
+//! hours.
 //!
 //! F knows H's address the way the product does after a dial that worked: a
 //! `system/peer/transport` profile in its own tree (`transport_profiles`). So
@@ -25,7 +26,7 @@ use std::time::{Duration, Instant};
 
 use entity_sdk_convention::app_paths::{self, CONVENTION_NS};
 use entity_sdk_dispatch::dispatch_handle::DispatchHandle;
-use entity_sdk_files::folder_sync::KeptSync;
+use entity_sdk_exchange::kept_current::KeptCurrent;
 use entity_sdk_files::members;
 use entity_sdk_files::person_files;
 use entity_sdk_port::port::DirectPeer;
@@ -34,9 +35,8 @@ use entity_peer::transport::{Connector, MemoryConnector, MemoryListener, MemoryT
 use entity_peer::PeerConfig;
 use entity_sdk::{PeerContext, PeerContextBuilder};
 
-/// The loop's own periods (`folder_sync`): first run 3 s after start, timer 30 s.
-const FIRST_MS: f64 = 3_000.0;
-const TIMER_MS: f64 = 30_000.0;
+/// One look of the duty after another.
+const LOOK_MS: f64 = 400.0;
 
 /// A run over loopback that needs longer than this is a finding.
 const BUDGET: Duration = Duration::from_secs(30);
@@ -103,12 +103,16 @@ async fn bytes_on(d: &DispatchHandle, folder: &str) -> Option<Vec<u8>> {
     person_files::read_bytes(d, folder, &record).await.ok()
 }
 
-/// One look of the loop at `now`, and the run it plans, to the end.
-async fn tick(ks: &mut KeptSync, port: &DirectPeer, now: f64) {
+/// One look of the duty at `now`, and the pass it plans, to the end.
+async fn tick(ks: &mut KeptCurrent, port: &DirectPeer, now: f64) {
     if let Some(job) = ks.plan(port, now) {
-        // Boxed: a run is a deep future, and a test thread's stack is not B's.
-        tokio::time::timeout(Duration::from_secs(20), Box::pin(job)).await.expect("one run took 20 s");
+        tokio::time::timeout(Duration::from_secs(20), job).await.expect("one pass took 20 s");
     }
+}
+
+/// B's duty: every standard kind, as B's roster runs them (`entity_sdk_duties::native::roster`).
+fn duty(port: &DirectPeer) -> KeptCurrent {
+    KeptCurrent::new(port, entity_sdk_duties::standard_kinds())
 }
 
 /// Run `body` as B's duty thread runs the loop: on a `LocalSet`, with the
@@ -147,19 +151,22 @@ async fn files_no_timer_dial() {
 
     as_b(async {
         let port = DirectPeer::new(f.clone());
-        let mut ks = KeptSync::new(&port);
+        let mut ks = duty(&port);
         let t0 = clock_ms();
-        tick(&mut ks, &port, t0).await;
         // ── Start-up: a trigger, so it may dial — and H is not listening.
-        tick(&mut ks, &port, t0 + FIRST_MS).await;
+        tick(&mut ks, &port, t0).await;
+        tick(&mut ks, &port, t0 + 1.0).await;
         let after_startup = to_h.dial_count();
         eprintln!("[measure] start-up's run: {after_startup} dial(s) toward H, H not listening");
         assert!(after_startup >= 1, "start-up did not try to reach the holder, so a zero below would prove nothing");
 
         // ── H is there now. Nobody acts, for four timer periods.
         let h_listens = listen(&h, &to_h);
-        for k in 1..=4 {
-            tick(&mut ks, &port, t0 + FIRST_MS + k as f64 * TIMER_MS + 1.0).await;
+        let mut now = t0 + 1.0;
+        for _ in 0..4 {
+            now = ks.next_timer_at().expect("the timer is set") + 1.0;
+            tick(&mut ks, &port, now).await;
+            tick(&mut ks, &port, now + 1.0).await;
         }
         let after_timer = to_h.dial_count();
         eprintln!("[measure] four timer periods later: {after_timer} dial(s) toward H");
@@ -169,16 +176,15 @@ async fn files_no_timer_dial() {
         // ── H dials in: a connection event, and the run completes over it.
         let dial_in = tokio::spawn(h.connect_to(&format!("memory://{f_pid}")));
         assert_eq!(dial_in.await.expect("the dial ran").expect("H reaches F"), f_pid);
-        let mut now = t0 + FIRST_MS + 4.0 * TIMER_MS + 2.0;
-        // ⛔ The loop's clock stops short of the next timer run (the last one
-        // was at `… + 4 periods + 1`), so an arrival is the connection event's
-        // and never the timer's over the link H just opened. Without this cap
-        // the gate passed with the connection event switched off.
-        let next_timer = t0 + FIRST_MS + 5.0 * TIMER_MS + 1.0;
+        // ⛔ The duty's clock stops short of the next timer pass, so an arrival
+        // is the connection event's and never the timer's over the link H just
+        // opened. Without this cap the gate passed with the connection event
+        // switched off.
+        let next_timer = ks.next_timer_at().expect("the timer is set");
         let started = Instant::now();
         let mut arrived = false;
-        while started.elapsed() < BUDGET && now + 400.0 < next_timer {
-            now += 400.0;
+        while started.elapsed() < BUDGET && now + LOOK_MS < next_timer {
+            now += LOOK_MS;
             tick(&mut ks, &port, now).await;
             if bytes_on(&fd, &folder).await.as_deref() == Some(&b"from H"[..]) {
                 arrived = true;
@@ -218,11 +224,11 @@ async fn files_resumes_without_a_link() {
     as_b(async {
         // A fresh loop over a peer with no connection is a restart.
         let port = DirectPeer::new(f.clone());
-        let mut ks = KeptSync::new(&port);
+        let mut ks = duty(&port);
         let t0 = clock_ms();
         tick(&mut ks, &port, t0).await;
         let started = Instant::now();
-        let mut now = t0 + FIRST_MS;
+        let mut now = t0 + LOOK_MS;
         let mut arrived = false;
         while started.elapsed() < BUDGET {
             tick(&mut ks, &port, now).await;
@@ -230,7 +236,7 @@ async fn files_resumes_without_a_link() {
                 arrived = true;
                 break;
             }
-            now += 400.0;
+            now += LOOK_MS;
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
         eprintln!("[measure] restart, nobody acting -> notes.md at F: {arrived} after {:?}, {} dial(s) toward H", started.elapsed(), to_h.dial_count());

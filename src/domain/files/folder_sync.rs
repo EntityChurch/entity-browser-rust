@@ -92,7 +92,7 @@ pub fn conflicts(peers: &crate::adapters::entity::peers::Peers, me: &str, folder
         .into_iter()
         .filter_map(|entry| {
             let path = entry.path.strip_prefix(&prefix)?.to_string();
-            if path == LABEL {
+            if is_record(&path) {
                 return None;
             }
             let entity = peers.get_entity(me, &entry.path)?;
@@ -189,7 +189,7 @@ mod two_peer_tests {
         let dispatch_a = owner.dispatch_handle(&pid_a).expect("owner routed");
         let made = person_files::create_folder(&dispatch_a, "Holiday").await.expect("a folder");
         // *Let me choose*: this test is about a conflict, which DRAFT 6's default never makes.
-        person_files::set_merge_rule(&dispatch_a, &made.id, Some(person_files::MergeRule::choose())).await.expect("rule");
+        person_files::set_merge_rule(&dispatch_a, &made.id, person_files::MergeRule::choose()).await.expect("rule");
         let big = noise(4_500_000, 7);
         for (rel, bytes) in [("notes.md", b"the notes".to_vec()), ("trip/photo.bin", b"PHOTO".to_vec()), ("big.bin", big.clone())] {
             person_files::place_bytes(&dispatch_a, &made.id, rel, &bytes, None, None, None).await.expect("placed");
@@ -241,11 +241,17 @@ mod two_peer_tests {
         let k = joined[0].1.clone();
 
         let unrenewed = sync(&dispatch_b, &ours, &k, async { Err::<String, String>("not renewing".into()) }).await;
-        assert!(
-            matches!(unrenewed.pull, PullOutcome::Refused(_)),
-            "a pull under the live-view grant was not refused, so this road no longer proves the renew: {:?}",
-            unrenewed.pull
+        let PullOutcome::Refused(refusal) = &unrenewed.pull else {
+            panic!("a pull under the live-view grant was not refused, so this road no longer proves the renew: {:?}", unrenewed.pull)
+        };
+        // ⭐ `B-362` R4: the REMOTE refused, and the codes say so — `remote_refused` with its own
+        // 403 (H-14 row 3), read off the answer, never off the sentence.
+        assert_eq!(
+            (refusal.status, refusal.code.as_deref(), refusal.remote_status),
+            (Some(502), Some("remote_refused"), Some(403)),
+            "{refusal:?}"
         );
+        assert_eq!(Failure::of(&unrenewed.pull, false), Some(Failure::Refused), "{refusal:?}");
         assert!(!unrenewed.kept(), "nothing came over, so nothing may be called kept");
         assert!(
             !Status::after(&unrenewed, None).kept,
@@ -333,25 +339,6 @@ mod two_peer_tests {
         assert_eq!(away.fetched_chunks, 0);
         assert!(bytes_here(&dispatch_b, &follower, &pid_b, &ours, "big.bin").await.is_some());
         h_b.abort();
-    }
-
-    /// ⭐ A join never pulls into a prefix with no head (`ensure_head`,
-    /// `e2e-webrtc-doc-app` 11-28 (f)): a record that is there with versioning
-    /// turned on AFTER it (so nothing minted a version) gets one.
-    #[tokio::test]
-    async fn ensure_head_gives_a_versioned_prefix_with_no_head_its_first_version() {
-        let registry = MemoryTransportRegistry::new();
-        let (peers, pid, h) = spawn_peer_on_registry(registry);
-        tokio::task::yield_now().await;
-        let d = peers.dispatch_handle(&pid).expect("routed");
-        let id = "00112233445566778899aabbccddeeff";
-        d.put(person_files::folder_record_path(&pid, id), person_files::Folder::labelled("Late").to_entity().unwrap()).await.expect("record");
-        assert_eq!(person_files::enable_versioning(&d, id).await, person_files::VersioningState::On);
-        assert_eq!(person_files::folder_head(&d, id).await, None, "control: versioning on after the write minted a version already");
-        entity_sdk_files::folder_sync::ensure_head(&d, id).await.expect("ensure_head");
-        assert!(person_files::folder_head(&d, id).await.is_some(), "still no head");
-        entity_sdk_files::folder_sync::ensure_head(&d, id).await.expect("a head already there is fine");
-        h.abort();
     }
 
     /// ⭐ `B-214`: a member reached whose folder has **versions off** is told
@@ -505,7 +492,7 @@ mod two_peer_tests {
         let dispatch_a = owner.dispatch_handle(&pid_a).expect("owner routed");
         let made = person_files::create_folder(&dispatch_a, "P").await.expect("a folder");
         // *Let me choose*: this test is about a conflict, which DRAFT 6's default never makes.
-        person_files::set_merge_rule(&dispatch_a, &made.id, Some(person_files::MergeRule::choose())).await.expect("rule");
+        person_files::set_merge_rule(&dispatch_a, &made.id, person_files::MergeRule::choose()).await.expect("rule");
         person_files::place_bytes(&dispatch_a, &made.id, "notes.md", b"base", None, None, None).await.expect("placed");
         let writer_a = owner.dispatch_handle(&pid_a).expect("writer");
         let share = crate::domain::share::Share::folder(&pid_a, &made.id, "P", vec![crate::domain::share::AudienceMember::direct(&pid_b, NOW)], NOW).with_versions(true);
@@ -667,7 +654,7 @@ mod two_peer_tests {
         let dispatch_a = owner.dispatch_handle(&pid_a).expect("owner routed");
         let made = person_files::create_folder(&dispatch_a, "Notes").await.expect("a folder");
         // *Let me choose*: the hold and the conflict below need it since DRAFT 6.
-        person_files::set_merge_rule(&dispatch_a, &made.id, Some(person_files::MergeRule::choose())).await.expect("rule");
+        person_files::set_merge_rule(&dispatch_a, &made.id, person_files::MergeRule::choose()).await.expect("rule");
         person_files::place_bytes(&dispatch_a, &made.id, "notes.md", b"v1 from A", None, None, None).await.expect("placed");
         let writer_a = owner.dispatch_handle(&pid_a).expect("writer");
         let share = crate::domain::share::Share::folder(&pid_a, &made.id, "Notes", vec![crate::domain::share::AudienceMember::direct(&pid_b, NOW)], NOW)
@@ -851,6 +838,17 @@ mod two_peer_tests {
         TwoWay { owner, follower, pid_a, pid_b, dispatch_a, dispatch_b, folder_a: made.id, folder_b: fb, _hosts: (h_a, h_b) }
     }
 
+    /// Put `rule` in the folder's next merge base (`B-362` R3): A's person sets
+    /// it and B takes it, so both heads descend from a version that holds it.
+    /// Set at both without the exchange, it would decide nothing (R-4).
+    async fn rule_in_base(w: &TwoWay, rule: &person_files::MergeRule) {
+        person_files::set_merge_rule(&w.dispatch_a, &w.folder_a, rule.clone()).await.expect("rule");
+        let took = sync(&w.dispatch_b, &w.folder_b, &w.pid_a, w.follower.renew_peer(&w.pid_b, &w.pid_a)).await;
+        assert!(took.current(), "fixture: B took the rule: {:?}", took.pull);
+        let held = w.follower.get_entity(&w.pid_b, &person_files::merge_rule_path(&w.pid_b, &w.folder_b)).map(|e| e.content_hash);
+        assert_eq!(held, Some(rule.to_record().unwrap().content_hash), "fixture: B holds the rule");
+    }
+
     /// ⛔ `B-153` H6: **a file another peer offers over the limit is refused on
     /// the way in, before a chunk moves** — kept (`hold_from`) or read through
     /// (`pull_in`). The owner's manifest declares one byte over the limit over a
@@ -868,8 +866,8 @@ mod two_peer_tests {
         crate::domain::files::file_offer::ingest_batch(&w.dispatch_a, &ns_a, Some(&big), Vec::new()).await.unwrap();
         // The owner's record names it — the folder road serves only what a record
         // at the path names — and understates its size, so only the manifest tells.
-        let record = FileRecord { content: big.content_hash, size: 1, media_type: None, modified_at: None };
-        w.dispatch_a.put(person_files::file_path(&w.pid_a, &w.folder_a, "big.bin"), record.to_entity().unwrap()).await.unwrap();
+        let record = FileRecord { content: big.content_hash, size: Some(1), executable: false, media_type: None, modified_at: None };
+        w.dispatch_a.put(person_files::file_path(&w.pid_a, &w.folder_a, "big.bin"), person_files::legacy_record_entity(&record)).await.unwrap();
         person_files::mark_delivered(&w.dispatch_a, &w.folder_a, &big.content_hash).await.unwrap();
         let writer_b = w.follower.dispatch_handle(&w.pid_b).unwrap();
         let _ = real;
@@ -890,7 +888,7 @@ mod two_peer_tests {
         // A record that states its size is refused before anything is asked:
         // its bytes are held nowhere, so a hold that asked would say *not held*.
         let (ghost, _) = crate::domain::files::file_offer::chunk_bytes(b"held by nobody").unwrap();
-        let honest = FileRecord { content: ghost.content_hash, size: crate::base::bytes::MAX_OFFER_BYTES + 1, media_type: None, modified_at: None };
+        let honest = FileRecord { content: ghost.content_hash, size: Some(crate::base::bytes::MAX_OFFER_BYTES + 1), executable: false, media_type: None, modified_at: None };
         let kept = w.pid_a.clone();
         let err = hold(&w.dispatch_b, std::slice::from_ref(&kept), &w.folder_b, "ghost.bin", &honest).await.expect_err("over the limit");
         assert!(err.text().contains("files up to 16.0 MB are supported"), "{err}");
@@ -914,7 +912,7 @@ mod two_peer_tests {
         assert!(!writer_b.content_has(&held.content), "fixture: B never held the private file");
 
         // B, a member A pulls from, binds the bare hash in its copy, and a real file beside it.
-        w.dispatch_b.put(person_files::file_path(&w.pid_b, &w.folder_b, "stolen.txt"), held.to_entity().unwrap()).await.unwrap();
+        w.dispatch_b.put(person_files::file_path(&w.pid_b, &w.folder_b, "stolen.txt"), held.entry().to_entity().unwrap()).await.unwrap();
         let real = person_files::place_bytes(&w.dispatch_b, &w.folder_b, "real.txt", b"B wrote this", None, None, None).await.expect("B adds");
         let report = sync(&w.dispatch_a, &w.folder_a, &w.pid_b, w.owner.renew_peer(&w.pid_a, &w.pid_b)).await;
 
@@ -969,9 +967,55 @@ mod two_peer_tests {
 
         // Control: a version none of their paths holds.
         let (ghost, _) = crate::domain::files::file_offer::chunk_bytes(&noise(3000, 0x5a3)).unwrap();
-        let nowhere = FileRecord { content: ghost.content_hash, size: 3000, media_type: None, modified_at: None };
+        let nowhere = FileRecord { content: ghost.content_hash, size: Some(3000), executable: false, media_type: None, modified_at: None };
         let err = hold(&w.dispatch_b, std::slice::from_ref(&kept), &w.folder_b, "draft.md", &nowhere).await.expect_err("held nowhere");
         assert!(err.is_not_served(), "refused as not served: {err}");
+    }
+
+    /// ⭐⭐ **`FILES-DECLARATION-BESIDE` (FILES A14-5), the falsifier for A14-2**
+    /// (`B-328` step 3): two devices save the same bytes apart, with different
+    /// times. After both pull, **under either rule**: no conflict, one entry, each
+    /// declaration at its own hash on both hosts, and every host shows the same
+    /// time. Under F-2's record the time was in the entity, so the same bytes were
+    /// two entities and this was a conflict on every save.
+    ///
+    /// **Falsify:** key the declaration by anything but its own hash (a fixed
+    /// segment). Under `three-way` the two writers collide at one path; under
+    /// `keep-both` the collision is absorbed into a kept copy, and only the key
+    /// set says so — which is why both are asserted.
+    #[tokio::test]
+    async fn the_same_bytes_saved_apart_at_two_times_are_one_entry_and_no_conflict() {
+        for rule in [person_files::MergeRule::keep_both(), person_files::MergeRule::choose()] {
+            let w = two_way().await;
+            rule_in_base(&w, &rule).await;
+            let (k_a, k_b) = (w.pid_b.clone(), w.pid_a.clone());
+            let a = person_files::place_bytes(&w.dispatch_a, &w.folder_a, "same.txt", b"the same bytes", None, Some(1_000), None).await.expect("A saves");
+            let b = person_files::place_bytes(&w.dispatch_b, &w.folder_b, "same.txt", b"the same bytes", None, Some(2_000), None).await.expect("B saves");
+            assert_eq!(a.content, b.content, "fixture: the same bytes");
+
+            let sb = sync(&w.dispatch_b, &w.folder_b, &k_b, w.follower.renew_peer(&w.pid_b, &w.pid_a)).await;
+            let sa = sync(&w.dispatch_a, &w.folder_a, &k_a, w.owner.renew_peer(&w.pid_a, &w.pid_b)).await;
+            assert!(sb.conflicts.is_empty() && sa.conflicts.is_empty(), "{rule:?}: B<-A {:?} | A<-B {:?}", sb.pull, sa.pull);
+            assert!(sb.current() && sa.current(), "{rule:?}: B<-A {:?} | A<-B {:?}", sb.pull, sa.pull);
+
+            let key_of = |ms| person_files::floor_key(&person_files::Declaration { media_type: None, modified_at: Some(ms) }.to_entity().unwrap()).unwrap();
+            let want: std::collections::BTreeSet<String> = [key_of(1_000), key_of(2_000)].into();
+            let mut seen = Vec::new();
+            for (peers, pid, folder) in [(&w.owner, &w.pid_a, &w.folder_a), (&w.follower, &w.pid_b, &w.folder_b)] {
+                let entry = peers.get_entity(pid, &person_files::file_path(pid, folder, "same.txt")).expect("bound");
+                assert_eq!(entry.entity_type, person_files::BUNDLE_FILE_TYPE);
+                let at = person_files::declared_prefix(&person_files::folder_prefix(pid, folder), &person_files::floor_key(&entry).unwrap());
+                let declared: std::collections::BTreeSet<String> =
+                    peers.tree_listing(pid, &at).into_iter().filter_map(|e| e.path.strip_prefix(&at).map(str::to_string)).collect();
+                assert_eq!(declared, want, "{rule:?}: {pid} does not hold both declarations at their own keys");
+                let shown = person_files::read_folder(peers, pid, folder).files.into_iter().find(|f| f.rel == "same.txt").expect("listed").record.modified_at;
+                seen.push((entry.content_hash, shown));
+            }
+            assert_eq!(seen[0].0, seen[1].0, "{rule:?}: one entry on both");
+            let (ta, tb) = (seen[0].1, seen[1].1);
+            assert_eq!(ta, tb, "{rule:?}: two hosts show two times for one file");
+            assert!(matches!(ta, Some(1_000) | Some(2_000)), "{ta:?}");
+        }
     }
 
     /// ⭐ `B-200` 3: **a sync of a folder already held here reads no bytes.**
@@ -1025,9 +1069,8 @@ mod two_peer_tests {
                 .expect("placed");
         }
         let k = w.pid_a.clone();
-        let rule = agreed_rule(&w.dispatch_b, &w.folder_b, &k).await;
         // The records only, as a pull lands them, and then the owner goes.
-        let pulled = person_files::pull_folder(&w.dispatch_b, &w.pid_a, &w.folder_a, &w.folder_b, &rule).await;
+        let pulled = person_files::pull_folder(&w.dispatch_b, &w.pid_a, &w.folder_a, &w.folder_b).await;
         assert!(matches!(pulled, PullOutcome::Merged { .. }), "fixture: the records came over: {pulled:?}");
         let TwoWay { owner, _hosts: (h_a, _h_b), dispatch_b, folder_b, follower, pid_b, pid_a, .. } = w;
         h_a.abort();
@@ -1052,22 +1095,59 @@ mod two_peer_tests {
         std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).expect("clock").as_millis() as f64
     }
 
-    /// One frame of the background job on one peer, with a real clock: plan,
-    /// and run what is due to the end (the browser spawns it instead).
-    async fn frame(ks: &mut KeptSync, peers: &Peers) {
+    /// ⭐ **The duty over the folder kind alone**, as every host's roster holds it since `B-358`
+    /// (`KeptSync` retired): what the rows below drive, one look at a time, with the readings they take.
+    struct FolderDuty {
+        duty: entity_sdk_exchange::kept_current::KeptCurrent,
+        kind: std::rc::Rc<entity_sdk_files::kept::FolderKind>,
+        pid: String,
+    }
+
+    impl FolderDuty {
+        fn new(port: &dyn entity_sdk_port::port::HostPeer) -> Self {
+            Self::with(port, entity_sdk_files::kept::FolderKind::new())
+        }
+        /// The control arm: the duty's own triggers, no doorbell.
+        fn without_doorbell(port: &dyn entity_sdk_port::port::HostPeer) -> Self {
+            Self::with(port, entity_sdk_files::kept::FolderKind::without_doorbell())
+        }
+        fn with(port: &dyn entity_sdk_port::port::HostPeer, kind: entity_sdk_files::kept::FolderKind) -> Self {
+            use entity_sdk_exchange::kept_current::{HostPorts, KeptCurrent, KeptKind};
+            let kind = std::rc::Rc::new(kind);
+            let kinds: Vec<std::rc::Rc<dyn KeptKind<HostPorts>>> = vec![kind.clone()];
+            FolderDuty { duty: KeptCurrent::new(port, kinds), kind, pid: port.peer_id() }
+        }
+        fn peer_id(&self) -> &str {
+            &self.pid
+        }
+        fn plan(&mut self, port: &dyn entity_sdk_port::port::HostPeer, now: f64) -> Option<entity_sdk::exchange::LocalBoxFuture<'static, ()>> {
+            self.duty.plan(port, now)
+        }
+        fn ringing(&self) -> usize {
+            self.kind.ringing()
+        }
+        /// When the next timer pass is due; `0` until the start-up pass has ended.
+        fn next_timer_sync_at(&self) -> f64 {
+            self.duty.next_timer_at().unwrap_or(0.0)
+        }
+    }
+
+    /// One frame of the duty on one peer, with a real clock: plan, and run
+    /// what is due to the end (the browser spawns it instead).
+    async fn frame(ks: &mut FolderDuty, peers: &Peers) {
         let pid = ks.peer_id().to_string();
         if let Some(job) = ks.plan(&peers.folder_peer(&pid), clock_ms()) {
             tokio::time::timeout(Duration::from_secs(20), job)
                 .await
-                .expect("one background job ran for 20 s — a step is waiting on something that never answers");
+                .expect("one pass ran for 20 s — a step is waiting on something that never answers");
         }
     }
 
     /// Run both peers' background jobs until `done`, or `budget_ms`. The
     /// milliseconds it took, or `None` if the budget ran out.
-    async fn frames_until<F, Fut>(w: &TwoWay, ks_a: &mut KeptSync, ks_b: &mut KeptSync, budget_ms: u64, mut done: F) -> Option<u64>
+    async fn frames_until<F, Fut>(w: &TwoWay, ks_a: &mut FolderDuty, ks_b: &mut FolderDuty, budget_ms: u64, mut done: F) -> Option<u64>
     where
-        F: FnMut(&KeptSync, &KeptSync) -> Fut,
+        F: FnMut(&FolderDuty, &FolderDuty) -> Fut,
         Fut: std::future::Future<Output = bool>,
     {
         let t0 = clock_ms() as u64;
@@ -1087,7 +1167,7 @@ mod two_peer_tests {
     /// Both background jobs past their first timer sync (so the next is ~30 s
     /// away), the doorbells held if they are on, and the echo of that first
     /// round settled.
-    async fn past_the_first_timer_sync(w: &TwoWay, ks_a: &mut KeptSync, ks_b: &mut KeptSync, bells: usize) {
+    async fn past_the_first_timer_sync(w: &TwoWay, ks_a: &mut FolderDuty, ks_b: &mut FolderDuty, bells: usize) {
         let ready = frames_until(w, ks_a, ks_b, 15_000, |ks_a, ks_b| {
             let ok = ks_a.ringing() == bells
                 && ks_b.ringing() == bells
@@ -1136,7 +1216,7 @@ mod two_peer_tests {
         owner.connect_peer(&pid_a, format!("memory://{pid_b}")).await.expect("A dials B");
 
         // A's background job runs alone until its next timer sync is far off.
-        let mut ks_a = KeptSync::new(&owner.folder_peer(&pid_a));
+        let mut ks_a = FolderDuty::new(&owner.folder_peer(&pid_a));
         let t0 = clock_ms();
         while ks_a.next_timer_sync_at() < clock_ms() + 20_000.0 {
             frame(&mut ks_a, &owner).await;
@@ -1153,7 +1233,7 @@ mod two_peer_tests {
             rec_b.sync_awaited(&follower).await;
             crate::adapters::entity::dispatch_handle::delay_ms(20).await;
         }
-        let mut ks_b = KeptSync::new(&follower.folder_peer(&pid_b));
+        let mut ks_b = FolderDuty::new(&follower.folder_peer(&pid_b));
         let t1 = clock_ms();
         while ks_b.ringing() < 1 {
             frame(&mut ks_b, &follower).await;
@@ -1179,7 +1259,7 @@ mod two_peer_tests {
 
     /// ⭐⭐⭐ **`B-152` item 1 — the doorbell: an edit on either side is synced in
     /// seconds, not on the 30 s timer**, by the background job itself
-    /// ([`KeptSync::plan`] and awaiting what it returns), both ways; and the bell is
+    /// (the duty's `plan` and awaiting what it returns), both ways; and the bell is
     /// dropped when the person stops syncing.
     ///
     /// The control arm is [`without_the_doorbell_an_edit_waits_for_the_timer`]:
@@ -1187,10 +1267,17 @@ mod two_peer_tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn the_doorbell_brings_an_edit_over_in_seconds_both_ways() {
         let w = two_way().await;
-        let mut ks_a = KeptSync::new(&w.owner.folder_peer(&w.pid_a));
-        let mut ks_b = KeptSync::new(&w.follower.folder_peer(&w.pid_b));
+        let mut ks_a = FolderDuty::new(&w.owner.folder_peer(&w.pid_a));
+        let mut ks_b = FolderDuty::new(&w.follower.folder_peer(&w.pid_b));
         past_the_first_timer_sync(&w, &mut ks_a, &mut ks_b, 1).await;
-        let (timer_a, timer_b) = (ks_a.next_timer_sync_at(), ks_b.next_timer_sync_at());
+        // ⛔ No timer pass can run inside the two windows: each duty's next one is past them, and a pass
+        // the doorbell runs only ever brings the timer to its 30 s floor (`KeptCurrent::plan`), which is
+        // past them too. So an arrival inside a window is the doorbell's.
+        let windows_end = clock_ms() + 2.0 * WINDOW_MS as f64;
+        assert!(
+            ks_a.next_timer_sync_at() > windows_end && ks_b.next_timer_sync_at() > windows_end,
+            "fixture: a timer pass is due inside the windows"
+        );
 
         // ── A edits → B, with no sync called by the test.
         let bound = person_files::read_folder(&w.owner, &w.pid_a, &w.folder_a).files.into_iter().find(|f| f.rel == "notes.md").map(|f| f.record);
@@ -1210,11 +1297,6 @@ mod two_peer_tests {
         eprintln!("B-152 doorbell: A->B {a_to_b:?} ms, B->A {b_to_a:?} ms (window {WINDOW_MS} ms, timer 30000 ms)");
         assert!(a_to_b.is_some(), "A's edit did not reach B inside {WINDOW_MS} ms — the doorbell did not ring");
         assert!(b_to_a.is_some(), "B's edit did not reach A inside {WINDOW_MS} ms — A's doorbell on B did not ring");
-        assert_eq!(
-            (ks_a.next_timer_sync_at(), ks_b.next_timer_sync_at()),
-            (timer_a, timer_b),
-            "a timer sync ran inside the window, so the arrival is not the doorbell's"
-        );
 
         // ── It settles: the doorbell syncs' own writes ring the other side,
         // whose sync then finds nothing, and the ringing stops.
@@ -1247,8 +1329,8 @@ mod two_peer_tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn without_the_doorbell_an_edit_waits_for_the_timer() {
         let w = two_way().await;
-        let mut ks_a = KeptSync::new(&w.owner.folder_peer(&w.pid_a)).without_doorbell();
-        let mut ks_b = KeptSync::new(&w.follower.folder_peer(&w.pid_b)).without_doorbell();
+        let mut ks_a = FolderDuty::without_doorbell(&w.owner.folder_peer(&w.pid_a));
+        let mut ks_b = FolderDuty::without_doorbell(&w.follower.folder_peer(&w.pid_b));
         past_the_first_timer_sync(&w, &mut ks_a, &mut ks_b, 0).await;
         let bound = person_files::read_folder(&w.owner, &w.pid_a, &w.folder_a).files.into_iter().find(|f| f.rel == "notes.md").map(|f| f.record);
         person_files::place_bytes(&w.dispatch_a, &w.folder_a, "notes.md", b"v2 from A", None, None, bound.as_ref()).await.expect("A edits");
@@ -1260,11 +1342,12 @@ mod two_peer_tests {
     }
 
     /// ⭐⭐ **`B-136` §2 — a folder set to *keep both* keeps both, on both
-    /// peers**, by F-13: the rule is the person's, written on one device's
-    /// folder record; it travels with the next pull (under the DISAGREEMENT
-    /// rule, because the two records differ that round); from then on an edit
-    /// on both sides is two files, not a conflict. Also measures arch's Q6
-    /// (`A-147`): after keep-both settles, do the two peers hold one head?
+    /// peers**, by F-13: the rule is the person's, written on one device as the
+    /// folder's rule record; it travels with the next pull, and from the first
+    /// merge whose base holds it an edit on both sides is two files, not a
+    /// conflict (`B-362` R3). The folder starts on *Let me choose*, so the turn
+    /// is visible. Also measures arch's Q6 (`A-147`): after keep-both settles,
+    /// do the two peers hold one head?
     #[tokio::test]
     async fn a_folder_set_to_keep_both_keeps_both_on_both_peers() {
         let registry = MemoryTransportRegistry::new();
@@ -1321,16 +1404,16 @@ mod two_peer_tests {
         let k_a = pid_b.clone();
         assert_eq!(members(&owner, &pid_a), vec![(made.id.clone(), k_a.clone())]);
 
-        // ── A's person turns on keep-both. Only A's record says so.
-        person_files::set_merge_rule(&dispatch_a, &made.id, Some(person_files::MergeRule::keep_both())).await.expect("rule set");
+        // ── The folder is on *Let me choose*, in the merge base at both.
+        person_files::set_merge_rule(&dispatch_a, &made.id, person_files::MergeRule::choose()).await.expect("rule set");
+        assert!(sync(&dispatch_b, &fb, &k_b, follower.renew_peer(&pid_b, &pid_a)).await.current());
         let rule_on = |peers: &Peers, me: &str, folder: &str| {
-            peers
-                .get_entity(me, &person_files::folder_record_path(me, folder))
-                .and_then(|e| person_files::Folder::from_entity(&e).ok())
-                // The EXPLICIT record, so travel is visible: since DRAFT 6 an
-                // absent rule already keeps both.
-                .is_some_and(|f| f.merge == Some(person_files::MergeRule::keep_both()))
+            person_files::rule_keeps_both(peers.get_entity(me, &person_files::merge_rule_path(me, folder)).as_ref(), None)
         };
+        assert!(!rule_on(&owner, &pid_a, &made.id) && !rule_on(&follower, &pid_b, &fb), "fixture: both on Let me choose");
+
+        // ── A's person turns on keep-both. Only A's copy says so.
+        person_files::set_merge_rule(&dispatch_a, &made.id, person_files::MergeRule::keep_both()).await.expect("rule set");
         assert!(rule_on(&owner, &pid_a, &made.id) && !rule_on(&follower, &pid_b, &fb));
         let sb = sync(&dispatch_b, &fb, &k_b, follower.renew_peer(&pid_b, &pid_a)).await;
         assert!(sb.kept() && sb.conflicts.is_empty(), "the rule's own round: {sb:?}");
@@ -1348,7 +1431,7 @@ mod two_peer_tests {
         assert!(sb.conflicts.is_empty(), "keep-both still raised a conflict: {sb:?}");
         assert!(sb.kept(), "{sb:?}");
         let names_b = names(&follower, &pid_b, &fb);
-        let copy = names_b.iter().find(|n| person_files::keep_both_original(n) == Some("notes.md")).cloned();
+        let copy = names_b.iter().find(|n| person_files::keep_both_original(n).as_deref() == Some("notes.md")).cloned();
         assert!(names_b.contains(&"notes.md".to_string()) && copy.is_some(), "B does not hold both: {names_b:?}");
         let copy = copy.unwrap();
         let both_b = (
@@ -1393,7 +1476,8 @@ mod two_peer_tests {
     }
 
     /// ⭐⭐ **`FILES-KEEP-BOTH` on DRAFT 6's DEFAULT** (arch `ROUTING-2026-11-13-h-…`
-    /// §1, the falsifier we owe): no rule written anywhere, two devices each
+    /// §1, the falsifier we owe): no rule set by the person — the folder holds
+    /// the rule record it was made with (`B-362` R3) — and two devices each
     /// change one file while out of touch. After both pull, each holds the file
     /// and its kept copy with the same two content hashes, neither holds a
     /// conflict entity, and the two heads agree. Falsified: with
@@ -1431,13 +1515,11 @@ mod two_peer_tests {
         assert!(sync(&dispatch_b, &fb, &k_b, follower.renew_peer(&pid_b, &pid_a)).await.kept());
         add_member(&dispatch_a, &made.id, &pid_b, "Default").await.expect("A adds B");
         let k_a = pid_b.clone();
-        let no_rule = |peers: &Peers, me: &str, folder: &str| {
-            peers
-                .get_entity(me, &person_files::folder_record_path(me, folder))
-                .and_then(|e| person_files::Folder::from_entity(&e).ok())
-                .is_some_and(|f| f.merge.is_none())
+        let default_rule = |peers: &Peers, me: &str, folder: &str| {
+            peers.get_entity(me, &person_files::merge_rule_path(me, folder)).map(|e| e.content_hash)
+                == Some(person_files::MergeRule::keep_both().to_record().unwrap().content_hash)
         };
-        assert!(no_rule(&owner, &pid_a, &made.id) && no_rule(&follower, &pid_b, &fb), "this is the DEFAULT rule's test");
+        assert!(default_rule(&owner, &pid_a, &made.id) && default_rule(&follower, &pid_b, &fb), "this is the DEFAULT rule's test");
 
         // ── Both edit notes.md while apart.
         let bound_a = person_files::read_folder(&owner, &pid_a, &made.id).files.into_iter().find(|f| f.rel == "notes.md").map(|f| f.record);
@@ -1459,7 +1541,7 @@ mod two_peer_tests {
         let (ha, hb) = (hashes(&owner, &pid_a, &made.id), hashes(&follower, &pid_b, &fb));
         assert_eq!(ha.len(), 2, "A holds the file and its kept copy: {:?}", names(&owner, &pid_a, &made.id));
         assert_eq!(ha, hb, "A and B do not hold the same two content hashes");
-        let copy = names(&follower, &pid_b, &fb).into_iter().find(|n| person_files::keep_both_original(n) == Some("notes.md"));
+        let copy = names(&follower, &pid_b, &fb).into_iter().find(|n| person_files::keep_both_original(n).as_deref() == Some("notes.md"));
         assert!(copy.is_some(), "the copy is named REVISION §2.3's way");
         for _ in 0..3 {
             let sb = sync(&dispatch_b, &fb, &k_b, follower.renew_peer(&pid_b, &pid_a)).await;
@@ -1473,6 +1555,125 @@ mod two_peer_tests {
             person_files::folder_head(&dispatch_b, &fb).await,
             "Q6: the two heads differ after keep-both settled"
         );
+    }
+
+    /// ⭐⭐ **`FILES-RULE-TRAVELS`, as R-4 states it** (`B-362` R3, REVISION
+    /// DRAFT 2 §4.2): a rule one device changes decides nothing until a merge
+    /// BASE holds it, and then decides at both. The folder keeps both (the
+    /// default, in the base); A's person turns on *Let me choose*; both edit
+    /// apart. **Round 1** keeps both: the merge reads the base's rule, not either
+    /// head. **Round 2**, after the exchange, is a conflict. Round 1 is run with
+    /// each side pulling, because a rule read from a head is the puller's in one
+    /// and the other side's in the other.
+    ///
+    /// **Falsify:** pass the rule from the puller's head on the call — red with
+    /// A pulling; from the other side's head — red with B pulling; pass
+    /// `keep-both` on every call — round 2 keeps both.
+    #[tokio::test]
+    async fn a_rule_changed_on_one_device_decides_from_the_first_merge_whose_base_holds_it() {
+        macro_rules! side {
+            ($w:expr, $a:expr) => {
+                if $a { (&$w.owner, &$w.dispatch_a, &$w.pid_a, &$w.folder_a, &$w.pid_b) } else { (&$w.follower, &$w.dispatch_b, &$w.pid_b, &$w.folder_b, &$w.pid_a) }
+            };
+        }
+        async fn pull(w: &TwoWay, a: bool) -> SyncReport {
+            let (peers, d, me, f, from) = side!(w, a);
+            sync(d, f, from, peers.renew_peer(me, from)).await
+        }
+        async fn edit_both(w: &TwoWay, round: u32) {
+            for a in [true, false] {
+                let (peers, d, pid, f, _) = side!(w, a);
+                let bound = person_files::read_folder(peers, pid, f).files.into_iter().find(|x| x.rel == "notes.md").map(|x| x.record);
+                person_files::place_bytes(d, f, "notes.md", format!("{a} round {round}").as_bytes(), None, None, bound.as_ref())
+                    .await
+                    .expect("edits");
+            }
+        }
+        for a_pulls in [false, true] {
+            let w = two_way().await;
+            let who = if a_pulls { "A pulls" } else { "B pulls" };
+            person_files::set_merge_rule(&w.dispatch_a, &w.folder_a, person_files::MergeRule::choose()).await.expect("rule");
+
+            edit_both(&w, 1).await;
+            let first = pull(&w, a_pulls).await;
+            assert!(first.conflicts.is_empty(), "{who}: round 1 read a head, not the base: {:?}", first.pull);
+            let (peers, _, pid, f, _) = side!(w, a_pulls);
+            let copies = names(peers, pid, f).into_iter().filter(|n| person_files::keep_both_original(n).as_deref() == Some("notes.md")).count();
+            assert_eq!(copies, 1, "{who}: round 1 did not keep both: {:?}", names(peers, pid, f));
+            let back = pull(&w, !a_pulls).await;
+            assert!(back.conflicts.is_empty() && back.current(), "{who}: {:?}", back.pull);
+            for a in [true, false] {
+                let (peers, _, pid, f, _) = side!(w, a);
+                let held = peers.get_entity(pid, &person_files::merge_rule_path(pid, f)).map(|e| e.content_hash);
+                assert_eq!(held, Some(person_files::MergeRule::choose().to_record().unwrap().content_hash), "{who}: {pid} lacks the rule");
+            }
+
+            edit_both(&w, 2).await;
+            let second = pull(&w, a_pulls).await;
+            assert_eq!(second.conflicts, ["notes.md"], "{who}: round 2, the base holds Let me choose: {:?}", second.pull);
+        }
+    }
+
+    /// ⭐ **A folder from before R3 gets its rule record after a pull, from the
+    /// rule its folder record carried** (`B-362` R3). A's folder is made the old
+    /// way: `.folder` carries `merge: three-way` and nothing is at
+    /// `.merge-rule`. B joins and syncs: B writes the three-way record, never
+    /// the default. A syncs from B: A takes B's record, and both hold one.
+    ///
+    /// **Falsify:** drop the `ensure_rule_record` call after the pull — B holds
+    /// none; translate nothing from `.folder` — B holds the default.
+    #[tokio::test]
+    async fn a_folder_from_before_r3_gets_its_rule_record_after_a_pull() {
+        let registry = MemoryTransportRegistry::new();
+        let (owner, pid_a, _h_a) = spawn_peer_on_registry(registry.clone());
+        let (follower, pid_b, _h_b) = spawn_peer_on_registry(registry.clone());
+        tokio::task::yield_now().await;
+        let dispatch_a = owner.dispatch_handle(&pid_a).expect("owner routed");
+        let id = person_files::mint_folder_id();
+        assert!(person_files::enable_versioning(&dispatch_a, &id).await.is_on());
+        let legacy = entity_entity::Entity::new(
+            person_files::FOLDER_TYPE,
+            entity_ecf::to_ecf(&entity_ecf::Value::Map(vec![
+                (entity_ecf::text("label"), entity_ecf::text("Old")),
+                (
+                    entity_ecf::text("merge"),
+                    entity_ecf::Value::Map(vec![(entity_ecf::text("strategy"), entity_ecf::text("three-way"))]),
+                ),
+            ])),
+        )
+        .unwrap();
+        dispatch_a.put(person_files::folder_record_path(&pid_a, &id), legacy).await.expect("the old record");
+        person_files::place_bytes(&dispatch_a, &id, "notes.md", b"v1", None, None, None).await.expect("placed");
+        let writer_a = owner.dispatch_handle(&pid_a).expect("writer");
+        let share = crate::domain::share::Share::folder(&pid_a, &id, "Old", vec![crate::domain::share::AudienceMember::direct(&pid_b, NOW)], NOW)
+            .with_versions(true);
+        let mut rec_a = crate::domain::share::ShareSync::new(&owner, &pid_a);
+        crate::domain::share::publish_share(&writer_a, &pid_a, &share).expect("share");
+        for _ in 0..4 {
+            rec_a.sync_awaited(&owner).await;
+            crate::adapters::entity::dispatch_handle::delay_ms(20).await;
+        }
+        follower.connect_peer(&pid_b, format!("memory://{pid_a}")).await.expect("connect");
+        let dispatch_b = follower.dispatch_handle(&pid_b).expect("follower routed");
+        owner.connect_peer(&pid_a, format!("memory://{pid_b}")).await.expect("A dials B");
+        let mut rec_b = crate::domain::share::ShareSync::new(&follower, &pid_b);
+        let shared = SharedFolder { owner: pid_a.clone(), folder_id: id.clone(), label: "Old".into(), versions: true, unsettled: false };
+        let fb = join(&dispatch_b, &shared).await.map(|()| shared.folder_id.clone()).expect("joined");
+        for _ in 0..4 {
+            rec_b.sync_awaited(&follower).await;
+            crate::adapters::entity::dispatch_handle::delay_ms(20).await;
+        }
+        let (rule_a, rule_b) = (person_files::merge_rule_path(&pid_a, &id), person_files::merge_rule_path(&pid_b, &id));
+        let three_way = Some(person_files::MergeRule::choose().to_record().unwrap().content_hash);
+        assert_eq!(owner.get_entity(&pid_a, &rule_a).map(|e| e.content_hash), None, "fixture: A's folder is from before R3");
+
+        assert!(sync(&dispatch_b, &fb, &pid_a, follower.renew_peer(&pid_b, &pid_a)).await.kept());
+        assert_eq!(follower.get_entity(&pid_b, &rule_b).map(|e| e.content_hash), three_way, "B did not write the rule its folder record carried");
+        assert!(!person_files::rule_keeps_both(follower.get_entity(&pid_b, &rule_b).as_ref(), None));
+
+        add_member(&dispatch_a, &id, &pid_b, "Old").await.expect("A adds B");
+        assert!(sync(&dispatch_a, &id, &pid_b, owner.renew_peer(&pid_a, &pid_b)).await.kept());
+        assert_eq!(owner.get_entity(&pid_a, &rule_a).map(|e| e.content_hash), three_way, "A does not hold B's record");
     }
 
     /// ⛔ **`B-222` / `K-72`: a file only ONE side edits must never come back as a
@@ -1634,7 +1835,7 @@ mod two_peer_tests {
         let k = members(&follower, &pid_b)[0].1.clone();
 
         let t = std::time::Instant::now();
-        let pulled = person_files::pull_folder(&dispatch_b, &pid_a, &made.id, &ours, &person_files::agreed_rule(None, None, false)).await;
+        let pulled = person_files::pull_folder(&dispatch_b, &pid_a, &made.id, &ours).await;
         eprintln!("[timing] pull (records) of {n}: {:?}  {:?}", t.elapsed(), std::mem::discriminant(&pulled));
         // Did applying the pull emit versions on B's own config? Equal logs and
         // heads ⇒ a clean fast-forward; B longer ⇒ the apply auto-versioned.
@@ -1707,7 +1908,6 @@ mod two_peer_tests {
         let dispatch_b = follower.dispatch_handle(&pid_b).expect("follower routed");
         let shared = SharedFolder { owner: pid_a.clone(), folder_id: made.id.clone(), label: "Edits".into(), versions: true, unsettled: false };
         let ours = join(&dispatch_b, &shared).await.map(|()| shared.folder_id.clone()).expect("joined");
-        let rule = person_files::agreed_rule(None, None, false);
         // The join's first run: A's folder record, versioning, the first pull.
         let first = sync(&dispatch_b, &ours, &pid_a, follower.renew_peer(&pid_b, &pid_a)).await.pull;
         assert!(first.conflicts().is_empty(), "first pull: {first:?}");
@@ -1716,12 +1916,13 @@ mod two_peer_tests {
                 .await
                 .expect("edited");
         }
-        // A pull abandoned between its two halves leaves B's versioning OFF; the
-        // next pull must turn it back on (falsified: gating suspend on
-        // auto_version leaves it off for good).
+        // A suspension abandoned between its two halves leaves B's versioning OFF
+        // (a pull suspended until `B-362` R5; an upload still does); the next pull
+        // must turn it back on. Falsified: drop `pull_folder`'s
+        // `resume_if_left_off` (12-11 (e): *a pull left B's folder unversioned*).
         let abandoned = person_files::PullVersioning::suspend(&dispatch_b, &ours).await.expect("B's folder has a config");
         drop(abandoned);
-        let second = person_files::pull_folder(&dispatch_b, &pid_a, &made.id, &ours, &rule).await;
+        let second = person_files::pull_folder(&dispatch_b, &pid_a, &made.id, &ours).await;
         assert!(second.conflicts().is_empty(), "60 edits on A only came back as conflicts on B: {second:?}");
         assert!(matches!(second, PullOutcome::Merged { .. }), "the edits did not land: {second:?}");
         let ph = entity_revision::prefix_hash(&person_files::folder_prefix(&pid_b, &ours));
@@ -1737,9 +1938,11 @@ mod two_peer_tests {
     /// ⛔ `K-35`: **a pull leaves no version on B that deletes a file it was
     /// bringing in.** Under per-write auto-version every intermediate bound the
     /// not-yet-applied paths to the deletion marker (measured 2026-11-13: N=8 ⇒
-    /// 7 such versions); with [`person_files::PullVersioning`] the pull is a clean
-    /// fast-forward. Falsified by pulling with versioning left on: 7 versions
-    /// assert deletions and B's head is not A's.
+    /// 7 such versions). [`person_files::PullVersioning`] suspended versioning for
+    /// the pull until `B-362` R5; since core-rust's R5a the engine versions no write
+    /// under a prefix it is applying (KEPT H-11), and the pull runs with versioning
+    /// ON and is still a clean fast-forward (12-11 (e)). Falsified, before R5a, by
+    /// pulling with versioning left on: 7 versions asserted deletions.
     #[tokio::test]
     async fn pull_intermediates_assert_deletions_probe() {
         let n = 8usize;
@@ -1818,7 +2021,7 @@ mod two_peer_tests {
     ///
     /// **What makes this different from every other row in this module.** The
     /// others call [`sync`] — the one pass — directly. This one calls it
-    /// **never**: the only thing driving work is [`KeptSync::plan`] plus
+    /// **never**: the only thing driving work is the duty's `plan` (the folder kind's, `B-358`) plus
     /// awaiting the job it returns, which is precisely the loop, with
     /// the clock and the spawn in the caller where `plan`'s doc puts them. So
     /// a loop that decides there is nothing to do fails this gate while every
@@ -1894,16 +2097,14 @@ mod two_peer_tests {
         );
 
         // ── ⭐ The loop, and nothing but the loop.
-        let mut kept_sync = KeptSync::new(&desktop.folder_peer(&pid_b));
+        let mut kept_sync = FolderDuty::new(&desktop.folder_peer(&pid_b));
         let mut now = NOW as f64;
         for _ in 0..6 {
             if let Some(job) = kept_sync.plan(&desktop.folder_peer(&pid_b), now) {
                 job.await;
             }
             crate::adapters::entity::dispatch_handle::delay_ms(20).await;
-            // Past the first-sync delay each round, so the timer arm fires
-            // rather than only the doorbell's.
-            now += FIRST_SYNC_MS + 100.0;
+            now += 3_100.0;
         }
 
         // ⛔ BYTES, not a listing and not a merge status: a folder is kept only

@@ -443,52 +443,6 @@ fn longest_common_prefix<'a, I: IntoIterator<Item = &'a str>>(iter: I) -> String
     common
 }
 
-/// Parse a JSON snippet into a CBOR-encoded params entity. Returns
-/// the produced `Entity` (type `system/params`) or a string error.
-pub(super) fn parse_json_params(text: &str) -> Result<Entity, String> {
-    let bytes = parse_json_to_ecf(text)?;
-    Entity::new("system/params", bytes).map_err(|e| e.to_string())
-}
-
-/// Parse a JSON snippet into raw CBOR bytes. Shared by `exec`
-/// (wraps into a `system/params` entity) and `set` (wraps into a
-/// caller-named entity type).
-pub(super) fn parse_json_to_ecf(text: &str) -> Result<Vec<u8>, String> {
-    let json: serde_json::Value =
-        serde_json::from_str(text).map_err(|e| e.to_string())?;
-    let cbor = json_to_cbor(&json);
-    // `to_ecf`, NOT `ciborium::into_writer` — these bytes become an entity's
-    // `data` (`system/params`), and entity data must be CANONICAL ECF. See
-    // `entity_canonical_encoding` in `make lint`.
-    Ok(entity_ecf::to_ecf(&cbor))
-}
-
-fn json_to_cbor(v: &serde_json::Value) -> ciborium::Value {
-    use serde_json::Value as J;
-    match v {
-        J::Null => ciborium::Value::Null,
-        J::Bool(b) => ciborium::Value::Bool(*b),
-        J::Number(n) => {
-            if let Some(i) = n.as_i64() {
-                ciborium::Value::Integer(i.into())
-            } else if let Some(u) = n.as_u64() {
-                ciborium::Value::Integer(u.into())
-            } else if let Some(f) = n.as_f64() {
-                ciborium::Value::Float(f)
-            } else {
-                ciborium::Value::Null
-            }
-        }
-        J::String(s) => ciborium::Value::Text(s.clone()),
-        J::Array(arr) => ciborium::Value::Array(arr.iter().map(json_to_cbor).collect()),
-        J::Object(obj) => ciborium::Value::Map(
-            obj.iter()
-                .map(|(k, v)| (ciborium::Value::Text(k.clone()), json_to_cbor(v)))
-                .collect(),
-        ),
-    }
-}
-
 // Path/alias helpers moved to the `entity_shell::path` and
 // `entity_shell::alias` modules in the extracted crate. Local
 // completers go through them directly; the dispatcher uses the same
@@ -884,7 +838,7 @@ impl ShellModel {
         // vocabulary (all Tier C + Tier E today); None for `clear`
         // (UI-only) or unknown verbs.
         let mut shell = entity_shell::Shell::with_wd(&self.peer_id, initial_wd);
-        let binding = super::binding::PeersBinding::new(peers, &self.peer_id);
+        let binding = super::binding::binding(peers, &self.peer_id);
         let sink = super::binding::PanelSelectionSink::new(peers, &self.peer_id, window_id);
         let action_sink = super::binding::ShellActionSink::new(
             &self.pending_out,
@@ -3393,17 +3347,6 @@ mod tests {
         let s = model.state_snapshot();
         assert!(s.scrollback.iter().any(|l| l.is_error()
             && l.text_contains("usage:")));
-    }
-
-    #[test]
-    fn parse_json_params_handles_object_and_primitive() {
-        let e = parse_json_params("{\"foo\":42,\"bar\":\"baz\"}").expect("object parse");
-        assert_eq!(e.entity_type, "system/params");
-        assert!(parse_json_params("true").is_ok());
-        assert!(parse_json_params("123").is_ok());
-        assert!(parse_json_params("[1,2,3]").is_ok());
-        // Invalid → Err, not panic.
-        assert!(parse_json_params("not-json").is_err());
     }
 
     #[test]

@@ -3,12 +3,12 @@
 //!
 //! The duties the page runs from `domain::peer_duties`, the same roster (`peer-duties`), over B's own
 //! `PeerContext` ([`DirectPeer`]):
-//! - `KeptSync` — syncs every folder this peer keeps (`B-122`);
 //! - `ShareSync` — re-authors the share policy. **Not optional here:**
 //!   keeping a folder shares our copy back to its owner, and only a pass
 //!   authors that share's grant, so a B without it would keep one way only.
 //! - `KeptCurrent` over the standard kinds — the feeds this tree follows, held in B's tree
-//!   (`B-324` 4f); the same duty, kinds and passes the page runs (`peer-duties`, `DESIGN-2026-12-08-j`).
+//!   (`B-324` 4f), the folders it keeps (`B-122`; a kind since `B-358`, when `KeptSync` retired) and the
+//!   conversations; the same duty, kinds and passes the page runs (`peer-duties`, `DESIGN-2026-12-08-j`).
 //!
 //! Both run on B's duty thread (`entity_sdk_port::runtime`), because the bodies are written for
 //! one thread (`Rc`, `thread_local!`), and are stopped with it: when
@@ -18,12 +18,11 @@
 //! record, the folder, the ledger, all in B's SQLite. Each watch starts dirty,
 //! so the first tick after a boot is a full pass over what the tree says.
 //!
-//! **A keep reaches B as one call**, `app/folder-sync:keep`, and B's own handler
-//! writes the record (`folder_sync::ask_to_keep`, `keep_handler`); the loop's first sync of
-//! it finishes the keep on B (`folder_sync::finish_keep`).
-//!
-//! ⚠ **Not here, stated so it is not read as done:** the doorbell on the
-//! remote revision head (S5), and any surface that offers the ask.
+//! **A keep reaches B as one call**, `app/folder-sync:join` (`folder_sync::ask_to_join`), and
+//! B's own handler writes the member record (`join_handler`); the folder kind's first pass over it
+//! (`sync_member`'s join branch) finishes the keep on B, and holds the doorbell on each member's
+//! revision head. ⚠ The join and its records retire (arch `-10-o`), and no surface offers the ask
+//! today.
 
 use std::rc::Rc;
 use std::sync::Arc;

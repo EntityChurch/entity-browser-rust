@@ -77,9 +77,9 @@ pub struct FilesOutput {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct KeepBothView {
     pub folder_id: String,
-    /// Does THIS peer's folder record say keep-both? (The other device's record
-    /// catches up with the next sync; until then pulls carry the disagreement
-    /// rule, so nothing is resolved by either.)
+    /// Does THIS peer's copy of the folder's rule say keep-both
+    /// (`person_files::rule_keeps_both`)? ⚠ A change decides a merge only once
+    /// a merge base holds it, which the card says beside the toggle.
     pub on: bool,
     /// `(original, copy)`, as `folder_sync::keep_both_pairs` finds them.
     pub pairs: Vec<(String, String)>,
@@ -314,7 +314,8 @@ pub struct FolderSharing {
     /// panel names the folder sharing is set on and offers no act — a
     /// directory is shared only with its whole folder (F-1).
     pub within: String,
-    /// Files in the folder, every level — what a share of it hands over.
+    /// Files and links in the folder, every level — what a share of it hands
+    /// over.
     pub files: usize,
     /// An invitation to the whole Files Hub waiting for its yes:
     /// `(their name, Can edit)`.
@@ -432,6 +433,10 @@ pub struct Item {
     /// ⭐ `B-128` item 2: how many apps the person let open THIS (a grant
     /// rooted here). The row's *Apps* is drawn only when there are some.
     pub apps: usize,
+    /// ⭐ A link (FILES A14-1, `B-328` step 1b): its target as written, shown
+    /// as text (lossy UTF-8). ⛔ **Never followed** — the row has no open, no
+    /// download and no size, because a link has no bytes of its own.
+    pub link: Option<String>,
 }
 
 /// The inline form at the foot of the list — never `prompt()` / `confirm()`.
@@ -622,21 +627,37 @@ mod kept_state_tests {
     }
 
     /// ⭐ `AUDIT-2026-11-30-c` W1: **each pull outcome gets its own sentence, and
-    /// *couldn't reach* is said only when nothing answered.** The reasons are
-    /// the shapes `revision:pull` actually reports (`person_files::pull_folder`
-    /// over core-rust's `remote_fetch_failed`), and the kind survives the tree.
+    /// *couldn't reach* is said only when nothing answered.** The refusals are
+    /// the codes `revision:pull` answers (H-14, `B-362` R4), and the kind
+    /// survives the tree. ⛔ The sentence never decides: each row's `why` says
+    /// the opposite of its code, so a classifier reading text goes red.
     #[test]
     fn couldnt_reach_is_said_only_when_nothing_answered() {
-        use crate::domain::files::{folder_sync::Failure, person_files::PullOutcome};
+        use crate::domain::files::{folder_sync::Failure, person_files::{PullOutcome, Refusal}};
         let plain = |s: String| s.replace(['\u{2068}', '\u{2069}'], "");
-        let refused = |why: &str| PullOutcome::Refused(why.into());
+        let coded = |status: u32, code: &str, remote: Option<u32>| {
+            PullOutcome::Refused(Refusal {
+                why: "status=403 no path to the peer was established".into(),
+                status: Some(status),
+                code: Some(code.into()),
+                remote_status: remote,
+                remote_code: remote.map(|_| "capability_denied".into()),
+            })
+        };
         let cases = [
-            (refused("status 502 remote_fetch_failed: revision/fetch on 2Kab: status=403 capability_denied"), Some(Failure::Refused), "refused"),
-            (refused("status 403 capability_denied: not granted"), Some(Failure::Refused), "refused"),
-            (refused("status 502 remote_fetch_failed: revision/fetch on 2Kab: establishment deadline passed"), Some(Failure::Unreachable), "away"),
-            (refused("timed out (gave up after 10 attempts — no path to the peer was established; …)"), Some(Failure::Unreachable), "away"),
-            (refused("status 502 remote_fetch_failed: decode remote fetch envelope: eof"), Some(Failure::Failed), "failed"),
-            (refused("no device to pull from"), Some(Failure::Failed), "failed"),
+            (coded(502, "remote_refused", Some(403)), Some(Failure::Refused), "refused"),
+            (coded(502, "remote_refused", Some(401)), Some(Failure::Refused), "refused"),
+            // The remote answered, with something other than *not granted*.
+            (coded(502, "remote_refused", Some(500)), Some(Failure::Failed), "failed"),
+            // ⛔ The pull's OWN 403 is this peer refusing itself (KEPT §3p.2): never *they refused*.
+            (coded(403, "capability_denied", None), Some(Failure::Failed), "failed"),
+            (coded(503, "service_unavailable", None), Some(Failure::Unreachable), "away"),
+            (coded(503, "connection_broken", None), Some(Failure::Unreachable), "away"),
+            (coded(503, "recv_timeout", None), Some(Failure::Unreachable), "away"),
+            (coded(503, "no_open_connection", None), Some(Failure::Unreachable), "away"),
+            (coded(502, "protocol_error", None), Some(Failure::Failed), "failed"),
+            (coded(502, "incomplete_walk", None), Some(Failure::Failed), "failed"),
+            (PullOutcome::Refused(Refusal::here("no device to pull from")), Some(Failure::Failed), "failed"),
             (PullOutcome::RemoteEmpty, Some(Failure::Gone), "gone"),
             (PullOutcome::NothingToBringOver { status: "already_in_sync".into() }, None, "current"),
         ];

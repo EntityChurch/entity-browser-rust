@@ -779,6 +779,7 @@ dependencies = [
  "entity-sdk-records",
  "entity-sdk-site",
  "entity-shell",
+ "entity-shell-port",
  "entity-signaling",
  "entity-store",
  "entity-tree",
@@ -1351,6 +1352,7 @@ dependencies = [
  "entity-entity",
  "entity-handler",
  "entity-hash",
+ "entity-protocol",
  "entity-store",
  "entity-tree",
  "entity-types",
@@ -1358,6 +1360,7 @@ dependencies = [
  "tokio",
  "tracing",
  "wasm-bindgen-futures",
+ "web-time",
 ]
 
 [[package]]
@@ -1650,6 +1653,22 @@ version = "0.11.0"
 dependencies = [
  "ciborium",
  "tokio",
+]
+
+[[package]]
+name = "entity-shell-port"
+version = "0.11.0"
+dependencies = [
+ "ciborium",
+ "entity-ecf",
+ "entity-entity",
+ "entity-handler",
+ "entity-hash",
+ "entity-sdk",
+ "entity-sdk-dispatch",
+ "entity-sdk-port",
+ "entity-shell",
+ "serde_json",
 ]
 
 [[package]]

@@ -23,7 +23,6 @@ use entity_sdk_convention::chat::{CHAT_MESSAGE_TYPE, CONVERSATION_KEEP_TYPE};
 use entity_sdk_dispatch::dispatch_handle::DispatchHandle;
 use entity_sdk_exchange::kept_current::{HostPorts, KeptCurrent, KeptKind};
 use entity_sdk_feed::records::Follow;
-use entity_sdk_files::folder_sync::KeptSync;
 use entity_sdk_files::members;
 use entity_sdk_files::person_files;
 use entity_sdk_files::share::{self, AudienceMember, Share};
@@ -87,6 +86,9 @@ impl HostPeer for StaleCheck {
     }
     fn read(&self, path: &str) -> entity_sdk::body_copy::HeldRead {
         self.0.read(path)
+    }
+    fn header(&self, path: &str) -> Option<entity_store::Header> {
+        self.0.header(path)
     }
     fn list(&self, prefix: &str) -> Vec<entity_store::LocationEntry> {
         self.0.list(prefix)
@@ -234,9 +236,10 @@ async fn a_conversations_timer_pass_dials_nothing_on_a_stale_link_check() {
     .await;
 }
 
-/// ⭐ **A kept folder's timer run** (`files-host` `KeptSync`, FILES A13-1): `reachable` keeps the pair
-/// because the check says open, and no request of the run (its pull, the pull's sub-dispatches, the byte
-/// sweep) dials. The doorbell is on, as it ships: its subscribe is a request of the loop too.
+/// ⭐ **A kept folder's timer pass** (`files-host` `FolderKind` under the shared duty since `B-358`, FILES
+/// A13-1): the pass runs because the check says open, and no request of it (its pull, the pull's
+/// sub-dispatches, the byte sweep) dials, and it says it did not look. The doorbell is on, as it ships:
+/// its subscribe is a request of the pass too.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_folders_timer_run_dials_nothing_on_a_stale_link_check() {
     let _ = tracing_subscriber::fmt().with_env_filter(tracing_subscriber::EnvFilter::from_default_env()).with_test_writer().try_init();
@@ -259,24 +262,18 @@ async fn a_folders_timer_run_dials_nothing_on_a_stale_link_check() {
 
     as_b(async {
         let port = StaleCheck(DirectPeer::new(f.clone()));
-        let mut ks = KeptSync::new(&port);
+        let mut duty = KeptCurrent::new(&port, standard_kinds());
         let t0 = 1_000.0;
-        // The first look records; the start-up run (a trigger: it may dial) follows.
-        for at in [t0, t0 + 3_000.0] {
-            if let Some(job) = ks.plan(&port, at) {
-                tokio::time::timeout(BUDGET, Box::pin(job)).await.expect("a run ended");
-            }
-        }
+        let first = duty.plan(&port, t0).expect("the start-up pass");
+        tokio::time::timeout(BUDGET, first).await.expect("the start-up pass ended");
         let before = reached_then_dropped(&f, &h_pid, &to_h).await;
 
-        // Four timer periods, nobody acting.
-        for k in 1..=4 {
-            if let Some(job) = ks.plan(&port, t0 + 3_000.0 + k as f64 * 30_000.0 + 1.0) {
-                tokio::time::timeout(BUDGET, Box::pin(job)).await.expect("a timer run ended");
-            }
-        }
-        eprintln!("[measure] folder: four timer runs on a stale check: {} dial(s) toward H", to_h.dial_count() - before);
-        assert_eq!(to_h.dial_count(), before, "the folder's timer run dialed the holder (FILES A13-1, DX §19-4)");
+        timer_pass(&mut duty, &port, t0 + 1.0).await;
+        let status = duty.status();
+        let seen = status.values().find(|s| s.trigger == Trigger::Timer).expect("the timer pass reported");
+        eprintln!("[measure] folder timer pass on a stale check: {} dial(s) toward H; {seen:?}", to_h.dial_count() - before);
+        assert_eq!(to_h.dial_count(), before, "the folder's timer pass dialed the holder (FILES A13-1, DX §19-4)");
+        assert!(!seen.looked, "a pass that asked nobody said it looked: {seen:?}");
     })
     .await;
 }

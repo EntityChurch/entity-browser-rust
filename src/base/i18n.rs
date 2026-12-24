@@ -742,6 +742,8 @@ pub const EN: &[(&str, Message)] = &[
     ("files.kind_archive", Message::Simple("Archive")),
     ("files.kind_code", Message::Simple("Code")),
     ("files.kind_other", Message::Simple("File")),
+    // ⭐ `B-328` step 1b: a link's second line, its target as written (never followed).
+    ("files.link_to", Message::Simple("link → {target}")),
     ("files.find_pictures", Message::Simple("Pictures")),
     ("files.find_documents", Message::Simple("Documents")),
     ("files.find_sound", Message::Simple("Sound")),
@@ -895,6 +897,7 @@ pub const EN: &[(&str, Message)] = &[
     ("files.compare_file", Message::Simple("{name} \u{b7} {size}")),
     ("files.keep_both_on_note", Message::Simple("If a file is changed on two devices at once, both copies are kept.")),
     ("files.keep_both_off_note", Message::Simple("If a file is changed on two devices at once, you choose which to keep.")),
+    ("files.keep_both_applies", Message::Simple("A change applies after your devices next sync this folder. For a folder you share with someone else, it applies once they have taken your change.")),
     ("files.keep_both_turn_on", Message::Simple("Keep both copies instead")),
     ("files.keep_both_turn_off", Message::Simple("Let me choose instead")),
     ("files.keep_both_pair", Message::Simple("{name} was changed on two devices; the other version is {copy}.")),

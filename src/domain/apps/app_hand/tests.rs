@@ -347,6 +347,9 @@ impl FsTree for Mem {
     fn list(&self, prefix: &str) -> Vec<String> {
         self.0.borrow().keys().filter(|k| k.starts_with(prefix)).cloned().collect()
     }
+    fn content_get(&self, _hash: &entity_hash::Hash) -> Option<Entity> {
+        None
+    }
     fn put_detached(&self, path: String, entity: Entity) {
         self.0.borrow_mut().insert(path, entity);
     }
@@ -370,14 +373,16 @@ const ME: &str = "2KaME";
 const FOLDER: &str = "0123456789abcdef0123456789abcdef";
 
 fn rec(bytes: &[u8]) -> FileRecord {
-    FileRecord { content: Hash::compute("test", bytes), size: bytes.len() as u64, media_type: None, modified_at: Some(7) }
+    FileRecord { content: Hash::compute("test", bytes), size: Some(bytes.len() as u64), executable: false, media_type: None, modified_at: Some(7) }
 }
 
 fn tree() -> Mem {
     use crate::domain::files::person_files::file_path;
     let m = Mem::default();
     for rel in ["Recipes/hello.recipe.json", "Recipes/hello.c", "Recipes/hello — output/old.txt"] {
-        m.put_detached(file_path(ME, FOLDER, rel), rec(rel.as_bytes()).to_entity().unwrap());
+        // Pre-A14 records: this fixture's blobs are not real, and a legacy record
+        // carries the size these rows read.
+        m.put_detached(file_path(ME, FOLDER, rel), crate::domain::files::person_files::legacy_record_entity(&rec(rel.as_bytes())));
     }
     let grant = |h: &str, root: &str, kind: Kind| Grant { handle: h.into(), folder: FOLDER.into(), root: root.into(), kind, mode: Mode::Write, granted_at: 1 };
     m.put_detached(app_fs::grant_path(ME, "ed-1", "h1"), grant("h1", "Recipes", Kind::Folder).to_entity().unwrap());

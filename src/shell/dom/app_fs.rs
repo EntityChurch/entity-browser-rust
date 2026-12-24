@@ -386,7 +386,7 @@ impl FsHost {
         if entries.is_empty() {
             return Err(Reason::NotFound);
         }
-        let (listing, label) = app_fs::listing_from(entries);
+        let (listing, label) = app_fs::listing_from(entries, &|h| self.writer.content_get(h));
         Ok((app_fs::snapshot(&listing), label.unwrap_or_else(|| folder.to_string())))
     }
 
@@ -468,11 +468,26 @@ impl FsHost {
         // is resolved against the record's size (a negative offset counts from
         // the end, a missing length runs to it), then read as a range: it was
         // the whole file reassembled per range, O(n²) for an app reading in pieces.
-        let size = record.size as f64;
-        let start = if offset < 0.0 { (size + offset).max(0.0) } else { offset.min(size) } as u64;
-        let end = length.map(|l| (start as f64 + l.max(0.0)).min(size) as u64).unwrap_or(record.size).max(start);
         let host = self.clone();
         wasm_bindgen_futures::spawn_local(async move {
+            // A bundle file carries no size (A14-1), and the snapshot's `0` let
+            // it past the whole-read check above: ask the manifest, then check.
+            let known = match person_files::size_of(&host.dispatch, &folder_id, &record).await {
+                Ok(known) => known,
+                Err(why) => {
+                    host.refuse(&msg, &Reason::Unavailable(why));
+                    host.post(&msg, None);
+                    return;
+                }
+            };
+            if length.is_none() && offset == 0.0 && known > app_fs::MAX_WHOLE_READ {
+                host.refuse(&msg, &Reason::TooLarge);
+                host.post(&msg, None);
+                return;
+            }
+            let size = known as f64;
+            let start = if offset < 0.0 { (size + offset).max(0.0) } else { offset.min(size) } as u64;
+            let end = length.map(|l| (start as f64 + l.max(0.0)).min(size) as u64).unwrap_or(known).max(start);
             let read = person_files::read_range(&host.dispatch, &folder_id, &record, start, end).await;
             match read {
                 Ok((bytes, size)) => {
@@ -565,7 +580,9 @@ impl FsHost {
         .map_err(|why| if bytes.len() as u64 > crate::base::bytes::MAX_OFFER_BYTES { Reason::Quota } else { Reason::Unavailable(why) })?;
         let o = js_sys::Object::new();
         set(&o, "version", &JsValue::from_str(&app_fs::version_of(&record)));
-        set(&o, "size", &JsValue::from_f64(record.size as f64));
+        // The writer knows the size of what it just placed, though the entry it
+        // binds carries none (A14-1).
+        set(&o, "size", &JsValue::from_f64(record.size.unwrap_or(0) as f64));
         let _ = self.frame.set_attribute("data-app-fs-writes", &bump(&self.frame, "data-app-fs-writes"));
         Ok(o)
     }
@@ -895,8 +912,15 @@ impl FsHost {
         let name = rel.rsplit('/').next().unwrap_or(rel).to_string();
         let (host, folder) = (self.clone(), folder.to_string());
         wasm_bindgen_futures::spawn_local(async move {
-            if record.size > crate::base::bytes::MAX_OFFER_BYTES {
-                tracing::warn!(app = %host.source.app_key, %name, size = record.size, "app file: a picked file is over the limit — not sent");
+            let size = match person_files::size_of(&host.dispatch, &folder, &record).await {
+                Ok(size) => size,
+                Err(why) => {
+                    tracing::warn!(app = %host.source.app_key, %name, %why, "app file: a picked file could not be read — not sent");
+                    return;
+                }
+            };
+            if size > crate::base::bytes::MAX_OFFER_BYTES {
+                tracing::warn!(app = %host.source.app_key, %name, size, "app file: a picked file is over the limit — not sent");
                 return;
             }
             let bytes = match person_files::read_bytes(&host.dispatch, &folder, &record).await {

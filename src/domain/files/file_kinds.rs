@@ -99,8 +99,10 @@ pub const KINDS: &[FileKind] = &[
     // *My files* is where the person's own files are, and whether a given one is
     // at the convention's address or at the legacy one is a fact about the
     // migration, not about the file. Both are visible, which is what step 2 is.
+    // The tag is the file-bundle entry's since `B-328` step 3 (FILES A14-1);
+    // a pre-A14 `app/files/file` at the same address reads as the same file.
     FileKind {
-        type_tag: crate::domain::files::person_files::FILE_TYPE,
+        type_tag: crate::domain::files::person_files::BUNDLE_FILE_TYPE,
         place: Place::MyFiles,
         actions: &[FileAction::SaveToDevice, FileAction::OfferToPeers, FileAction::Remove],
     },
@@ -157,7 +159,7 @@ impl FileRef {
     pub fn type_tag(&self) -> &'static str {
         match self {
             FileRef::Mine { .. } => user_files::USER_FILE_TYPE,
-            FileRef::InFolder { .. } => crate::domain::files::person_files::FILE_TYPE,
+            FileRef::InFolder { .. } => crate::domain::files::person_files::BUNDLE_FILE_TYPE,
             FileRef::Kept { .. } => kept_files::KEPT_TYPE,
             FileRef::Save { .. } | FileRef::Backup { .. } => APP_SAVE_TYPE,
             FileRef::Work { .. } => workspace::FILE_TYPE,
@@ -242,7 +244,9 @@ impl FileRef {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FileRow {
     pub name: String,
-    pub size: u64,
+    /// Bytes — `None` when not known yet: a file-bundle entry carries no size,
+    /// and its blob is not on this peer yet (FILES A14-1). Never `0` for that.
+    pub size: Option<u64>,
     /// Who the file belongs to, in a person's words: the app's name for a kept
     /// file, the app's id for a save or a workspace file. Empty for an offer.
     pub owner: String,
@@ -276,7 +280,7 @@ pub fn list(peers: &Peers, peer_id: &str) -> Vec<FileRow> {
     for f in user_files::read_mine(&peers.folder_peer(peer_id)) {
         rows.push(FileRow {
             name: f.name.clone(),
-            size: f.size,
+            size: Some(f.size),
             owner: String::new(),
             when_ms: None,
             blob_hex: None,
@@ -313,7 +317,7 @@ pub fn list(peers: &Peers, peer_id: &str) -> Vec<FileRow> {
         let Some(src) = f.source.clone() else { continue };
         rows.push(FileRow {
                         name: f.name.clone(),
-            size: f.size,
+            size: Some(f.size),
             owner: src.name.clone(),
             when_ms: None,
             blob_hex: None,
@@ -325,7 +329,7 @@ pub fn list(peers: &Peers, peer_id: &str) -> Vec<FileRow> {
         let id = save.id().to_string();
         rows.push(FileRow {
             name: format!("{id}.json"), // i18n-ignore — a file name
-            size: save.bytes as u64,
+            size: Some(save.bytes as u64),
             owner: id.clone(),
             when_ms: None,
             blob_hex: None,
@@ -334,7 +338,7 @@ pub fn list(peers: &Peers, peer_id: &str) -> Vec<FileRow> {
         for b in crate::domain::apps::saves::list_backups(peers, peer_id, &save.key) {
             rows.push(FileRow {
                 name: format!("{id}.json"), // i18n-ignore — a file name
-                size: b.bytes as u64,
+                size: Some(b.bytes as u64),
                 owner: id.clone(),
                 when_ms: Some(b.stamp_ms),
                 blob_hex: None,
@@ -357,7 +361,7 @@ pub fn list(peers: &Peers, peer_id: &str) -> Vec<FileRow> {
             let file = WorkFile::from_entity(&peers.get_entity(peer_id, &entry.path)?).ok()?;
             Some(FileRow {
                 name: path.to_string(),
-                size: file.size,
+                size: Some(file.size),
                 owner: crate::domain::apps::identity::id_of_state_key(key).unwrap_or(key).to_string(),
                 // `mtime` is Unix SECONDS (the guest's clock, as a FAT/POSIX
                 // stamp); a row's `when_ms` is milliseconds.
@@ -374,7 +378,7 @@ pub fn list(peers: &Peers, peer_id: &str) -> Vec<FileRow> {
         .into_iter()
         .map(|o| FileRow {
                         name: o.name.clone(),
-            size: o.size,
+            size: Some(o.size),
             owner: o.source.as_ref().map(|s| s.name.clone()).unwrap_or_default(),
             when_ms: None,
             blob_hex: None,
@@ -545,12 +549,14 @@ mod tests {
         const FILES: &[(&str, &str)] = &[
             ("../entity-core-rust/bindings/sdk-conventions/files/src/file_offer.rs", "offers (OFFER_TYPE) and the manifest kept files reuse (KEPT_TYPE) — the encoder, in the folder loop's package since DESIGN-2026-11-27-a slice 5"),
             ("src/domain/apps/workspace.rs", "workspace files (FILE_TYPE)"),
-            ("../entity-core-rust/bindings/sdk-conventions/files-handler/src/lib.rs", "the person's files — APP-CONVENTION-FILES F-2 (person_files::FILE_TYPE, re-exported from the files handler's package)"),
+            ("../entity-core-rust/bindings/sdk-conventions/files-handler/src/lib.rs", "the person's files — F-2's retired record, READ (person_files::FILE_TYPE); its rows spell one by hand"),
+            ("../entity-core-rust/extensions/local-files/src/types.rs", "the person's files — FILES A14-1's entry (`BundleEntry`), the one codec every writer binds through since B-328 step 3 (CR-10s-1)"),
         ];
         const NOT_FILES: &[(&str, &str)] = &[
             ("../entity-core-rust/bindings/sdk-conventions/files/src/share/codec.rs", "a share POINTS AT a file or prefix; the file is its offer"),
             ("src/domain/files/file_offer.rs", "file_offer's own fixtures: its tests stayed in the app, they drive `Peers`"),
             ("src/domain/share/tests/mod.rs", "the share codec's own fixtures (what `codec.rs` writes)"),
+            ("src/domain/files/person_files.rs", "test fixtures only: the pre-A14 `app/files/file` record spelled by hand for the rows that read one — no host encoder since B-328 step 3"),
             ("src/domain/apps/assets.rs", "an app bundle's asset index — publisher input, not the person's file"),
             ("src/domain/apps/datasets.rs", "§2.3's dataset index — the same publisher input one vocabulary over (R8: the publisher's bytes are refetchable; the person's are not)"),
             ("../entity-core-rust/bindings/sdk-conventions/records/src/embed.rs", "an embed payload inside a site asset or feed entry"),
@@ -580,24 +586,37 @@ mod tests {
             .collect();
         assert!(!sdk.is_empty(), "{SDK_APP} holds no crate");
         stack.extend(sdk);
+        // ⭐ And the one codec the person's files are written through, core-rust's
+        // and outside both sets above (`B-328` step 3, `CR-10s-1`): the third time
+        // an encoder moved out of this scan's sight. One file, by name.
+        const BUNDLE_CODEC: &str = "../entity-core-rust/extensions/local-files/src/types.rs";
+        assert!(std::path::Path::new(BUNDLE_CODEC).is_file(), "{BUNDLE_CODEC} moved; re-point it");
+        let mut paths = Vec::new();
         while let Some(dir) = stack.pop() {
             for entry in std::fs::read_dir(&dir).expect("read src") {
                 let path = entry.unwrap().path();
                 if path.is_dir() {
                     stack.push(path);
-                } else if path.extension().is_some_and(|e| e == "rs") {
-                    let text = std::fs::read_to_string(&path).unwrap();
-                    let code = text
-                        .lines()
-                        .filter(|l| !l.trim_start().starts_with("//"))
-                        // Clause 1: the `blob` key. Clause 2: the convention's
-                        // `content` key, narrowed to a line that also hands a
-                        // hash over as bytes — see the doc above for why the
-                        // bare key is not the trigger.
-                        .any(|l| l.contains("\"blob\"") || (l.contains("\"content\"") && l.contains("to_bytes()")));
-                    if code {
-                        found.push(path.to_string_lossy().replace('\\', "/"));
-                    }
+                } else {
+                    paths.push(path);
+                }
+            }
+        }
+        paths.push(std::path::PathBuf::from(BUNDLE_CODEC));
+        for path in paths {
+            if path.extension().is_some_and(|e| e == "rs") {
+                let text = std::fs::read_to_string(&path).unwrap();
+                let code = text
+                    .lines()
+                    .filter(|l| !l.trim_start().starts_with("//"))
+                    // Clause 1: the `blob` key. Clause 2: the convention's
+                    // `content` key, narrowed to a line that also hands a
+                    // hash over as bytes — see the doc above for why the
+                    // bare key is not the trigger.
+                    // `hash_to_record(` is the local-files codec's spelling.
+                    .any(|l| l.contains("\"blob\"") || (l.contains("\"content\"") && (l.contains("to_bytes()") || l.contains("hash_to_record("))));
+                if code {
+                    found.push(path.to_string_lossy().replace('\\', "/"));
                 }
             }
         }

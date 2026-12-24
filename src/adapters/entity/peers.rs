@@ -6036,7 +6036,7 @@ pub(crate) mod memory_transport_tests {
     /// and only B's own timer is left. The 5 Hz poll renewed every 2 s for this.
     ///
     /// ⭐ **`B-294` S4: the timer's floor bounds it.** A pass whose doorbell was
-    /// refused leaves work (`entity_sdk_chat::doorbell`), so B's duty keeps its
+    /// refused leaves work (`entity_sdk_exchange::doorbell`), so B's duty keeps its
     /// timer at 30 s instead of backing off to 240 s after a quiet start-up. B's
     /// clock is moved 31 s on (the duty plans by the clock it is handed), and
     /// A's message arrives by that timer pass. Falsified (12-10 (f)) twice,

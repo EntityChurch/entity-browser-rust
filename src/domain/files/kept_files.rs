@@ -178,7 +178,7 @@ pub async fn move_to_app_output(
             break;
         };
         let Ok(record) = person_files::FileRecord::from_entity(&entity) else { continue };
-        if record.size == raw.len() as u64 && person_files::read_bytes(dispatch, &folder, &record).await.as_deref() == Ok(&raw[..]) {
+        if record.size.is_none_or(|size| size == raw.len() as u64) && person_files::read_bytes(dispatch, &folder, &record).await.as_deref() == Ok(&raw[..]) {
             already = Some(rel);
             break;
         }

@@ -11,8 +11,8 @@
 //!
 //! **The population is derived, not listed** (AP77): every `struct` under `src/` outside `shell/views/`
 //! and `shell/dom/`, or under the application SDK (`bindings/sdk-conventions/`), with a `WindowWatch` field or the folder port's
-//! `Box<dyn …port::Watch>` (`DESIGN-2026-11-27-j` §6.1: `KeptSync` moved and holds the port's watch, and
-//! a scan of `src/` for `WindowWatch` alone went blind to it), in shipped code. Each must have a row below that names
+//! `Box<dyn …port::Watch>` (`DESIGN-2026-11-27-j` §6.1: `KeptSync` moved and held the port's watch, and
+//! a scan of `src/` for `WindowWatch` alone went blind to it; it retired into `KeptCurrent` with `B-358`), in shipped code. Each must have a row below that names
 //! the `app_paths` prefix function(s) it rebuilds from, and each named function must appear in that
 //! file's shipped code. A new reconciler with no row fails here; a row whose reconciler is gone fails
 //! here.
@@ -43,12 +43,6 @@ const RECONCILERS: &[(&str, &str, &[&str], &str)] = &[
         "moves what is left in Kept by apps into My files › App output (B-244)",
     ),
     (
-        "KeptSync",
-        "../entity-core-rust/bindings/sdk-conventions/files/src/folder_sync.rs",
-        &["members_prefix"],
-        "pulls each folder from each member this peer's person chose (B-122, DESIGN-27-s); `members_prefix` wraps app_paths' `folder_members_prefix`",
-    ),
-    (
         "ConnectorRegistry",
         "src/adapters/connectivity/connectors.rs",
         &["connectors_prefix", "connector_selection_path"],
@@ -67,8 +61,10 @@ const RECONCILERS: &[(&str, &str, &[&str], &str)] = &[
         SDK_KEEP,
         // `B-342` (1): its watch is on the kernel's liveness records, and which kept links are open is
         // read from them at every look; the first look only records (the start-up pass runs anyway).
-        &["liveness_prefix"],
-        "the kept set's ConnectionEvent trigger (B-342): a kept peer's link opening runs a pass over that peer's subjects",
+        // `B-358`: and on who subscribes to this peer's tree, `KeptSync`'s trigger before it retired (a kept
+        // folder is a kind since, `entity_sdk_files::kept::FolderKind`, its prefix held by the kinds row below).
+        &["liveness_prefix", "subscribers_prefix"],
+        "the kept set's ConnectionEvent trigger (B-342): a kept peer's link opening, or a peer subscribing to ours (B-152, B-358), runs a pass over the open kept peers' subjects",
     ),
     ("UserThemes", "src/shell/user_themes.rs", &["themes_prefix"], "reconciles the runtime theme registry"),
     ("PendingDevices", "src/adapters/desktop/device_authorizations.rs", &["backend_auth_prefix"], "asks whether a device is waiting (B-107)"),

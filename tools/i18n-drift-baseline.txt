@@ -533,6 +533,7 @@ files.hint_shared_with_me b9c6cdf26ea6558d stale
 files.hint_workspace d6d265d1c3daeaf2 stale
 files.import_save 79507acc6e9ef8e5 translated
 files.items e766702c183e619b translated
+files.keep_both_applies b145c717644c05b9 translated
 files.keep_both_keep b46615d70f8f69d4 translated
 files.keep_both_off_note 06125b95675645bf translated
 files.keep_both_on_note c186ed62d9d8afe3 translated
@@ -561,6 +562,7 @@ files.leave 32ff02c89091eff8 stale
 files.lift_dir c580c30905578fec stale
 files.lift_failed 38511e5dcac10d42 stale
 files.lifted 11b14ce558dabc6f stale
+files.link_to 4866a8e271471a34 translated
 files.more d856297c9166ca3d translated
 files.move_here 132291a7c8a3fcef translated
 files.moved a965e2ffc60dd1e3 translated

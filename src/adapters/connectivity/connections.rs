@@ -379,7 +379,7 @@ pub fn read_connections(peers: &Peers) -> Vec<RememberedPeer> {
 // *second* hand list. Both passed — but a completeness check keyed to a hand
 // list only proves the two lists agree with each other, and **eight** modules
 // read this registry, not six. `shell` was in neither, and its read
-// (`PeersBinding::connected_peers`, which its own doc calls the source of truth
+// (`PeersSession::connected_peers`, `PeersBinding`'s until `B-357`, which its own doc calls the source of truth
 // for connected remotes) was a genuine uncovered defect. The replacement walks
 // `src/shell/views/` at test time, so a new reader is subject to the gate the moment
 // it exists, and covers four other registries on the same axis.

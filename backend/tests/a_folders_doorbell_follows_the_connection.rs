@@ -1,18 +1,20 @@
 //! ⭐⭐ **A kept folder's doorbell belongs to one connection** (`B-356`, the folder half of `B-294`'s
 //! 12-10 (f) finding).
 //!
-//! H holds a folder shared with F and dials F; F keeps it, running the folder loop exactly as B does
-//! ([`KeptSync`] over the real port, on a `LocalSet` with the host's spawner installed). Once F's
+//! H holds a folder shared with F and dials F; F keeps it, running the duty exactly as B does (the
+//! shared `KeptCurrent` over B's standard kinds, a folder one since `B-358`, over the real port, on a
+//! `LocalSet` with the host's spawner installed). Once F's
 //! doorbell on H is held, **H's link re-handshakes**: H drops it and dials again. F accepted both, and a
 //! responder writes nothing when a link closes normally, so F's liveness record reads `connected`
 //! before and after; only `connected_at` moves. That is what a member's restart looks like from the
 //! side that keeps its folder, and the old subscription lived in an engine that may be gone.
 //!
-//! **Asserted:** F's loop asks the doorbell again over the new connection, within a few looks and
-//! before any timer run. The port counts every remote subscribe F's loop asks for ([`Counting`]).
+//! **Asserted:** F's duty asks the doorbell again over the new connection, within a few looks and
+//! before any timer pass. The port counts every remote subscribe F's duty asks for ([`Counting`]).
 //!
 //! **Falsified** (12-10 (f)) by `KeptSync::look_at_links` comparing the SET of open links: red, no
-//! second subscribe.
+//! second subscribe. Since `B-358` the same comparison is `KeptCurrent::look_at_links`'s, and the bell
+//! is renewed by its epoch too (`entity_sdk_exchange::doorbell`).
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -21,7 +23,7 @@ use std::time::{Duration, Instant};
 
 use entity_sdk_convention::app_paths::{self, CONVENTION_NS};
 use entity_sdk_dispatch::dispatch_handle::DispatchHandle;
-use entity_sdk_files::folder_sync::KeptSync;
+use entity_sdk_exchange::kept_current::KeptCurrent;
 use entity_sdk_files::members;
 use entity_sdk_files::person_files;
 use entity_sdk_files::share::{self, AudienceMember, Share};
@@ -30,9 +32,8 @@ use entity_peer::transport::{Connector, MemoryConnector, MemoryListener, MemoryT
 use entity_peer::PeerConfig;
 use entity_sdk::{PeerContext, PeerContextBuilder};
 
-/// The loop's first run is 3 s after start; its timer is 30 s. Every look below stays short of it.
-const FIRST_MS: f64 = 3_000.0;
-const TIMER_MS: f64 = 30_000.0;
+/// One look of the duty after another. Every look below stays short of the timer.
+const LOOK_MS: f64 = 400.0;
 const BUDGET: Duration = Duration::from_secs(20);
 
 fn clock_ms() -> f64 {
@@ -120,10 +121,10 @@ impl HostPeer for Counting {
     }
 }
 
-/// One look of the loop at `now`, and the run it plans, to the end.
-async fn tick(ks: &mut KeptSync, port: &Counting, now: f64) {
+/// One look of the duty at `now`, and the pass it plans, to the end.
+async fn tick(ks: &mut KeptCurrent, port: &Counting, now: f64) {
     if let Some(job) = ks.plan(port, now) {
-        tokio::time::timeout(Duration::from_secs(20), Box::pin(job)).await.expect("one run took 20 s");
+        tokio::time::timeout(Duration::from_secs(20), job).await.expect("one pass took 20 s");
     }
 }
 
@@ -153,18 +154,18 @@ async fn a_folders_doorbell_is_asked_again_when_the_members_link_re_handshakes()
             let _spawner = install(spawner);
             let asks = Rc::new(Cell::new(0));
             let port = Counting(DirectPeer::new(f.clone()), asks.clone());
-            let mut ks = KeptSync::new(&port);
+            let mut ks = KeptCurrent::new(&port, entity_sdk_duties::standard_kinds());
             let t0 = clock_ms();
             let mut now = t0;
-            // ── Start-up's run reaches H over H's link, and the next look asks the doorbell.
+            // ── Start-up's pass reaches H over H's link and asks the doorbell first.
             let started = Instant::now();
             while asks.get() == 0 && started.elapsed() < BUDGET {
                 tick(&mut ks, &port, now).await;
-                now += if now == t0 { FIRST_MS } else { 400.0 };
+                now += LOOK_MS;
                 tokio::time::sleep(Duration::from_millis(20)).await;
             }
             for _ in 0..3 {
-                now += 400.0;
+                now += LOOK_MS;
                 tick(&mut ks, &port, now).await;
             }
             let first = asks.get();
@@ -180,11 +181,11 @@ async fn a_folders_doorbell_is_asked_again_when_the_members_link_re_handshakes()
             }
             assert_ne!(connected_at(&port, &h_pid), Some(epoch), "fixture: F's record never saw H's second handshake");
 
-            // ── A few looks, all short of the next timer run.
-            let next_timer = t0 + FIRST_MS + TIMER_MS;
+            // ── A few looks, all short of the next timer pass.
+            let next_timer = ks.next_timer_at().expect("the timer is set");
             let started = Instant::now();
-            while asks.get() == first && started.elapsed() < BUDGET && now + 400.0 < next_timer {
-                now += 400.0;
+            while asks.get() == first && started.elapsed() < BUDGET && now + LOOK_MS < next_timer {
+                now += LOOK_MS;
                 tick(&mut ks, &port, now).await;
                 tokio::time::sleep(Duration::from_millis(20)).await;
             }

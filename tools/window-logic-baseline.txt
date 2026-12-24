@@ -132,10 +132,7 @@ src/shell/views/registry_browser/model.rs dispatch 1
 src/shell/views/registry_browser/model.rs spawn-via 2
 src/shell/views/sharing/mod.rs dispatch 1
 src/shell/views/sharing/mod.rs remove 1
-src/shell/views/shell/binding.rs dispatch 3
-src/shell/views/shell/binding.rs execute 3
-src/shell/views/shell/binding.rs remove 2
-src/shell/views/shell/binding.rs write 2
+src/shell/views/shell/binding.rs dispatch 1
 src/shell/views/shell/mod.rs spawn-via 1
 src/shell/views/shell/model.rs dispatch 4
 src/shell/views/shell/model.rs handle 1
