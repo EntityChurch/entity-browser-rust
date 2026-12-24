@@ -232,6 +232,7 @@ impl SharingWindow {
                         crate::shell::views::peer_connections::model::row_label(
                             crate::adapters::connectivity::connections::read_name(peers, pid).as_deref(),
                             None,
+                            crate::shell::registry_names::registry_name_of(peers, pid).as_deref(),
                             crate::adapters::connectivity::self_names::self_name_of(peers, pid).as_deref(),
                             pid,
                         )

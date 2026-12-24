@@ -2144,6 +2144,8 @@
   "mypeers.this_browser": "Ez a böngésző",
   "mypeers.this_window": "Ez az ablak",
   "mypeers.self_named": "Neve: {name}. A társak, amelyek olvashatják a nevét, a kulcsa mellett látják, {id}.",
+  "peername.from_registry": "Név a(z) {registry} regisztrációs adatbázisából.",
+  "peername.own_claim": "Az a név, amelyet ez a társ önmagának ad. Bármely társ bármilyen nevet választhat.",
   "mypeers.self_unnamed": "Nincs neve. A többi társ csak a kulcsát látja, {id}.",
   "mypeers.self_name_title": "Társ elnevezése",
   "mypeers.self_name_ask": "Mi ennek a társnak a neve? A társak, amelyek olvashatják a nevét, a kulcsa mellett látják ({id}), és ettől még másként is nevezhetik.",

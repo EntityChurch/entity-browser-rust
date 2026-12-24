@@ -74,36 +74,134 @@ pub fn format_day(ms: u64) -> String {
     format!("{y:04}-{m:02}-{d:02}")
 }
 
-/// User-facing peer identity, first that exists (`REFERENCE-CONNECTIONS-UI` §2):
-/// **what the person named them** (`B-232` item 7) → the peer's metadata
-/// `label` (the alias set at create time, or a label the peer carries) → **the
-/// name the peer gives itself**, read from it, with its short key beside it
-/// ([`self_named`], `B-441`) → **the name the pinned registry binds to it**, the same way (a publisher
-/// known only from the deployment, `B-450`) → the truncated peer id. Never a full key.
+/// ⭐ **Which kind of name a label is** (`B-441`; core `PROPOSAL-POST-0.8.5-A` §1 and REGISTRY's ranking
+/// draft: a view MUST tell them apart, and a peer's own claim never looks like either of the others).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NameKind {
+    /// The person's own name for the peer (Connections' name record, or this device's label for a peer it
+    /// hosts). Shown alone.
+    Yours,
+    /// The name a registry this page trusts binds to the peer, and the origin of that registry. `name ✓`.
+    Registry { issuer: String },
+    /// The name the peer gives itself, read from it (`system/peer/self/alias`). `name · 2KLvT…`.
+    OwnClaim,
+    /// Nothing names it: the short key.
+    Key,
+}
+
+/// A peer's label and the kind of name it is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PeerLabel {
+    pub text: String,
+    pub kind: NameKind,
+}
+
+/// ⭐ **The display order, first that exists** (`REFERENCE-CONNECTIONS-UI` §2; arch `-22-g` A-22g-3): the
+/// person's own name → a trusted registry's name, with its issuer → the name the peer gives itself, marked
+/// as its claim → the short key. Never a full key. A registry's name outranks the peer's own: anyone can
+/// call itself anything, including a name the registry vouches for on another peer.
+pub fn label_of(yours: Option<String>, registry: Option<(String, String)>, own: Option<String>, pid: &str) -> PeerLabel {
+    let given = |s: Option<String>| s.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+    if let Some(n) = given(yours) {
+        return PeerLabel { text: n, kind: NameKind::Yours };
+    }
+    if let Some((n, issuer)) = registry.and_then(|(n, i)| given(Some(n)).map(|n| (n, i))) {
+        return PeerLabel { text: registry_named(&n), kind: NameKind::Registry { issuer } };
+    }
+    if let Some(n) = given(own) {
+        return PeerLabel { text: self_named(&n, pid), kind: NameKind::OwnClaim };
+    }
+    PeerLabel { text: short_pid(pid), kind: NameKind::Key }
+}
+
+/// [`label_of`] over this page's reads: Connections' name record, else this device's label for a peer it
+/// hosts; the pinned registry's name (a publisher known only from the deployment, `B-450`); the peer's own
+/// alias for itself, read from it (`self_names`).
+pub fn peer_label(peers: &crate::adapters::entity::peers::Peers, pid: &str) -> PeerLabel {
+    let given = |s: Option<String>| s.filter(|s| !s.trim().is_empty());
+    let yours = given(crate::adapters::connectivity::connections::read_name(peers, pid))
+        .or_else(|| given(peers.peer_metadata(pid).and_then(|m| m.label)));
+    let registry = crate::shell::registry_names::registry_name_of(peers, pid).map(|n| {
+        let issuer = crate::shell::session_config::pinned_registry().map(|(p, _)| p.origin).unwrap_or_default();
+        (n, issuer)
+    });
+    let own = crate::adapters::connectivity::self_names::self_name_of(peers, pid);
+    label_of(yours, registry, own, pid)
+}
+
+/// User-facing peer identity: [`peer_label`]'s text.
 ///
 /// ⛔ The person's name comes first, and that order is the reference's: a
 /// remote peer with metadata (the desktop's B) and a name read as its metadata
 /// label everywhere but Connections, which said the name, until 11-30 (h).
 pub fn display_name(peers: &crate::adapters::entity::peers::Peers, pid: &str) -> String {
-    crate::adapters::connectivity::connections::read_name(peers, pid)
-        .or_else(|| {
-            peers
-                .peer_metadata(pid)
-                .and_then(|m| m.label)
-                .map(|l| l.trim().to_string())
-                .filter(|l| !l.is_empty())
-        })
-        .or_else(|| crate::adapters::connectivity::self_names::self_name_of(peers, pid).map(|n| self_named(&n, pid)))
-        // A publisher known only from the deployment: the name its pinned registry binds to it (`B-450`).
-        .or_else(|| crate::shell::registry_names::registry_name_of(peers, pid).map(|n| self_named(&n, pid)))
-        .unwrap_or_else(|| short_pid(pid))
+    peer_label(peers, pid).text
 }
 
-/// ⭐ **The name a peer gives itself, with its key beside it** (`B-441`; the FEED profile draft's R-P2,
-/// and the operator, 12-21 (q): *"a hybrid key/name form … while we see what works"*): `laptop · 2KLvT…`.
-/// The person's own name for a peer is shown alone, so the two never read alike.
+/// The line a panel shows under a label that is not the person's own: whose name it is. `None` for the
+/// person's own name and for a bare key.
+pub fn name_note(kind: &NameKind) -> Option<String> {
+    match kind {
+        NameKind::Registry { issuer } => {
+            let at = issuer.trim_start_matches("https://").trim_start_matches("http://").trim_end_matches('/');
+            Some(crate::i18n::t("peername.from_registry", &[("registry", if at.is_empty() { "?" } else { at })]))
+        }
+        NameKind::OwnClaim => Some(crate::i18n::t("peername.own_claim", &[])),
+        NameKind::Yours | NameKind::Key => None,
+    }
+}
+
+/// ⭐ **A name a trusted registry binds to the peer**: `entitychurch.org ✓`. Never with the key beside it,
+/// so it never reads like the peer's own claim ([`self_named`]).
+pub fn registry_named(name: &str) -> String {
+    format!("{name} ✓")
+}
+
+/// ⭐ **The name a peer gives itself, with its key beside it** (`B-441`; core `-A` §1, and the operator,
+/// 12-21 (q): *"a hybrid key/name form … while we see what works"*): `laptop · 2KLvT…`. The person's own
+/// name for a peer is shown alone and a registry's with ✓, so the three never read alike.
 pub fn self_named(name: &str, pid: &str) -> String {
     format!("{name} · {}…", pid.chars().take(5).collect::<String>())
+}
+
+#[cfg(test)]
+mod name_tests {
+    use super::*;
+
+    const X: &str = "2KLvTq9XyZ";
+
+    fn reg() -> Option<(String, String)> {
+        Some(("entitychurch.org".into(), "https://entitychurch.org".into()))
+    }
+
+    #[test]
+    fn the_order_is_yours_then_a_registrys_then_its_own_then_the_key() {
+        let mine = Some("Ana".to_string());
+        let own = Some("laptop".to_string());
+        assert_eq!(label_of(mine, reg(), own.clone(), X).kind, NameKind::Yours, "REG-S3: yours first");
+        let r = label_of(None, reg(), own.clone(), X);
+        assert_eq!(r.text, "entitychurch.org ✓");
+        assert_eq!(r.kind, NameKind::Registry { issuer: "https://entitychurch.org".into() });
+        let o = label_of(None, None, own, X);
+        assert_eq!((o.text.as_str(), o.kind), ("laptop · 2KLvT…", NameKind::OwnClaim));
+        assert_eq!(label_of(Some("  ".into()), None, None, X).kind, NameKind::Key, "a blank name is none");
+    }
+
+    #[test]
+    fn a_peer_calling_itself_what_a_registry_vouches_for_never_reads_like_it() {
+        // R-S2's failure: a stranger names itself after a registry's name for another peer.
+        let vouched = label_of(None, reg(), None, "2KGMVaaaa").text;
+        let claimed = label_of(None, None, Some("entitychurch.org".into()), X).text;
+        assert_ne!(vouched, claimed);
+        assert!(claimed.contains("2KLvT") && !claimed.contains('✓'), "{claimed}");
+    }
+
+    #[test]
+    fn only_a_registrys_name_and_an_own_claim_carry_a_note() {
+        assert!(name_note(&NameKind::Yours).is_none() && name_note(&NameKind::Key).is_none());
+        assert!(name_note(&NameKind::OwnClaim).is_some());
+        assert!(name_note(&NameKind::Registry { issuer: "https://entitychurch.org/".into() }).is_some());
+    }
 }
 
 /// Semantic category for one event-log message — used by the renderer

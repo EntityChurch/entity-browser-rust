@@ -2133,6 +2133,8 @@
   "mypeers.this_browser": "Trình duyệt này",
   "mypeers.this_window": "Cửa sổ này",
   "mypeers.self_named": "Tên là {name}. Các peer đọc được tên sẽ thấy nó bên cạnh khóa, {id}.",
+  "peername.from_registry": "Tên từ sổ đăng ký tại {registry}.",
+  "peername.own_claim": "Tên mà peer này tự đặt cho mình. Bất kỳ peer nào cũng có thể chọn bất kỳ tên nào.",
   "mypeers.self_unnamed": "Chưa đặt tên. Các peer khác chỉ thấy khóa, {id}.",
   "mypeers.self_name_title": "Đặt tên cho peer này",
   "mypeers.self_name_ask": "Peer này tên là gì? Các peer đọc được tên sẽ thấy nó bên cạnh khóa ({id}), và vẫn có thể gọi nó bằng tên khác.",

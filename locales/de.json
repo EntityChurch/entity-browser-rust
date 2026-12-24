@@ -2144,6 +2144,8 @@
   "mypeers.this_browser": "Dieser Browser",
   "mypeers.this_window": "Dieses Fenster",
   "mypeers.self_named": "Heißt {name}. Peers, die seinen Namen lesen dürfen, sehen ihn neben seinem Schlüssel, {id}.",
+  "peername.from_registry": "Name aus dem Register auf {registry}.",
+  "peername.own_claim": "Der Name, den sich dieser Peer selbst gibt. Jeder Peer kann sich jeden Namen geben.",
   "mypeers.self_unnamed": "Kein Name. Andere Peers sehen nur seinen Schlüssel, {id}.",
   "mypeers.self_name_title": "Diesen Peer benennen",
   "mypeers.self_name_ask": "Wie heißt dieser Peer? Peers, die seinen Namen lesen dürfen, sehen ihn neben seinem Schlüssel ({id}) und können ihn trotzdem anders nennen.",

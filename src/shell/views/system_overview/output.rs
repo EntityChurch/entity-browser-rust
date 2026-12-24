@@ -701,6 +701,9 @@ pub struct PeerCard {
     pub selected: bool,
     /// You gave it a name (Connections' name record): someone you know, drawn even when not connected.
     pub named: bool,
+    /// Whose name [`Self::name`] is, when it is not yours: a registry's (and which) or the peer's own claim
+    /// (`views::name_note`, `B-441`). Shown under the name in the picked peer's panel.
+    pub name_note: Option<String>,
     /// The computers you manage on which it has a session live now, by that computer's own record
     /// (`BackendAuthObservation.rows`): how it is connected when it is not connected to you.
     pub via: Vec<String>,

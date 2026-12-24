@@ -1922,9 +1922,9 @@ impl Backend {
             terminal_serving: terminal_program.is_some(),
             terminal_program,
             terminal_unavailable: NO_TERMINAL_HERE,
-            // `B-441`: the record says what B's own profile says (L0, B reading its own tree).
+            // `B-441`: the record says what B's own alias for itself says (L0, B reading its own tree).
             name: bp.runtime.as_ref().and_then(|rt| {
-                rt.ctx.store().get(&entity_sdk_convention::feed::profile_path(peer_id)).as_ref().and_then(entity_sdk_feed::profile::self_name)
+                rt.ctx.store().get(&entity_sdk_convention::peer::self_alias_path(peer_id)).as_ref().and_then(|e| entity_sdk_feed::profile::self_name(e, peer_id))
             }),
         })
     }

@@ -2144,6 +2144,8 @@
   "mypeers.this_browser": "Deze browser",
   "mypeers.this_window": "Dit venster",
   "mypeers.self_named": "Heet {name}. Peers die de naam kunnen lezen, zien hem naast de sleutel, {id}.",
+  "peername.from_registry": "Naam uit het register op {registry}.",
+  "peername.own_claim": "De naam die deze peer zichzelf geeft. Elke peer kan elke naam kiezen.",
   "mypeers.self_unnamed": "Geen naam. Andere peers zien alleen de sleutel, {id}.",
   "mypeers.self_name_title": "Deze peer een naam geven",
   "mypeers.self_name_ask": "Hoe heet deze peer? Peers die de naam kunnen lezen, zien hem naast de sleutel ({id}) en kunnen hem toch anders noemen.",

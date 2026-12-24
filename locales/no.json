@@ -2144,6 +2144,8 @@
   "mypeers.this_browser": "Denne nettleseren",
   "mypeers.this_window": "Dette vinduet",
   "mypeers.self_named": "Heter {name}. Peerer som kan lese navnet, ser det ved siden av nøkkelen, {id}.",
+  "peername.from_registry": "Navn fra registeret på {registry}.",
+  "peername.own_claim": "Navnet denne peeren gir seg selv. Enhver peer kan velge hvilket som helst navn.",
   "mypeers.self_unnamed": "Uten navn. Andre peerer ser bare nøkkelen, {id}.",
   "mypeers.self_name_title": "Gi denne peeren et navn",
   "mypeers.self_name_ask": "Hva heter denne peeren? Peerer som kan lese navnet, ser det ved siden av nøkkelen ({id}), og kan likevel kalle den noe annet.",

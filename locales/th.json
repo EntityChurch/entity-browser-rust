@@ -2133,6 +2133,8 @@
   "mypeers.this_browser": "เบราว์เซอร์นี้",
   "mypeers.this_window": "หน้าต่างนี้",
   "mypeers.self_named": "ชื่อ {name} เพียร์ที่อ่านชื่อได้จะเห็นชื่อนี้ข้างคีย์ {id}",
+  "peername.from_registry": "ชื่อจากรีจิสทรีที่ {registry}",
+  "peername.own_claim": "ชื่อที่เพียร์นี้ตั้งให้ตัวเอง เพียร์ใดก็เลือกชื่อใดก็ได้",
   "mypeers.self_unnamed": "ไม่มีชื่อ เพียร์อื่นเห็นเพียงคีย์ {id}",
   "mypeers.self_name_title": "ตั้งชื่อเพียร์นี้",
   "mypeers.self_name_ask": "เพียร์นี้ชื่ออะไร เพียร์ที่อ่านชื่อได้จะเห็นชื่อนี้ข้างคีย์ ({id}) และยังเรียกด้วยชื่ออื่นได้",

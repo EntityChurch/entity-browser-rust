@@ -49,7 +49,7 @@ pub enum Setting {
     /// Serve `host/process` and grant the manager a shell on this host (`B-375`). On restart.
     Terminal(bool),
     /// ⭐ **What this peer calls itself** (`B-441`; arch's FEED F-6 draft): B writes it as the `title`
-    /// of its own feed profile, `/{B}/app/feed/profile`, which every peer that connects may read. Live.
+    /// of its own alias for itself, `/{B}/system/peer/self/alias`, which every peer that connects may read. Live.
     /// Asked by a call, never written into B's tree by the caller (the manager writes nothing in B's
     /// own namespace, `manager_grant` §7b).
     Name(String),
@@ -348,7 +348,7 @@ pub struct Confirmation {
 
 /// ⭐ [`set_and_confirm`], and when the setting is [`Setting::Name`] and took effect, **read the name back from
 /// `host` and keep its profile at the same path on `keep`** (`B-441`; the page's kept copy,
-/// `/{host}/app/feed/profile`), so a label that shows what `host` calls itself says the new name at once
+/// `/{host}/system/peer/self/alias`), so a label that shows what `host` calls itself says the new name at once
 /// rather than at the kept duty's next pass. A read that fails keeps what was held: the duty reads it later.
 pub async fn set_and_confirm_keeping<P: std::future::Future<Output = ()>>(
     dispatch: &entity_sdk_dispatch::dispatch_handle::DispatchHandle,

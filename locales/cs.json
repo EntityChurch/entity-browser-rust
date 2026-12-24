@@ -2155,6 +2155,8 @@
   "mypeers.this_browser": "Tento prohlížeč",
   "mypeers.this_window": "Toto okno",
   "mypeers.self_named": "Jmenuje se {name}. Peery, které jeho jméno mohou číst, ho vidí vedle jeho klíče, {id}.",
+  "peername.from_registry": "Jméno z registru na {registry}.",
+  "peername.own_claim": "Jméno, které si tento peer dává sám. Kterýkoli peer si může zvolit jakékoli jméno.",
   "mypeers.self_unnamed": "Bez jména. Ostatní peery vidí jen jeho klíč, {id}.",
   "mypeers.self_name_title": "Pojmenovat tento peer",
   "mypeers.self_name_ask": "Jak se tento peer jmenuje? Peery, které jeho jméno mohou číst, ho vidí vedle jeho klíče ({id}) a mohou mu přesto říkat jinak.",

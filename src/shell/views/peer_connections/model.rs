@@ -20,17 +20,31 @@ use super::output::{
     BackendPeer, BoundPeerInfo, ForgetAsk, KnownPeer, NameForm, NodeEdit, PeerConnectionsOutput, FullAccess, RequestRow, RowGroup, ShareNext,
 };
 
-/// §2's label, first that exists: the name the person gave → the label the
-/// peer declares → **the name it gives itself, with its key beside it**
-/// (`B-441`, [`crate::shell::views::self_named`]; until `B-450` these rows
-/// skipped it and said *peer 2KLvT…*) → kind and a short id. ⛔ **Never the
-/// full key** (§7.1).
-pub fn row_label(name: Option<&str>, declared: Option<&str>, self_name: Option<&str>, pid: &str) -> String {
+/// §2's label, by the one display order (`views::label_of`): the name the person gave → this device's
+/// label for it → **the pinned registry's name**, `name ✓` → **the name it gives itself, with its key
+/// beside it** (`B-441`; until `B-450` these rows skipped it and said *peer 2KLvT…*) → kind and a short
+/// id. ⛔ **Never the full key** (§7.1).
+pub fn row_label(name: Option<&str>, declared: Option<&str>, registry: Option<&str>, self_name: Option<&str>, pid: &str) -> String {
+    use crate::shell::views::{label_of, NameKind};
     let given = |s: Option<&str>| s.map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
-    given(name)
-        .or_else(|| given(declared))
-        .or_else(|| given(self_name).map(|n| crate::shell::views::self_named(&n, pid)))
-        .unwrap_or_else(|| crate::i18n::t("peerconn.peer_short", &[("id", &crate::shell::views::short_pid(pid))]))
+    let label = label_of(
+        given(name).or_else(|| given(declared)),
+        given(registry).map(|r| (r, String::new())),
+        given(self_name),
+        pid,
+    );
+    match label.kind {
+        NameKind::Key => crate::i18n::t("peerconn.peer_short", &[("id", &crate::shell::views::short_pid(pid))]),
+        _ => label.text,
+    }
+}
+
+/// [`row_label`]'s two reads of `pid` this page makes: the pinned registry's name and the peer's own.
+fn names_read(peers: &Peers, pid: &str) -> (Option<String>, Option<String>) {
+    (
+        crate::shell::registry_names::registry_name_of(peers, pid),
+        crate::adapters::connectivity::self_names::self_name_of(peers, pid),
+    )
 }
 
 /// Which group a known row is in (§3). *This device* is never inferred: only
@@ -651,7 +665,10 @@ impl PeerConnectionsModel {
                 label: r
                     .remote_pid
                     .as_deref()
-                    .map(|pid| row_label(None, None, crate::adapters::connectivity::self_names::self_name_of(peers, pid).as_deref(), pid))
+                    .map(|pid| {
+                        let (registry, own) = names_read(peers, pid);
+                        row_label(None, None, registry.as_deref(), own.as_deref(), pid)
+                    })
                     .unwrap_or_else(|| crate::i18n::t("peerconn.request_checking", &[])),
                 key: r.peer_id,
                 host: managed.clone(),
@@ -673,8 +690,8 @@ impl PeerConnectionsModel {
             } else {
                 peers.peer_metadata(&kp.remote_pid).and_then(|m| m.label)
             };
-            let self_name = crate::adapters::connectivity::self_names::self_name_of(peers, &kp.remote_pid);
-            kp.display = row_label(kp.name.as_deref(), declared.as_deref(), self_name.as_deref(), &kp.remote_pid);
+            let (registry, own) = names_read(peers, &kp.remote_pid);
+            kp.display = row_label(kp.name.as_deref(), declared.as_deref(), registry.as_deref(), own.as_deref(), &kp.remote_pid);
             kp.group = group_of(kp.name.as_deref(), own_desktop);
             kp.sees_nothing = sees_nothing.contains(&kp.remote_pid);
             kp.full_access_host = (!own_desktop)
@@ -2226,10 +2243,11 @@ mod connections_list_tests {
     #[test]
     fn a_row_is_labelled_by_its_name_then_its_label_then_a_short_id_never_the_key() {
         let pid = "2KabcdefghijklmnopqrstuvwxyzABCDEFGH";
-        assert_eq!(row_label(Some("Ana"), Some("Firefox tab"), Some("laptop"), pid), "Ana");
-        assert_eq!(row_label(Some("  "), Some("Firefox tab"), Some("laptop"), pid), "Firefox tab");
-        assert_eq!(row_label(None, None, Some("laptop"), pid), crate::shell::views::self_named("laptop", pid), "B-450: the self-name, with its key");
-        let short = row_label(None, None, Some("  "), pid);
+        assert_eq!(row_label(Some("Ana"), Some("Firefox tab"), Some("x.org"), Some("laptop"), pid), "Ana");
+        assert_eq!(row_label(Some("  "), Some("Firefox tab"), Some("x.org"), Some("laptop"), pid), "Firefox tab");
+        assert_eq!(row_label(None, None, Some("x.org"), Some("laptop"), pid), "x.org ✓", "a registry's name before its own");
+        assert_eq!(row_label(None, None, None, Some("laptop"), pid), crate::shell::views::self_named("laptop", pid), "B-450: the self-name, with its key");
+        let short = row_label(None, None, None, Some("  "), pid);
         assert!(!short.contains(pid), "the full peer id is on the row: {short}");
         assert!(short.contains(&crate::shell::views::short_pid(pid)), "{short}");
     }
@@ -2299,7 +2317,7 @@ mod connections_list_tests {
         crate::adapters::connectivity::connections::ConnectionsWriter::new(&peers).set_name("2KDesk", "Home desktop");
         tokio::task::yield_now().await;
         assert_eq!(crate::shell::views::display_name(&peers, "2KDesk"), "Home desktop");
-        assert_eq!(row_label(Some("Home desktop"), Some("system-backend"), None, "2KDesk"), "Home desktop");
+        assert_eq!(row_label(Some("Home desktop"), Some("system-backend"), None, None, "2KDesk"), "Home desktop");
     }
 
     /// ⭐ S10 (operator 12-19): *Forget…* asks first, saying what it keeps, and a

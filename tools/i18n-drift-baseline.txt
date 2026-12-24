@@ -1415,6 +1415,8 @@ peerdisplay.storage_in_memory 16e7e3e67186cad9 translated
 peerdisplay.storage_indexeddb 2f70209b17c32967 translated
 peerdisplay.storage_native_store 0973ca9e8f7c77cc translated
 peerdisplay.storage_opfs 53c418348b6836b5 translated
+peername.from_registry 906ab743ea6ac1ef translated
+peername.own_claim aa7c435ef35222c2 translated
 peers.add_a_peer 4c3c3c81f2f02598 translated
 peers.alias_placeholder 3882ec9e83988b1a translated
 peers.col_kind 2920a75504acab0b translated

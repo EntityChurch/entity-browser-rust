@@ -2155,6 +2155,8 @@
   "mypeers.this_browser": "הדפדפן הזה",
   "mypeers.this_window": "החלון הזה",
   "mypeers.self_named": "שמו {name}. עמיתים שיכולים לקרוא את שמו רואים אותו לצד המפתח שלו, {id}.",
+  "peername.from_registry": "שם מהרשם ב-{registry}.",
+  "peername.own_claim": "השם שעמית זה נותן לעצמו. כל עמית יכול לבחור כל שם.",
   "mypeers.self_unnamed": "ללא שם. עמיתים אחרים רואים רק את המפתח שלו, {id}.",
   "mypeers.self_name_title": "מתן שם לעמית הזה",
   "mypeers.self_name_ask": "איך נקרא העמית הזה? עמיתים שיכולים לקרוא את שמו רואים אותו לצד המפתח שלו ({id}), ועדיין יכולים לקרוא לו בשם אחר.",

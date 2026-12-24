@@ -2188,6 +2188,8 @@
   "mypeers.this_browser": "هذا المتصفح",
   "mypeers.this_window": "هذه النافذة",
   "mypeers.self_named": "اسمه {name}. يراه الأقران الذين يمكنهم قراءة اسمه بجانب مفتاحه، {id}.",
+  "peername.from_registry": "الاسم من السجل في {registry}.",
+  "peername.own_claim": "الاسم الذي يطلقه هذا القرين على نفسه. يمكن لأي قرين أن يختار أي اسم.",
   "mypeers.self_unnamed": "بلا اسم. يرى الأقران الآخرون مفتاحه فقط، {id}.",
   "mypeers.self_name_title": "سمِّ هذا القرين",
   "mypeers.self_name_ask": "ما اسم هذا القرين؟ يراه الأقران الذين يمكنهم قراءة اسمه بجانب مفتاحه ({id})، ويمكنهم مع ذلك تسميته باسم آخر.",

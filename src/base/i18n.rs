@@ -3812,6 +3812,8 @@ pub const EN: &[(&str, Message)] = &[
     ("mypeers.this_browser", Message::Simple("This browser")),
     ("mypeers.this_window", Message::Simple("This window")),
     ("mypeers.self_named", Message::Simple("Called {name}. Peers that can read its name see it beside its key, {id}.")),
+    ("peername.from_registry", Message::Simple("Name from the registry at {registry}.")),
+    ("peername.own_claim", Message::Simple("The name this peer gives itself. Any peer can choose any name.")),
     ("mypeers.self_unnamed", Message::Simple("Not named. Other peers see only its key, {id}.")),
     ("mypeers.self_name_title", Message::Simple("Name this peer")),
     ("mypeers.self_name_ask", Message::Simple("What is this peer called? Peers that can read its name see it beside its key ({id}), and can still call it something else.")),

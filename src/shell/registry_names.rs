@@ -8,8 +8,9 @@
 //! each name resolves to and keeps it on this page. [`registry_name_of`] reads that back the other
 //! way; [`start_pass`] is the walk's one starter, for every window that shows publishers.
 //!
-//! ⛔ **Shown, never bound**, as a self-name is (R-P1): the name is the registry's, said beside the
-//! peer's key (`views::self_named`), and it never enters a name of the person's.
+//! ⛔ **Shown, never bound**, as a self-name is: the name is the registry's, shown as `name ✓`
+//! (`views::registry_named`) and ranked above the name a peer gives itself (`views::label_of`), and it
+//! never enters a name of the person's.
 //!
 //! ⚠ [`registry_name_of`] reads every record the walk kept: cheap for a deployment's registry of a
 //! handful of names, and the walk's own caveat (*a per-reader walk, it does not scale*) holds here.

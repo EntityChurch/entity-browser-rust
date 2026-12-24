@@ -2133,6 +2133,8 @@
   "mypeers.this_browser": "このブラウザ",
   "mypeers.this_window": "このウィンドウ",
   "mypeers.self_named": "名前は {name}。名前を読めるピアには、キー {id} の横に表示されます。",
+  "peername.from_registry": "{registry} のレジストリによる名前。",
+  "peername.own_claim": "このピアが自分で名乗っている名前です。どのピアもどんな名前でも名乗れます。",
   "mypeers.self_unnamed": "名前なし。他のピアにはキー {id} だけが表示されます。",
   "mypeers.self_name_title": "このピアに名前を付ける",
   "mypeers.self_name_ask": "このピアの名前は？名前を読めるピアには、キー ({id}) の横に表示されます。それでも別の名前で呼ぶこともできます。",

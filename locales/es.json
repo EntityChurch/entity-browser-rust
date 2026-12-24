@@ -2144,6 +2144,8 @@
   "mypeers.this_browser": "Este navegador",
   "mypeers.this_window": "Esta ventana",
   "mypeers.self_named": "Se llama {name}. Los pares que pueden leer su nombre lo ven junto a su clave, {id}.",
+  "peername.from_registry": "Nombre del registro en {registry}.",
+  "peername.own_claim": "El nombre que este par se da a sí mismo. Cualquier par puede elegir cualquier nombre.",
   "mypeers.self_unnamed": "Sin nombre. Los demás pares solo ven su clave, {id}.",
   "mypeers.self_name_title": "Poner nombre a este par",
   "mypeers.self_name_ask": "¿Cómo se llama este par? Los pares que pueden leer su nombre lo ven junto a su clave ({id}) y aun así pueden llamarlo de otra forma.",

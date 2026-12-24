@@ -2155,6 +2155,8 @@
   "mypeers.this_browser": "Acest browser",
   "mypeers.this_window": "Această fereastră",
   "mypeers.self_named": "Se numește {name}. Peerii care îi pot citi numele îl văd lângă cheia lui, {id}.",
+  "peername.from_registry": "Nume din registrul de la {registry}.",
+  "peername.own_claim": "Numele pe care și-l dă acest peer. Orice peer poate alege orice nume.",
   "mypeers.self_unnamed": "Fără nume. Ceilalți peeri văd doar cheia lui, {id}.",
   "mypeers.self_name_title": "Denumește acest peer",
   "mypeers.self_name_ask": "Cum se numește acest peer? Peerii care îi pot citi numele îl văd lângă cheia lui ({id}) și îl pot numi totuși altfel.",

@@ -1,6 +1,6 @@
 //! ⭐ **What each peer calls itself, kept on this page** (`B-441`; arch's FEED profile draft, DRAFT 1).
 //!
-//! A peer names itself at `/{peer}/app/feed/profile` (`entity_sdk_feed::profile`). This page reads the
+//! A peer names itself at `/{peer}/system/peer/self/alias`, core's alias naming itself (`entity_sdk_feed::profile`). This page reads the
 //! profile of each peer in the person's connections **from that peer, over a link already open** — a
 //! kept subject ([`ProfileKind`]), passed when a link opens, a connection comes or goes, or the duty's
 //! own spacing comes round, and never dialling. What it read is kept at the same path in this page's
@@ -33,7 +33,7 @@ pub fn own_writer(peers: &Peers) -> Option<crate::adapters::entity::dispatch_han
 /// The name `pid` gives itself, as this page last read it (`None`: never read, or none given).
 pub fn self_name_of(peers: &Peers, pid: &str) -> Option<String> {
     let sys = peers.system_peer_id();
-    peers.get_entity(sys, &profile::profile_path(pid)).as_ref().and_then(profile::self_name)
+    peers.get_entity(sys, &profile::profile_path(pid)).as_ref().and_then(|e| profile::self_name(e, pid))
 }
 
 /// ⭐ **Each connection's profile, kept from that peer.** Declared by the person's connections.

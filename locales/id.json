@@ -2133,6 +2133,8 @@
   "mypeers.this_browser": "Browser ini",
   "mypeers.this_window": "Jendela ini",
   "mypeers.self_named": "Bernama {name}. Peer yang dapat membaca namanya melihatnya di samping kuncinya, {id}.",
+  "peername.from_registry": "Nama dari registri di {registry}.",
+  "peername.own_claim": "Nama yang diberikan peer ini untuk dirinya sendiri. Peer mana pun dapat memilih nama apa pun.",
   "mypeers.self_unnamed": "Tanpa nama. Peer lain hanya melihat kuncinya, {id}.",
   "mypeers.self_name_title": "Beri nama peer ini",
   "mypeers.self_name_ask": "Apa nama peer ini? Peer yang dapat membaca namanya melihatnya di samping kuncinya ({id}), dan tetap bisa menyebutnya dengan nama lain.",

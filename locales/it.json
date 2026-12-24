@@ -2144,6 +2144,8 @@
   "mypeers.this_browser": "Questo browser",
   "mypeers.this_window": "Questa finestra",
   "mypeers.self_named": "Si chiama {name}. I peer che possono leggerne il nome lo vedono accanto alla sua chiave, {id}.",
+  "peername.from_registry": "Nome dal registro di {registry}.",
+  "peername.own_claim": "Il nome che questo peer si dà da solo. Qualsiasi peer può scegliere qualsiasi nome.",
   "mypeers.self_unnamed": "Senza nome. Gli altri peer vedono solo la sua chiave, {id}.",
   "mypeers.self_name_title": "Dai un nome a questo peer",
   "mypeers.self_name_ask": "Come si chiama questo peer? I peer che possono leggerne il nome lo vedono accanto alla sua chiave ({id}) e possono comunque chiamarlo in altro modo.",

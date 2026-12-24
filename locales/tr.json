@@ -2144,6 +2144,8 @@
   "mypeers.this_browser": "Bu tarayıcı",
   "mypeers.this_window": "Bu pencere",
   "mypeers.self_named": "Adı {name}. Adını okuyabilen eşler onu anahtarının yanında görür, {id}.",
+  "peername.from_registry": "{registry} adresindeki kayıt defterinden gelen ad.",
+  "peername.own_claim": "Bu eşin kendine verdiği ad. Herhangi bir eş herhangi bir adı seçebilir.",
   "mypeers.self_unnamed": "Adı yok. Diğer eşler yalnızca anahtarını görür, {id}.",
   "mypeers.self_name_title": "Bu eşe ad ver",
   "mypeers.self_name_ask": "Bu eşin adı ne? Adını okuyabilen eşler onu anahtarının ({id}) yanında görür ve yine de başka bir adla çağırabilir.",

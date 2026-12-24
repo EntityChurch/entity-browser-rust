@@ -12,6 +12,8 @@ downloading the artifact.
 
 ## [Unreleased]
 
+## [0.12.0] — 2026-12-22
+
 ### ⚠ Changed in ways that can break an existing profile
 
 **Upgrading from 0.11.0 is one way.** On first start, this version converts
@@ -89,7 +91,14 @@ key was removed.
   you name it yourself, and *Name…* offers that name for you to keep. Every peer
   you connect to may read your name, and nothing else of yours that you have not
   shared. A desktop names itself under *Its name* on its Status card in Peer
-  Network.
+  Network. The name is stored as the peer's alias for itself, at
+  `system/peer/self/alias` in its own tree.
+- **Three kinds of name, told apart.** A name you gave is shown alone (*laptop*).
+  A name from the site's name registry is shown with a check mark
+  (*entitychurch.org ✓*) and comes before the name a peer gives itself, which is
+  shown with its key beside it (*laptop · 2KLvT…*), because any peer can call
+  itself anything. Peer Network says under a peer's name whose name it is, and
+  which registry a registry's name comes from.
 - **A desktop with no window:** `make node` builds `entity-browser-node`, the
   desktop backend as one program with the app inside, served to your browser.
 - **Name registries** can be pinned by their address.
@@ -195,9 +204,9 @@ key was removed.
   requests for a repository of 1,600 files. It now reads only the list of files,
   then each file when you open it.
 - **Peers are shown by name in more places.** A peer the site's name registry
-  names (for example `entitychurch.org`) is shown by that name, with its short
-  key beside it. Connections, a device's requests and the full-access list show
-  the name a peer gives itself, as the other windows already did.
+  names (for example `entitychurch.org`) is shown by that name. Connections, a
+  device's requests and the full-access list show the name a peer gives itself,
+  as the other windows already did.
 - **A link that opens a window shows that window.** On a site whose start
   screen is a full-screen window, a link such as `?open=…` opened its window
   behind it. The link's window is now in front.

@@ -2144,6 +2144,8 @@
   "mypeers.this_browser": "Tämä selain",
   "mypeers.this_window": "Tämä ikkuna",
   "mypeers.self_named": "Nimi on {name}. Vertaiset, jotka voivat lukea nimen, näkevät sen avaimen vieressä, {id}.",
+  "peername.from_registry": "Nimi rekisteristä osoitteessa {registry}.",
+  "peername.own_claim": "Nimi, jonka tämä vertainen antaa itselleen. Kuka tahansa vertainen voi valita minkä tahansa nimen.",
   "mypeers.self_unnamed": "Ei nimeä. Muut vertaiset näkevät vain avaimen, {id}.",
   "mypeers.self_name_title": "Nimeä tämä vertainen",
   "mypeers.self_name_ask": "Mikä tämän vertaisen nimi on? Vertaiset, jotka voivat lukea nimen, näkevät sen avaimen vieressä ({id}) ja voivat silti kutsua sitä toisin.",

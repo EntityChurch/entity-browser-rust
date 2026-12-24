@@ -373,7 +373,7 @@ impl SystemOverviewModel {
         }
     }
 
-    /// ⭐ **This peer names itself** (`B-441`): its profile at `/{me}/app/feed/profile`, which the peers
+    /// ⭐ **This peer names itself** (`B-441`): its alias for itself at `/{me}/system/peer/self/alias`, which the peers
     /// that can read it show beside its key. An empty name is refused in the form, as Connections'.
     fn name_self(&self, peers: &Peers, name: &str) {
         let mut inner = self.inner.lock().unwrap();
@@ -701,9 +701,11 @@ pub fn my_peers(
             } else {
                 MyAccess::None
             };
+            let label = crate::shell::views::peer_label(peers, &pid);
             PeerCard {
                 kept: drawn.contains(&pid),
-                name: crate::shell::views::display_name(peers, &pid),
+                name_note: crate::shell::views::name_note(&label.kind),
+                name: label.text,
                 named: crate::adapters::connectivity::connections::read_name(peers, &pid).is_some(),
                 via: via.get(&pid).cloned().unwrap_or_default(),
                 on_host: on_host.get(&pid).map(|(h, _)| h.clone()).filter(|_| !is_desktop),
@@ -1266,6 +1268,7 @@ mod tests {
             this_desktop: false,
             selected: false,
             named: false,
+            name_note: None,
             via: vec![],
             on_host: None,
             full_access_held: false,

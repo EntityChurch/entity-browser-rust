@@ -2133,6 +2133,8 @@
   "mypeers.this_browser": "此浏览器",
   "mypeers.this_window": "此窗口",
   "mypeers.self_named": "名为 {name}。能读取其名字的对等方会在其密钥 {id} 旁看到它。",
+  "peername.from_registry": "来自 {registry} 注册表的名称。",
+  "peername.own_claim": "这是该节点给自己起的名字。任何节点都可以给自己起任何名字。",
   "mypeers.self_unnamed": "未命名。其他对等方只看到其密钥 {id}。",
   "mypeers.self_name_title": "为此对等方命名",
   "mypeers.self_name_ask": "此对等方叫什么？能读取其名字的对等方会在其密钥 ({id}) 旁看到它，但仍可用别的名字称呼它。",

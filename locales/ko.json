@@ -2133,6 +2133,8 @@
   "mypeers.this_browser": "이 브라우저",
   "mypeers.this_window": "이 창",
   "mypeers.self_named": "이름은 {name}입니다. 이름을 읽을 수 있는 피어는 키 옆에서 봅니다, {id}.",
+  "peername.from_registry": "{registry} 레지스트리의 이름입니다.",
+  "peername.own_claim": "이 피어가 스스로 붙인 이름입니다. 어떤 피어든 어떤 이름이든 고를 수 있습니다.",
   "mypeers.self_unnamed": "이름 없음. 다른 피어는 키만 봅니다, {id}.",
   "mypeers.self_name_title": "이 피어 이름 짓기",
   "mypeers.self_name_ask": "이 피어의 이름은 무엇인가요? 이름을 읽을 수 있는 피어는 키({id}) 옆에서 보며, 그래도 다른 이름으로 부를 수 있습니다.",

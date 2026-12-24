@@ -1026,6 +1026,9 @@ fn render_panel_head(parent: &Element, output: &SystemOverviewOutput) {
     // No link chip here: the Reach line under it says it, with why (`render_acts`).
     head_line(parent, &node.name, &marks, None);
     let Some(c) = card else { return };
+    if let Some(note) = &c.name_note {
+        util::append(parent, &components::hint_line(note));
+    }
     let what = match c.kind {
         PeerKind::Computer => crate::shell::views::system_overview::model::offers_line_of(&c.serves),
         PeerKind::Browser => crate::i18n::t("mypeers.browser_comes_and_goes", &[]),

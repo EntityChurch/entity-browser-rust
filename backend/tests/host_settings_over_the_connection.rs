@@ -143,11 +143,11 @@ async fn a_granted_peer_changes_bs_settings_and_reads_them_and_a_stranger_does_n
     // The stranger holds no grant of B's, and still reads what B calls itself — that one path only
     // (`default`'s standing floor); the settings record above stayed 403.
     let profile = stranger
-        .execute(&format!("entity://{b}/system/tree"), "get", empty(), on(entity_sdk_convention::feed::profile_path(&b)))
+        .execute(&format!("entity://{b}/system/tree"), "get", empty(), on(entity_sdk_convention::peer::self_alias_path(&b)))
         .await
         .expect("the dispatch lands");
     assert_eq!(profile.status, 200, "a connected peer cannot read B's name: {:?}", profile.result);
-    assert_eq!(entity_sdk_feed::profile::self_name(&profile.result).as_deref(), Some("home desktop"));
+    assert_eq!(entity_sdk_feed::profile::self_name(&profile.result, &b).as_deref(), Some("home desktop"));
 
     // A host started without an app has none to serve, and says so rather than pretending.
     let app = set(&manager, &b, &Setting::AppServer(true)).await;
