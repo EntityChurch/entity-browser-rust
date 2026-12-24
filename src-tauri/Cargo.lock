@@ -1260,6 +1260,7 @@ dependencies = [
  "entity-ecf",
  "entity-entity",
  "entity-handler",
+ "entity-hash",
  "entity-peer",
  "entity-sdk",
  "entity-sdk-convention",
@@ -1272,6 +1273,7 @@ dependencies = [
  "entity-sdk-process",
  "entity-sdk-published",
  "entity-sdk-repos",
+ "entity-sdk-workload",
  "entity-signaling",
  "entity-types",
  "getrandom 0.2.17",
@@ -1294,7 +1296,6 @@ dependencies = [
  "entity-handler",
  "entity-sdk-convention",
  "entity-sdk-dispatch",
- "entity-types",
 ]
 
 [[package]]
@@ -2215,12 +2216,17 @@ dependencies = [
  "entity-sdk-content-handler",
  "entity-sdk-dispatch",
  "entity-sdk-exchange",
+ "entity-sdk-feed",
  "entity-sdk-file-bundle",
+ "entity-sdk-files",
+ "entity-sdk-port",
+ "entity-sdk-published",
  "entity-sdk-records",
  "entity-sdk-workload",
  "entity-store",
  "entity-tree",
  "entity-types",
+ "tracing",
 ]
 
 [[package]]
@@ -2239,10 +2245,12 @@ dependencies = [
  "entity-hash",
  "entity-local-files",
  "entity-sdk",
+ "entity-sdk-dispatch",
  "entity-sdk-file-bundle",
  "entity-store",
  "entity-types",
  "tokio",
+ "toml 0.8.2",
  "tracing",
 ]
 

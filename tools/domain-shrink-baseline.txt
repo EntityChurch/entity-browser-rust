@@ -54,7 +54,8 @@ src/domain/content_site/named_site.rs 2176
 src/domain/content_site/origins.rs 1877
 src/domain/content_site/paths.rs 703
 src/domain/content_site/prefs.rs 253
-src/domain/content_site/publish.rs 9090
+#   raised 2026-12-15: B-374: the fifth publish axis (repositories) — the --repo/--repo-store flags, their --plan term, the axis row and the viewer row, and their gates. The logic is entity_sdk_repos::publish (core-rust 820177ba) and adapters::storage::publisher_repos; what grew is the table rows and the CLI glue the publish pipeline has no SDK home for yet (its signed root is ours)
+src/domain/content_site/publish.rs 9293
 src/domain/content_site/publish_writer.rs 1071
 src/domain/content_site/read.rs 266
 src/domain/content_site/registry_publish.rs 2115
@@ -98,10 +99,12 @@ src/domain/files/user_files.rs 152
 src/domain/kept.rs 416
 src/domain/mod.rs 37
 src/domain/open_link.rs 373
-src/domain/open_target.rs 720
+#   raised 2026-12-15: B-374: the fifth publish axis (repositories) — the --repo/--repo-store flags, their --plan term, the axis row and the viewer row, and their gates. The logic is entity_sdk_repos::publish (core-rust 820177ba) and adapters::storage::publisher_repos; what grew is the table rows and the CLI glue the publish pipeline has no SDK home for yet (its signed root is ours)
+src/domain/open_target.rs 739
 src/domain/peer_duties.rs 135
 src/domain/publication_probe.rs 1071
-src/domain/publish_axes.rs 982
+#   raised 2026-12-15: B-374: the fifth publish axis (repositories) — the --repo/--repo-store flags, their --plan term, the axis row and the viewer row, and their gates. The logic is entity_sdk_repos::publish (core-rust 820177ba) and adapters::storage::publisher_repos; what grew is the table rows and the CLI glue the publish pipeline has no SDK home for yet (its signed root is ours)
+src/domain/publish_axes.rs 1080
 src/domain/share/conversation.rs 58
 src/domain/share/mod.rs 40
 src/domain/share/publish.rs 93
@@ -110,4 +113,6 @@ src/domain/share/tests/mod.rs 1599
 src/domain/share/tests/withdrawal_tests.rs 370
 src/domain/share_words.rs 20
 #   raised 2026-12-14: B-375 12-14 (h): the page's timer for entity-sdk-process::caller::ReadPacing (the decision is in the SDK; this is its delay loop and three call sites). The cure is moving Session onto entity-sdk-port's spawn/HostPeer in an SDK crate, B-345's next piece for this file.
-src/domain/terminal.rs 556
+#   raised 2026-12-15: 12-15 (d): terminal.rs +31, Session::reconcile (the record is the truth when the log's end never arrives; operator's Running-over-a-dead-shell) — moves with the Session glue to entity-sdk-process::caller under B-345
+#   raised 2026-12-15: 12-15 (f): terminal.rs +47, the doorbell on the output log (Am. 8 moved it out from under the record; B hung quiet shells up) and a refused output read renewed then shown (T-1) — moves with the Session glue to entity-sdk-process::caller under B-345
+src/domain/terminal.rs 634

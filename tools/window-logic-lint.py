@@ -190,11 +190,14 @@ def uses(src):
                 continue
             full, _, alias = p.partition(" as ")
             full = re.sub(r"\s+", "", full)
-            name = alias.strip() or full.rsplit("::", 1)[-1]
-            if name == "self":
-                full = full.rsplit("::", 1)[0]
-                name = full.rsplit("::", 1)[-1]
-            out[name] = prefix + full
+            whole = prefix + full
+            name = alias.strip() or whole.rsplit("::", 1)[-1]
+            # `use a::b::{self, C}` binds `b`. Before 12-16 the brace form bound the name `self`, so
+            # `b::verb` read as a local call (`views/builds`' `client::…`, an `entity-sdk-*` op).
+            if whole.rsplit("::", 1)[-1] == "self":
+                whole = whole.rsplit("::", 1)[0]
+                name = alias.strip() or whole.rsplit("::", 1)[-1]
+            out[name] = whole
 
     for m in re.finditer(r"\buse\s+([^;]+);", src):
         walk("", m.group(1))

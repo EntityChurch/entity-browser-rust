@@ -65,6 +65,8 @@ pub struct PeerConnectionsOutput {
     pub share_next: Option<ShareNext>,
     /// Where the last *Give full access* press has got to.
     pub full_access: Option<FullAccess>,
+    /// How that peer is shown (`views::display_name`), never its key.
+    pub full_access_name: String,
     /// Is Setup unfolded? Decided once per window, then only by the person
     /// (`PeerConnectionsModel`'s folds).
     pub setup_open: bool,

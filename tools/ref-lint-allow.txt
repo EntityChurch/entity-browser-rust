@@ -21,3 +21,6 @@ B-549  # arch's row (entity-system-architecture BACKLOG), cited from their MAP-A
 B-555  # arch's row (entity-system-architecture BACKLOG), cited from their PLAN-2026-12-13-a §3.4: which host-filesystem additions to take
 B-557  # arch's row (entity-system-architecture BACKLOG), cited from their PLAN-2026-12-13-a §5: the core line's cut
 B-558  # arch's row (entity-system-architecture BACKLOG), cited from their PLAN-2026-12-13-a §4: core-rust's order, host/process ahead of G10's later slices
+B-569  # arch's row (entity-system-architecture BACKLOG), cited from their -15-j §3: the person-facing account of a versioned prefix (where "keep 30 days of undo" lives)
+B-578  # arch's row (entity-system-architecture BACKLOG), cited from their -16-b: the one member that names a path, for a description, its stack and inputs alike
+B-579  # arch's row (entity-system-architecture BACKLOG), cited from their -16-b: where a repository keeps its build file, the convention our -16-c feeds

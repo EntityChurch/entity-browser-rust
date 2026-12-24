@@ -133,6 +133,8 @@ src/shell/views/registry_browser/model.rs dispatch 1
 src/shell/views/registry_browser/model.rs spawn-via 2
 # RAISED BY HAND 12-14 (g), `B-374`: one `.dispatch_handle(` (`ReposWindow::road`) feeding `act(entity_sdk_repos::…)`, the SDK op the `repo` verb calls (AGENTS.md: the window calls it directly).
 src/shell/views/repos/mod.rs dispatch 1
+# RAISED BY HAND 12-16 (b), `B-381`: one `.dispatch_handle(` (`BuildsWindow::road`) feeding `act(entity_sdk_workload::client::…)`, the SDK ops the `workload` verb calls (the same road as Repositories, above).
+src/shell/views/builds/mod.rs dispatch 1
 src/shell/views/sharing/mod.rs dispatch 1
 src/shell/views/sharing/mod.rs remove 1
 src/shell/views/shell/binding.rs dispatch 1

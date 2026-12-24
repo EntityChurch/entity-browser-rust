@@ -189,12 +189,14 @@ pub fn axes<'a>(
     app_sets: &'a crate::domain::apps::ingest::IngestedSets,
     feed: Option<&'a OwnedFeed>,
     mirrors: &'a [crate::domain::feed::feed_mirror::MirrorPlan],
+    repos: Option<&'a entity_sdk_repos::publish::Publication>,
 ) -> Vec<Box<dyn PublishAxis + 'a>> {
     vec![
         Box::new(SiteAxis { sites }),
         Box::new(AppsAxis { peer_id, sets: app_sets }),
         Box::new(FeedAxis { feed }),
         Box::new(MirrorAxis { mirrors }),
+        Box::new(ReposAxis { publication: repos }),
     ]
 }
 
@@ -581,6 +583,71 @@ impl PublishAxis for MirrorAxis<'_> {
     }
 }
 
+// ---------------------------------------------------------------------------
+// repositories — `APP-CONVENTION-REPOS` §13.1, §13a.2
+// ---------------------------------------------------------------------------
+
+/// **The fifth axis: the repositories a publisher named** (`B-374`). What it records is
+/// `entity_sdk_repos::publish::plan`'s answer, unchanged: the keyed records at their keys, and every
+/// version's closure as hash-only bodies at the content route, where a static reader walks a version
+/// from its ref (§13.1 item 3). The plan reads the publisher's own store
+/// (`adapters::storage::publisher_repos`); this row only writes it.
+///
+/// ⚠ **Three prefixes, and the third is shared**: `system/revision/{H}/branches/…` (the refs, the
+/// kernel's revision namespace) and `system/signature/` (each commit record's detached signature,
+/// §3.3.1), which apps and the feed also write.
+pub struct ReposAxis<'a> {
+    pub publication: Option<&'a entity_sdk_repos::publish::Publication>,
+}
+
+impl PublishAxis for ReposAxis<'_> {
+    fn name(&self) -> &'static str {
+        "repos"
+    }
+    fn tree_prefixes(&self) -> Vec<&'static str> {
+        vec!["app/repos/", "system/revision/", "system/signature/"]
+    }
+    fn incoming(&self) -> usize {
+        self.publication.map_or(0, |p| p.repos.len())
+    }
+    /// A repository's identity is its record's path under its publisher (§2), so this axis writes only
+    /// the publisher's own.
+    fn carried_peers(&self) -> Vec<String> {
+        Vec::new()
+    }
+    fn project(
+        &self,
+        out_dir: &Path,
+        peer_id: &str,
+        prefix: &str,
+        root: &mut RootProjector,
+    ) -> Result<Option<String>, String> {
+        let Some(p) = self.publication.filter(|p| !p.repos.is_empty()) else { return Ok(None) };
+        let base = paths::prefixed_root(out_dir, prefix);
+        for (key, entity) in &p.keyed {
+            publish_writer::write_entity(&base, peer_id, key, entity, Some(root)).map_err(|e| format!("{key}: {e}"))?;
+        }
+        for entity in &p.by_hash {
+            root.put_only(entity);
+        }
+        let mut line = format!(
+            "repos: {} repositor(ies), {} version(s), {} bodies by hash → {peer_id}/app/repos/",
+            p.repos.len(),
+            p.repos.iter().map(|r| r.versions).sum::<usize>(),
+            p.by_hash.len()
+        );
+        for r in &p.repos {
+            line.push_str(&format!(
+                "\n  repos: {} on {} at {}",
+                r.id.as_str(),
+                r.branch.as_str(),
+                &r.head.to_hex()[..12]
+            ));
+        }
+        Ok(Some(line))
+    }
+}
+
 /// The instant the feed's §4.2 head is stamped with.
 ///
 /// ⚠ **`SystemTime::now()` is the obvious answer and it would make every publish
@@ -622,7 +689,7 @@ mod tests {
     #[test]
     fn every_axis_names_the_tree_prefixes_the_clean_would_remove() {
         let sets = crate::domain::apps::ingest::IngestedSets::new();
-        let all = axes("QmPeer", &[], &sets, None, &[]);
+        let all = axes("QmPeer", &[], &sets, None, &[], None);
         let rows: Vec<(&str, Vec<&str>)> =
             all.iter().map(|a| (a.name(), a.tree_prefixes())).collect();
         assert_eq!(
@@ -636,8 +703,11 @@ mod tests {
                 ("apps", vec!["app/application/", "system/signature/"]),
                 ("feed", vec!["app/feed/", "system/signature/"]),
                 ("mirrors", vec!["app/feed/mirrors/"]),
+                // `B-374`: the records, the refs in the kernel's revision namespace, and each commit
+                // record's signature at the pointer apps and the feed also write.
+                ("repos", vec!["app/repos/", "system/revision/", "system/signature/"]),
             ],
-            "a fifth L5 convention is a row in `axes` — if this fails because you added \
+            "a sixth L5 convention is a row in `axes` — if this fails because you added \
              one, add it here and check `run_plan` gives it a term"
         );
         // Nothing to publish is not an error on any axis; most publishers use
@@ -682,10 +752,11 @@ mod tests {
         let sets = fixture_app_sets();
         let feed = fixture_feed(&peer_id);
         let mirrors = fixture_mirrors(&peer_id);
+        let repos = fixture_repos(dir.path());
 
         let mut exercised: Vec<&str> = Vec::new();
         let mut recorded_by_axis: Vec<(&str, Vec<String>)> = Vec::new();
-        for axis in axes(&peer_id, &sites, &sets, Some(&feed), &mirrors) {
+        for axis in axes(&peer_id, &sites, &sets, Some(&feed), &mirrors, Some(&repos)) {
             let before: BTreeSet<String> =
                 projector.bindings_for_measurement().into_keys().collect();
             axis.project(dir.path(), &peer_id, "", &mut projector)
@@ -721,8 +792,8 @@ mod tests {
 
         assert_eq!(
             exercised,
-            vec!["sites", "apps", "feed", "mirrors"],
-            "a fifth axis joined the table without a fixture here, so its declaration is \
+            vec!["sites", "apps", "feed", "mirrors", "repos"],
+            "a sixth axis joined the table without a fixture here, so its declaration is \
              unmeasured"
         );
 
@@ -743,9 +814,25 @@ mod tests {
             "the feed recorded no `FEED-R2` signature, so this gate's own subject is \
              absent from its fixture: {feed_keys:?}"
         );
+        // And the repositories under each of theirs: the records, the ref, the commit's signature.
+        let repo_keys = &recorded_by_axis.iter().find(|(n, _)| *n == "repos").expect("the repos axis ran").1;
+        for p in ["app/repos/", "system/revision/", "system/signature/"] {
+            assert!(repo_keys.iter().any(|k| k.starts_with(p)), "the repos axis recorded nothing under {p}: {repo_keys:?}");
+        }
     }
 
     // -- fixtures for the measured census -----------------------------------
+
+    /// A real publication: one directory kept by the publisher's store under the fixture identity, so
+    /// the keys it records are the publisher's (a foreign one would be skipped, measuring nothing).
+    fn fixture_repos(tmp: &Path) -> entity_sdk_repos::publish::Publication {
+        use crate::adapters::storage::publisher_repos::{keep_and_plan, parse_flag};
+        let src = tmp.join("repo-src");
+        std::fs::create_dir_all(&src).unwrap();
+        std::fs::write(src.join("README.md"), "# demo\n").unwrap();
+        let flag = parse_flag(src.to_str().unwrap()).unwrap();
+        keep_and_plan(&fixture_identity(), &tmp.join("data"), &[flag], 1_000).unwrap().publication
+    }
 
     fn fixture_identity() -> entity_crypto::Keypair {
         entity_crypto::Keypair::from_seed([23u8; 32])
@@ -867,7 +954,7 @@ mod tests {
     #[test]
     fn the_only_prefix_overlaps_are_a_nesting_and_a_shared_kernel_pointer() {
         let sets = crate::domain::apps::ingest::IngestedSets::new();
-        let all = axes("QmPeer", &[], &sets, None, &[]);
+        let all = axes("QmPeer", &[], &sets, None, &[], None);
 
         let mut nested: Vec<(&str, &str)> = Vec::new();
         for a in &all {
@@ -890,11 +977,15 @@ mod tests {
         assert_eq!(
             nested,
             vec![
-                // The shared kernel pointer — symmetric, hence both directions.
+                // The shared kernel pointer — symmetric, hence both directions, among three axes.
                 ("apps", "feed"),
+                ("apps", "repos"),
                 ("feed", "apps"),
+                ("feed", "repos"),
                 // §6's nesting — asymmetric, hence one direction.
                 ("mirrors", "feed"),
+                ("repos", "apps"),
+                ("repos", "feed"),
             ],
             "an axis prefix moved inside another one. If that is deliberate, it belongs \
              in this list with the reason and with which KIND it is (a nesting, or a \
@@ -910,7 +1001,14 @@ mod tests {
             nested.iter().filter(|(a, b)| nested.contains(&(*b, *a))).collect();
         assert_eq!(
             symmetric,
-            vec![&("apps", "feed"), &("feed", "apps")],
+            vec![
+                &("apps", "feed"),
+                &("apps", "repos"),
+                &("feed", "apps"),
+                &("feed", "repos"),
+                &("repos", "apps"),
+                &("repos", "feed"),
+            ],
             "`system/signature/` is the one prefix two axes SHARE rather than nest. A new \
              symmetric pair means a second namespace is written by two conventions, and the \
              clean has to be scoped for both at once."
@@ -928,7 +1026,7 @@ mod tests {
     #[test]
     fn only_the_mirror_axis_writes_under_a_peer_that_is_not_the_publisher() {
         let sets = crate::domain::apps::ingest::IngestedSets::new();
-        let empty = axes("QmPeer", &[], &sets, None, &[]);
+        let empty = axes("QmPeer", &[], &sets, None, &[], None);
         assert!(
             empty.iter().all(|a| a.carried_peers().is_empty()),
             "an axis carrying nothing still named a foreign peer"
@@ -938,7 +1036,7 @@ mod tests {
         // non-empty — and a plan with no carried rows would make this vacuous.
         let author = "2AuthorPeerIdForThisCensus";
         let mirrors = fixture_mirrors("QmPeer");
-        let all = axes("QmPeer", &[], &sets, None, &mirrors);
+        let all = axes("QmPeer", &[], &sets, None, &mirrors, None);
         let carrying: Vec<(&str, Vec<String>)> = all
             .iter()
             .map(|a| (a.name(), a.carried_peers()))

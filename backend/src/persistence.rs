@@ -162,6 +162,19 @@ pub const DEFAULT_ENABLED: bool = true;
 /// out (the operator, 12-13).
 pub const DEFAULT_TERMINAL: bool = false;
 
+/// **The runner this peer builds on, if its `config.toml` names one** (`workload_runner =
+/// "<repository>@sha256:<digest>"`, `crate::builds`). Absent, empty or unreadable: no builds. Read at
+/// start, like `terminal`; the reference is checked when the driver is made, so a malformed one is
+/// refused there with its reason, never read as *off*.
+pub fn workload_runner(dir: &Path) -> Option<String> {
+    peer_folders::read_config(dir)?
+        .get("workload_runner")?
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+}
+
 /// Parse one peer's `config.toml`.
 ///
 /// # The rendezvous and app-server defaults moved to ON (2026-09-07)

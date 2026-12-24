@@ -473,6 +473,7 @@ help:
 	@echo "                         profile; APPS_SRC=<dist>, APPS_EXCLUDE= the VM apps)"
 	@echo "                         REPOS=\"<dir> …\": B versions each as a repository at start"
 	@echo "    host-run             run the container-built binary NATIVE (mutable hosts only)"
+	@echo "                         REPOS=\"<dir> …\": B versions each as a repository at start"
 	@echo "    appimage             portable self-contained AppImage (single bundle)"
 	@echo "  dist (ADR-0023 Mode 1 — the shippable artifacts):"
 	@echo "    dist        installers for THIS host → artifacts/  (linux: deb+rpm+AppImage)"
@@ -760,6 +761,12 @@ TAURI_RUN_ENV = $(foreach v,\
 REPOS ?=
 $(foreach d,$(REPOS),$(if $(wildcard $(d)/.),,$(error REPOS: $(d) is not a directory)))
 _repos_run = $(if $(strip $(REPOS)),-e ENTITY_BROWSER_REPOS=/repos-src $(foreach d,$(REPOS),-v $(abspath $(wildcard $(d))):/repos-src/$(notdir $(abspath $(wildcard $(d)))):ro),)
+# `make host-run REPOS=…`: the same sources for a B on the host. B reads ENTITY_BROWSER_REPOS as a
+# directory of sources, so it is a directory of links, one per source under its own name, made
+# again on every run (a source dropped from REPOS is no longer versioned). Under ~/.cache, never /tmp.
+HOST_REPOS_DIR := $(HOME)/.cache/entity-browser-host-repos
+_repos_host_links = rm -rf "$(HOST_REPOS_DIR)" && mkdir -p "$(HOST_REPOS_DIR)" $(foreach d,$(REPOS),&& ln -s "$(abspath $(wildcard $(d)))" "$(HOST_REPOS_DIR)/$(notdir $(abspath $(wildcard $(d))))")
+_repos_host_env = $(if $(strip $(REPOS)),ENTITY_BROWSER_REPOS="$(HOST_REPOS_DIR)" ,)
 
 # Launch a WebKitGTK/GTK binary ($(1)) from INSIDE the image onto the host's
 # display — so `make tauri-run` needs only make + podman, NOT a host webkit or
@@ -1272,6 +1279,7 @@ LINT_CHECKS := ./tools/ui-lint.sh ./tools/net-lint.sh ./tools/foreign-cache-lint
   "python3 tools/derive-substrate-ops.py --check" "python3 tools/backlog-status.py --check" \
   "python3 tools/build-knob-lint.py --check" "python3 tools/state-ledger-lint.py" "python3 tools/focus-read-lint.py" "python3 tools/window-logic-lint.py" "python3 tools/convention-ns-lint.py" "python3 tools/peer-folders-lint.py" "python3 tools/peers-port-ratchet.py" "python3 tools/domain-shrink-ratchet.py" "python3 tools/handoff-ruled-order-lint.py"
 lint: image
+	@./tools/make-recipe-lint.sh
 	$(call RUN,cargo clippy -- -D warnings && cargo clippy --tests -- -D warnings && cargo clippy --features e2e --tests -- -D warnings && $(foreach p,$(MEMBER_PKGS),cargo clippy -p $(p) --all-targets -- -D warnings &&) ./tools/run-parallel.sh $(LINT_CHECKS))
 
 # Tier-1 fmt = autoformat (writes), in-container.
@@ -3059,7 +3067,8 @@ host-run: tauri-port-preflight tauri
 	  echo "   (or run fully containerized: make tauri-run)"; \
 	fi
 	@echo "==> running the container-built binary NATIVELY on the host"
-	$(TAURI_BIN)
+	@$(if $(strip $(REPOS)),$(_repos_host_links) && echo "==> B versions at start: $(REPOS)",true)
+	$(_repos_host_env)$(TAURI_BIN)
 
 # Build a portable **AppImage** — a single self-contained file bundling the
 # binary + webkit2gtk + every runtime lib (Tauri's bundler). This is the
@@ -3117,6 +3126,19 @@ appimage: wasm-release
 # one derived key), so the id is unique by the rule that matters and a stage
 # path cannot collide without the binary having already refused.
 GATHER_STAGE := .gather-stage
+# The FIFTH axis (`B-374`), staged in the commit that adds `--repo`, for the rule above:
+#
+#   PUBLISH_REPOS='<dir> <id>=<dir> …'   → --repo=<staged> · --repo=<id>=<staged> …
+#
+# Each directory is staged to `.repos-stage/<id or the directory's name>`, so the id the binary makes
+# from the name is the one the caller's directory has. A git checkout stages only the files its git
+# lists, plus `.git` (the publish versions a checkout as its git sees it, so the container's
+# `dir::stage` must see the same view): never `target/`, which `cp -r` copied whole before
+# `dir::stage` filtered it (meta MB-15a-3; 139 GB logical on a working checkout). Anything else is
+# copied whole. ⛔ **A `)` in a case pattern here closes make's `$(if` — write `(pattern)`**
+# (MB-15a-1; gate `tools/make-recipe-lint.sh`). ⚠ Not `REPOS`: that is B's at-start set.
+REPOS_STAGE := .repos-stage
+repo_stage_name = $(if $(findstring =,$(1)),$(word 1,$(subst =, ,$(1))),$(notdir $(patsubst %/,%,$(1))))
 # The author half and the directory half of one `peer@dir` spec.
 gather_peer = $(word 1,$(subst @, ,$(1)))
 gather_dir  = $(word 2,$(subst @, ,$(1)))
@@ -3142,7 +3164,7 @@ gather_dir  = $(word 2,$(subst @, ,$(1)))
 # without still having what produced it), so staging there would copy a
 # multi-hundred-megabyte corpus to look at none of it.
 define stage_publish_sources
-	$(if $(VERIFY),,@rm -rf $(INGEST_STAGE) $(APPS_STAGE) $(FEED_STAGE) $(GATHER_STAGE))
+	$(if $(VERIFY),,@rm -rf $(INGEST_STAGE) $(APPS_STAGE) $(FEED_STAGE) $(GATHER_STAGE) $(REPOS_STAGE))
 	$(if $(VERIFY),,$(if $(INGEST),@echo "==> staging INGEST=$(INGEST) → $(INGEST_STAGE)/ (the publish container mounts only this repo)"))
 	$(if $(VERIFY),,$(if $(INGEST),@cp -r $(INGEST) $(INGEST_STAGE)))
 	$(if $(VERIFY),,$(if $(APPS_DIST),@echo "==> staging APPS_DIST=$(APPS_DIST) → $(APPS_STAGE)/"))
@@ -3156,10 +3178,32 @@ define stage_publish_sources
 	  echo "==> staging GATHER=$$g → $(GATHER_STAGE)/$$peer/"; \
 	  cp -r "$$dir" "$(GATHER_STAGE)/$$peer"; \
 	done))
+	$(if $(VERIFY),,$(if $(PUBLISH_REPOS),@mkdir -p $(REPOS_STAGE); for r in $(PUBLISH_REPOS); do \
+	  case "$$r" in (*=*) name=$${r%%=*}; dir=$${r#*=};; (*) dir=$$r; name=$$(basename "$$dir");; esac; \
+	  if [ ! -d "$$dir" ]; then echo "make: PUBLISH_REPOS entry '$$r' is not a directory" >&2; exit 1; fi; \
+	  mkdir -p "$(REPOS_STAGE)/$$name" || exit 1; \
+	  if [ -e "$$dir/.git" ] && command -v git >/dev/null 2>&1; then \
+	    echo "==> staging PUBLISH_REPOS=$$r → $(REPOS_STAGE)/$$name/ (the files its git lists, and .git)"; \
+	    git -c safe.directory='*' -C "$$dir" ls-files -z --cached --others --exclude-standard \
+	      > "$(REPOS_STAGE)/.$$name.list" || exit 1; \
+	    tar -C "$$dir" --null --no-recursion --ignore-failed-read -T "$(REPOS_STAGE)/.$$name.list" -cf - \
+	      | tar -C "$(REPOS_STAGE)/$$name" -xf - || exit 1; \
+	    cp -r "$$dir/.git" "$(REPOS_STAGE)/$$name/.git" || exit 1; \
+	    rm -f "$(REPOS_STAGE)/.$$name.list"; \
+	  else \
+	    echo "==> staging PUBLISH_REPOS=$$r → $(REPOS_STAGE)/$$name/"; \
+	    cp -r "$$dir/." "$(REPOS_STAGE)/$$name/" || exit 1; \
+	  fi; \
+	done))
 endef
 define unstage_publish_sources
-	@rm -rf $(INGEST_STAGE) $(APPS_STAGE) $(FEED_STAGE) $(GATHER_STAGE)
+	@rm -rf $(INGEST_STAGE) $(APPS_STAGE) $(FEED_STAGE) $(GATHER_STAGE) $(REPOS_STAGE)
 endef
+# What `tools/make-recipe-lint.sh` expands under `make -n` on every branch, then hands to `sh -n`.
+# Never run it without `-n`: it stages and unstages, and publishes nothing.
+_publish-staging-recipe:
+	$(stage_publish_sources)
+	$(unstage_publish_sources)
 # The flags every staged publish passes — the staged paths, never the caller's.
 #
 # ── THE SITE ARM HAS NO DEFAULT, HERE OR IN THE BINARY ────────────────────────
@@ -3185,6 +3229,7 @@ SITE_ARM_FLAG = $(if $(VERIFY),,$(if $(INGEST),--ingest=$(INGEST_STAGE),$(if $(D
 APPS_STAGED_FLAG   = $(if $(APPS_DIST),--ingest-apps=$(APPS_STAGE),)
 FEED_STAGED_FLAG   = $(if $(FEED),--ingest-feed=$(FEED_STAGE),)
 GATHER_STAGED_FLAG = $(foreach g,$(GATHER),--gather=$(call gather_peer,$(g))@$(GATHER_STAGE)/$(call gather_peer,$(g)))
+REPOS_STAGED_FLAG  = $(foreach r,$(PUBLISH_REPOS),--repo=$(if $(findstring =,$(r)),$(call repo_stage_name,$(r))=,)$(REPOS_STAGE)/$(call repo_stage_name,$(r)))
 
 # THE ONE publish flag list: every make knob that maps to a `publish` flag, in one
 # place. `site`, `site-serve` and `_tauri-bundle` each kept their own copy, and the
@@ -3195,7 +3240,7 @@ GATHER_STAGED_FLAG = $(foreach g,$(GATHER),--gather=$(call gather_peer,$(g))@$(G
 #   PUBLISH_LIVE_FLAG  `--live=$(LIVE)` only when LIVE is set; site-serve always passes
 #                   it, because an EMPTY --live= is its relative "open in live" banner
 PUBLISH_LIVE_FLAG = $(if $(LIVE),--live=$(LIVE),)
-PUBLISH_FLAGS = $(if $(PLAN),--plan,) $(if $(VERIFY),--verify,) $(SITE_ARM_FLAG) $(APPS_STAGED_FLAG) $(FEED_STAGED_FLAG) $(GATHER_STAGED_FLAG) $(if $(PREFIX),--prefix=$(PREFIX),) $(PUBLISH_LIVE_FLAG) $(if $(HTML_ONLY),--html-only,) $(if $(filter-out 0,$(DEPLOY_CONFIG)),--deployment-config,) $(if $(REGISTRY_PIN),--registry-pin=$(REGISTRY_PIN),) $(REGISTER_ORIGIN_FLAGS) $(REGISTER_APPS_ORIGIN_FLAGS) $(SUPERSEDE_FLAGS) $(if $(ALLOW_OUT_OF_SET_LINKS),--allow-out-of-set-links,) $(if $(SURFACE),--surface=$(SURFACE),) $(if $(WINDOW_TYPE),--window-type=$(WINDOW_TYPE),) $(if $(WINDOW_TARGET),--window-target=$(WINDOW_TARGET),) $(if $(LOCKED),--locked,) $(if $(CONFIG_SITE),--config-site=$(CONFIG_SITE),) $(if $(SET_HOME),--set-home,) $(if $(IDENTITY_SEED),--identity-seed=$(IDENTITY_SEED),) $(if $(DEMO_IDENTITY),--demo-identity,) $(if $(PUBLISHED_AT),--published-at=$(PUBLISHED_AT),)
+PUBLISH_FLAGS = $(if $(PLAN),--plan,) $(if $(VERIFY),--verify,) $(SITE_ARM_FLAG) $(APPS_STAGED_FLAG) $(FEED_STAGED_FLAG) $(GATHER_STAGED_FLAG) $(REPOS_STAGED_FLAG) $(if $(PREFIX),--prefix=$(PREFIX),) $(PUBLISH_LIVE_FLAG) $(if $(HTML_ONLY),--html-only,) $(if $(filter-out 0,$(DEPLOY_CONFIG)),--deployment-config,) $(if $(REGISTRY_PIN),--registry-pin=$(REGISTRY_PIN),) $(REGISTER_ORIGIN_FLAGS) $(REGISTER_APPS_ORIGIN_FLAGS) $(SUPERSEDE_FLAGS) $(if $(ALLOW_OUT_OF_SET_LINKS),--allow-out-of-set-links,) $(if $(SURFACE),--surface=$(SURFACE),) $(if $(WINDOW_TYPE),--window-type=$(WINDOW_TYPE),) $(if $(WINDOW_TARGET),--window-target=$(WINDOW_TARGET),) $(if $(LOCKED),--locked,) $(if $(CONFIG_SITE),--config-site=$(CONFIG_SITE),) $(if $(SET_HOME),--set-home,) $(if $(IDENTITY_SEED),--identity-seed=$(IDENTITY_SEED),) $(if $(DEMO_IDENTITY),--demo-identity,) $(if $(PUBLISHED_AT),--published-at=$(PUBLISHED_AT),)
 # SUPERSEDE="OLD=NEW OLD2=NEW2" → --supersede=… each (it had no make knob at all).
 SUPERSEDE_FLAGS = $(foreach x,$(SUPERSEDE),--supersede=$(x))
 _tauri-bundle: DEPLOY_CONFIG := 1
@@ -3208,7 +3253,7 @@ tauri-bundle:
 # site arm, and something on some axis.
 _tauri-bundle-args:
 	@$(if $(strip $(SITE_ARM_FLAG)),,echo "tauri-bundle: no site arm — set exactly one of INGEST=<dir>, DEMO_SITES=1, NO_SITES=1 (publish refuses silence)" >&2; exit 2)
-	@$(if $(strip $(DEMO_SITES)$(INGEST)$(APPS_DIST)$(FEED)$(GATHER)),,echo "tauri-bundle: NO_SITES=1 with no APPS_DIST, FEED or GATHER — nothing to publish" >&2; exit 2)
+	@$(if $(strip $(DEMO_SITES)$(INGEST)$(APPS_DIST)$(FEED)$(GATHER)$(PUBLISH_REPOS)),,echo "tauri-bundle: NO_SITES=1 with no APPS_DIST, FEED, GATHER or PUBLISH_REPOS — nothing to publish" >&2; exit 2)
 
 _tauri-bundle: _tauri-bundle-args wasm-release
 	@mkdir -p $(PUBLISH_DATA_DIR)

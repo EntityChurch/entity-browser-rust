@@ -135,6 +135,8 @@ impl WindowView for RegistryBrowserWindow {
                         self.model.open_in_site_browser(peers, &target).is_some()
                     }
                     crate::domain::open_target::APPS => self.model.browse_apps(peers, &target).is_some(),
+                    // Repositories browses as Apps does: the route, and nothing taken (a clone is C7's).
+                    crate::domain::open_target::REPOSITORIES => self.model.register_route_for(peers, &target).is_some(),
                     other => {
                         tracing::warn!(
                             viewer = %other,

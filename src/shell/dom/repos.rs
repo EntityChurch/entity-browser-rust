@@ -20,8 +20,8 @@ use crate::shell::dom::codemirror::CodeView;
 use crate::shell::dom::components::{self, ButtonKind};
 use crate::shell::dom::{theme, util, DomCtx};
 use crate::shell::views::repos::{
-    Load, Opened, Shown, State, Whose, FILE_EVENT, FOLDER_EVENT, OPEN_EVENT, REFRESH_EVENT, VERSION_EVENT,
-    WHOSE_EVENT,
+    Building, Load, Opened, Shown, State, Whose, BUILD_EVENT, COMPARE_EVENT, FILE_EVENT, FOLDER_EVENT, OPEN_EVENT,
+    REFRESH_EVENT, VERSION_EVENT, WHOSE_EVENT,
 };
 
 /// The key the viewer's kept frame carries: one viewer per window, whatever it shows.
@@ -70,11 +70,15 @@ fn short(id: &str) -> String {
     id.chars().take(12).collect()
 }
 
+/// `name` is how a peer is shown (`views::display_name`: the person's name for it, its label, a
+/// short id), never a raw key (operator 12-15 (d): *"I called it QDesk Native … it's only showing
+/// its key ID"*).
 pub fn render(
     container: &Element,
     ctx: &DomCtx,
     state: &State,
     whose: &[(String, Whose)],
+    name: &dyn Fn(&str) -> String,
     viewer: &Rc<RefCell<Option<Viewer>>>,
 ) {
     util::clear_children(container);
@@ -82,7 +86,15 @@ pub fn render(
     util::set_attr(&body, "style", theme::REPOS_BODY);
     util::set_attr(&body, "data-field", "repos");
     let bar = util::create_element_with_class("div", "fm-toolbar");
-    util::append(&bar, &whose_pick(ctx, state, whose));
+    util::append(&bar, &whose_pick(ctx, state, whose, name));
+    // Workflow C6: say which source answered. Live is the default and says nothing.
+    if let Some(origin) = &state.origin {
+        let from = util::create_element("span");
+        util::set_attr(&from, "style", theme::HINT);
+        util::set_text(&from, &t("repos.read_from", &[("origin", origin)]));
+        util::set_attr(&from, "data-field", "repos-source");
+        util::append(&bar, &from);
+    }
     match &state.opened {
         None => {
             util::append(&body, &bar);
@@ -91,27 +103,38 @@ pub fn render(
         Some(o) => {
             util::append(&bar, &repo_pick(ctx, state, o));
             if matches!(o.repo, Load::Ready(_)) {
-                util::append(&bar, &version_pick(ctx, o));
+                util::append(&bar, &version_pick(ctx, o, name));
+                util::append(&bar, &compare_pick(ctx, o));
             }
             let spacer = util::create_element_with_class("span", "fm-spacer");
             util::append(&bar, &spacer);
+            // A build is asked of the repository's peer, live: never from a publication (`B-381`).
+            if state.origin.is_none() && o.may_build() && !matches!(o.build, Some(Building::Starting)) {
+                let b = components::button(ctx, &t("repos.build", &[]), ButtonKind::Primary, BUILD_EVENT);
+                util::set_attr(&b, "data-field", "repos-build");
+                util::append(&bar, &b);
+            }
             util::append(&bar, &components::button(ctx, &t("btn.refresh", &[]), ButtonKind::Secondary, REFRESH_EVENT));
             util::append(&body, &bar);
+            if let Some(b) = &o.build {
+                util::append(&body, &building(b, &name(&state.whose)));
+            }
             opened(&body, ctx, o, viewer);
         }
     }
     util::append(container, &body);
 }
 
-/// Whose repositories: this device, the native peers it manages, the peers it is connected to.
-fn whose_pick(ctx: &DomCtx, state: &State, whose: &[(String, Whose)]) -> Element {
+/// Whose repositories: this device, the native peers it manages, the peers it is connected to, and
+/// the peers that publish where this deployment's registry says.
+fn whose_pick(ctx: &DomCtx, state: &State, whose: &[(String, Whose)], name: &dyn Fn(&str) -> String) -> Element {
     let labels: Vec<(String, String)> = whose
         .iter()
         .map(|(pid, w)| {
             let label = match w {
                 Whose::ThisDevice => t("sysoverview.card_device", &[]),
-                Whose::NativePeer => t("repos.native_peer", &[("peer", &short(pid))]),
-                Whose::Connected => t("repos.connected_peer", &[("peer", &short(pid))]),
+                Whose::NativePeer | Whose::Connected => name(pid),
+                Whose::Published => t("repos.published_peer", &[("peer", &name(pid))]),
             };
             (pid.clone(), label)
         })
@@ -121,6 +144,21 @@ fn whose_pick(ctx: &DomCtx, state: &State, whose: &[(String, Whose)]) -> Element
     util::set_attr(&pick, "aria-label", &t("repos.whose", &[]));
     util::set_attr(&pick, "data-field", "repos-whose");
     pick
+}
+
+/// What a build asked from here has come to (S5: an action confirms in place).
+fn building(b: &Building, host: &str) -> Element {
+    let line = match b {
+        Building::Starting => components::loading(&t("repos.build_starting", &[("host", host)])),
+        Building::Started(s) if s.applied.repeated => {
+            components::notice(&t("repos.build_repeated", &[("host", host), ("run", &s.applied.run)]))
+        }
+        Building::Started(s) => components::success(&t("repos.build_started", &[("host", host), ("run", &s.applied.run)])),
+        Building::NoBuildFile => components::notice(&t("repos.build_no_file", &[])),
+        Building::Failed(why) => components::error(&t("repos.build_failed", &[("host", host), ("why", why)])),
+    };
+    util::set_attr(&line, "data-field", "repos-build-state");
+    line
 }
 
 /// The repository open, and the others to switch to; the first choice goes back to the list.
@@ -204,7 +242,10 @@ fn opened(body: &Element, ctx: &DomCtx, o: &Opened, viewer: &Rc<RefCell<Option<V
     util::set_attr(&tree, "data-field", "repos-tree");
     util::set_attr(&tree, "data-key", "repos-tree");
     let open_file = o.file.as_ref().map(|(rel, _)| rel.as_str());
-    folder(&tree, ctx, o, "", 0, open_file);
+    match &o.compare {
+        None => folder(&tree, ctx, o, "", 0, open_file),
+        Some(_) => changes(&tree, ctx, o, open_file),
+    }
     util::append(&split, &tree);
 
     let pane = util::create_element_with_class("div", "fm-pane");
@@ -216,8 +257,16 @@ fn opened(body: &Element, ctx: &DomCtx, o: &Opened, viewer: &Rc<RefCell<Option<V
             util::set_text(&path, rel);
             util::set_attr(&path, "data-field", "repos-path");
             util::append(&pane, &path);
-            let key = format!("{}:{rel}", o.version.map(|h| h.to_hex()).unwrap_or_default());
-            file(&pane, &key, rel, shown, viewer);
+            // A change is shown as its diff, coloured by CodeMirror's `diff` mode.
+            let (key, name) = match &o.compare {
+                None => (format!("{}:{rel}", o.version.map(|h| h.to_hex()).unwrap_or_default()), rel.clone()),
+                // The current side alone, when the older one is not served: a file, not a diff.
+                Some(_) if matches!(shown, Load::Ready(Shown::OlderNotServed(_))) => {
+                    (format!("{}:{rel}", o.version.map(|h| h.to_hex()).unwrap_or_default()), rel.clone())
+                }
+                Some(c) => (format!("{}..{}:{rel}", c.against.to_hex(), o.version.map(|h| h.to_hex()).unwrap_or_default()), format!("{rel}.diff")),
+            };
+            file(&pane, &key, &name, shown, viewer);
         }
     }
     util::append(&split, &pane);
@@ -256,7 +305,7 @@ fn folder(tree: &Element, ctx: &DomCtx, o: &Opened, at: &str, depth: usize, open
 }
 
 /// The versions, newest first: the head, then the log's, each with who made it and its message.
-fn version_pick(ctx: &DomCtx, o: &Opened) -> Element {
+fn version_pick(ctx: &DomCtx, o: &Opened, name: &dyn Fn(&str) -> String) -> Element {
     let mut options: Vec<(String, String)> = Vec::new();
     if let (Load::Ready(r), Some(head)) = (&o.repo, o.head) {
         options.push((
@@ -267,7 +316,7 @@ fn version_pick(ctx: &DomCtx, o: &Opened) -> Element {
     if let Load::Ready(Some(log)) = &o.log {
         for e in &log.entries {
             let (who, message) = match &e.commit {
-                Some(CommitRead::Attributed(c)) => (short(&c.author), c.message.clone().unwrap_or_default()),
+                Some(CommitRead::Attributed(c)) => (name(&c.author), c.message.clone().unwrap_or_default()),
                 Some(CommitRead::Unattributed(c, _)) => (t("repos.unattributed", &[]), c.message.clone().unwrap_or_default()),
                 Some(CommitRead::Refused(_)) => (t("repos.refused", &[]), String::new()),
                 None => (t("repos.no_record", &[]), String::new()),
@@ -295,6 +344,54 @@ fn version_pick(ctx: &DomCtx, o: &Opened) -> Element {
     pick
 }
 
+/// **Compare with**: every other version this window knows, newest first; the first choice stops.
+fn compare_pick(ctx: &DomCtx, o: &Opened) -> Element {
+    let mut options: Vec<(String, String)> = vec![(String::new(), t("repos.compare", &[]))];
+    if let Load::Ready(Some(log)) = &o.log {
+        for e in log.entries.iter().filter(|e| Some(e.version) != o.version) {
+            let message = match &e.commit {
+                Some(CommitRead::Attributed(c)) | Some(CommitRead::Unattributed(c, _)) => c.message.clone().unwrap_or_default(),
+                _ => String::new(),
+            };
+            let label = [short(&e.version.to_hex()), message].into_iter().filter(|p| !p.is_empty()).collect::<Vec<_>>().join(" · "); // i18n-ignore — two facts joined
+            options.push((e.version.to_hex(), label));
+        }
+    }
+    let selected = o.compare.as_ref().map(|c| c.against.to_hex()).unwrap_or_default();
+    let refs: Vec<(&str, &str)> = options.iter().map(|(v, l)| (v.as_str(), l.as_str())).collect();
+    let pick = components::select(ctx, &refs, &selected, COMPARE_EVENT);
+    util::set_attr(&pick, "aria-label", &t("repos.compare", &[]));
+    util::set_attr(&pick, "data-field", "repos-compare");
+    pick
+}
+
+/// While comparing: the paths that differ, `+` added, `-` removed, `~` changed, each opening its diff.
+fn changes(tree: &Element, ctx: &DomCtx, o: &Opened, open_file: Option<&str>) {
+    use entity_sdk_repos::diff::Change;
+    let Some(c) = &o.compare else { return };
+    if let (Load::Failed(why), _) | (_, Load::Failed(why)) = &c.sides {
+        return util::append(tree, &components::error(&t("repos.unreadable", &[("why", why)])));
+    }
+    let Some(changes) = c.changes() else {
+        return util::append(tree, &components::loading(&t("status.loading", &[])));
+    };
+    if changes.is_empty() {
+        return util::append(tree, &components::empty(&t("repos.no_changes", &[])));
+    }
+    for (rel, change) in &changes {
+        let mark = match change {
+            Change::Added(_) => "+",
+            Change::Removed(_) => "-",
+            Change::Changed { .. } => "~",
+        };
+        let label = format!("{mark} {rel}"); // i18n-ignore — a diff mark beside a path
+        let node = components::fm_tree_node(ctx, &label, 0, group_of(rel), None, open_file == Some(rel.as_str()), FILE_EVENT, rel);
+        util::set_attr(&node, "data-key", &format!("c|{rel}"));
+        util::set_attr(&node, "data-field", "repos-change-row");
+        util::append(tree, &node);
+    }
+}
+
 /// The file open: its words when it is not text, else the viewer.
 fn file(main: &Element, key: &str, rel: &str, shown: &Load<Shown>, viewer: &Rc<RefCell<Option<Viewer>>>) {
     let text = match shown {
@@ -310,7 +407,18 @@ fn file(main: &Element, key: &str, rel: &str, shown: &Load<Shown>, viewer: &Rc<R
         Load::Ready(Shown::Link(target)) => {
             return util::append(main, &components::notice(&t("repos.kind_link", &[("target", target)])))
         }
+        Load::Ready(Shown::TooDifferent) => return util::append(main, &components::notice(&t("repos.too_different", &[]))),
         Load::Ready(Shown::Text(text)) => text,
+        Load::Ready(Shown::OlderNotServed(now)) => {
+            util::append(main, &components::notice(&t("repos.older_not_served", &[])));
+            match now {
+                Some(text) => {
+                    util::append(main, &components::hint_line(&t("repos.current_below", &[])));
+                    text
+                }
+                None => return,
+            }
+        }
     };
     let mut held = viewer.borrow_mut();
     if held.is_none() {

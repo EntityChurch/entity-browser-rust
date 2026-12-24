@@ -297,6 +297,7 @@ const WRITER_DIRECT: &str = "DispatchHandle::Direct(";
 const WRITER_DIRECT_HOME: &str = "src/adapters/entity/";
 const WRITER_DIRECT_ALLOWED: &[&str] = &[
     "src/domain/apps/workspace.rs",             // an app workspace's sync reads (`get`/`has`/`list`) on Direct
+    "src/adapters/storage/publisher_repos.rs",  // `publish --repo`: a native CLI over its own SQLite store; no Worker arm exists there
     "src/probes/commit_probe.rs",               // `?commit_probe`: presents the owner capability, Direct only, and says so
     "src/probes/same_pass_probe.rs",            // `?same_pass_probe`: measures the Direct arm's same-pass write, by design
     "src/shell/app/mod.rs",                     // the composition root installs the files handler on the Direct peer

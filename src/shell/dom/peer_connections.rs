@@ -149,10 +149,10 @@ fn render_requests(parent: &Element, output: &PeerConnectionsOutput, ctx: &DomCt
     // Said here and not on the row: once given, the peer sees something and leaves the Requests.
     if let Some(f) = &output.full_access {
         let (el, done) = match f {
-            FullAccess::Giving(p) => (components::loading(&crate::i18n::t("peerconn.full_access_giving", &[("peer", &crate::shell::views::short_pid(p))])), false),
-            FullAccess::Given(p) => (components::success(&crate::i18n::t("peerconn.full_access_given", &[("peer", &crate::shell::views::short_pid(p))])), true),
-            FullAccess::Failed(p, why) => (
-                components::error(&crate::i18n::t("peerconn.full_access_failed", &[("peer", &crate::shell::views::short_pid(p)), ("why", why)])),
+            FullAccess::Giving(_) => (components::loading(&crate::i18n::t("peerconn.full_access_giving", &[("peer", &output.full_access_name)])), false),
+            FullAccess::Given(_) => (components::success(&crate::i18n::t("peerconn.full_access_given", &[("peer", &output.full_access_name)])), true),
+            FullAccess::Failed(_, why) => (
+                components::error(&crate::i18n::t("peerconn.full_access_failed", &[("peer", &output.full_access_name), ("why", why)])),
                 true,
             ),
         };

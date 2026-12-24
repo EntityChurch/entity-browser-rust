@@ -78,6 +78,8 @@ pub mod host;
 pub mod host_settings;
 /// `host/process` for the manager's terminal pane, served only when the person asks (`B-375`).
 pub mod terminal;
+/// `host/workload` for builds on this host, served only when `config.toml` names a runner (arch `-15-q`).
+pub mod builds;
 /// Directories this host versions as repositories on B at start (`B-374`, `ENTITY_BROWSER_REPOS`).
 mod repos_at_start;
 

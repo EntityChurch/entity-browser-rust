@@ -738,6 +738,7 @@ dependencies = [
  "entity-sdk-process",
  "entity-sdk-published",
  "entity-sdk-repos",
+ "entity-sdk-workload",
  "entity-shell",
  "entity-shell-port",
  "entity-signaling",
@@ -764,7 +765,6 @@ dependencies = [
  "entity-handler",
  "entity-sdk-convention",
  "entity-sdk-dispatch",
- "entity-types",
 ]
 
 [[package]]
@@ -774,6 +774,7 @@ dependencies = [
  "async-trait",
  "ciborium",
  "console_error_panic_hook",
+ "entity-attestation",
  "entity-browser-host-settings",
  "entity-capability",
  "entity-content",
@@ -807,6 +808,7 @@ dependencies = [
  "entity-sdk-records",
  "entity-sdk-repos",
  "entity-sdk-site",
+ "entity-sdk-workload",
  "entity-shell",
  "entity-shell-port",
  "entity-signaling",
@@ -1750,12 +1752,17 @@ dependencies = [
  "entity-sdk-content-handler",
  "entity-sdk-dispatch",
  "entity-sdk-exchange",
+ "entity-sdk-feed",
  "entity-sdk-file-bundle",
+ "entity-sdk-files",
+ "entity-sdk-port",
+ "entity-sdk-published",
  "entity-sdk-records",
  "entity-sdk-workload",
  "entity-store",
  "entity-tree",
  "entity-types",
+ "tracing",
 ]
 
 [[package]]
@@ -1787,10 +1794,12 @@ dependencies = [
  "entity-hash",
  "entity-local-files",
  "entity-sdk",
+ "entity-sdk-dispatch",
  "entity-sdk-file-bundle",
  "entity-store",
  "entity-types",
  "tokio",
+ "toml",
  "tracing",
 ]
 
@@ -1820,6 +1829,7 @@ dependencies = [
  "entity-sdk-dispatch",
  "entity-sdk-process",
  "entity-sdk-repos",
+ "entity-sdk-workload",
  "tokio",
 ]
 

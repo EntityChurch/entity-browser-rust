@@ -52,6 +52,9 @@ const POLL_MS: u32 = 250;
 /// Under a doorbell, the output is still read this often: the net under a silent one (T21).
 const SAFETY_POLL_MS: u32 = 2_000;
 
+/// A refused output read renews the grant on the first refusal and every this many after.
+const RENEW_EVERY: u32 = 40;
+
 // ── the session ───────────────────────────────────────────────────────────────────────────────
 
 /// Where an open shell is.
@@ -73,6 +76,14 @@ pub enum Notice {
     Missed,
     /// Typing did not reach the shell: the peer's words.
     InputFailed(String),
+    /// ⛔ **The native peer hung the shell up**: nothing typed and nothing subscribed to its output
+    /// for the spawn's `idle_hangup_ms` (§5.4; the record's `ended_by` is `hangup` only then, a
+    /// hangup a caller sends is `caller`). The operator's 12-15 (d) *"Typing did not reach the
+    /// shell: signalled"* while the page said *Running* is what this names when it is the cause.
+    IdleHangup,
+    /// ⛔ **The native peer refuses this page the shell's output**, after a renew: the shell runs and
+    /// nothing it prints can show. Was a debug line over a blank screen (12-15 (e), T-1).
+    OutputRefused(String),
 }
 
 /// What changed, for the window: the program printed (onto the screen) or the state (redraw).
@@ -105,6 +116,9 @@ struct Inner {
     notice: Option<Notice>,
     /// Reads after typing, until the doorbell shows it delivers (`caller::ReadPacing`).
     pacing: ReadPacing,
+    /// Output reads refused in a row, and whether a timer read is running.
+    refusals: u32,
+    polling: bool,
 }
 
 thread_local! {
@@ -163,6 +177,8 @@ impl Session {
                 doorbell_asked: false,
                 notice: None,
                 pacing: ReadPacing::new(),
+                refusals: 0,
+                polling: false,
             }),
             on_change: Box::new(on_change),
         });
@@ -237,19 +253,20 @@ impl Session {
         (self.on_change)(Change::Output(bytes));
     }
 
-    /// ⭐ **Open the doorbell once the process exists**: a subscription on the native peer to
-    /// everything under the record, which rings when a page or the head is written, and which is
-    /// also what keeps the shell from being hung up as idle (§5.4). Cheap to call every frame: it
-    /// does something once.
+    /// ⭐ **Open the doorbell once the process exists**: a subscription on the native peer to the
+    /// output log's pages, which rings when one is written, and which is also what keeps the shell
+    /// from being hung up as idle (§5.4: a subscription overlapping `{log}/*`). ⛔ It was `{record}/*`,
+    /// which Am. 8 moved the log out of: it rang for nothing and kept nothing alive (12-15 (f)).
+    /// Cheap to call every frame: it does something once, again after a renew.
     pub fn attach_doorbell(&self, me: &dyn HostPeer) {
         let pattern = {
             let mut i = self.inner.borrow_mut();
-            let Some(at) = i.at.clone() else { return };
+            let Some(log) = i.output.as_ref().map(|f| f.log().to_string()) else { return };
             if i.doorbell_asked || !matches!(i.state, State::Running) {
                 return;
             }
             i.doorbell_asked = true;
-            format!("{at}/*")
+            format!("{log}/*")
         };
         let key = self.key;
         // ⭐ The page inside its notification where this host can (T2: ≈ 50 ms a keystroke), the
@@ -293,8 +310,11 @@ impl Session {
         });
     }
 
-    /// Read every `ms` while the shell runs. Ends with the session.
+    /// Read every `ms` while the shell runs, unless a timer read already is. Ends with the session.
     fn poll_while_running(&self, ms: u32) {
+        if std::mem::replace(&mut self.inner.borrow_mut().polling, true) {
+            return;
+        }
         let key = self.key;
         crate::adapters::entity::dispatch_ext::run_local(async move {
             loop {
@@ -374,11 +394,16 @@ impl Session {
                     return;
                 };
                 let read = read_output(&s.dispatch, &s.host, &log, from).await;
+                let mut refused = None;
                 let (printed, ended) = {
                     let mut i = s.inner.borrow_mut();
-                    let Inner { output, notice, .. } = &mut *i;
+                    let Inner { output, notice, refusals, .. } = &mut *i;
                     match (read, output.as_mut()) {
                         (Ok(r), Some(f)) => {
+                            *refusals = 0;
+                            if matches!(notice, Some(Notice::OutputRefused(_))) {
+                                *notice = None;
+                            }
                             if r.missed {
                                 *notice = Some(Notice::Missed);
                             }
@@ -387,6 +412,10 @@ impl Session {
                                 f.read_ended();
                             }
                             (bytes, r.ended)
+                        }
+                        (Err(e), _) if e.status() == Some(403) => {
+                            refused = Some(e.to_string());
+                            (Vec::new(), false)
                         }
                         (Err(e), _) => {
                             tracing::debug!(error = %e, "terminal: an output read failed; the next ring reads again");
@@ -403,6 +432,9 @@ impl Session {
                 if ended {
                     s.finish().await;
                 }
+                if let Some(why) = refused {
+                    s.refused(why).await;
+                }
                 let mut i = s.inner.borrow_mut();
                 if i.rung && matches!(i.state, State::Running) {
                     i.rung = false;
@@ -412,6 +444,26 @@ impl Session {
                 return;
             }
         });
+    }
+
+    /// ⭐ **A refused output read: renew, then say so.** A grant widened after this page connected
+    /// is presented only after `connect:renew` (core §4.4), and these reads do not go through the
+    /// app's ladder: so renew once, read again, and ask for the doorbell again; refused after that,
+    /// the pane says it (renewing again every [`RENEW_EVERY`] refusals, for a grant given later).
+    async fn refused(self: &Rc<Self>, why: String) {
+        let n = {
+            let mut i = self.inner.borrow_mut();
+            i.refusals += 1;
+            i.refusals
+        };
+        if n % RENEW_EVERY == 1 && self.dispatch.renew(self.host.clone()).await.is_ok() {
+            let mut i = self.inner.borrow_mut();
+            i.rung = true;
+            i.doorbell_asked = i.doorbell.is_some();
+            return;
+        }
+        self.inner.borrow_mut().notice = Some(Notice::OutputRefused(why));
+        (self.on_change)(Change::State);
     }
 
     /// The output log ended: the state says how, from the record.
@@ -424,16 +476,36 @@ impl Session {
             i.at.clone()
         };
         let Some(at) = at else { return };
-        let how = match read_record(&self.dispatch, &self.host, &at).await {
-            Ok(r) => client::ending(&r),
-            Err(_) => records::STATE_EXITED.to_string(),
-        };
+        let record = read_record(&self.dispatch, &self.host, &at).await.ok();
+        self.ended(record.as_ref());
+    }
+
+    /// ⭐ **The record is the truth, and the page asks it** when something says the shell may have
+    /// ended without the output log telling this pane: the peer answered an `input` with an ended
+    /// state, or a hangup was sent. Before this, a pane that missed the log's end said *Running*
+    /// forever, and *Hang up* did nothing (operator 12-15 (d)). Nothing moves while it runs.
+    async fn reconcile(self: &Rc<Self>) {
+        let Some(at) = self.inner.borrow().at.clone() else { return };
+        if let Ok(r) = read_record(&self.dispatch, &self.host, &at).await {
+            if r.state != records::STATE_RUNNING && r.state != records::STATE_STARTING {
+                self.ended(Some(&r));
+            }
+        }
+    }
+
+    /// The shell ended, as `record` says (`None`: it could not be read, so *exited*).
+    fn ended(&self, record: Option<&records::ProcessRecord>) {
+        let how = record.map_or_else(|| records::STATE_EXITED.to_string(), client::ending);
+        let idle = record.is_some_and(|r| r.ended_by.as_deref() == Some(records::ENDED_BY_HANGUP));
         let held = {
             let mut i = self.inner.borrow_mut();
             if !matches!(i.state, State::Running) {
                 return;
             }
             i.state = State::Ended(how);
+            if idle {
+                i.notice = Some(Notice::IdleHangup);
+            }
             i.doorbell.take()
         };
         drop(held); // unsubscribed with no borrow held
@@ -487,6 +559,7 @@ impl Session {
                 if let Some(n) = failed {
                     s.inner.borrow_mut().notice = Some(n);
                     (s.on_change)(Change::State);
+                    s.reconcile().await;
                     return;
                 }
                 s.flush_input();
@@ -532,13 +605,18 @@ impl Session {
         });
     }
 
-    /// Hang the shell up. The state moves when the peer's log says it ended.
+    /// Hang the shell up. The state moves when the peer's log says it ended, or, when the log's end
+    /// never reaches this pane (the shell had already ended), when the record does.
     pub fn hang_up(&self) {
         let Some(at) = self.inner.borrow().at.clone() else { return };
-        let (dispatch, host) = (self.dispatch.clone(), self.host.clone());
+        let (dispatch, host, key) = (self.dispatch.clone(), self.host.clone(), self.key);
         crate::adapters::entity::dispatch_ext::run_local(async move {
             if let Err(why) = hang_up(&dispatch, &host, &at).await {
                 tracing::warn!(%why, "terminal: the hangup was refused");
+            }
+            // The window still open (not a drop): read where the shell is.
+            if let Some(s) = SESSIONS.with(|m| m.borrow().get(&key).and_then(Weak::upgrade)) {
+                s.reconcile().await;
             }
         });
     }

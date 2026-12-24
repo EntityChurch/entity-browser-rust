@@ -295,6 +295,12 @@ pub fn run(args: &[String]) -> ExitCode {
     // gathers a sibling with no network at all.
     let gather_raw: Vec<String> =
         args.iter().filter_map(|a| a.strip_prefix("--gather=").map(str::to_string)).collect();
+    // `--repo=<dir>` or `--repo=<id>=<dir>` (repeatable), the fifth axis (`B-374`): each directory
+    // kept as one of the publisher's repositories and published with its history (REPOS §13.1);
+    // `adapters::storage::publisher_repos`. Only what is named is published.
+    let repo_raw: Vec<String> =
+        args.iter().filter_map(|a| a.strip_prefix("--repo=").map(str::to_string)).collect();
+    let repo_store: Option<PathBuf> = args.iter().find_map(|a| a.strip_prefix("--repo-store=").map(PathBuf::from));
     // `--prefix=<path>` is the per-peer hosting scope: everything (`.html`
     // projection, `.bin` content data, deployment-config origin) nests under
     // `{out}/{PREFIX}/…`. Empty (the default) = the domain root, byte-identical
@@ -374,6 +380,21 @@ pub fn run(args: &[String]) -> ExitCode {
     if site_source == SiteSource::None && site_shaped {
         eprintln!(
             "publish --no-sites: {} projects a site, and this publish declares none — drop one.",
+            if bare_root { "--bare-root" } else { "--html-only" }
+        );
+        return ExitCode::FAILURE;
+    }
+    use crate::adapters::storage::publisher_repos;
+    let repo_flags = match repo_raw.iter().map(|r| publisher_repos::parse_flag(r)).collect::<Result<Vec<_>, _>>() {
+        Ok(f) => f,
+        Err(e) => {
+            eprintln!("publish --repo: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    if !repo_flags.is_empty() && site_shaped {
+        eprintln!(
+            "publish --repo: a repository is published as entities, which {} does not emit — drop one.",
             if bare_root { "--bare-root" } else { "--html-only" }
         );
         return ExitCode::FAILURE;
@@ -592,8 +613,8 @@ pub fn run(args: &[String]) -> ExitCode {
         }
     };
 
-    let carries_nothing =
-        crate::domain::publish_axes::axes(&peer_id, &sites, &app_sets, feed.as_ref(), &mirrors)
+    let carries_nothing = repo_flags.is_empty()
+        && crate::domain::publish_axes::axes(&peer_id, &sites, &app_sets, feed.as_ref(), &mirrors, None)
             .iter()
             .all(|a| a.incoming() == 0);
     if sites.is_empty() && (site_shaped || carries_nothing) {
@@ -603,7 +624,7 @@ pub fn run(args: &[String]) -> ExitCode {
                 if bare_root { "--bare-root" } else { "--html-only" }
             );
         } else {
-            eprintln!("publish: peer {peer_id} carries no sites, apps or posts — nothing to publish.");
+            eprintln!("publish: peer {peer_id} carries no sites, apps, posts or repositories — nothing to publish.");
         }
         return ExitCode::FAILURE;
     }
@@ -704,6 +725,7 @@ pub fn run(args: &[String]) -> ExitCode {
             &app_sets,
             feed.as_ref(),
             &mirrors,
+            &repo_flags.iter().map(|f| f.id.as_str().to_string()).collect::<Vec<_>>(),
             !html_only,
         );
     }
@@ -737,6 +759,37 @@ pub fn run(args: &[String]) -> ExitCode {
                 apps_only,
             }
         });
+        let published_at = match published_at_arg(args) {
+            Ok(at) => at,
+            Err(e) => {
+                eprintln!("publish: {e}");
+                return ExitCode::FAILURE;
+            }
+        };
+        // The repositories are kept (a version when a directory changed) before the clean, so a
+        // repository that cannot be kept stops the publish with the projection untouched.
+        let repos = if repo_flags.is_empty() {
+            None
+        } else {
+            let now = published_at.unwrap_or_else(|| {
+                std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64)
+            });
+            let root = repo_store
+                .clone()
+                .unwrap_or_else(|| publisher_repos::default_root(&entity_sdk::peer_folders::data_root(None)));
+            match publisher_repos::keep_and_plan(&publisher_key, &root, &repo_flags, now) {
+                Ok(kept) => {
+                    for line in &kept.report {
+                        eprintln!("publish --repo: {line}");
+                    }
+                    Some(kept.publication)
+                }
+                Err(e) => {
+                    eprintln!("publish --repo: {e}");
+                    return ExitCode::FAILURE;
+                }
+            }
+        };
         run_projection(
             &out_dir,
             &peer_id,
@@ -748,15 +801,10 @@ pub fn run(args: &[String]) -> ExitCode {
             &app_sets,
             feed.as_ref(),
             &mirrors,
+            repos.as_ref(),
             publisher_key,
             strict_links,
-            match published_at_arg(args) {
-                Ok(at) => at,
-                Err(e) => {
-                    eprintln!("publish: {e}");
-                    return ExitCode::FAILURE;
-                }
-            },
+            published_at,
         )
     }
 }
@@ -1601,6 +1649,22 @@ fn projected_mirrors(out_dir: &Path, peer_id: &str, prefix: &str) -> usize {
 /// Counted, not named: an entry's key is the hex of its own content hash, so
 /// listing them would print 32 hashes where *"14 post(s)"* is the fact an
 /// operator can act on.
+/// The repositories already projected under `{out}/{prefix}/{peer}/app/repos/`: each directory there
+/// holding a `repo.bin` (§2's `app/repos/{id}/repo`), sorted.
+fn projected_repo_ids(out_dir: &Path, peer_id: &str, prefix: &str) -> Vec<String> {
+    let root = paths::prefixed_root(out_dir, prefix).join(peer_id).join(entity_sdk_repos::records::repos_key());
+    let mut ids: Vec<String> = std::fs::read_dir(&root)
+        .map(|d| {
+            d.flatten()
+                .filter(|e| e.path().join("repo.bin").is_file())
+                .map(|e| e.file_name().to_string_lossy().into_owned())
+                .collect()
+        })
+        .unwrap_or_default();
+    ids.sort();
+    ids
+}
+
 fn projected_feed_posts(out_dir: &Path, peer_id: &str, prefix: &str) -> usize {
     let root = paths::prefixed_root(out_dir, prefix)
         .join(peer_id)
@@ -2954,6 +3018,7 @@ fn run_plan(
     app_sets: &crate::domain::apps::ingest::IngestedSets,
     feed: Option<&crate::domain::feed::feed_tree::OwnedFeed>,
     mirrors: &[crate::domain::feed::feed_mirror::MirrorPlan],
+    repo_ids: &[String],
     emit_bin: bool,
 ) -> ExitCode {
     // Bare-root renders ONE site at the domain root and owns no `sites/{peer}/`
@@ -3086,7 +3151,34 @@ fn run_plan(
         0
     };
 
-    if removed.is_empty() && app_removed.is_empty() && feed_removed == 0 && mirrors_removed == 0
+    // The repositories (`B-374`), by id: the clean covers `{peer}/app/repos/**`, so one published
+    // before and not named now is no longer published, though the publisher's store still holds it.
+    let repos_removed: Vec<String> = if emit_bin {
+        let present = projected_repo_ids(out_dir, peer_id, prefix);
+        if !present.is_empty() || !repo_ids.is_empty() {
+            let gone: Vec<String> = present.iter().filter(|id| !repo_ids.contains(id)).cloned().collect();
+            eprintln!(
+                "publish --plan: {} repositor(ies) present, {} incoming — {} REMOVED",
+                present.len(),
+                repo_ids.len(),
+                gone.len()
+            );
+            for id in &gone {
+                eprintln!("publish --plan:   - repository {id}  (REMOVED — not named; pass --repo to keep it published)");
+            }
+            gone
+        } else {
+            Vec::new()
+        }
+    } else {
+        Vec::new()
+    };
+
+    if removed.is_empty()
+        && app_removed.is_empty()
+        && feed_removed == 0
+        && mirrors_removed == 0
+        && repos_removed.is_empty()
     {
         // ⭐ **The verdict, not just the counts.** A bare *"nothing would be
         // removed"* is the sentence the release-coordination seat's `B-5` is
@@ -3140,6 +3232,13 @@ fn run_plan(
                 crate::domain::feed::mirror_prefix()
             );
         }
+        if !repos_removed.is_empty() {
+            eprintln!(
+                "publish --plan: {} repositor(ies) would no longer be published. The clean covers \
+                 {peer_id}/app/repos/** — name each with --repo=<dir> to keep it.",
+                repos_removed.len()
+            );
+        }
         eprintln!("publish --plan: (exit {PLAN_DESTRUCTIVE_EXIT})");
         ExitCode::from(PLAN_DESTRUCTIVE_EXIT)
     }
@@ -3157,6 +3256,7 @@ fn run_projection(
     app_sets: &crate::domain::apps::ingest::IngestedSets,
     feed: Option<&crate::domain::feed::feed_tree::OwnedFeed>,
     mirrors: &[crate::domain::feed::feed_mirror::MirrorPlan],
+    repos: Option<&entity_sdk_repos::publish::Publication>,
     publisher_key: entity_crypto::Keypair,
     strict_links: bool,
     // `--published-at=<ms>`, or `None` for the wall clock — see
@@ -3344,7 +3444,7 @@ fn run_projection(
         // An axis with nothing to publish is not an error — most publishers use
         // one convention — so a `None` report line is silence, not a skip that
         // needs explaining.
-        for axis in crate::domain::publish_axes::axes(peer_id, sites, app_sets, feed, mirrors) {
+        for axis in crate::domain::publish_axes::axes(peer_id, sites, app_sets, feed, mirrors, repos) {
             match axis.project(out_dir, peer_id, prefix, &mut root) {
                 Ok(Some(line)) => println!("  {line}"),
                 Ok(None) => {}
@@ -9086,5 +9186,108 @@ mod tests {
         );
         // Unknown id → None.
         assert!(pick_bare_site(&sites, Some("ghost")).is_none());
+    }
+
+    // -----------------------------------------------------------------------
+    // The fifth axis — a repository, published statically (`B-374`).
+    // -----------------------------------------------------------------------
+
+    /// A published directory as an origin: `{origin}/{rel}` is `{dir}/{rel}`, absent is 404.
+    struct DirBin(PathBuf);
+
+    impl entity_sdk_port::fetch::BinSource for DirBin {
+        fn get(
+            &self,
+            url: String,
+            _: entity_sdk_port::fetch::Freshness,
+        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Vec<u8>, entity_sdk_port::fetch::PollError>>>> {
+            let path = self.0.join(url.trim_start_matches(REPO_ORIGIN).trim_start_matches('/'));
+            Box::pin(async move { std::fs::read(&path).map_err(|_| entity_sdk_port::fetch::PollError::NotFound(404)) })
+        }
+    }
+
+    const REPO_ORIGIN: &str = "https://repos.example";
+    const REPO_SEED: [u8; 32] = *b"a-publisher-of-one-repository-01";
+
+    fn repo_publish(out: &Path, store: &Path, extra: &[String]) -> ExitCode {
+        let mut args = vec![
+            "publish".to_string(),
+            out.display().to_string(),
+            "--no-sites".to_string(),
+            format!("--identity-seed={}", crate::base::vault_codec::seed_to_hex(&REPO_SEED)),
+            format!("--repo-store={}", store.display()),
+        ];
+        args.extend_from_slice(extra);
+        run(&args)
+    }
+
+    /// ⭐ `B-374`'s gate, REPOS C18's shape: a directory published with `--repo` reads back with **no
+    /// peer at all**, from the output directory as a static origin holding only the publisher's id —
+    /// the catalog, the record, the ref and the log through the signed root, the version, its files and
+    /// a file's bytes (more than one chunk) through the content route. A republish of the changed
+    /// directory publishes a version whose parent is the first, and a publish that leaves the
+    /// repository out is named by `--plan` as removing it.
+    #[test]
+    fn a_repository_published_statically_reads_back_with_no_peer_and_keeps_its_history() {
+        use entity_sdk_repos::{read, records::CatalogRow, source};
+        let tmp = tempfile::tempdir().unwrap();
+        let (out, store, src) = (tmp.path().join("out"), tmp.path().join("store"), tmp.path().join("demo"));
+        std::fs::create_dir_all(src.join("data")).unwrap();
+        std::fs::write(src.join("README.md"), "# one\n").unwrap();
+        let big: Vec<u8> = (0..1_300_000u32).map(|i| (i % 253) as u8).collect();
+        std::fs::write(src.join("data/big.bin"), &big).unwrap();
+        let repo_flag = format!("--repo={}", src.display());
+        assert_eq!(repo_publish(&out, &store, std::slice::from_ref(&repo_flag)), ExitCode::SUCCESS);
+
+        let peer = entity_crypto::Keypair::from_seed(REPO_SEED).peer_id().to_string();
+        let bin = std::rc::Rc::new(DirBin(out.clone()));
+        let read_back = |bin: std::rc::Rc<DirBin>| {
+            crate::domain::feed::feed_read::block_on(async {
+                // The window's road: one source, read from the publication (`entity_sdk_repos::source`).
+                let records = source::Source::Published(source::Published::new(REPO_ORIGIN, &peer, bin.clone()).unwrap());
+                let (_, rows) = read::catalog(&records).await.unwrap().expect("a published catalog");
+                let ids: Vec<String> = rows
+                    .iter()
+                    .filter_map(|r| match r {
+                        CatalogRow::Entry(e) => Some(e.id.as_str().to_string()),
+                        _ => None,
+                    })
+                    .collect();
+                assert_eq!(ids, ["demo"]);
+                let id = entity_sdk_repos::records::RepoId::new("demo").unwrap();
+                let repo = read::repo(&records, &id).await.unwrap().expect("the record");
+                let head = read::head(&records, &peer, &repo).await.unwrap().expect("the published branch");
+                let log = read::log(&records, &peer, &id, None).await.unwrap().expect("the log");
+                assert_eq!(log.entries.first().map(|e| e.version), Some(head), "the log's newest is the head");
+                assert!(
+                    log.entries[0].commit.as_ref().is_some_and(|c| c.may_name_the_author()),
+                    "its commit record is published with its signature"
+                );
+                let files = source::version(&records, &repo, &head).await.expect("the version reads from the origin");
+                let entity_local_files::BundleEntry::File { content, .. } = files.entries["data/big.bin"] else {
+                    panic!("a file: {:?}", files.entries.keys().collect::<Vec<_>>());
+                };
+                let bytes = source::file_bytes(&records, &repo, "data/big.bin", None, &content).await.expect("the bytes are served");
+                assert_eq!(bytes, big, "a file of more than one chunk, from the origin alone");
+                let origin = entity_sdk_repos::publish::Origin { bin: bin.as_ref(), origin: REPO_ORIGIN };
+                let parents = entity_sdk_repos::bundle::version_entry(&origin, &head).await.unwrap().parents;
+                (head, parents)
+            })
+        };
+        let (v1, parents) = read_back(bin.clone());
+        assert!(parents.is_empty(), "the first version has no parent");
+
+        std::fs::write(src.join("README.md"), "# two\n").unwrap();
+        assert_eq!(repo_publish(&out, &store, std::slice::from_ref(&repo_flag)), ExitCode::SUCCESS);
+        let (v2, parents) = read_back(bin);
+        assert_ne!(v2, v1);
+        assert_eq!(parents, vec![v1], "the republished version descends from the last one published");
+
+        // A publish carrying something else and not the repository: the plan names it as removed.
+        let seed = format!("--identity-seed={}", crate::base::vault_codec::seed_to_hex(&REPO_SEED));
+        let plan = ["publish", &out.display().to_string(), "--demo-sites", &seed, "--plan"].map(str::to_string);
+        assert_eq!(run(&plan), ExitCode::from(PLAN_DESTRUCTIVE_EXIT), "leaving the repository out removes it");
+        let kept = [&plan[..], std::slice::from_ref(&repo_flag), &[format!("--repo-store={}", store.display())]].concat();
+        assert_eq!(run(&kept), ExitCode::SUCCESS, "naming it again removes nothing");
     }
 }

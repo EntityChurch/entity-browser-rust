@@ -105,18 +105,15 @@ impl Drop for Pane {
     }
 }
 
-/// The short form of a peer id, for the status line.
-fn short(id: &str) -> String {
-    id.chars().take(12).collect()
-}
-
-/// Draw the window: the status line, then the screen of the open shell, if any.
+/// Draw the window: the status line, then the screen of the open shell, if any. `name` is how a
+/// peer is shown (`views::display_name`), never its key (operator 12-15 (d)).
 pub fn render(
     container: &Element,
     ctx: &DomCtx,
     session: Option<&Rc<Session>>,
     pane: &Rc<RefCell<Option<Rc<Pane>>>>,
     offers: &[Offer],
+    name: &dyn Fn(&str) -> String,
 ) {
     use crate::i18n::t;
     util::clear_children(container);
@@ -131,7 +128,7 @@ pub fn render(
             None => util::append(&body, &components::empty(&t("terminal.none", &[]))),
             Some(o) => {
                 let line = util::create_element("span");
-                util::set_text(&line, &t("terminal.on_host", &[("program", &o.program), ("peer", &short(&o.host))]));
+                util::set_text(&line, &t("terminal.on_host", &[("program", &o.program), ("peer", &name(&o.host))]));
                 util::append(&status, &line);
                 util::append(
                     &status,
@@ -147,7 +144,7 @@ pub fn render(
         },
         Some(s) => {
             let line = util::create_element("span");
-            util::set_text(&line, &t("terminal.on_host", &[("program", s.program()), ("peer", &short(s.host()))]));
+            util::set_text(&line, &t("terminal.on_host", &[("program", s.program()), ("peer", &name(s.host()))]));
             util::append(&status, &line);
             let state = s.state();
             let word = match &state {
@@ -195,6 +192,8 @@ pub fn render(
         let text = match notice {
             Notice::Missed => t("terminal.missed", &[]),
             Notice::InputFailed(why) => t("terminal.input_failed", &[("why", &why)]),
+            Notice::IdleHangup => t("terminal.idle_hangup", &[]),
+            Notice::OutputRefused(why) => t("terminal.output_refused", &[("why", &why)]),
         };
         util::append(&body, &components::hint_line(&text));
     }

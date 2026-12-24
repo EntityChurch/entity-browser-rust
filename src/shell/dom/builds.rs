@@ -1,0 +1,305 @@
+//! The Builds window's drawing (`crate::shell::views::builds`): one bar (whose builds · Refresh) above
+//! three bounded groups (S2): the runner the host offers, every run as a table (S7), and the run
+//! open, with the records about each of its outputs grouped by key.
+//!
+//! ⛔ **Judges nothing** (PACKAGE A5-1): every setting is printed as the record states it, *not
+//! stated* where it states none (A6-3), and no word here says *trusted* or *verified*.
+
+use entity_hash::Hash;
+use entity_sdk_workload::records::{Isolation, Offered, Run};
+use entity_sdk_workload::review::{Reading, Settings, UnderKey};
+use web_sys::Element;
+
+use crate::i18n::t;
+use crate::shell::dom::components::{self, ButtonKind};
+use crate::shell::dom::{theme, util, DomCtx};
+use crate::shell::views::builds::{Load, OpenRun, Records, State, HOST_EVENT, REFRESH_EVENT, RUN_EVENT};
+use crate::shell::views::repos::Whose;
+
+/// The first 12 characters of a hash, as every window shortens one.
+fn short(h: &Hash) -> String {
+    h.to_hex().chars().take(12).collect()
+}
+
+pub fn render(container: &Element, ctx: &DomCtx, state: &State, hosts: &[(String, Whose)], name: &dyn Fn(&str) -> String) {
+    util::clear_children(container);
+    let body = util::create_element("div");
+    util::set_attr(&body, "style", theme::BUILDS_BODY);
+    util::set_attr(&body, "data-field", "builds");
+    let bar = util::create_element_with_class("div", "fm-toolbar");
+    util::append(&bar, &host_pick(ctx, state, hosts, name));
+    util::append(&bar, &util::create_element_with_class("span", "fm-spacer"));
+    util::append(&bar, &components::button(ctx, &t("btn.refresh", &[]), ButtonKind::Secondary, REFRESH_EVENT));
+    util::append(&body, &bar);
+    let host = name(&state.host);
+    util::append(&body, &runner(&state.runner, &host));
+    util::append(&body, &runs(ctx, state, &host));
+    if let Some(open) = &state.open {
+        util::append(&body, &opened(state, open));
+    }
+    util::append(container, &body);
+}
+
+/// Whose builds: this device, the native peers it manages, the peers it is connected to.
+fn host_pick(ctx: &DomCtx, state: &State, hosts: &[(String, Whose)], name: &dyn Fn(&str) -> String) -> Element {
+    let labels: Vec<(String, String)> = hosts
+        .iter()
+        .map(|(pid, w)| {
+            let label = match w {
+                Whose::ThisDevice => t("sysoverview.card_device", &[]),
+                _ => name(pid),
+            };
+            (pid.clone(), label)
+        })
+        .collect();
+    let options: Vec<(&str, &str)> = labels.iter().map(|(p, l)| (p.as_str(), l.as_str())).collect();
+    let pick = components::select(ctx, &options, &state.host, HOST_EVENT);
+    util::set_attr(&pick, "aria-label", &t("builds.host", &[]));
+    util::set_attr(&pick, "data-field", "builds-host");
+    pick
+}
+
+/// The runner the host offers for containers, or that it offers none (RUNNER 15.2).
+fn runner(read: &Load<Option<Offered>>, host: &str) -> Element {
+    let card = components::card(&t("builds.runner", &[]));
+    util::set_attr(&card, "data-field", "builds-runner");
+    let line = match read {
+        Load::Loading => components::loading(&t("status.loading", &[])),
+        Load::Refused => components::error(&t("builds.refused", &[("host", host)])),
+        Load::Failed(why) => components::error(&t("builds.unreadable", &[("host", host), ("why", why)])),
+        Load::Ready(None) => components::empty(&t("builds.runner_none", &[("host", host)])),
+        Load::Ready(Some(o)) => {
+            let text = match &o.shown_by {
+                Some(run) => t("builds.runner_shown", &[("runner", &short(&o.runner)), ("run", &short(run))]),
+                None => t("builds.runner_offered", &[("runner", &short(&o.runner))]),
+            };
+            components::hint_line(&text)
+        }
+    };
+    util::append(&card, &line);
+    card
+}
+
+/// Every run, failed ones too (A4-1), newest first, each with the settings it ran under.
+fn runs(ctx: &DomCtx, state: &State, host: &str) -> Element {
+    let card = components::card(&t("builds.runs", &[]));
+    util::set_attr(&card, "data-field", "builds-runs");
+    let rows = match &state.runs {
+        Load::Loading => return with(card, components::loading(&t("status.loading", &[]))),
+        Load::Refused => return with(card, components::error(&t("builds.refused", &[("host", host)]))),
+        Load::Failed(why) => {
+            return with(card, components::error(&t("builds.unreadable", &[("host", host), ("why", why)])))
+        }
+        Load::Ready(rows) if rows.is_empty() => return with(card, components::empty(&t("builds.no_runs", &[("host", host)]))),
+        Load::Ready(rows) => rows,
+    };
+    let (table, tbody) = components::table(&[
+        &t("builds.col_instance", &[]),
+        &t("builds.col_run", &[]),
+        &t("builds.col_state", &[]),
+        &t("builds.col_settings", &[]),
+        "",
+    ]);
+    util::set_attr(&table, "data-field", "builds-run-table");
+    let open_at = state.open.as_ref().map(|o| o.at.as_str());
+    for r in rows {
+        let is_open = open_at == Some(r.at.as_str());
+        let (label, value) = if is_open { (t("btn.close", &[]), "") } else { (t("builds.show", &[]), r.at.as_str()) };
+        let row = components::tr(vec![
+            components::td_text(&r.instance),
+            components::td_mono(&r.run.id),
+            components::td_text(&ended(&r.run)),
+            components::td_text(&settings_of_run(&r.run)),
+            components::td(&components::button_value(ctx, &label, ButtonKind::Small, RUN_EVENT, value)),
+        ]);
+        util::set_attr(&row, "data-key", &format!("run|{}", r.at));
+        util::set_attr(&row, "data-field", "builds-run-row");
+        util::append(&tbody, &row);
+    }
+    util::append(&card, &table);
+    card
+}
+
+fn with(card: Element, child: Element) -> Element {
+    util::append(&card, &child);
+    card
+}
+
+/// A run's state, and how it ended when it has.
+fn ended(r: &Run) -> String {
+    let mut parts = vec![r.state.clone()];
+    if let Some(code) = r.exit_code {
+        parts.push(t("builds.exit", &[("code", &code.to_string())]));
+    }
+    if let Some(by) = &r.ended_by {
+        parts.push(t("builds.ended_by", &[("by", by)]));
+    }
+    if let Some(why) = &r.reason {
+        parts.push(why.clone());
+    }
+    parts.join(" · ") // i18n-ignore — a separator between localized phrases
+}
+
+fn yes_no(b: bool) -> String {
+    t(if b { "builds.yes" } else { "builds.no" }, &[])
+}
+
+fn stated(b: Option<bool>) -> String {
+    b.map(yes_no).unwrap_or_else(|| t("builds.not_stated", &[]))
+}
+
+fn isolation(i: Option<&Isolation>) -> String {
+    match i {
+        Some(i) => t(
+            "builds.isolation",
+            &[("network", &yes_no(i.network)), ("files", &yes_no(i.files)), ("privilege", &yes_no(i.privilege))],
+        ),
+        None => t("builds.not_stated", &[]),
+    }
+}
+
+/// PACKAGE A5-1's settings, as one line; `None` is *not stated* (A6-3).
+fn settings_line(sandbox: Option<bool>, hermetic: Option<bool>, iso: Option<&Isolation>, instance: Option<&str>) -> String {
+    t(
+        "builds.settings",
+        &[
+            ("sandbox", &stated(sandbox)),
+            ("hermetic", &stated(hermetic)),
+            ("isolation", &isolation(iso)),
+            ("instance", &instance.map(str::to_string).unwrap_or_else(|| t("builds.not_stated", &[]))),
+        ],
+    )
+}
+
+fn settings_of_run(r: &Run) -> String {
+    settings_line(Some(r.sandbox), Some(r.hermetic), Some(&r.isolation), Some(&r.instance))
+}
+
+/// The runner chain (RUNNER §4): each key with its hash, short.
+fn runner_chain(runner: &std::collections::BTreeMap<String, Hash>) -> String {
+    if runner.is_empty() {
+        return t("builds.not_stated", &[]);
+    }
+    runner.iter().map(|(k, h)| format!("{k} {}", short(h))).collect::<Vec<_>>().join(" · ") // i18n-ignore — keys and hashes
+}
+
+/// The run open: what it ran under, its inputs and outputs, and for each output the records about it.
+fn opened(state: &State, open: &OpenRun) -> Element {
+    let Some((_, row)) = state.open_row() else {
+        let card = components::card(&t("builds.run", &[]));
+        util::set_attr(&card, "data-field", "builds-open");
+        let what = match &state.runs {
+            Load::Ready(_) => components::empty(&t("builds.run_gone", &[])),
+            _ => components::loading(&t("status.loading", &[])),
+        };
+        util::append(&card, &what);
+        return card;
+    };
+    let card = components::card(&t("builds.run_named", &[("run", &row.run.id), ("instance", &row.instance)]));
+    util::set_attr(&card, "data-field", "builds-open");
+    util::set_attr(&card, "data-key", &format!("open|{}", open.at));
+    let r = &row.run;
+    let facts: Vec<(String, String)> = vec![
+        (t("builds.col_state", &[]), ended(r)),
+        (t("builds.col_settings", &[]), settings_of_run(r)),
+        (t("builds.system", &[]), r.system.clone()),
+        (t("builds.runner", &[]), runner_chain(&r.runner)),
+        (t("builds.description", &[]), r.description.to_hex()),
+        (t("builds.attempt", &[]), r.attempt.to_string()),
+    ];
+    let (table, tbody) = components::table(&["", ""]);
+    for (k, v) in facts {
+        util::append(&tbody, &components::tr(vec![components::td_text(&k), components::td_mono(&v)]));
+    }
+    for (n, h) in &r.inputs {
+        let k = t("builds.input", &[("name", n)]);
+        util::append(&tbody, &components::tr(vec![components::td_text(&k), components::td_mono(&h.to_hex())]));
+    }
+    if let Some(log) = &r.log {
+        util::append(&tbody, &components::tr(vec![components::td_text(&t("builds.log", &[])), components::td_mono(&log.to_hex())]));
+    }
+    util::append(&card, &table);
+    if r.outputs.is_empty() {
+        util::append(&card, &components::hint_line(&t("builds.no_outputs", &[])));
+    }
+    for (n, h) in &r.outputs {
+        util::append(&card, &components::subheading(&t("builds.output", &[("name", n), ("output", &short(h))])));
+        let read = open.records.get(n).cloned().unwrap_or(Load::Loading);
+        records(&card, &read, &state.host);
+    }
+    card
+}
+
+/// The records about one output, by key (§2.5): each key's outputs, with the records naming each and
+/// the settings every one of them was made under (A4-3).
+fn records(card: &Element, read: &Load<Records>, host: &str) {
+    let recs = match read {
+        Load::Loading => return util::append(card, &components::loading(&t("status.loading", &[]))),
+        Load::Refused => return util::append(card, &components::error(&t("builds.records_refused", &[]))),
+        Load::Failed(why) => {
+            return util::append(card, &components::error(&t("builds.unreadable", &[("host", host), ("why", why)])))
+        }
+        Load::Ready(r) => r,
+    };
+    for (at, why) in &recs.unreadable {
+        util::append(card, &components::error(&t("builds.record_unreadable", &[("at", at), ("why", why)])));
+    }
+    if recs.keys.is_empty() && recs.unreadable.is_empty() {
+        return util::append(card, &components::empty(&t("builds.no_records", &[])));
+    }
+    for under in &recs.keys {
+        key_group(card, under);
+    }
+}
+
+fn key_group(card: &Element, under: &UnderKey) {
+    let k = &under.key;
+    let key = t(
+        "builds.key",
+        &[
+            ("format", &k.format),
+            ("request", &short(&k.request)),
+            ("target", if k.target.is_empty() { "—" } else { &k.target }), // i18n-ignore — an empty value
+            ("inputs", &k.inputs.len().to_string()),
+        ],
+    );
+    let line = components::hint_line(&key);
+    util::set_attr(&line, "data-field", "builds-key");
+    util::append(card, &line);
+    if under.reading() == Reading::SeveralOutputs {
+        let n = under.outputs.len().to_string();
+        let note = components::notice(&t("builds.several_outputs", &[("n", &n)]));
+        util::set_attr(&note, "data-field", "builds-several");
+        util::append(card, &note);
+    }
+    for (attested, records) in &under.outputs {
+        let summary = t(
+            "builds.output_records",
+            &[
+                ("output", &short(attested)),
+                ("records", &records.len().to_string()),
+                ("parties", &under.parties(attested).len().to_string()),
+            ],
+        );
+        util::append(card, &components::hint_line(&summary));
+        let (table, tbody) = components::table(&[
+            &t("builds.col_by", &[]),
+            &t("builds.system", &[]),
+            &t("builds.col_settings", &[]),
+            &t("builds.runner", &[]),
+        ]);
+        util::set_attr(&table, "data-field", "builds-records");
+        for p in records {
+            let s: &Settings = &p.settings;
+            let row = components::tr(vec![
+                components::td_mono(&short(&p.attesting)),
+                components::td_text(s.system.as_deref().unwrap_or(&t("builds.not_stated", &[]))),
+                components::td_text(&settings_line(s.sandbox, s.hermetic, s.isolation.as_ref(), s.instance.as_deref())),
+                components::td_mono(&runner_chain(&s.runner)),
+            ]);
+            util::set_attr(&row, "data-key", &format!("rec|{}", p.record.to_hex()));
+            util::append(&tbody, &row);
+        }
+        util::append(card, &table);
+    }
+}

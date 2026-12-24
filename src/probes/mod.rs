@@ -83,3 +83,7 @@ mod gpin4_joint_fixture;
 /// independent sequences. Tests only; the fix is `core/peer`'s.
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod multi_device_sequence;
+/// ⏱ **What one pass over a published feed costs, in requests**, cold and warm (operator 12-15 (d): a
+/// followed feed took 20–30 s to show). A measurement; the fix is core-rust's. Tests only.
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod feed_pass_cost;

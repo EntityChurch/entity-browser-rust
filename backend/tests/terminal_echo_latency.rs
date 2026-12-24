@@ -12,8 +12,8 @@
 //! same road a CLI would take. One shell per cut (the bridge's terminal default, 30 ms, and its
 //! floor, 10 ms), and on each, two ways of seeing the echo:
 //!
-//! - **pane** — what `domain::terminal::Session` does today: a subscription on `{record}/*` that
-//!   carries no payload, then the head, then each new page, one read at a time;
+//! - **pane** — what `domain::terminal::Session` did before T-1's doorbell fix: a subscription that
+//!   carries no payload (on `{log}/*` since 12-15 (f); `{record}/*`, which Am. 8 moved the log out of, before), then the head, then each new page, one read at a time;
 //! - **payload** — what the process proposal §5.2 specifies: a subscription on the output with
 //!   `include_payload`, where the page arrives inside the notification.
 //!
@@ -191,7 +191,7 @@ fn summary(name: &str, mut v: Vec<Duration>) -> String {
 async fn measure_pane(who: &PeerContext, b: &str, shell: &mut Shell) -> Vec<String> {
     let (tx, mut rx) = mpsc::unbounded_channel::<Instant>();
     let _held = who
-        .subscribe_at_with_options(b.to_string(), format!("{}/*", shell.at), SubscribeOptions::default(), move |_ev| {
+        .subscribe_at_with_options(b.to_string(), format!("{}/*", shell.log), SubscribeOptions::default(), move |_ev| {
             let _ = tx.send(Instant::now());
         })
         .await
@@ -292,7 +292,7 @@ async fn measure_shared(who: &Arc<PeerContext>, b: &str, shell: &mut Shell) -> V
         let _ = tx.send((Instant::now(), path, entity));
     });
     let _held = port
-        .subscribe_remote_payload(b, format!("{}/*", shell.at), ring, false)
+        .subscribe_remote_payload(b, format!("{}/*", shell.log), ring, false)
         .expect("a native port subscribes with the payload")
         .await
         .expect("subscribed");

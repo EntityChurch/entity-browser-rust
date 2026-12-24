@@ -13,6 +13,8 @@ pub mod peer_supersession;
 pub mod event_log_writer;
 pub mod peer_registry;
 pub mod persistence;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod publisher_repos;
 #[cfg(target_arch = "wasm32")]
 pub mod opfs_cleanup;
 #[cfg(target_arch = "wasm32")]

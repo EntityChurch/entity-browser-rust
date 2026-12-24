@@ -252,6 +252,13 @@ CANARIES = {
          [("append", "src/shell/views/settings/mod.rs",
            "\nfn lint_canary(d: DispatchHandle) { act(async move { super::local_verb(&d).await }, |_| {}); }\n")],
          "act-local"),
+        # 12-16 (b): `use a::b::{self}` now binds `b`, so an SDK op imported that way passes. A window's
+        # own module imported the same way must still read as local.
+        ("act around a window module imported by `{self}`",
+         [("append", "src/shell/views/settings/mod.rs",
+           "\nuse crate::shell::views::{self as lint_views};\n"
+           "fn lint_canary(d: DispatchHandle) { act(async move { lint_views::local_verb(&d).await }, |_| {}); }\n")],
+         "act-local"),
         ("a handle taken in the composition root",
          [("new", "src/shell/app/" + C, "fn lint_canary(peers: &Peers) { let _ = peers.primary_dispatch_handle(); }\n")],
          C),

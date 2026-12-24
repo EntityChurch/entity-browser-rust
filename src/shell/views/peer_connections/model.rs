@@ -692,6 +692,11 @@ impl PeerConnectionsModel {
             let mut folds = self.folds.lock().unwrap();
             (*folds.setup.get_or_insert(st.setup.unwrap_or(in_force.is_none())), st.earlier)
         };
+        let full_access = self.full_access.lock().unwrap().clone();
+        let full_access_name = full_access.as_ref().map_or_else(String::new, |f| {
+            let (FullAccess::Giving(p) | FullAccess::Given(p) | FullAccess::Failed(p, _)) = f;
+            crate::shell::views::display_name(peers, p)
+        });
         PeerConnectionsOutput {
             window_id: self.window_id,
             bound_peer,
@@ -725,22 +730,22 @@ impl PeerConnectionsModel {
                 name: crate::shell::views::display_name(peers, &peer),
                 peer,
             }),
-            full_access: self.full_access.lock().unwrap().clone(),
+            full_access_name,
+            full_access,
         }
     }
 
-    /// ⭐ **Give the peer of a Requests row what this window holds on its native peer**
-    /// (`entity_browser_host_settings::access`). `value` is `"{host}\x1f{peer}"`. `dirty` redraws on the
-    /// answer.
+    /// ⭐ **Ask the native peer to give the peer of a Requests row full access**: what this window's
+    /// peer holds there, kept current by that peer (`entity_browser_host_settings::access`). `value`
+    /// is `"{host}\x1f{peer}"`. `dirty` redraws on the answer.
     pub fn give_full_access(&self, peers: &Peers, value: &str, dirty: crate::adapters::entity::window_watch::DirtyFlag) {
         let Some((host, peer)) = value.split_once('\u{1f}') else { return };
         // The system peer's handle: the peer B's manager grant names.
         let Some(d) = peers.primary_dispatch_handle() else { return };
-        let me = d.local_peer_id();
         *self.full_access.lock().unwrap() = Some(FullAccess::Giving(peer.to_string()));
         let (host, slot, given, peer) = (host.to_string(), self.full_access.clone(), peer.to_string(), peer.to_string());
         crate::shell::windowing::act::act(
-            async move { entity_browser_host_settings::access::give_full_access(&d, &host, &me, &given).await },
+            async move { entity_browser_host_settings::access::give_full_access(&d, &host, &given).await },
             move |r| {
                 if let Err(why) = &r {
                     tracing::warn!(peer = %peer, error = %why, "full access: not given");

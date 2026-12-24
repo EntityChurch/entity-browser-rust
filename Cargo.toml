@@ -233,6 +233,8 @@ entity-sdk-site = { path = "../entity-core-rust/bindings/sdk-conventions/site" }
 entity-sdk-program = { path = "../entity-core-rust/bindings/sdk-conventions/program" }
 # The Repositories window (`B-374`): the repository ops the `repo` verb calls (APP-CONVENTION-REPOS).
 entity-sdk-repos = { path = "../entity-core-rust/bindings/sdk-conventions/repos" }
+# The Builds window (`B-381`): the `host/workload` client and `review`, the same the `workload` verb calls.
+entity-sdk-workload = { path = "../entity-core-rust/bindings/sdk-conventions/workload" }
 
 # async-trait for the SDK's L1 delivery Handler impl (same crate as entity-core)
 async-trait = "0.1"
@@ -325,6 +327,8 @@ entity-sdk-site = { path = "../entity-core-rust/bindings/sdk-conventions/site", 
 # never enables it.
 entity-sdk-dispatch = { path = "../entity-core-rust/bindings/sdk-conventions/dispatch", features = ["test-rig"] }
 entity-sdk-files = { path = "../entity-core-rust/bindings/sdk-conventions/files", features = ["test-rig"] }
+# A build record, made by hand: the Builds window keeps one it cannot read (`views/builds`).
+entity-attestation = { path = "../entity-core-rust/extensions/attestation" }
 # The write engine's race seam (`entity_sdk_port::write::race`), which every `B-178` row drives its
 # production rewrite through. Dev-only, as above.
 entity-sdk-port = { path = "../entity-core-rust/bindings/sdk-conventions/port", features = ["test-rig"] }
@@ -374,6 +378,10 @@ serde_json = "1"
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync"] }
+# `B-374`: `publish --repo` keeps the publisher's repositories in a durable store between publishes
+# (`adapters::storage::publisher_repos`), built as B builds its own (`PeerContextBuilder::sqlite`).
+# The SDK's own feature, so it is named here: the kernel's alone leaves the builder without it.
+entity-sdk = { path = "../entity-core-rust/bindings/sdk", default-features = false, features = ["sqlite"] }
 # B14 — the signed root over a static publish (`content_site/signed_root.rs`).
 # `entity-wire` is the 3-key codec the manifest must be encoded in
 # (`verify_signed_root` reads its `content_hash`, which the bare hashable form

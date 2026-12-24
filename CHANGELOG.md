@@ -31,6 +31,20 @@ downloading the artifact.
 - **Files:** a link is shown as *name — link → target* and is never followed
   silently. A file whose size is not known yet says *not here yet* instead of
   showing 0 bytes. Moving a file to another folder keeps its date and type.
+- **A Repositories window.** Browse a peer's repositories: its list of them, each
+  repository's versions with who made each, its folders as a tree, and a file with
+  its language's colours. It reads this device, the native peer, a peer you are
+  connected to, or a publisher this deployment lists, from its static publication
+  (the window says which). *Compare with…* lists what changed between two versions
+  and shows a changed file as a diff. Found by name through the Registry Browser's
+  *Browse their repositories*.
+- **Publishing a repository statically:** `entity-browser publish --repo=<dir>`
+  (repeatable; `make … PUBLISH_REPOS='<dir> …'`) publishes each named directory as a
+  repository, a git checkout as its git sees it (ignored build output is never
+  copied, not even to stage it), with its history: a version only
+  when the files changed. Only what you name is published, and `--plan` warns when
+  a publish would stop publishing one. `--repo-store=<dir>` sets where the history
+  is kept between publishes.
 - **Shared folders:** a folder's merge rule (*keep both* or *let me choose*)
   travels with the folder. When both sides edit the same file at once, the
   earlier version can still be opened from the folder.
@@ -64,6 +78,18 @@ downloading the artifact.
   code. Nothing visible changes.
 
 ### Fixed
+
+- **Feed: a followed feed opens at once when nothing new was posted.** Opening
+  it asked the publisher's site for every post again, one after another, which
+  took 20 to 30 seconds on a real site. Now it checks one signed record and
+  stops, and a first read makes about half the requests it did.
+- **Desktop: a terminal opened from a browser shows what the shell prints.**
+  Giving a browser full access now stays current when the desktop is updated
+  or restarted, where before the browser kept the access it was given at the
+  time and lost new parts of it, such as reading a terminal's output. A
+  terminal left alone for a minute is no longer closed as idle while its
+  window is open, and if the desktop refuses to show a terminal's output, the
+  window says so instead of staying blank.
 
 - A file stored by 0.11.0 or earlier downloads again. It had been refused as
   *malformed blob, no sizes*. On first start, the files in your own folders are

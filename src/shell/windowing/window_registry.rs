@@ -81,6 +81,7 @@ pub fn standard_window_types() -> Vec<WindowType> {
         ThemeEditorWindow::window_type(),
         crate::shell::views::terminal::TerminalWindow::window_type(),
         crate::shell::views::repos::ReposWindow::window_type(),
+        crate::shell::views::builds::BuildsWindow::window_type(),
     ]
 }
 
@@ -129,6 +130,8 @@ pub fn window_groups() -> Vec<(WindowCategory, Vec<&'static str>)> {
                 // ⭐ A repository is a kind beside sites and the feed (operator 12-13 (c), `B-374`):
                 // any peer's, read live, mostly a reader.
                 "Repositories",
+                // ⭐ What a host built from them, every run with its settings (`B-381`).
+                "Builds",
                 // Knowledge Base left the menu 2026-12-02 (`B-256`); still
                 // registered — see the tests' `RETIRED_WINDOW_TYPES`.
             ],
@@ -243,7 +246,8 @@ mod tests {
         // window of its own (the operator, 12-03 (f)).
         // 30 → 31: Terminal — a shell on a native peer over `host/process` (`B-375`).
         // 31 → 32: Repositories — any peer's repositories, read live (`B-374`).
-        assert_eq!(meta.len(), 32, "the standard roster is 32 windows");
+        // 32 → 33: Builds — what a host built and ran, every run with its settings (`B-381`).
+        assert_eq!(meta.len(), 33, "the standard roster is 33 windows");
         // **System-scoped, and it was already so while it sat in the Apps &
         // Content menu.** A registry pin is deployment infrastructure read from
         // the durable `SessionConfig`, not a property of whichever peer a window

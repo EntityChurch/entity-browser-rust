@@ -6,6 +6,14 @@
 //! this one is connected to. Every read is a typed op in an `entity-sdk-*` crate, the SAME the `repo`
 //! verb calls (`read` for the catalog, head and log; `live::file_bytes` for a file, through the file).
 //!
+//! ⭐ **And any peer that publishes statically** (REPOS §13.1, `B-374`): a peer this deployment's origin
+//! registry names (`origins::list_origins`) is read from its published origin when it is not reachable
+//! live (DX §6.2's order: live first). The same `read` ops, over the signed root
+//! (`entity_sdk_feed::origin::OriginFeedSource`), and a version from the content route
+//! (`bundle::version_files_in`), so a published repository is browsed as a live one is. The window
+//! says which source answered (workflow C6). A published version is read whole: a static origin
+//! answers no listing, and §13a's listing records have no writer yet.
+//!
 //! ⛔ **A folder at a time, never the whole version** (operator 12-15: *"wtf do you load every file
 //! in one fell swoop"*). The head's files are bound in the publisher's tree under the repository's
 //! prefix, so a folder is one `system/tree` listing (`remote_read::list_children_at`) and a file is one
@@ -33,6 +41,7 @@ use entity_hash::Hash;
 use entity_local_files::BundleEntry;
 use entity_sdk_repos::bundle::VersionFiles;
 use entity_sdk_repos::read::LogView;
+use entity_sdk_repos::source::{Side, Source};
 use entity_sdk_repos::records::{CatalogRow, Repo, RepoId};
 
 use crate::adapters::entity::peers::Peers;
@@ -54,8 +63,12 @@ pub const VERSION_EVENT: &str = "repos_version";
 pub const FOLDER_EVENT: &str = "repos_folder";
 /// Show a file. `value`: its path in the version.
 pub const FILE_EVENT: &str = "repos_file";
+/// Compare the version shown with another. `value`: its hash, hex, or `""` to stop comparing.
+pub const COMPARE_EVENT: &str = "repos_compare";
 /// Read everything shown again (another peer's repository changes with no signal here).
 pub const REFRESH_EVENT: &str = "repos_refresh";
+/// Build the version shown on the repository's peer, from its build file (`B-381`). No value.
+pub const BUILD_EVENT: &str = "repos_build";
 
 /// A file larger than this is not drawn in the viewer: named, with its size.
 pub const VIEW_LIMIT: usize = 2 * 1024 * 1024;
@@ -76,8 +89,24 @@ pub enum Shown {
     Binary(usize),
     /// Over [`VIEW_LIMIT`].
     TooLarge(usize),
+    /// Two versions of a file too far apart to compare line by line (`diff::MAX_EDITS`).
+    TooDifferent,
     /// A link (§2.2): never followed.
     Link(String),
+    /// ⛔ **A side only an older version names, which the peer read live did not serve** (operator
+    /// 12-15 (d): every `~` and `-` in a compare read *"the holder did not serve these bytes"*). A
+    /// peer with REPOS Am. 9 serves any version's file (`get-version-request`, 13f.1), so this is
+    /// what a peer without it answers, or one that never admitted those bytes (13f.2). Carries the
+    /// current side's text when there is one, so a changed file still shows what it is now.
+    OlderNotServed(Option<String>),
+}
+
+/// ⭐ **Which side of a change a peer read live serves without Am. 9**: the one its head binds at the
+/// path. Asked only after the version road was refused (`Road::diff`).
+/// `head` is the blob the head names there (`None`: the head has no file there). A side that is
+/// absent (an added file's `from`, a removed one's `to`) needs nothing served.
+pub fn unserved_live(side: Option<Hash>, head: Option<Hash>) -> bool {
+    side.is_some() && side != head
 }
 
 impl Shown {
@@ -122,12 +151,63 @@ pub struct Opened {
     pub expanded: BTreeSet<String>,
     /// The file open beside the tree.
     pub file: Option<(String, Load<Shown>)>,
+    /// ⭐ **Comparing the version shown with another** (operator 12-15 (c): *"diff between two versions
+    /// would be useful"*): the paths that differ (`entity_sdk_repos::diff::between`), and a changed
+    /// file opened as its line diff.
+    pub compare: Option<Compare>,
+    /// ⭐ **A build of the version shown, asked from here** (`B-381`, arch `-16-b`): its build file
+    /// read, described and supplied in an apply on the repository's peer (`entity_sdk_repos::build`).
+    pub build: Option<Building>,
+}
+
+/// A build asked from this window, as far as it has got.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Building {
+    Starting,
+    Started(entity_sdk_repos::build::Started),
+    /// The version holds no `.entity/build.toml`.
+    NoBuildFile,
+    Failed(String),
+}
+
+impl Opened {
+    /// ⭐ **Whether the version shown may hold a build file**, from what has been read: an older
+    /// version's files name it; the head's top folder names `.entity/`, and what is inside is the
+    /// build's to find out (a version without the file is answered as such, never guessed at).
+    pub fn may_build(&self) -> bool {
+        let dir = entity_sdk_repos::build::BUILD_FILE.split('/').next().unwrap_or_default();
+        match (&self.whole, self.folders.get("")) {
+            (Some(Load::Ready(v)), _) => v.entries.contains_key(entity_sdk_repos::build::BUILD_FILE),
+            (None, Some(Load::Ready(top))) => top.iter().any(|c| c.folder && c.name == dir),
+            _ => false,
+        }
+    }
+}
+
+/// The version compared against, and what differs between it and the version shown.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Compare {
+    pub against: Hash,
+    /// `against`'s files, then the shown version's, each read whole.
+    pub sides: (Load<VersionFiles>, Load<VersionFiles>),
+}
+
+impl Compare {
+    /// The paths that differ, once both sides are read.
+    pub fn changes(&self) -> Option<BTreeMap<String, entity_sdk_repos::diff::Change>> {
+        match &self.sides {
+            (Load::Ready(a), Load::Ready(b)) => Some(entity_sdk_repos::diff::between(a, b)),
+            _ => None,
+        }
+    }
 }
 
 /// What the window shows. One peer's repositories at a time.
 #[derive(Debug, Clone, PartialEq)]
 pub struct State {
     pub whose: String,
+    /// The origin `whose` is read from, when it is read from its publication; `None`: live.
+    pub origin: Option<String>,
     pub catalog: Load<Option<Vec<CatalogRow>>>,
     pub opened: Option<Opened>,
 }
@@ -157,6 +237,14 @@ pub fn publishers(peers: &Peers, system_pid: &str) -> Vec<(String, Whose)> {
             out.push((remote, Whose::Connected));
         }
     }
+    // A peer that publishes, where this host can fetch (the page; natively there is no reader).
+    if entity_sdk_port::port::HostPeer::bytes(&peers.folder_peer(system_pid)).is_some() {
+        for (peer, _) in crate::domain::content_site::origins::list_origins(peers, system_pid) {
+            if !out.iter().any(|(p, _)| *p == peer) {
+                out.push((peer, Whose::Published));
+            }
+        }
+    }
     out
 }
 
@@ -166,6 +254,8 @@ pub enum Whose {
     ThisDevice,
     NativePeer,
     Connected,
+    /// Read from its published origin.
+    Published,
 }
 
 /// Where `repo`'s files are bound on `whose`: the versioned prefix as a directory
@@ -220,6 +310,7 @@ impl ReposWindow {
                     watch: WindowWatch::new(),
                     state: Rc::new(RefCell::new(State {
                         whose: sys.clone(),
+                        origin: None,
                         catalog: Load::Loading,
                         opened: None,
                     })),
@@ -248,11 +339,28 @@ impl ReposWindow {
         }
     }
 
-    /// The road every read takes: the system peer's handle, and the publisher's records over it.
+    /// The road every read takes: the system peer's handle, and the publisher's records over it, live
+    /// or from its publication.
     fn road(&self, peers: &Peers) -> Option<Road> {
         let d = peers.dispatch_handle(&self.peer_id)?;
-        let whose = self.state.borrow().whose.clone();
-        Some(Road { records: entity_sdk_repos::live::source(&d, &whose), d, whose, state: self.state.clone(), dirty: self.watch.flag() })
+        let (whose, origin) = {
+            let s = self.state.borrow();
+            (s.whose.clone(), s.origin.clone())
+        };
+        let records = match origin {
+            None => Source::Live(entity_sdk_repos::live::source(&d, &whose)),
+            Some(origin) => {
+                let bin = entity_sdk_port::port::HostPeer::bytes(&peers.folder_peer(&self.peer_id))?;
+                match entity_sdk_repos::source::Published::new(&origin, &whose, bin) {
+                    Ok(p) => Source::Published(p),
+                    Err(why) => {
+                        self.state.borrow_mut().catalog = Load::Failed(why);
+                        return None;
+                    }
+                }
+            }
+        };
+        Some(Road { records, d, whose, state: self.state.clone(), dirty: self.watch.flag() })
     }
 
     fn load_catalog(&mut self, peers: &Peers) {
@@ -284,6 +392,8 @@ impl ReposWindow {
             folders: BTreeMap::new(),
             expanded: BTreeSet::new(),
             file: None,
+            compare: None,
+            build: None,
         });
         self.watch.mark_dirty();
         let Some(r) = self.road(peers) else { return };
@@ -298,6 +408,20 @@ impl ReposWindow {
             r.log(&id);
             r.head(&id, repo);
         });
+    }
+
+    /// **Show `whose`'s repositories**: live when this peer reaches it, else from its publication (DX
+    /// §6.2's order), else live anyway, so the refusal says why.
+    fn pick(&mut self, peers: &Peers, whose: &str) {
+        let live = publishers(peers, &self.peer_id).iter().any(|(p, w)| p == whose && *w != Whose::Published);
+        let origin = (!live).then(|| crate::domain::content_site::origins::get_origin(peers, &self.peer_id, whose)).flatten();
+        {
+            let mut s = self.state.borrow_mut();
+            s.whose = whose.to_string();
+            s.origin = origin;
+            s.opened = None;
+        }
+        self.load_catalog(peers);
     }
 
     /// The open repository, its id and record, when it has been read.
@@ -315,6 +439,8 @@ impl ReposWindow {
             let Some(o) = s.opened.as_mut() else { return };
             o.version = Some(v);
             o.file = None;
+            o.compare = None;
+            o.build = None;
             o.folders.clear();
             o.expanded.clear();
             o.whole = if o.head == Some(v) { None } else { Some(Load::Loading) };
@@ -322,11 +448,44 @@ impl ReposWindow {
         };
         self.watch.mark_dirty();
         let Some(r) = self.road(peers) else { return };
-        if head {
+        if head && !r.published() {
             r.list(&id, &repo, String::new());
         } else {
+            set_opened(&self.state, &id, |o| o.whole = Some(Load::Loading));
             r.whole(&id, repo, v);
         }
+    }
+
+    /// ⭐ **Build the version shown on the repository's peer** (`B-381`): its build file read here and
+    /// supplied (`entity_sdk_repos::build::start`, the op `repo build` calls). Each press is its own
+    /// build: a fresh key.
+    fn build(&mut self, peers: &Peers) {
+        let Some((id, repo)) = self.opened_repo() else { return };
+        let Some(version) = self.state.borrow().opened.as_ref().and_then(|o| o.version) else { return };
+        let Some(r) = self.road(peers) else { return };
+        if r.published() {
+            return;
+        }
+        set_opened(&self.state, &id, |o| o.build = Some(Building::Starting));
+        self.watch.mark_dirty();
+        let (d, author) = (r.d.clone(), r.whose.clone());
+        let key = entity_sdk_process::client::fresh_key("window");
+        act(
+            async move { entity_sdk_repos::build::start(&d, &author, &repo, &version, &key).await },
+            move |done| {
+                let building = match done {
+                    Ok(s) => Building::Started(s),
+                    Err(entity_sdk_repos::build::BuildError::NoBuildFile) => Building::NoBuildFile,
+                    Err(e) => Building::Failed(e.to_string()),
+                };
+                // Only while the same version is still shown.
+                r.set(&id, |o| {
+                    if o.version == Some(version) {
+                        o.build = Some(building);
+                    }
+                });
+            },
+        );
     }
 
     /// Open a folder in the tree, reading it the first time; or close it.
@@ -359,7 +518,62 @@ impl ReposWindow {
         }
     }
 
+    /// Compare the version shown with `against`: both read whole, from wherever this publisher is read.
+    fn compare(&mut self, peers: &Peers, against: Option<Hash>) {
+        let Some((id, repo)) = self.opened_repo() else { return };
+        let shown = {
+            let mut s = self.state.borrow_mut();
+            let Some(o) = s.opened.as_mut() else { return };
+            o.file = None;
+            o.compare = against.map(|a| Compare { against: a, sides: (Load::Loading, Load::Loading) });
+            o.version
+        };
+        self.watch.mark_dirty();
+        let (Some(a), Some(b), Some(r)) = (against, shown, self.road(peers)) else { return };
+        for (v, first) in [(a, true), (b, false)] {
+            let (r2, id2, src, asked) = (r.clone(), id.clone(), r.records.clone(), repo.clone());
+            act(async move { entity_sdk_repos::source::version(&src, &asked, &v).await }, move |read| {
+                r2.set(&id2, |o| {
+                    let Some(c) = o.compare.as_mut().filter(|c| c.against == a && o.version == Some(b)) else { return };
+                    let side = if first { &mut c.sides.0 } else { &mut c.sides.1 };
+                    *side = match read {
+                        Ok(f) => Load::Ready(f),
+                        Err(e) => Load::Failed(e.to_string()),
+                    };
+                })
+            });
+        }
+    }
+
+    /// A changed file while comparing: both sides' bytes, then their line diff.
+    fn show_change(&mut self, peers: &Peers, rel: String) {
+        let Some((id, repo)) = self.opened_repo() else { return };
+        let sides = {
+            let mut s = self.state.borrow_mut();
+            let Some(o) = s.opened.as_mut() else { return };
+            let Some(c) = &o.compare else { return };
+            let content = |side: &Load<VersionFiles>| match side {
+                Load::Ready(f) => match f.entries.get(&rel) {
+                    Some(BundleEntry::File { content, .. }) => Some(*content),
+                    _ => None,
+                },
+                _ => None,
+            };
+            // Each side is read at its own version (REPOS 13f.1): `against`, and the version shown.
+            let at = |version: Option<Hash>, blob: Option<Hash>| Some(Side { version: version?, blob: blob? });
+            let sides = (at(Some(c.against), content(&c.sides.0)), at(o.version, content(&c.sides.1)));
+            o.file = Some((rel.clone(), Load::Loading));
+            sides
+        };
+        self.watch.mark_dirty();
+        let Some(r) = self.road(peers) else { return };
+        r.diff(&id, repo, rel, sides.0, sides.1);
+    }
+
     fn show_file(&mut self, peers: &Peers, rel: String) {
+        if self.state.borrow().opened.as_ref().is_some_and(|o| o.compare.is_some()) {
+            return self.show_change(peers, rel);
+        }
         let Some((id, repo)) = self.opened_repo() else { return };
         // An older version names its file's blob; the head's is read from its entry, there and then.
         let content = {
@@ -374,12 +588,13 @@ impl ReposWindow {
                 None => None,
             };
             o.file = Some((rel.clone(), Load::Loading));
-            content
+            (content, o.version)
         };
+        let (content, version) = content;
         self.watch.mark_dirty();
         let Some(r) = self.road(peers) else { return };
         match content {
-            Some(c) => r.bytes(&id, repo, rel, c),
+            Some(c) => r.older_bytes(&id, repo, rel, version, c),
             None => r.entry(&id, repo, rel),
         }
     }
@@ -391,12 +606,108 @@ impl ReposWindow {
 struct Road {
     d: crate::adapters::entity::dispatch_handle::DispatchHandle,
     whose: String,
-    records: entity_sdk_repos::live::Live,
+    records: Source,
     state: Rc<RefCell<State>>,
     dirty: crate::adapters::entity::window_watch::DirtyFlag,
 }
 
 impl Road {
+    /// The publisher is read from its publication: a version is read whole, from the content route.
+    fn published(&self) -> bool {
+        self.records.is_published()
+    }
+
+    /// ⭐ **Then `next`, with the blob the head binds at `rel` when the publisher is another peer read
+    /// live**: the one case where only the head's files are served (`unserved_live`). `None`: every
+    /// version's bytes are readable here (a publication, or this peer's own store), and nothing is
+    /// read. `Some(None)`: the head has no file at `rel`.
+    fn after_head_blob(&self, repo: &Repo, rel: &str, next: impl FnOnce(&Road, Option<Option<Hash>>) + 'static) {
+        if self.published() || self.whose == self.d.local_peer_id() {
+            return next(self, None);
+        }
+        let (d, whose, r) = (self.d.clone(), self.whose.clone(), self.clone());
+        let path = format!("{}{rel}", root_of(&whose, repo));
+        act(
+            async move { entity_sdk_dispatch::remote_read::read_entity_at(&d, &whose, &path).await },
+            move |read| {
+                let head = match read {
+                    Ok(Some(e)) => match BundleEntry::from_entity(&e) {
+                        Ok(BundleEntry::File { content, .. }) => Some(content),
+                        _ => None,
+                    },
+                    _ => None,
+                };
+                next(&r, Some(head));
+            },
+        );
+    }
+
+    /// An older version's file: its bytes at that version (REPOS 13f.1).
+    fn older_bytes(&self, id: &RepoId, repo: Repo, rel: String, version: Option<Hash>, content: Hash) {
+        let (src, r, id, asked, again) = (self.records.clone(), self.clone(), id.clone(), rel.clone(), repo.clone());
+        act(
+            async move { entity_sdk_repos::source::file_bytes(&src, &repo, &asked, version.as_ref(), &content).await },
+            move |read| match read {
+                Ok(b) => r.shown(&id, &rel, Ok(Shown::of(b))),
+                Err(e) => r.not_served(&id, again, rel, None, Some(content), e.to_string()),
+            },
+        );
+    }
+
+    /// A change's two sides, each read at its version and compared (`source::file_diff`).
+    fn diff(&self, id: &RepoId, repo: Repo, rel: String, from: Option<Side>, to: Option<Side>) {
+        let (src, r, id, asked, again) = (self.records.clone(), self.clone(), id.clone(), rel.clone(), repo.clone());
+        act(
+            async move { entity_sdk_repos::source::file_diff(&src, &repo, &asked, from, to).await },
+            move |read| {
+                use entity_sdk_repos::source::FileDiff;
+                match read {
+                    Ok(d) => r.shown(
+                        &id,
+                        &rel,
+                        Ok(match d {
+                            FileDiff::Text(t) => Shown::Text(t),
+                            FileDiff::Binary(n) => Shown::Binary(n),
+                            FileDiff::TooDifferent => Shown::TooDifferent,
+                        }),
+                    ),
+                    Err(e) => r.not_served(&id, again, rel, from.map(|s| s.blob), to.map(|s| s.blob), e.to_string()),
+                }
+            },
+        );
+    }
+
+    /// ⭐ **A read refused by another peer read live**: when a side is one its head does not bind, that
+    /// peer serves only its head (no Am. 9, or bytes it never admitted, 13f.2) — say so, with the file
+    /// as it is now where that is the newer side. Anything else is the read's own error.
+    fn not_served(&self, id: &RepoId, repo: Repo, rel: String, from: Option<Hash>, to: Option<Hash>, why: String) {
+        let id = id.clone();
+        self.after_head_blob(&repo.clone(), &rel.clone(), move |r, head| match head {
+            Some(head) if unserved_live(from, head) || unserved_live(to, head) => match to.filter(|t| Some(*t) == head) {
+                Some(now) => r.current_only(&id, repo, rel, now),
+                None => r.shown(&id, &rel, Ok(Shown::OlderNotServed(None))),
+            },
+            _ => r.shown(&id, &rel, Err(why)),
+        });
+    }
+
+    /// A change whose older side is not served live: the note, and the file as it is now.
+    fn current_only(&self, id: &RepoId, repo: Repo, rel: String, now: Hash) {
+        let (src, r, id, asked) = (self.records.clone(), self.clone(), id.clone(), rel.clone());
+        act(
+            async move { entity_sdk_repos::source::file_bytes(&src, &repo, &asked, None, &now).await },
+            move |read| {
+                let shown = read.map_err(|e| e.to_string()).map(|b| {
+                    Shown::OlderNotServed(match Shown::of(b) {
+                        Shown::Text(t) => Some(t),
+                        _ => None,
+                    })
+                });
+                r.shown(&id, &rel, shown)
+            },
+        );
+    }
+
     /// Change the open repository, if it is still `id` and still this publisher's, and redraw.
     fn set(&self, id: &RepoId, f: impl FnOnce(&mut Opened)) {
         if self.state.borrow().whose == self.whose {
@@ -422,13 +733,16 @@ impl Road {
         let (records, whose, asked, r, id) = (self.records.clone(), self.whose.clone(), repo.clone(), self.clone(), id.clone());
         act(async move { entity_sdk_repos::read::head(&records, &whose, &asked).await }, move |read| {
             let head = read.ok().flatten();
+            let published = r.published();
             r.set(&id, |o| {
                 o.head = head;
                 o.version = head;
-                o.whole = None;
+                o.whole = published.then_some(Load::Loading);
             });
-            if head.is_some() {
-                r.list(&id, &repo, String::new());
+            match head {
+                Some(v) if published => r.whole(&id, repo, v),
+                Some(_) => r.list(&id, &repo, String::new()),
+                None => {}
             }
         });
     }
@@ -446,7 +760,7 @@ impl Road {
                     Err(e) => Err(e.to_string()),
                 };
                 match entry {
-                    Ok(BundleEntry::File { content, .. }) => r.bytes(&id, repo, rel, content),
+                    Ok(BundleEntry::File { content, .. }) => r.head_bytes(&id, repo, rel, content),
                     Ok(BundleEntry::Link { target }) => {
                         r.shown(&id, &rel, Ok(Shown::Link(String::from_utf8_lossy(&target).into_owned())))
                     }
@@ -464,11 +778,12 @@ impl Road {
         );
     }
 
-    /// A file's bytes, through the file (`live::file_bytes`).
-    fn bytes(&self, id: &RepoId, repo: Repo, rel: String, content: Hash) {
-        let (d, whose, r, id, asked) = (self.d.clone(), self.whose.clone(), self.clone(), id.clone(), rel.clone());
+    /// A head file's bytes: through the file live (`live::file_bytes`), or the blob and its chunks from
+    /// the publication's content route, each checked against its hash.
+    fn head_bytes(&self, id: &RepoId, repo: Repo, rel: String, content: Hash) {
+        let (src, r, id, asked) = (self.records.clone(), self.clone(), id.clone(), rel.clone());
         act(
-            async move { entity_sdk_repos::live::file_bytes(&d, &whose, &repo, &asked, &content).await },
+            async move { entity_sdk_repos::source::file_bytes(&src, &repo, &asked, None, &content).await },
             move |read| r.shown(&id, &rel, read.map(Shown::of).map_err(|e| e.to_string())),
         );
     }
@@ -521,8 +836,8 @@ impl Road {
         set_opened(&self.state, id, |o| {
             o.folders.insert(String::new(), Load::Loading);
         });
-        let (d, whose, r, id, asked) = (self.d.clone(), self.whose.clone(), self.clone(), id.clone(), repo.clone());
-        act(async move { entity_sdk_repos::live::fetch_version(&d, &whose, &asked, &v).await }, move |read| {
+        let (r, id, src, asked) = (self.clone(), id.clone(), self.records.clone(), repo.clone());
+        act(async move { entity_sdk_repos::source::version(&src, &asked, &v).await }, move |read| {
             let mut readme = None;
             r.set(&id, |o| {
                 if o.version != Some(v) {
@@ -546,7 +861,7 @@ impl Road {
                 }
             });
             if let Some((rel, content)) = readme {
-                r.bytes(&id, repo, rel, content);
+                r.head_bytes(&id, repo, rel, content);
             }
         });
     }
@@ -610,6 +925,25 @@ impl WindowView for ReposWindow {
         &self.watch
     }
 
+    /// ⭐ **Aimed at a publisher's repositories** (`entity+ref://{peer}/app/repos/…`, the viewer row
+    /// `open_target` routes here, workflow C5): that publisher, read live when this peer reaches it
+    /// and from its publication otherwise; a payload naming a repository opens it.
+    fn aim(&mut self, target: &crate::base::entity_ref::EntityRef, peers: &Peers) -> crate::shell::windowing::window::Aim {
+        use crate::shell::windowing::window::Aim;
+        let Some(payload) = crate::domain::open_target::payload(target, crate::domain::open_target::REPOS_SEGMENT) else {
+            return Aim::NotMine;
+        };
+        if target.peer().is_empty() {
+            return Aim::Unusable("names no publisher, and a catalog is somebody's"); // i18n-ignore — a D13 field
+        }
+        self.pick(peers, target.peer());
+        let first = payload.trim_start_matches('/').split('/').next().unwrap_or_default();
+        if let Ok(id) = RepoId::parse(first) {
+            self.open(peers, id);
+        }
+        Aim::Aimed
+    }
+
     fn handle_action(&mut self, action: &Action, peers: &Peers) {
         let Action::WindowEvent { window_id, event, value } = action else {
             return;
@@ -618,14 +952,7 @@ impl WindowView for ReposWindow {
             return;
         }
         match event.as_str() {
-            WHOSE_EVENT => {
-                {
-                    let mut s = self.state.borrow_mut();
-                    s.whose = value.clone();
-                    s.opened = None;
-                }
-                self.load_catalog(peers);
-            }
+            WHOSE_EVENT => self.pick(peers, value),
             OPEN_EVENT if value.is_empty() => {
                 self.state.borrow_mut().opened = None;
                 self.watch.mark_dirty();
@@ -642,6 +969,8 @@ impl WindowView for ReposWindow {
             }
             FOLDER_EVENT => self.toggle_folder(peers, value.clone()),
             FILE_EVENT => self.show_file(peers, value.clone()),
+            COMPARE_EVENT => self.compare(peers, hash_of(value)),
+            BUILD_EVENT => self.build(peers),
             REFRESH_EVENT => {
                 let opened = self.state.borrow().opened.as_ref().map(|o| o.id.clone());
                 self.load_catalog(peers);
@@ -662,13 +991,28 @@ impl WindowView for ReposWindow {
     #[cfg(target_arch = "wasm32")]
     fn render_dom(&self, container: &web_sys::Element, peers: &Peers, ctx: &crate::shell::dom::DomCtx) {
         let whose = publishers(peers, &self.peer_id);
-        crate::shell::dom::repos::render(container, ctx, &self.state.borrow(), &whose, &self.view);
+        let name = |pid: &str| crate::shell::views::display_name(peers, pid);
+        crate::shell::dom::repos::render(container, ctx, &self.state.borrow(), &whose, &name, &self.view);
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// ⛔ The operator's compare, 12-15 (d): `+` read, every `~` and `-` was refused by the live peer.
+    #[test]
+    fn a_peer_read_live_serves_only_the_side_its_head_binds() {
+        let (old, new) = (Hash::compute("t", b"old"), Hash::compute("t", b"new"));
+        // `+`: no older side, the newer is the head's.
+        assert!(!unserved_live(None, Some(new)) && !unserved_live(Some(new), Some(new)));
+        // `~` against the head: the older side is not served, the current one is.
+        assert!(unserved_live(Some(old), Some(new)));
+        // `-`: the head has no file there, so the only side is not served.
+        assert!(unserved_live(Some(old), None) && !unserved_live(None, None));
+        // Unchanged since: the older version's blob is the head's, so it is served.
+        assert!(!unserved_live(Some(old), Some(old)));
+    }
 
     #[test]
     fn a_file_is_text_only_when_it_reads_as_text() {
@@ -725,6 +1069,35 @@ mod tests {
         assert_eq!(readme_of(&[c("README", true), c("readme.txt", false), c("ReadMe.md", false)]), Some("ReadMe.md".into()));
         assert_eq!(readme_of(&[c("README.rst", false), c("src", true)]), Some("README.rst".into()));
         assert_eq!(readme_of(&[c("README", true), c("lib.rs", false)]), None);
+    }
+
+    /// `B-381`: Build is offered where the version shown may hold `.entity/build.toml`, and not
+    /// before its top folder is read. Falsify: offer it always ⇒ the second assert fails.
+    #[test]
+    fn build_is_offered_only_where_the_top_folder_names_entity() {
+        let mut o = Opened {
+            id: RepoId::new("demo").unwrap(),
+            repo: Load::Loading,
+            head: None,
+            log: Load::Loading,
+            version: None,
+            whole: None,
+            folders: BTreeMap::new(),
+            expanded: BTreeSet::new(),
+            file: None,
+            compare: None,
+            build: None,
+        };
+        assert!(!o.may_build(), "nothing read yet");
+        let top = |names: &[(&str, bool)]| {
+            Load::Ready(names.iter().map(|(n, f)| Child { name: n.to_string(), folder: *f }).collect())
+        };
+        o.folders.insert(String::new(), top(&[("src", true), ("README.md", false)]));
+        assert!(!o.may_build());
+        o.folders.insert(String::new(), top(&[(".entity", true), ("src", true)]));
+        assert!(o.may_build());
+        o.folders.insert(String::new(), top(&[(".entity", false)]));
+        assert!(!o.may_build(), "a file called .entity is not the folder");
     }
 
     #[test]

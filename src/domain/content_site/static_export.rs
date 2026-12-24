@@ -2002,11 +2002,11 @@ mod tests {
     /// arm and not the other, exactly one test goes red.
     #[test]
     fn a_cross_peer_link_to_a_peer_outside_the_set_is_reported_too() {
+        // A peer id the one parser admits (`-15-i` R-15i-1): a link naming none is external.
+        let other = entity_crypto::Keypair::from_seed([0x0e; 32]).peer_id().as_str().to_string();
         let a = SiteManifest::new("alpha", "Alpha", "index", vec![]);
-        let a_pages = vec![(
-            "index",
-            SitePage::markdown("A", "See [Elsewhere](entity://OTHERPEER/sites/far/pages/index)."),
-        )];
+        let body = format!("See [Elsewhere](entity://{other}/sites/far/pages/index).");
+        let a_pages = vec![("index", SitePage::markdown("A", &body))];
         let sites =
             [ExportSite { peer_id: "PEER", site_id: "alpha", manifest: &a, pages: &a_pages, assets: &[] }];
         let dir = std::env::temp_dir().join("entity-browser-static-export-xpeer-test");
@@ -2015,7 +2015,7 @@ mod tests {
 
         assert_eq!(report.dangling.len(), 1, "the cross-peer target is out of set: {:?}", report.dangling);
         assert!(
-            report.dangling[0].href.starts_with("/sites/OTHERPEER/"),
+            report.dangling[0].href.starts_with(&format!("/sites/{other}/")),
             "root-absolute on THIS domain — no host component exists to point elsewhere: {}",
             report.dangling[0].href
         );

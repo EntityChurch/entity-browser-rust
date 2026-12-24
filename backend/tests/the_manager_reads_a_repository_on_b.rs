@@ -90,8 +90,20 @@ async fn the_manager_reads_a_repository_on_b_live_and_only_under_the_root() {
     let files = live::fetch_version(&d, &b, &got, &made.committed.version).await.expect("the version arrives");
     assert_eq!(files.bundle, made.bundle, "the window names the bundle B committed");
     let BundleEntry::File { content, .. } = files.entries["src/main.rs"] else { panic!("a file") };
-    let bytes = live::file_bytes(&d, &b, &got, "src/main.rs", &content).await.expect("the bytes arrive");
+    let bytes = live::file_bytes(&d, &b, &got, "src/main.rs", None, &content).await.expect("the bytes arrive");
     assert_eq!(bytes, b"fn main() { println!(\"hi\"); }\n");
+
+    // ⭐ REPOS Am. 9 (BR-15o-1/2): after a second version changes the file, the first version's
+    // bytes are still read, at that version: the older side of a compare. ⛔ Red without
+    // `get-version-request` in the manager's grant: the read falls back to the head, which binds
+    // another blob, and nothing is served.
+    std::fs::write(src.join("src/main.rs"), b"fn main() { println!(\"bye\"); }\n").unwrap();
+    let second = dir::commit_dir(&on_b, &demo.id, &src, Some("second"), 3).await.expect("committed on B");
+    assert_ne!(second.committed.version, made.committed.version);
+    let older = live::file_bytes(&d, &b, &got, "src/main.rs", Some(&made.committed.version), &content)
+        .await
+        .expect("the first version's bytes, at the first version");
+    assert_eq!(older, b"fn main() { println!(\"hi\"); }\n");
 
     // Outside the root: listed, and its files are not the manager's to read.
     let elsewhere = live::fetch_version(&d, &b, &outside, &other.committed.version).await;

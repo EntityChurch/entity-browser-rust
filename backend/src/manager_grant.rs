@@ -30,6 +30,8 @@ use entity_entity::Entity;
 use entity_sdk::PeerContext;
 use entity_types::TYPE_CAP_POLICY_ENTRY;
 
+use entity_browser_host_settings::access::{self, FullAccess};
+
 /// Where B versions the repositories it holds: the `repo create` verb's default prefix root
 /// (`entity_shell::verbs::repo::DEFAULT_PREFIX`), so a repository made on B is under it.
 pub const REPOS_ROOT: &str = "src/";
@@ -65,8 +67,25 @@ fn repos_entries(backend_pid: &str) -> Vec<GrantEntry> {
             &["get"],
         ),
         entry("system/revision", vec![root.clone()], &["fetch", "fetch-entities"]),
-        entry(entity_sdk_repos::serve::PATTERN, vec![root], &[entity_sdk_repos::serve::GET_REQUEST]),
+        // REPOS 13f.3 (arch `-15-o` BR-15o-2): the head's bytes and any version's, so a compare reads
+        // its older side at its own version.
+        entry(
+            entity_sdk_repos::serve::PATTERN,
+            vec![root],
+            &[entity_sdk_repos::serve::GET_REQUEST, entity_sdk_repos::serve::GET_VERSION_REQUEST],
+        ),
     ]
+}
+
+/// ⭐ **What B serves beyond its own handlers, and so what the manager is granted for it**: the shell
+/// the terminal runs ([`crate::terminal`]), and builds ([`crate::builds`]). Travels together through
+/// the seed, full access and its reseed, so no grant is built with one and not the other.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Bridges<'a> {
+    /// The program the terminal starts, when B serves one.
+    pub terminal: Option<&'a str>,
+    /// B serves `host/workload`.
+    pub builds: bool,
 }
 
 /// Build the manager-capability policy entity granting `manager_pid` (S) the
@@ -99,7 +118,10 @@ fn repos_entries(backend_pid: &str) -> Vec<GrantEntry> {
 /// - **a terminal**, only when B serves one (`terminal`, `B-375`): the program it names, and the
 ///   reads of its processes ([`crate::terminal::grant_entries`]). Not delegable on purpose — no
 ///   profile `backend_auth` offers confers it.
-fn build_manager_grant_entity(backend_pid: &str, manager_pid: &str, terminal: Option<&str>) -> Result<Entity, String> {
+/// - **builds**, only when B serves `host/workload` (`builds`, arch `-15-q`): `apply` and `stop` for
+///   `container-stack`, and the reads of what a build leaves ([`crate::builds::grant_entries`]). Not
+///   delegable, as the terminal is not.
+fn build_manager_grant_entity(backend_pid: &str, manager_pid: &str, bridges: Bridges<'_>) -> Result<Entity, String> {
     let scoped = |p: &str| format!("/{}/{}", backend_pid, p);
     let observe = vec![
         scoped("system/peer/session/*"),
@@ -107,6 +129,8 @@ fn build_manager_grant_entity(backend_pid: &str, manager_pid: &str, terminal: Op
         scoped("system/capability/*"),
         // B's settings and what runs because of them (`host_settings`, `B-376`).
         crate::host_settings::record_path(backend_pid),
+        // Who B gave full access (`entity_browser_host_settings::access`).
+        format!("{}*", access::full_access_prefix(backend_pid)),
     ];
 
     let mut grants = vec![
@@ -146,6 +170,18 @@ fn build_manager_grant_entity(backend_pid: &str, manager_pid: &str, terminal: Op
             handlers: PathScope::new(vec![crate::host_settings::PATTERN.into()]),
             resources: PathScope::new(vec![crate::host_settings::record_path(backend_pid)]),
             operations: IdScope::new(vec![crate::host_settings::SET.into()]),
+            peers: None,
+            constraints: None,
+            allowances: None,
+        },
+        // ⭐ **Give a peer full access** (`B-380`): B writes that peer the grant this function
+        // builds for it, and keeps it current ([`reseed_full_access`]). Held by whoever B gave
+        // full access too: *full* means what the manager holds.
+        GrantEntry {
+            readable: true,
+            handlers: PathScope::new(vec![crate::host_settings::PATTERN.into()]),
+            resources: PathScope::new(vec![format!("{}*", access::full_access_prefix(backend_pid))]),
+            operations: IdScope::new(vec![access::GIVE_FULL_ACCESS.into()]),
             peers: None,
             constraints: None,
             allowances: None,
@@ -261,8 +297,11 @@ fn build_manager_grant_entity(backend_pid: &str, manager_pid: &str, terminal: Op
     ];
 
     grants.extend(repos_entries(backend_pid));
-    if let Some(program) = terminal {
+    if let Some(program) = bridges.terminal {
         grants.extend(crate::terminal::grant_entries(backend_pid, program));
+    }
+    if bridges.builds {
+        grants.extend(crate::builds::grant_entries(backend_pid));
     }
     // Refuses an unreadable grant instead of re-emitting one nobody signed
     // (§5.2 `grant_readable`, 0.8.3.24). Unreachable from these literals;
@@ -298,13 +337,13 @@ fn build_manager_grant_entity(backend_pid: &str, manager_pid: &str, terminal: Op
 /// that decides who may read it is the one write that may not depend on a
 /// capability check passing first. Visible-boundary rule: the `store()` here is
 /// a deliberate security opt-out, and this is the place for one.
-/// `terminal`: the shell B serves the manager, when it serves one (`crate::terminal`).
-pub async fn seed_manager_grant(ctx: &PeerContext, backend_pid: &str, manager_pid: &str, terminal: Option<&str>) {
+/// `bridges`: what B serves beyond its own handlers ([`Bridges`]).
+pub async fn seed_manager_grant(ctx: &PeerContext, backend_pid: &str, manager_pid: &str, bridges: Bridges<'_>) {
     if manager_pid.is_empty() {
         log::warn!("no manager peer designated for backend {}; skipping manager-grant seed", short(backend_pid));
         return;
     }
-    let entity = match build_manager_grant_entity(backend_pid, manager_pid, terminal) {
+    let entity = match build_manager_grant_entity(backend_pid, manager_pid, bridges) {
         Ok(e) => e,
         Err(e) => {
             log::warn!("{e}");
@@ -345,6 +384,54 @@ pub async fn seed_manager_grant(ctx: &PeerContext, backend_pid: &str, manager_pi
     if path != base58_path {
         if let Err(e) = ctx.store().remove_async(&base58_path).await {
             log::warn!("could not remove the superseded manager grant at {base58_path}: {e}");
+        }
+    }
+    reseed_full_access(ctx, backend_pid, bridges).await;
+}
+
+/// ⭐ **Give `peer` full access on this B** (`app/host-settings:give-full-access`, `B-380`): its
+/// policy entry is the manager grant built for it, and a marker says B wrote it, with the entry's
+/// hash. ⭐ **L0, like the manager's seed**: B states who may do what on its own tree. The kernel
+/// checked the caller holds `give-full-access`, which only the manager grant confers, and that grant
+/// is what is written, so nobody gains more than the caller holds (the bound S-15 rule 1 keeps on
+/// `configure`).
+pub async fn give_full_access(ctx: &PeerContext, backend_pid: &str, peer: &str, bridges: Bridges<'_>) -> Result<(), String> {
+    let entity = build_manager_grant_entity(backend_pid, peer, bridges)?;
+    let (entry, _) = ctx
+        .store()
+        .put_async(&access::policy_path(backend_pid, peer), entity)
+        .await
+        .map_err(|e| format!("full access not written: {e}"))?;
+    let marker = FullAccess { peer: peer.to_string(), entry: Some(entry.to_hex()) }.to_entity()?;
+    ctx.store()
+        .put_async(&access::full_access_path(backend_pid, peer), marker)
+        .await
+        .map(|_| ())
+        .map_err(|e| format!("full access written, its marker not: {e}"))
+}
+
+/// ⭐ **Full access stays what the manager holds**: every marked peer's entry is rebuilt with the
+/// manager grant of this start. ⛔ The copy this replaced went stale the first time the manager
+/// grant widened (`QUESTIONS-2026-12-15-d` T-1). An entry that is no longer the one B wrote (a
+/// folder shared with that peer rewrote it, or it was removed) is left alone and its marker dropped:
+/// full access was replaced, and restoring it would undo a later act.
+async fn reseed_full_access(ctx: &PeerContext, backend_pid: &str, bridges: Bridges<'_>) {
+    for (at, marker) in ctx.store().list_entities(&access::full_access_prefix(backend_pid)) {
+        let Ok(m) = FullAccess::from_entity(&marker) else {
+            log::warn!("an unreadable full-access marker at {at}; left as it is");
+            continue;
+        };
+        let now = ctx.store().bound_hash(&access::policy_path(backend_pid, &m.peer)).map(|h| h.to_hex());
+        if now.is_none() || now != m.entry {
+            log::info!("full access for {} was replaced since it was given; not restored", short(&m.peer));
+            if let Err(e) = ctx.store().remove_async(&at).await {
+                log::warn!("could not drop the full-access marker at {at}: {e}");
+            }
+            continue;
+        }
+        match give_full_access(ctx, backend_pid, &m.peer, bridges).await {
+            Ok(()) => log::info!("re-seeded full access for {} on backend {}", short(&m.peer), short(backend_pid)),
+            Err(e) => log::warn!("full access for {} not re-seeded: {e}", short(&m.peer)),
         }
     }
 }
@@ -392,13 +479,13 @@ mod tests {
 
     #[test]
     fn entity_has_policy_type() {
-        let e = build_manager_grant_entity("BPID", "SPID", None).unwrap();
+        let e = build_manager_grant_entity("BPID", "SPID", Bridges::default()).unwrap();
         assert_eq!(e.entity_type, TYPE_CAP_POLICY_ENTRY);
     }
 
     #[test]
     fn peer_pattern_is_the_manager_id() {
-        let e = build_manager_grant_entity("BPID", "SPID", None).unwrap();
+        let e = build_manager_grant_entity("BPID", "SPID", Bridges::default()).unwrap();
         let val: ciborium::Value = ciborium::de::from_reader(e.data.as_slice()).unwrap();
         let map = val.as_map().unwrap();
         let pat = map
@@ -411,13 +498,13 @@ mod tests {
 
     #[test]
     fn grants_round_trip_through_kernel_decoder() {
-        let e = build_manager_grant_entity("BPID", "SPID", None).unwrap();
+        let e = build_manager_grant_entity("BPID", "SPID", Bridges::default()).unwrap();
         let grants = decode_grants(&e);
         assert_eq!(
             grants.len(),
-            12,
-            "read, subscribe, author, B's settings, delegable, ask-to-join, members read-back, join status, \
-             and the four repository reads"
+            13,
+            "read, subscribe, author, B's settings, full access, delegable, ask-to-join, members read-back, \
+             join status, and the four repository reads"
         );
     }
 
@@ -425,7 +512,7 @@ mod tests {
     /// the history and the bytes name the root, and nothing it reads is delegable.
     #[test]
     fn the_repository_reads_name_the_root_and_nothing_beside_it() {
-        let grants = decode_grants(&build_manager_grant_entity("BPID", "SPID", None).unwrap());
+        let grants = decode_grants(&build_manager_grant_entity("BPID", "SPID", Bridges::default()).unwrap());
         let root = format!("/BPID/{REPOS_ROOT}*");
         for handler in ["system/revision", entity_sdk_repos::serve::PATTERN] {
             let g = grants
@@ -434,6 +521,34 @@ mod tests {
                 .unwrap_or_else(|| panic!("no {handler} entry"));
             assert_eq!(g.resources.include, vec![root.clone()], "{handler}");
         }
+        let bytes = grants
+            .iter()
+            .find(|g| g.handlers.include.contains(&entity_sdk_repos::serve::PATTERN.to_string()))
+            .expect("the bytes");
+        for op in [entity_sdk_repos::serve::GET_REQUEST, entity_sdk_repos::serve::GET_VERSION_REQUEST] {
+            assert!(bytes.operations.include.contains(&op.to_string()), "13f.3: {op}");
+        }
+    }
+
+    /// BR-15q-1: no build is granted unless B serves `host/workload`; when it does, ONE entry starts and
+    /// stops `container-stack` jobs (WL-1: the kind on the entry that authorizes), and the reads are
+    /// what a build leaves and the bundles held as inputs (§4.2 row 1), never anything wider.
+    #[test]
+    fn builds_are_granted_only_when_served_and_name_their_one_kind() {
+        let off = decode_grants(&build_manager_grant_entity("BPID", "SPID", Bridges::default()).unwrap());
+        let workload = entity_sdk_workload::PATTERN.to_string();
+        assert!(!off.iter().any(|g| g.handlers.include.contains(&workload)), "a B serving no builds grants none");
+        let on = decode_grants(&build_manager_grant_entity("BPID", "SPID", Bridges { terminal: None, builds: true }).unwrap());
+        assert_eq!(on.len(), off.len() + 3, "apply and stop, the reads, the subscription");
+        let apply: Vec<_> = on.iter().filter(|g| g.handlers.include.contains(&workload)).collect();
+        assert_eq!(apply.len(), 1);
+        assert_eq!(apply[0].resources.include, vec!["/BPID/host/workload/*".to_string()]);
+        let kinds = apply[0].allowances.as_ref().and_then(|a| a.get("payload_kinds")).cloned();
+        assert_eq!(kinds, Some(Value::Array(vec![Value::Text("container-stack".into())])));
+        let reads = on.iter().find(|g| g.resources.include.contains(&"/BPID/app/builds/*".to_string())).expect("the reads");
+        assert_eq!(reads.handlers.include, vec!["system/tree".to_string()]);
+        assert_eq!(reads.operations.include, vec!["get".to_string()]);
+        assert!(reads.resources.include.contains(&"/BPID/app/file-bundle/held/*".to_string()));
     }
 
     /// `B-375`: no terminal is granted unless B serves one; when it does, ONE `host/process` entry
@@ -441,12 +556,12 @@ mod tests {
     /// not combine), and the manager reads its processes' records and output.
     #[test]
     fn a_terminal_is_granted_only_when_served_and_names_its_one_program() {
-        let off = decode_grants(&build_manager_grant_entity("BPID", "SPID", None).unwrap());
+        let off = decode_grants(&build_manager_grant_entity("BPID", "SPID", Bridges::default()).unwrap());
         assert!(
             !off.iter().any(|g| g.handlers.include.contains(&entity_sdk_process::PATTERN.to_string())),
             "a B serving no terminal grants none"
         );
-        let on = decode_grants(&build_manager_grant_entity("BPID", "SPID", Some("/bin/bash")).unwrap());
+        let on = decode_grants(&build_manager_grant_entity("BPID", "SPID", Bridges { terminal: Some("/bin/bash"), builds: false }).unwrap());
         assert_eq!(on.len(), off.len() + 3, "spawn and the rest, the reads, the subscription");
         let proc: Vec<_> =
             on.iter().filter(|g| g.handlers.include.contains(&entity_sdk_process::PATTERN.to_string())).collect();
@@ -467,12 +582,13 @@ mod tests {
     /// and reads that record with the rest of what it observes.
     #[test]
     fn the_manager_changes_b_s_settings_by_a_call_on_the_record_alone() {
-        let e = build_manager_grant_entity("BPID", "SPID", None).unwrap();
+        let e = build_manager_grant_entity("BPID", "SPID", Bridges::default()).unwrap();
         let grants = decode_grants(&e);
         let record = crate::host_settings::record_path("BPID");
         let sets: Vec<_> = grants
             .iter()
             .filter(|g| g.handlers.include.contains(&crate::host_settings::PATTERN.to_string()))
+            .filter(|g| g.operations.include.contains(&crate::host_settings::SET.to_string()))
             .collect();
         assert_eq!(sets.len(), 1, "one entry carries the settings call");
         assert_eq!(sets[0].operations.include, vec![crate::host_settings::SET.to_string()]);
@@ -485,12 +601,25 @@ mod tests {
         );
     }
 
+    /// `B-380`: the manager gives full access by a call on B's markers alone, and the entry is its own.
+    #[test]
+    fn full_access_is_a_call_on_the_markers_alone() {
+        let grants = decode_grants(&build_manager_grant_entity("BPID", "SPID", Bridges::default()).unwrap());
+        let give: Vec<_> = grants
+            .iter()
+            .filter(|g| g.operations.include.contains(&access::GIVE_FULL_ACCESS.to_string()))
+            .collect();
+        assert_eq!(give.len(), 1);
+        assert_eq!(give[0].handlers.include, vec![crate::host_settings::PATTERN.to_string()]);
+        assert_eq!(give[0].resources.include, vec![format!("{}*", access::full_access_prefix("BPID"))]);
+    }
+
     /// §7b: the manager holds NO `system/tree` write anywhere in B's tree. It
     /// asks B to join a folder by calling `app/folder-sync:join`, scoped to B's
     /// member records, and B's own body writes them.
     #[test]
     fn the_manager_writes_nothing_in_b_s_tree_and_asks_by_a_call() {
-        let e = build_manager_grant_entity("BPID", "SPID", None).unwrap();
+        let e = build_manager_grant_entity("BPID", "SPID", Bridges::default()).unwrap();
         let grants = decode_grants(&e);
         let tree_puts = grants
             .iter()
@@ -522,7 +651,7 @@ mod tests {
     /// **Change a profile and both sides must move**; each test names the other.
     #[test]
     fn the_manager_holds_every_scope_the_authorize_profiles_confer() {
-        let e = build_manager_grant_entity("BPID", "SPID", None).unwrap();
+        let e = build_manager_grant_entity("BPID", "SPID", Bridges::default()).unwrap();
         let held = decode_grants(&e);
 
         // The union of `GrantProfile::FileTransfer` and `FileTransferRw` — the
@@ -549,7 +678,7 @@ mod tests {
 
     #[test]
     fn read_grant_covers_session_and_capability_subtrees() {
-        let e = build_manager_grant_entity("BPID", "SPID", None).unwrap();
+        let e = build_manager_grant_entity("BPID", "SPID", Bridges::default()).unwrap();
         let grants = decode_grants(&e);
         let read = grants
             .iter()
@@ -568,7 +697,7 @@ mod tests {
 
     #[test]
     fn author_grant_targets_policy_prefix_via_configure() {
-        let e = build_manager_grant_entity("BPID", "SPID", None).unwrap();
+        let e = build_manager_grant_entity("BPID", "SPID", Bridges::default()).unwrap();
         let grants = decode_grants(&e);
         let author = grants
             .iter()

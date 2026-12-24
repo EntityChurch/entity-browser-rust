@@ -1,0 +1,18 @@
+# What B runs to build this repository (`entity_sdk_workload::manifest`): a container stack with
+# the stack entity's own members. The window reads this file at the version and supplies it; B
+# never reads it itself. The version is the one `in` mount (`src`).
+#
+# The image is named by its OCI manifest digest and must already be held by the host's podman
+# (`--pull=never`): docker.io/library/rust:1.94.1-bookworm. The run has no network.
+command = ["/usr/local/cargo/bin/rustc", "--edition", "2021", "-C", "opt-level=2", "/in/src/hello.rs", "-o", "/out/hello"]
+
+[environment.container]
+oci = "sha256:6ae102bdbf528294bc79ad6e1fae682f6f7c2a6e6621506ba959f9685b308a55"
+
+[mounts.src]
+dir = "in"
+at = "/in/src"
+
+[mounts.out]
+dir = "out"
+at = "/out"

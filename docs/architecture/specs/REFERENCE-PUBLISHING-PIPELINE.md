@@ -142,7 +142,7 @@ to write it down somewhere else, link here instead. It is one function:
      (the legacy-web `.html` export, `--bare-root`, the plan's per-unit naming,
      the `http_poll` URL builders) rather than left to be rediscovered.
 
-### 0.2 The four axes
+### 0.2 The five axes
 
 | axis | tree prefix | reader | ingest flag | `make` variable | worked example |
 |---|---|---|---|---|---|
@@ -150,6 +150,7 @@ to write it down somewhere else, link here instead. It is one function:
 | apps | `apps/` | `apps::read::read_all_app_sets` | `--ingest-apps=<dir>` | `APPS_DIST=<dir>` | the `entity-apps` repo's `dist/` |
 | feed (`APP-CONVENTION-FEED`) | `app/feed/` | `feed_tree::read_owned_feed` | `--ingest-feed=<dir>` | `FEED=<dir>` | `examples/entity-demo/feed/` |
 | mirrors (`APP-CONVENTION-FEED` §6) | `app/feed/mirrors/` **+ each carried author's segment** | `feed_gather::gather_timeline` — somebody ELSE's tree, not ours | `--gather=<peer_id>@<dir>` *(repeatable)* | `GATHER='<peer_id>@<dir> …'` | `tests/fixtures/crossimpl-go-feed/peer-root-curated` |
+| repositories (`APP-CONVENTION-REPOS` §13.1) | `app/repos/` + `system/revision/` + `system/signature/` | `entity_sdk_repos::publish::plan`, over the publisher's own store (`adapters::storage::publisher_repos`) | `--repo=<dir>` · `--repo=<id>=<dir>` *(repeatable)* | `PUBLISH_REPOS='<dir> <id>=<dir> …'` | any directory; a git checkout is versioned as its git sees it |
 
 **The `make` column is the *authoring* entry point and it is not cosmetic.** Every
 containerized publish target bind-mounts only this repo, so a source anywhere else on the
@@ -423,6 +424,8 @@ python3 -m http.server 8081 --directory dist
 | `--ingest-apps=<dir>` | ingest an app set (entity-apps `dist/`) alongside the sites. `--ingest-games=<dir>` is an accepted alias |
 | `--ingest-feed=<dir>` | ingest a directory of authored posts (`*.md` with a `+++` TOML block carrying **`created_at`**) as the peer's `APP-CONVENTION-FEED` archive — the **third publish axis**. The date is required and never taken from the file's mtime, which `git clone` rewrites; see `src/domain/feed/feed_ingest.rs` |
 | `--gather=<peer_id>@<dir>` | *(repeatable)* read that author's feed out of the tree they published at `<dir>` and carry it into this publish as an `APP-CONVENTION-FEED` §6 **mirror** — the **fourth publish axis**. ⚠ **A DIRECTORY, not an origin**: this tree has no native HTTP client, so the topology it serves is publishers sharing one hosting scope (`src/domain/feed/feed_gather.rs` leads with the bound). One author per flag, because §6.0.1 derives one address per subject and two gathers of one author would write both at one key |
+| `--repo=<dir>` · `--repo=<id>=<dir>` | *(repeatable)* keep each directory as one of the publisher's repositories, in a store beside its durable key (`{ENTITY_DATA_DIR}/publish/repos/{peer}/`), and publish exactly those, each with its history (REPOS §13.1): a version only when the directory's files changed, its parent the last one published. The id is made from the directory's name unless given. **Only what is named is published**, and a repository published before and not named now is no longer published (`--plan` names it). The **fifth publish axis** (`B-374`) |
+| `--repo-store=<dir>` | where the publisher keeps its repositories between publishes, one store per publisher under `{dir}/{peer}/`. Default `{ENTITY_DATA_DIR}/publish/repos/`, beside the durable key. **Losing it loses the history**: the next publish of a directory starts a new one, which a reader holding the last version is told is *different, not newer* (REPOS §3.2.1) |
 | **`--plan`** | resolve the source and report **what would change, writing nothing**. Has its own exit-code contract (`run_plan`) |
 | **`--verify`** | prove an **already-published** tree resolves — every pointer, every body hashing to its address, the whole closure walkable (`run_verify`). **For a registry use `registry --verify`, not this** — different durable identity |
 | `--allow-out-of-set-links` | downgrade an out-of-set `site:`/`entity://` target from a build **failure** to a warning. `--strict-links` is **accepted and ignored** — it asks for today's default, and other repos' pipelines still pass it |

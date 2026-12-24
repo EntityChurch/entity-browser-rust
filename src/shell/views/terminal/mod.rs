@@ -172,7 +172,8 @@ impl WindowView for TerminalWindow {
     #[cfg(target_arch = "wasm32")]
     fn render_dom(&self, container: &web_sys::Element, peers: &Peers, ctx: &crate::shell::dom::DomCtx) {
         let offers = offers(peers, &self.peer_id);
-        crate::shell::dom::terminal::render(container, ctx, self.session.as_ref(), &self.pane, &offers);
+        let name = |pid: &str| crate::shell::views::display_name(peers, pid);
+        crate::shell::dom::terminal::render(container, ctx, self.session.as_ref(), &self.pane, &offers, &name);
     }
 }
 

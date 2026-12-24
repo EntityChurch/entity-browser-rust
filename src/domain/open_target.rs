@@ -197,6 +197,16 @@ pub fn viewers() -> &'static [Viewer] {
             open_key: "registry.browse_apps",
             why: "PROPOSAL-APP-CONVENTION-APPLICATION §3 — /{publisher}/app/application/catalog",
         },
+        Viewer {
+            window_type: REPOSITORIES,
+            // KEYED, as the apps row and for its reason: §2 pins the catalog, one per publisher, so
+            // a verified negative is one `resolve` (`B-374`, workflow C5).
+            entry: EntryPoint::Key(REPOS_ENTRY_KEY),
+            segment: REPOS_SEGMENT,
+            // "Browse their repositories": it SHOWS. Keeping one (clone, follow) is a second act (C7).
+            open_key: "registry.browse_repos",
+            why: "APP-CONVENTION-REPOS §2, §3.4 — /{publisher}/app/repos/catalog",
+        },
     ]
 }
 
@@ -235,6 +245,8 @@ pub const FEED: &str = "Feed"; // i18n-ignore — identity key
 /// [`every_viewer_in_the_table_is_a_registered_window_type`] through the roster,
 /// and directly by [`the_segments_are_pinned_against_the_conventions_own_paths`].
 pub const APPS: &str = "Apps"; // i18n-ignore — identity key
+/// The Repositories window's identity key, pinned against [`crate::shell::views::repos::TYPE_NAME`].
+pub const REPOSITORIES: &str = "Repositories"; // i18n-ignore — identity key
 /// Where `APP-CONVENTION-SEMANTIC-CONTENT-SITE` addresses live under a peer.
 pub const SITES_SEGMENT: &str = "/sites";
 /// Where `APP-CONVENTION-FEED` addresses live under a peer.
@@ -269,6 +281,9 @@ pub const FEED_SEGMENT: &str = "/app/feed";
 /// address a resolve can honestly build — see [`path_is_under`]'s exact-match
 /// arm.
 pub const APPS_SEGMENT: &str = "/app/application";
+/// Where `APP-CONVENTION-REPOS` addresses live under a publisher (§2), and its pinned catalog (§3.4).
+pub const REPOS_SEGMENT: &str = "/app/repos";
+const REPOS_ENTRY_KEY: &str = "/app/repos/catalog";
 
 /// Which viewer shows this address — **three outcomes, and the two refusals are
 /// different facts.**
@@ -445,6 +460,10 @@ mod tests {
         // module exports, so a rename there reds here rather than routing a
         // person to a window that no longer answers to this name (AP77).
         assert_eq!(APPS, crate::shell::views::games::TYPE_NAME);
+        assert_eq!(REPOSITORIES, crate::shell::views::repos::TYPE_NAME);
+        let repos_seg = viewers().iter().find(|v| v.window_type == REPOSITORIES).unwrap().segment;
+        assert_eq!(repos_seg, format!("/{}", entity_sdk_repos::records::repos_key()), "REPOS §2's namespace");
+        assert_eq!(REPOS_ENTRY_KEY, format!("/{}", entity_sdk_repos::records::catalog_key()), "REPOS §3.4's catalog");
     }
 
     /// ⭐ **The entry points are the conventions' own too, and one of them is

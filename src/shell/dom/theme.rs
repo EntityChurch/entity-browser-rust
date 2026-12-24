@@ -497,6 +497,10 @@ pub const CODE_VIEW: &str = "flex:1 1 auto;min-height:200px;overflow:hidden;\
 pub const REPOS_BODY: &str = "display:flex;flex-direction:column;height:100%;min-height:360px;gap:8px;\
     padding:8px 12px;box-sizing:border-box";
 
+/// The Builds window's body: the bar above, then its groups, scrolling as one.
+pub const BUILDS_BODY: &str = "display:flex;flex-direction:column;height:100%;min-height:360px;gap:8px;\
+    padding:8px 12px;box-sizing:border-box;overflow:auto";
+
 /// The screen's frame: the space xterm fills (`dom::xterm`), on the terminal's background.
 pub const TERM_SCREEN: &str = "flex:1;min-height:0;overflow:hidden;outline:none;\
     background:var(--term-bg,#0a0a12);border:1px solid var(--border,#333);border-radius:4px;padding:4px";

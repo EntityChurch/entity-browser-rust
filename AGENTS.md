@@ -120,8 +120,8 @@ make preview SCENARIO=federated  # a whole deployment, served + checked (B-132)
 ```
 
 ⭐ **`make help` for the rest** (`dist`, `site`, `e2e-webrtc-*`, `crossimpl-*`, …) and the knobs each takes.
-**The Makefile is the only complete list** (`grep -E '^[a-z][a-z0-9_-]*:' Makefile` ⇒ 131 targets,
-against `make help`'s ~40 — hand-maintained, drifts, `AP77`). ⛔ **Not `guides/TOOLS.md`** (`B-115`). ⚠ Some e2e targets exit
+**The Makefile is the only complete list** (`grep -E '^[a-z][a-z0-9_-]*:' Makefile`;
+`make help` is hand-maintained and drifts, `AP77`). ⛔ **Not `guides/TOOLS.md`** (`B-115`). ⚠ Some e2e targets exit
 **2 = INCONCLUSIVE**, not a pass, and `crossimpl-wb-feed-live` needs `XI_CORE_GO_REF` pinned —
 `memory/connectivity-webrtc-and-liveness`, `memory/cross-repo-routing-and-claims`.
 
@@ -267,7 +267,7 @@ extension ops are the **first** thing to read when building anything.
 
 | | |
 |---|---|
-| ⭐ **`bindings/*` — the SDK** | **Ours to answer for** (operator 11-10), **in lanes core-rust set for its tree** (`-10-e`): **we write** `sdk-conventions/*` but `port`, `wasm-worker-*`, ⭐ `shell`, `shell-port` (operator 12-14) · **they write** `godot`, `ffi` · `sdk` and `port` are **seams, claimed by packet**. Outside our lane: **a patch**, they land it |
+| ⭐ **`bindings/*` — the SDK** | **Ours to answer for** (operator 11-10), **in lanes core-rust set for its tree** (`-10-e`): **we write** `sdk-conventions/*` but `port` and the `{process,workload}` supervisors, `wasm-worker-*`, ⭐ `shell`, `shell-port` (operator 12-14) · **they write** `godot`, `ffi` · `sdk` and `port` are **seams, claimed by packet**. Outside our lane: **a patch**, they land it |
 | **`core/*` — the kernel** | **theirs**, and the spec governs it. A kernel defect is a `K-` row and a packet, never a local fix |
 | **`extensions/*`** | theirs to implement; **their ops are the parts we build with**, and arch's specs govern them |
 | **this repo** | the app tier and the veneer — windows, DOM, places, copy, app conventions (`app/entity-browser/…`) |

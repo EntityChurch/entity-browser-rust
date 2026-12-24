@@ -124,6 +124,11 @@ entity-browser-host-settings = { path = "../host-settings" }
 # `host/process` for the manager's terminal pane (`terminal.rs`, `B-375`): the bridge, installed only
 # when the person turns the terminal on.
 entity-sdk-process = { path = "../../entity-core-rust/bindings/sdk-conventions/process" }
+# `host/workload` for builds on this host (`builds.rs`, arch `-15-q` BR-15q-1): the supervisor, its
+# podman driver and its records, installed only when `config.toml` names a runner.
+entity-sdk-workload = { path = "../../entity-core-rust/bindings/sdk-conventions/workload" }
+# A version and a bundle name, as `builds::hold_version` takes and answers them.
+entity-hash = { path = "../../entity-core-rust/core/hash" }
 
 [dev-dependencies]
 # Itself, with `test-rig`: the integration tests in `tests/` are a separate

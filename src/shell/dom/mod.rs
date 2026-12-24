@@ -51,6 +51,7 @@ pub mod system_overview;
 pub mod terminal;
 pub mod xterm;
 pub mod codemirror;
+pub mod builds;
 pub mod repos;
 pub mod theme;
 pub mod theme_editor;

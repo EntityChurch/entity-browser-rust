@@ -30,7 +30,7 @@
 //!    why it is `#[must_use]`.
 
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, Weak};
 
 use entity_crypto::Keypair;
@@ -112,6 +112,8 @@ struct BackendPeerRuntime {
     /// `host/process`, when the person turned the terminal on and this host has a shell
     /// (`crate::terminal`, `B-375`). Its processes are ended by [`BackendPeer::stop`].
     terminal: Option<crate::terminal::Served>,
+    /// `host/workload`, when this peer's `config.toml` names a runner (`crate::builds`, arch `-15-q`).
+    builds: Option<crate::builds::Served>,
     /// ⭐ **The data folder's lock** (`B-203`): one B per folder. Held, never
     /// read; released by [`BackendPeer::stop`] dropping the runtime, and by the
     /// OS on any death. `None` for an in-memory peer, which has no folder.
@@ -422,9 +424,9 @@ fn create_backend_peer(
 }
 
 
-/// An already-running peer told of a new manager: its context, and the shell it serves, if any,
-/// so the re-seeded grant keeps the terminal (`crate::terminal`).
-type Reseed = Option<(Arc<PeerContext>, Option<String>)>;
+/// An already-running peer told of a new manager: its context, the shell it serves, if any, and
+/// whether it serves builds, so the re-seeded grant keeps both (`manager_grant::Bridges`).
+type Reseed = Option<(Arc<PeerContext>, Option<String>, bool)>;
 
 /// Start a stopped backend peer — build Peer, start WS listener.
 async fn start_backend_peer(
@@ -467,7 +469,7 @@ async fn start_backend_peer(
             } else {
                 runtime.manager_peer_id = manager_peer_id.clone();
                 let shell = runtime.terminal.as_ref().map(|t| t.program.clone());
-                Err((response, Some((runtime.ctx.clone(), shell))))
+                Err((response, Some((runtime.ctx.clone(), shell, runtime.builds.is_some()))))
             }
         } else {
             Ok((
@@ -484,8 +486,9 @@ async fn start_backend_peer(
     let (seed, label, sqlite_path, wants_signaling, wants_port_mapping, enabled, wants_terminal) = match extracted {
         Ok(fields) => fields,
         Err((response, reseed)) => {
-            if let Some((ctx, shell)) = reseed {
-                manager_grant::seed_manager_grant(&ctx, &peer_id, &manager_peer_id, shell.as_deref()).await;
+            if let Some((ctx, shell, builds)) = reseed {
+                let bridges = manager_grant::Bridges { terminal: shell.as_deref(), builds };
+                manager_grant::seed_manager_grant(&ctx, &peer_id, &manager_peer_id, bridges).await;
             }
             return Ok(response);
         }
@@ -738,6 +741,22 @@ async fn start_backend_peer(
         None
     };
 
+    // `host/workload` for builds, only when this peer's `config.toml` names a runner (arch `-15-q`).
+    // A runner named and not served is refused, as the terminal is; one whose probe fails is served
+    // and refuses every apply, which the probe's own log line says (`crate::builds`).
+    let peer_dir = sqlite_path.as_deref().and_then(|p| p.parent()).map(Path::to_path_buf);
+    let builds = match peer_dir.as_deref().and_then(persistence::workload_runner) {
+        Some(runner) => {
+            let scratch = peer_dir.as_deref().expect("a runner is read from the folder").join("workload-runs");
+            let served = crate::builds::install(&ctx, &runner, scratch)
+                .await
+                .map_err(|e| format!("Failed to install host/workload on the backend peer: {e}"))?;
+            crate::builds::spawn_probe(&served);
+            Some(served)
+        }
+        None => None,
+    };
+
     // Seed the manager grant for S on B's own tree, before the listener opens.
     // The only pre-authored grant in the locked-down posture, and since `B-107`
     // it is **load-bearing in every default build** rather than inert behind an
@@ -745,7 +764,8 @@ async fn start_backend_peer(
     // own backend. That it confers exactly the reads `app.rs` issues is proven
     // over the wire by `tests/manager_grant_under_enforcement.rs`, which calls
     // this same function rather than describing it.
-    manager_grant::seed_manager_grant(&ctx, &peer_id, &manager_peer_id, terminal.as_ref().map(|t| t.program.as_str())).await;
+    let bridges = manager_grant::Bridges { terminal: terminal.as_ref().map(|t| t.program.as_str()), builds: builds.is_some() };
+    manager_grant::seed_manager_grant(&ctx, &peer_id, &manager_peer_id, bridges).await;
 
     // ⭐ The folder loop (S4.2), on the duty thread. Before the listener, like
     // `app/files`: the loop's first look is a boot pass over what the tree
@@ -758,7 +778,8 @@ async fn start_backend_peer(
     // `B-374`: the directories this host was started to version (`ENTITY_BROWSER_REPOS`), kept in
     // step with B's repositories of the same names, on a task of their own. After the manager's
     // grant, so a window that opens meanwhile reads whatever has landed.
-    crate::repos_at_start::spawn(ctx.clone());
+    // With builds on, B holds each head it versions, so a build may name it as an input.
+    crate::repos_at_start::spawn(ctx.clone(), builds.is_some());
 
     // `B-373` half 2: the files of B's own folders stored before CONTENT v3.9 are placed again,
     // on the duty thread beside the folder loop, as any edit. **Every start-up, no marker:**
@@ -905,6 +926,7 @@ async fn start_backend_peer(
             _join_handler: join_handler,
             _settings_handler: settings_handler,
             terminal,
+            builds,
             _data_folder_lock: data_folder_lock,
         });
     }
@@ -1852,6 +1874,18 @@ impl Backend {
         for pid in running {
             self.refresh_host_settings_record(&pid).await;
         }
+    }
+
+    /// Give `peer` full access on `peer_id` (`host_settings`, `B-380`): the manager grant of this
+    /// start, kept current by every later seed (`manager_grant::reseed_full_access`).
+    pub(crate) async fn give_full_access(&self, peer_id: &str, peer: &str) -> Result<(), String> {
+        let (ctx, shell, builds) = {
+            let peers = self.peers.peers.lock().unwrap();
+            let runtime = peers.get(peer_id).and_then(|bp| bp.runtime.as_ref()).ok_or("this native peer is not running")?;
+            (runtime.ctx.clone(), runtime.terminal.as_ref().map(|t| t.program.clone()), runtime.builds.is_some())
+        };
+        let bridges = manager_grant::Bridges { terminal: shell.as_deref(), builds };
+        manager_grant::give_full_access(&ctx, peer_id, peer, bridges).await
     }
 
     /// Apply one setting a caller asked `peer_id` for (`host_settings`). Live ones are applied and
