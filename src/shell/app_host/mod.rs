@@ -104,9 +104,10 @@ pub async fn run(program: &str) -> Result<(), JsValue> {
         .body()
         .ok_or_else(|| JsValue::from_str("app-host: no body"))?; // i18n-ignore
 
-    // Minimal payload UI. Colors reference theme tokens by `var(--token, #lit)`
-    // so they resolve from the CSS fallbacks even though this stripped mode never
-    // installs the `:root` token block (theme_tokens::install_root).
+    // The person's theme, from the same shared `localStorage` as the locale above, and again whenever the
+    // outer app changes it: without the `:root` block every token fell to its dark fallback, so a program
+    // was dark under every theme. Colors below reference tokens by `var(--token, #lit)`.
+    follow_theme(&window);
     body.set_inner_html("");
     let root = document.create_element("div")?;
     root.set_attribute("data-app-host", program)?;
@@ -825,6 +826,23 @@ where
         // this slice (the payload sizes itself to the iframe via CSS).
     }) as Box<dyn FnMut(JsValue)>);
     let _ = window.add_event_listener_with_callback("message", cb.as_ref().unchecked_ref());
+    LIVE.with(|v| v.borrow_mut().push(cb));
+}
+
+/// Draw the person's theme now, and again on each `storage` event for one of its mirrors: a same-origin
+/// document gets one whenever the outer app writes them (Settings, a domain default adopted). Owned by
+/// [`LIVE`] for the document's lifetime.
+fn follow_theme(window: &web_sys::Window) {
+    use crate::base::theme_tokens::{boot_choice, install_root, DEPLOYMENT_THEME_LS_KEY, THEME_CSS_LS_KEY, THEME_LS_KEY};
+    install_root(&boot_choice());
+    let cb = Closure::wrap(Box::new(move |e: JsValue| {
+        let key = js_sys::Reflect::get(&e, &JsValue::from_str("key")).ok().and_then(|k| k.as_string());
+        // A `None` key is a `clear()`: the mirrors went with it.
+        if key.as_deref().is_none_or(|k| [THEME_LS_KEY, THEME_CSS_LS_KEY, DEPLOYMENT_THEME_LS_KEY].contains(&k)) {
+            install_root(&boot_choice());
+        }
+    }) as Box<dyn FnMut(JsValue)>);
+    let _ = window.add_event_listener_with_callback("storage", cb.as_ref().unchecked_ref());
     LIVE.with(|v| v.borrow_mut().push(cb));
 }
 

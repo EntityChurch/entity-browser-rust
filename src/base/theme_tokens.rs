@@ -1170,6 +1170,19 @@ fn install_style_block(id: &str, css: Option<&str>) {
     announce_theme_change(id);
 }
 
+/// Is the app theme drawn now light or dark — read off the installed block's `color-scheme`, so a user theme
+/// from its paint hint and the Theme Editor's preview answer too. What a framed app is told (`scheme`,
+/// `entity-apps` `EMBEDDING.md` §2: *if you never send it, every app is dark*).
+#[cfg(target_arch = "wasm32")]
+pub fn current_scheme() -> &'static str {
+    let css = web_sys::window()
+        .and_then(|w| w.document())
+        .and_then(|d| d.get_element_by_id("theme-vars"))
+        .and_then(|e| e.text_content())
+        .unwrap_or_default();
+    if css.contains("color-scheme:light") { "light" } else { "dark" }
+}
+
 /// [`THEME_CHANGE_EVENT`], for the app theme's block only (`theme-vars`).
 #[cfg(target_arch = "wasm32")]
 fn announce_theme_change(id: &str) {

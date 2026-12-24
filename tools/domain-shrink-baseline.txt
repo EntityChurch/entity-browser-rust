@@ -77,7 +77,8 @@ src/domain/content_site/render.rs 295
 #   raised 2026-12-19: B-416: a site carries its look — the theme record's ingest/read/publish/resolve/export plumbing, its warm-sweep currency (ForeignArtifact::SiteTheme), and the new ResolvedPage.look / manifest.theme fields in fixtures (one line each in 10 files). The logic is entity_sdk_site::{blocks,theme,web}; what grew is the app tier's content_site, which moves under B-345
 #   raised 2026-12-21: B-436/BR-21o-2 (meta -21-o, release blocker): resolver — a pointer sheet resolves for the look (the SDK half, site_look taking a content lookup, is B-437, after core-rust's 0.12.0 cut); publish — --app-theme beside --startup, until publish moves (B-345)
 #   raised 2026-12-22: the operator's 12-22 walk, two in-place theme fixes and their pins: the loading shell takes the site's held look (resolver), the static frame draws every rule in the site's palette (static_export). Both files move to entity-sdk-site with the renderer, not in release week
-src/domain/content_site/resolver.rs 2124
+#   raised 2026-12-22: B-457 (12-22 (aa), the operator before the 0.12.0 cut): the site closure's fetches made concurrent and the look told to the shell first; the closure fetch belongs in entity-sdk-site with its site_look, and moves there under B-462
+src/domain/content_site/resolver.rs 2382
 src/domain/content_site/session_cache.rs 216
 #   raised 2026-12-19: B-416: a site carries its look — the theme record's ingest/read/publish/resolve/export plumbing, its warm-sweep currency (ForeignArtifact::SiteTheme), and the new ResolvedPage.look / manifest.theme fields in fixtures (one line each in 10 files). The logic is entity_sdk_site::{blocks,theme,web}; what grew is the app tier's content_site, which moves under B-345
 src/domain/content_site/signed_fetch.rs 831

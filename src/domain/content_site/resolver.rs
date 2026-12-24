@@ -27,8 +27,8 @@ use entity_hash::Hash;
 
 use super::discovery::ChildEntry;
 use super::http_poll::{
-    fetch_asset, fetch_blob_closure, fetch_entity_two_hop, fetch_pages_list, manifest_bin_url, page_bin_url,
-    BinSource, PollError,
+    fetch_asset, fetch_content, fetch_entity_two_hop, fetch_pages_list, manifest_bin_url, page_bin_url, BinSource,
+    PollError,
 };
 use crate::base::site_format::{SiteManifest, SitePage};
 use super::location::Location;
@@ -822,14 +822,21 @@ impl ContentResolver for MultiResolver {
     /// when a manifest-pinned site's page is ephemeral + the origin is
     /// unreachable, the surface still renders the chrome (title + nav) instead
     /// of a bare error — a visited site never strands you on its shell.
+    ///
+    /// ⭐ **Else the manifest and look a fetch this session has brought** (`B-457`): on a first visit nothing
+    /// is held, and the page's figures arrive well after the site's look, so the shell is drawn in that look
+    /// from the moment it is in rather than in ours until the page lands.
     fn manifest_only(&self, peers: &Peers, loc: &Location) -> Option<(Obtained<SiteManifest>, SiteLook)> {
         let (selector, site_peer) = match loc.peer_id.as_deref() {
             Some(foreign) if foreign != self.our_peer_id => (self.our_peer_id.as_str(), foreign),
             _ => (self.our_peer_id.as_str(), self.our_peer_id.as_str()),
         };
-        let manifest = peers
+        let Some(manifest) = peers
             .get_entity(selector, &paths::manifest_path(site_peer, &loc.site_id))
-            .map(|e| Obtained::decoded_from(e, SiteManifest::from_entity))?;
+            .map(|e| Obtained::decoded_from(e, SiteManifest::from_entity))
+        else {
+            return self.http.shell(loc);
+        };
         // `persist_to_cache` keeps a foreign site's record and sheets beside its manifest.
         let look = SiteLook::via(
             &manifest,
@@ -838,6 +845,14 @@ impl ContentResolver for MultiResolver {
             &|p| peers.get_entity(selector, p),
             &|h| peers.content_by_hash(selector, h),
         );
+        // ⛔ The boot's warm (`discovery::warm_peer_sites`, `precache_origin_sites`) holds a site's MANIFEST and
+        // not its record, so a first visit found a manifest with no look and drew the shell in ours until the
+        // page landed: measured on entitysystem.org, 1.5 s of it. What this session's fetch brought fills it.
+        if look.theme.is_none() {
+            if let Some((_, fetched)) = self.http.shell(loc).filter(|(_, l)| l.theme.is_some()) {
+                return Some((manifest, fetched));
+            }
+        }
         Some((manifest, look))
     }
 }
@@ -890,6 +905,9 @@ enum ListState {
     Failed { retry_at_ms: f64 },
 }
 
+/// What a site's shell is drawn from: its manifest and its look.
+type Shell = (Obtained<SiteManifest>, SiteLook);
+
 /// Key for the `pages.list` cache: `(peer_id, site_id)`. A site's listing is
 /// shared across all its pages, so it is keyed by the site, not the Location.
 type SiteKey = (String, String);
@@ -909,6 +927,10 @@ type SiteKey = (String, String);
 pub struct HttpPollResolver {
     cache: Rc<RefCell<HashMap<Location, CacheState>>>,
     lists: Rc<RefCell<HashMap<SiteKey, ListState>>>,
+    /// Each site's manifest and look as a fetch brought them, before its page was in (`B-457`): what the
+    /// shell drawn while a page loads is made of when nothing is held for the site yet. Session-only, as
+    /// `cache` is; the durable copy is `persist_to_cache`'s.
+    shells: Rc<RefCell<HashMap<SiteKey, Shell>>>,
     repaint: RepaintCell,
     note: Option<super::http_poll::FetchNote>,
 }
@@ -918,6 +940,7 @@ impl HttpPollResolver {
         Self {
             cache: Rc::new(RefCell::new(HashMap::new())),
             lists: Rc::new(RefCell::new(HashMap::new())),
+            shells: Rc::new(RefCell::new(HashMap::new())),
             repaint,
             note,
         }
@@ -1006,6 +1029,17 @@ impl HttpPollResolver {
     #[cfg(not(target_arch = "wasm32"))]
     fn spawn_list_fetch(&self, _key: SiteKey, _origin: String) {}
 
+    /// The manifest and look a fetch has brought for `loc`'s site, if one has (`B-457`).
+    fn shell(&self, loc: &Location) -> Option<(Obtained<SiteManifest>, SiteLook)> {
+        self.shells.borrow().get(&(loc.peer_id.clone().unwrap_or_default(), loc.site_id.clone())).cloned()
+    }
+
+    #[cfg(test)]
+    fn seed_shell(&self, loc: &Location, manifest: SiteManifest, look: SiteLook) {
+        let key = (loc.peer_id.clone().unwrap_or_default(), loc.site_id.clone());
+        self.shells.borrow_mut().insert(key, (Obtained::authored(manifest), look));
+    }
+
     #[cfg(test)]
     fn seed_list(&self, peer_id: &str, site_id: &str, slugs: Vec<String>) {
         self.lists
@@ -1018,12 +1052,18 @@ impl HttpPollResolver {
     #[cfg(target_arch = "wasm32")]
     fn spawn_fetch(&self, loc: Location, origin: String) {
         let cache = self.cache.clone();
+        let shells = self.shells.clone();
         let repaint = self.repaint.clone();
         let src = super::http_poll::CountingSource::new(super::http_poll::FetchBinSource, self.note.clone());
         wasm_bindgen_futures::spawn_local(async move {
-            let result =
-                resolve_closure_via(&src, &origin, &loc)
-                    .await;
+            let key: SiteKey = (loc.peer_id.clone().unwrap_or_default(), loc.site_id.clone());
+            let on_look = |manifest: &Obtained<SiteManifest>, look: &SiteLook| {
+                shells.borrow_mut().insert(key.clone(), (manifest.clone(), look.clone()));
+                if let Some(rp) = repaint.borrow().clone() {
+                    rp();
+                }
+            };
+            let result = resolve_closure_with(&src, &origin, &loc, &on_look).await;
             let state = match result {
                 Ok(rp) => CacheState::Done(rp),
                 // Don't cache the error past a short backoff — a transient
@@ -1081,6 +1121,22 @@ pub async fn resolve_closure_via(
     origin: &str,
     loc: &Location,
 ) -> Result<ResolvedPage, ResolveError> {
+    resolve_closure_with(src, origin, loc, &|_, _| {}).await
+}
+
+/// [`resolve_closure_via`], telling `on_look` the manifest and the site's look as soon as both are in hand —
+/// before the page's figures — so the shell drawn while the page loads is the site's (`B-457`).
+///
+/// ⛔ **Every fetch that does not need another's answer is in flight at once** (`B-457`, the operator on
+/// entitysystem.org: *"it just seems slow"*). The page and the look go together once the manifest is in; then
+/// every figure, each its own chain. Measured on the live site before (Firefox, a fast link): **45 requests one
+/// after another, the page at 8.7 s**, the frame in our default colours for seven of them.
+pub async fn resolve_closure_with(
+    src: &dyn BinSource,
+    origin: &str,
+    loc: &Location,
+    on_look: &dyn Fn(&Obtained<SiteManifest>, &SiteLook),
+) -> Result<ResolvedPage, ResolveError> {
     let pid = loc.peer_id.clone().unwrap_or_default();
 
     // **The decode point, and the fact this used to throw away.** `PollError`
@@ -1105,82 +1161,61 @@ pub async fn resolve_closure_via(
 
     let page_slug = if loc.page.is_empty() { manifest.root().to_string() } else { loc.page.clone() };
 
-    let page = match fetch_entity_two_hop(src, origin, &page_bin_url(origin, &pid, &loc.site_id, &page_slug)).await {
-        Ok(page_ent) => Obtained::decoded_from(page_ent, SitePage::from_entity),
-        Err(_) => {
-            // No page entity here. If the static `pages.list` shows this slug
-            // is a SECTION (has descendant pages), render a generated
-            // section-index — same as the local resolver — so a remote
-            // intermediate path (reached from a breadcrumb/sidebar) is a real
-            // destination, not a dead end. Otherwise it's genuinely missing.
-            let slugs = fetch_pages_list(src, origin, &pid, &loc.site_id).await.unwrap_or_default();
-            let children =
-                super::discovery::children_from_slugs(&slugs, &format!("{page_slug}/"));
-            if children.is_empty() {
-                return Err(ResolveError::PageMissing);
+    // The page, then its figures: they need only the page, never the look.
+    let page = async {
+        let page = match fetch_entity_two_hop(src, origin, &page_bin_url(origin, &pid, &loc.site_id, &page_slug)).await {
+            Ok(page_ent) => Obtained::decoded_from(page_ent, SitePage::from_entity),
+            Err(_) => {
+                // No page entity here. If the static `pages.list` shows this slug
+                // is a SECTION (has descendant pages), render a generated
+                // section-index — same as the local resolver — so a remote
+                // intermediate path (reached from a breadcrumb/sidebar) is a real
+                // destination, not a dead end. Otherwise it's genuinely missing.
+                let slugs = fetch_pages_list(src, origin, &pid, &loc.site_id).await.unwrap_or_default();
+                let children = super::discovery::children_from_slugs(&slugs, &format!("{page_slug}/"));
+                if children.is_empty() {
+                    return Err(ResolveError::PageMissing);
+                }
+                // Ours — synthesized from the slug listing, not served by anyone.
+                Obtained::authored(section_index_page(&page_slug, &children))
             }
-            // Ours — synthesized from the slug listing, not served by anyone.
-            Obtained::authored(section_index_page(&page_slug, &children))
-        }
-    };
-
-    // The embed-asset closure: each `::embed` ref in the body → the asset's
-    // two-hop bytes, so the cache write-through can land them in MY store where
-    // the renderer's resolver reads them. Site-local refs only
-    // (`asset_name_from_ref` gates external/escaping refs). Best-effort.
-    let mut assets = Vec::new();
-    let mut content: Vec<Entity> = Vec::new();
-    let mut have: std::collections::BTreeSet<Hash> = std::collections::BTreeSet::new();
-    for reference in super::embed::embed_refs(&page.body) {
-        let Some(name) = super::paths::asset_name_from_ref(&reference) else {
-            continue;
         };
-        // Not a durable copy (D24, `tools/foreign-cache-lint.sh`): the closure is resolved for this render
-        // and nothing here reads or writes a store, so there is no staleness to model. Counted in the
-        // lint's baseline since it moved out of `http_poll`, which the lint exempts.
-        if let Ok(ent) = fetch_asset(src, origin, &pid, &loc.site_id, &name).await {
-            let asset = Obtained::decoded_from(ent, crate::base::site_format::SiteAsset::from_entity);
-            if asset.from_legacy_encoding {
-                // Reported at the FETCH, once per asset, never in the render
-                // loop — a papers page has twenty figures and would emit
-                // twenty lines a frame. This is the instrument behind the
-                // legacy read: without it, "is that arm still load-bearing?"
-                // has no answer short of grepping every origin.
-                tracing::info!(
-                    peer = %pid,
-                    site = %loc.site_id,
-                    asset = %name,
-                    "site asset served in the RETIRED pre-A-27 encoding — the origin has not \
-                     republished since the pointer arm landed"
-                );
-            }
-            // A pointer asset's bytes are a second fetch — the blob, then
-            // every chunk it names. Best-effort like the asset itself: a
-            // figure whose closure the origin cannot serve leaves the page
-            // rendering without it, which is what the `None` arm of
-            // `rewrite_images` already draws.
-            if let Some(blob) = asset.pointer() {
-                match fetch_blob_closure(src, origin, &blob).await {
-                    Ok(entities) => {
-                        for e in entities {
-                            if have.insert(e.content_hash) {
-                                content.push(e);
-                            }
-                        }
-                    }
-                    Err(e) => tracing::warn!(
-                        asset = %name,
-                        blob = %blob.to_hex(),
-                        error = %e,
-                        "asset pointer closure not served by the origin"
-                    ),
+        // The embed-asset closure: each `::embed` ref in the body → the asset's
+        // two-hop bytes, so the cache write-through can land them in MY store where
+        // the renderer's resolver reads them. Site-local refs only
+        // (`asset_name_from_ref` gates external/escaping refs). Best-effort.
+        let mut names: Vec<String> = Vec::new();
+        for reference in super::embed::embed_refs(&page.body) {
+            if let Some(name) = super::paths::asset_name_from_ref(&reference) {
+                if !names.contains(&name) {
+                    names.push(name);
                 }
             }
+        }
+        let figures =
+            join_all(names.into_iter().map(|name| Box::pin(fetch_figure(src, origin, &pid, &loc.site_id, name)) as Fetched<'_, Option<Figure>>).collect())
+                .await;
+        Ok((page, figures))
+    };
+    let look = async {
+        let fetched = fetch_look(src, origin, &pid, &loc.site_id, &manifest, &|look| on_look(&manifest, look)).await;
+        // Again with the sheet: the page drawn in the shell takes it.
+        if fetched.look.sheet.is_some() {
+            on_look(&manifest, &fetched.look);
+        }
+        fetched
+    };
+    let (page, look) = join2(page, look).await;
+    let (page, figures) = page?;
+    let FetchedLook { look, mut assets, mut content } = look;
+    let mut have: HashSet<Hash> = content.iter().map(|e| e.content_hash).collect();
+    for (name, asset, entities) in figures.into_iter().flatten() {
+        content.extend(entities.into_iter().filter(|e| have.insert(e.content_hash)));
+        if !assets.iter().any(|(n, _)| *n == name) {
             assets.push((name, asset));
         }
     }
 
-    let look = fetch_look(src, origin, &pid, &loc.site_id, &manifest, &mut assets, &mut content, &mut have).await;
     Ok(ResolvedPage {
         location: Location { peer_id: Some(pid), site_id: loc.site_id.clone(), page: page_slug },
         look,
@@ -1191,32 +1226,159 @@ pub async fn resolve_closure_via(
     })
 }
 
+type Fetched<'a, T> = std::pin::Pin<Box<dyn std::future::Future<Output = T> + 'a>>;
+
+/// A site asset by name, decoded, and the blob closure that holds its bytes.
+type Figure = (String, Obtained<crate::base::site_format::SiteAsset>, Vec<Entity>);
+
+/// Await every future at once and return their outputs in order. The crate has no `futures` dependency
+/// (`program_host::host::join_writes` is the other hand-rolled join).
+async fn join_all<T>(mut futures: Vec<Fetched<'_, T>>) -> Vec<T> {
+    let mut out: Vec<Option<T>> = futures.iter().map(|_| None).collect();
+    std::future::poll_fn(move |cx| {
+        let mut pending = false;
+        for (slot, f) in out.iter_mut().zip(futures.iter_mut()) {
+            if slot.is_none() {
+                match f.as_mut().poll(cx) {
+                    std::task::Poll::Ready(v) => *slot = Some(v),
+                    std::task::Poll::Pending => pending = true,
+                }
+            }
+        }
+        if pending {
+            return std::task::Poll::Pending;
+        }
+        std::task::Poll::Ready(out.iter_mut().map(|s| s.take().expect("every slot is filled")).collect())
+    })
+    .await
+}
+
+/// Two futures at once.
+async fn join2<A, B>(a: impl std::future::Future<Output = A>, b: impl std::future::Future<Output = B>) -> (A, B) {
+    let (mut a, mut b) = (std::pin::pin!(a), std::pin::pin!(b));
+    let (mut ra, mut rb) = (None, None);
+    std::future::poll_fn(move |cx| {
+        if ra.is_none() {
+            if let std::task::Poll::Ready(v) = a.as_mut().poll(cx) {
+                ra = Some(v);
+            }
+        }
+        if rb.is_none() {
+            if let std::task::Poll::Ready(v) = b.as_mut().poll(cx) {
+                rb = Some(v);
+            }
+        }
+        match (ra.is_some(), rb.is_some()) {
+            (true, true) => std::task::Poll::Ready((ra.take().unwrap(), rb.take().unwrap())),
+            _ => std::task::Poll::Pending,
+        }
+    })
+    .await
+}
+
+/// One site asset and, for a pointer, its blob's closure. Best-effort: `None` when the origin cannot serve the
+/// asset, and the asset without its bytes when it cannot serve the closure.
+async fn fetch_figure(
+    src: &dyn BinSource,
+    origin: &str,
+    pid: &str,
+    site: &str,
+    name: String,
+) -> Option<Figure> {
+    // Not a durable copy (D24, `tools/foreign-cache-lint.sh`): the closure is resolved for this render
+    // and nothing here reads or writes a store, so there is no staleness to model. Counted in the
+    // lint's baseline since it moved out of `http_poll`, which the lint exempts.
+    let ent = fetch_asset(src, origin, pid, site, &name).await.ok()?;
+    let asset = Obtained::decoded_from(ent, crate::base::site_format::SiteAsset::from_entity);
+    if asset.from_legacy_encoding {
+        // Reported at the FETCH, once per asset, never in the render
+        // loop — a papers page has twenty figures and would emit
+        // twenty lines a frame. This is the instrument behind the
+        // legacy read: without it, "is that arm still load-bearing?"
+        // has no answer short of grepping every origin.
+        tracing::info!(
+            peer = %pid,
+            site = %site,
+            asset = %name,
+            "site asset served in the RETIRED pre-A-27 encoding — the origin has not \
+             republished since the pointer arm landed"
+        );
+    }
+    // A pointer asset's bytes are a second fetch — the blob, then
+    // every chunk it names. Best-effort like the asset itself: a
+    // figure whose closure the origin cannot serve leaves the page
+    // rendering without it, which is what the `None` arm of
+    // `rewrite_images` already draws.
+    let mut entities = Vec::new();
+    if let Some(blob) = asset.pointer() {
+        match fetch_blob_closure_together(src, origin, &blob).await {
+            Ok(got) => entities = got,
+            Err(e) => tracing::warn!(
+                asset = %name,
+                blob = %blob.to_hex(),
+                error = %e,
+                "asset pointer closure not served by the origin"
+            ),
+        }
+    }
+    Some((name, asset, entities))
+}
+
+/// `published::http::fetch_blob_closure` with its chunks fetched together: the blob, then every chunk it
+/// names at once. That one asks for them one after another, which on entitysystem.org held a sheet of four
+/// chunks for half a second.
+///
+/// Counted in `tools/foreign-cache-lint.sh`'s baseline for the figure fetch's reason: a pure-network resolve,
+/// no store read or write; the durable copy is `persist_to_cache`'s. ◻ `published::http::fetch_blob_closure` should
+/// fetch its chunks together itself, and this go (`B-462`).
+async fn fetch_blob_closure_together(src: &dyn BinSource, origin: &str, blob: &Hash) -> Result<Vec<Entity>, PollError> {
+    let blob_ent = fetch_content(src, origin, blob).await?;
+    let chunks = entity_sdk_files::blob::chunk_hashes_of(&blob_ent).map_err(PollError::Decode)?;
+    let fetched = join_all(chunks.iter().map(|h| Box::pin(fetch_content(src, origin, h)) as Fetched<'_, _>).collect()).await;
+    std::iter::once(Ok(blob_ent)).chain(fetched).collect()
+}
+
+/// What [`fetch_look`] brings: the look, and the sheet assets and their bytes it fetched to compile it.
+struct FetchedLook {
+    look: SiteLook,
+    assets: Vec<(String, Obtained<crate::base::site_format::SiteAsset>)>,
+    content: Vec<Entity>,
+}
+
 /// The site's look over HTTP: the record the manifest names, then each sheet asset it asks for
-/// (its `@import`s and `url()`s inside the site), round by round. What is fetched joins `assets`,
-/// and a pointer sheet's blob closure joins `content`, so the cache write-through lands the sheets
-/// with the figures and a cached visit compiles the same sheet.
-#[allow(clippy::too_many_arguments)]
+/// (its `@import`s and `url()`s inside the site), round by round, each round's assets at once. What is
+/// fetched is returned beside the look, so the cache write-through lands the sheets with the figures and a
+/// cached visit compiles the same sheet.
+///
+/// `on_record` is told the look as soon as the record is in, before any sheet: the frame's colours are the
+/// record's values, and a sheet is a round trip or three more (on entitysystem.org, half a second of the
+/// shell in our colours).
 async fn fetch_look(
     src: &dyn BinSource,
     origin: &str,
     pid: &str,
     site: &str,
     manifest: &SiteManifest,
-    assets: &mut Vec<(String, Obtained<crate::base::site_format::SiteAsset>)>,
-    content: &mut Vec<Entity>,
-    have: &mut std::collections::BTreeSet<Hash>,
-) -> SiteLook {
+    on_record: &dyn Fn(&SiteLook),
+) -> FetchedLook {
+    let mut out = FetchedLook { look: SiteLook::default(), assets: Vec::new(), content: Vec::new() };
     let prefix = paths::site_prefix(pid, site);
-    let Some(path) = entity_sdk_site::web::theme_path(manifest, &prefix) else { return SiteLook::default() };
+    let Some(path) = entity_sdk_site::web::theme_path(manifest, &prefix) else {
+        on_record(&out.look);
+        return out;
+    };
     let key = path.trim_start_matches(&format!("/{pid}/")).to_string();
     let Ok(theme) = fetch_entity_two_hop(src, origin, &super::http_poll::tree_bin_url(origin, pid, &key)).await else {
-        return SiteLook::default();
+        on_record(&out.look);
+        return out;
     };
+    on_record(&SiteLook { theme: Some(theme.clone()), sheet: None });
     let mut held: HashMap<String, Entity> = HashMap::from([(path, theme.clone())]);
-    held.extend(assets.iter().map(|(n, a)| (format!("{prefix}assets/{n}"), a.entity())));
+    let mut have: HashSet<Hash> = HashSet::new();
     let mut tried: HashSet<String> = HashSet::new();
     let mut sheet = None;
     for _ in 0..=entity_sdk_site::web::IMPORT_DEPTH {
+        let content = &out.content;
         let held_content = |h: &Hash| content.iter().find(|e| &e.content_hash == h).cloned();
         let read = |p: &str| with_pointer_bytes(held.get(p).cloned()?, &held_content);
         let Some(look) = entity_sdk_site::web::site_look(manifest, &prefix, &read) else { break };
@@ -1232,23 +1394,16 @@ async fn fetch_look(
         // Counted in `tools/foreign-cache-lint.sh`'s baseline for the figure fetch's reason above: a
         // pure-network resolve, no store read. The record above it has its currency at the warm
         // sweep (`ForeignArtifact::SiteTheme`); a sheet is a site asset by name, as a figure is.
-        for name in wanted {
-            if let Ok(ent) = fetch_asset(src, origin, pid, site, &name).await {
-                let asset = Obtained::decoded_from(ent.clone(), crate::base::site_format::SiteAsset::from_entity);
-                // A sheet over 16 KiB is a pointer: its bytes are the blob's closure, a second fetch.
-                if let Some(blob) = asset.pointer() {
-                    match fetch_blob_closure(src, origin, &blob).await {
-                        Ok(entities) => content.extend(entities.into_iter().filter(|e| have.insert(e.content_hash))),
-                        Err(e) => tracing::warn!(asset = %name, blob = %blob.to_hex(), error = %e,
-                            "site sheet pointer closure not served by the origin — the page draws without the sheet"),
-                    }
-                }
-                held.insert(format!("{prefix}assets/{name}"), ent);
-                assets.push((name, asset));
-            }
+        // A sheet over 16 KiB is a pointer: its bytes are the blob's closure, which `fetch_figure` fetches.
+        let round = join_all(wanted.into_iter().map(|name| Box::pin(fetch_figure(src, origin, pid, site, name)) as Fetched<'_, Option<Figure>>).collect()).await;
+        for (name, asset, entities) in round.into_iter().flatten() {
+            out.content.extend(entities.into_iter().filter(|e| have.insert(e.content_hash)));
+            held.insert(format!("{prefix}assets/{name}"), asset.entity());
+            out.assets.push((name, asset));
         }
     }
-    SiteLook { theme: Some(theme), sheet }
+    out.look = SiteLook { theme: Some(theme), sheet };
+    out
 }
 
 #[cfg(test)]
@@ -1451,6 +1606,35 @@ mod tests {
             ResolveOutcome::Ready(Ok(rp)) => assert_eq!(rp.manifest.title, "Labs"),
             other => panic!("expected Ready from cache, got {other:?}"),
         }
+    }
+
+    /// `B-457`: on a first visit nothing is held, so the shell drawn while the page loads is made of what the
+    /// fetch brought first, the manifest and the look; a held manifest still wins.
+    #[test]
+    fn a_first_visits_shell_is_the_manifest_and_look_the_fetch_brought() {
+        let peers = Peers::new_direct();
+        let our = peers.primary_peer_id().to_string();
+        // A real foreign peer id: tree paths validate the peer segment.
+        let foreign = Peers::new_direct().primary_peer_id().to_string();
+        crate::domain::content_site::origins::set_origin(&peers, &our, &foreign, "http://labs.example");
+        let mr = MultiResolver::new(our, repaint_cell());
+        let loc = Location { peer_id: Some(foreign.clone()), site_id: "labs".into(), page: String::new() };
+        assert!(matches!(mr.resolve_page(&peers, &loc), ResolveOutcome::Pending));
+        assert!(mr.manifest_only(&peers, &loc).is_none(), "nothing held and nothing fetched");
+
+        let theme = entity_sdk_site::theme::Theme::from_json(r#"{"title":"T","values":{}}"#).unwrap().to_entity();
+        let look = SiteLook { theme: Some(theme.clone()), sheet: None };
+        mr.http.seed_shell(&loc, SiteManifest::new("labs", "Labs", "index", vec![]), look);
+        let (manifest, look) = mr.manifest_only(&peers, &loc).expect("the fetched shell");
+        assert_eq!((manifest.title.as_str(), look.theme), ("Labs", Some(theme)));
+        let other = Location { site_id: "other".into(), ..loc.clone() };
+        assert!(mr.manifest_only(&peers, &other).is_none(), "per site");
+
+        // The boot's warm holds the manifest and not the record: the held manifest, the fetched look.
+        let me = peers.primary_peer_id().to_string();
+        peers.seed_write(&me, paths::manifest_path(&foreign, "labs"), SiteManifest::new("labs", "Held", "index", vec![]).to_entity());
+        let (manifest, look) = mr.manifest_only(&peers, &loc).expect("the held manifest");
+        assert_eq!((manifest.title.as_str(), look.theme.is_some()), ("Held", true), "with the look the fetch brought");
     }
 
     #[test]
@@ -2092,16 +2276,90 @@ mod tests {
     fn a_sheet_held_as_a_pointer_is_fetched_and_compiled() {
         let (fx, manifest, theme, _, css) = pointer_sheet_site();
         let src = crate::domain::content_site::http_poll::fixture::FixtureBinSource(fx);
-        let (mut assets, mut content, mut have) = (Vec::new(), Vec::new(), std::collections::BTreeSet::new());
-        let look = crate::domain::feed::feed_read::block_on(fetch_look(
-            &src, "http://o", "2Kpublisher", "s", &manifest, &mut assets, &mut content, &mut have,
-        ));
+        let FetchedLook { look, assets, content } =
+            crate::domain::feed::feed_read::block_on(fetch_look(&src, "http://o", "2Kpublisher", "s", &manifest, &|_| {}));
         assert_eq!(look.theme, Some(theme));
         let sheet = look.sheet.expect("the pointer sheet compiles");
         assert!(sheet.contains(".graph-paper{color:#ff7a2e}"), "the publisher's sheet, not the renderer's");
         assert!(sheet.len() >= css.len());
         assert!(!content.is_empty(), "the sheet's closure joins `content`, so the cache keeps it");
         assert!(assets.iter().any(|(n, a)| n == "theme/theme.css" && a.pointer().is_some()), "cached as published");
+    }
+
+    /// ⛔ **The operator on entitysystem.org, 12-22 (aa): the first load was slow and drawn in our colours.** The
+    /// live home's 9 figures came one request after another, 45 in a row, and the look after them: the page at
+    /// 8.7 s. Every figure is now in flight at once, and the look is told to the shell before any figure lands.
+    #[test]
+    fn a_pages_figures_are_fetched_together_and_the_look_comes_first() {
+        use crate::base::site_format::SiteAsset;
+        use std::cell::{Cell, RefCell};
+        let (mut fx, manifest, theme, _, _) = pointer_sheet_site();
+        let figures = 6;
+        let body: String = (0..figures).map(|i| format!("::embed[f]{{ref=assets/figures/f{i}.svg}}\n\n")).collect();
+        fx.publish("2Kpublisher/sites/s/manifest.bin", &manifest.to_entity());
+        fx.publish("2Kpublisher/sites/s/pages/index.bin", &SitePage::markdown("Home", &body).to_entity());
+        for i in 0..figures {
+            let svg = SiteAsset::inline("image/svg+xml", format!("<svg id='{i}'/>").into_bytes());
+            fx.publish(&format!("2Kpublisher/sites/s/assets/figures/f{i}.svg.bin"), &svg.to_entity());
+        }
+
+        // Each request answers on its second poll, as a network does after a round trip, and the peak of
+        // requests outstanding together is recorded.
+        struct Slow {
+            fx: crate::domain::content_site::http_poll::fixture::FixtureBinSource,
+            open: Rc<Cell<usize>>,
+            peak: Rc<Cell<usize>>,
+            done: Rc<RefCell<Vec<String>>>,
+        }
+        impl BinSource for Slow {
+            fn get(
+                &self,
+                url: String,
+                f: super::super::http_poll::Freshness,
+            ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Vec<u8>, PollError>>>> {
+                let mut answer = Some(self.fx.get(url.clone(), f));
+                let (open, peak, done) = (self.open.clone(), self.peak.clone(), self.done.clone());
+                open.set(open.get() + 1);
+                peak.set(peak.get().max(open.get()));
+                let mut polled = false;
+                Box::pin(std::future::poll_fn(move |cx| {
+                    if !std::mem::replace(&mut polled, true) {
+                        cx.waker().wake_by_ref();
+                        return std::task::Poll::Pending;
+                    }
+                    let mut inner = answer.take().expect("polled once more after ready");
+                    let std::task::Poll::Ready(r) = inner.as_mut().poll(cx) else { unreachable!("the fixture is ready") };
+                    open.set(open.get() - 1);
+                    done.borrow_mut().push(url.clone());
+                    std::task::Poll::Ready(r)
+                }))
+            }
+        }
+        let (open, peak, done) = (Rc::new(Cell::new(0)), Rc::new(Cell::new(0)), Rc::new(RefCell::new(Vec::new())));
+        let src = Slow {
+            fx: crate::domain::content_site::http_poll::fixture::FixtureBinSource(fx),
+            open,
+            peak: peak.clone(),
+            done: done.clone(),
+        };
+        // Each time the shell is told: (figures landed by then, the sheet in hand).
+        let told = RefCell::new(Vec::new());
+        let on_look = |m: &Obtained<SiteManifest>, look: &SiteLook| {
+            assert_eq!(m.title, "S");
+            assert_eq!(look.theme.as_ref(), Some(&theme), "the look told to the shell is the site's");
+            let figures = done.borrow().iter().filter(|u| u.contains("/figures/")).count();
+            told.borrow_mut().push((figures, look.sheet.is_some()));
+        };
+        let loc = Location { peer_id: Some("2Kpublisher".into()), site_id: "s".into(), page: String::new() };
+        let rp = crate::domain::feed::feed_read::block_on(resolve_closure_with(&src, "http://o", &loc, &on_look))
+            .expect("resolves");
+
+        assert_eq!(rp.assets.iter().filter(|(n, _)| n.starts_with("figures/")).count(), figures, "every figure");
+        assert!(rp.look.sheet.is_some(), "and the sheet");
+        let told = told.into_inner();
+        assert_eq!(told.first(), Some(&(0, false)), "the record reached the shell first, before its sheet and any figure");
+        assert_eq!(told.last(), Some(&(figures, true)), "and the sheet after it, the figures not waiting on it: {told:?}");
+        assert!(peak.get() >= figures, "the figures were in flight together: peak {} for {figures}", peak.get());
     }
 
     /// The cached visit: the record and the pointer asset at their paths in my store, the closure in my content

@@ -3,6 +3,10 @@
 DOM-primary Rust application for the entity system. The cargo package is
 `entity-browser-rust`; the active rendering path is HTML DOM.
 
+**This README describes release 0.12.0.** What changed in it is in
+[`CHANGELOG.md`](CHANGELOG.md), and what was measured on it is in
+[`docs/STATUS.md`](docs/STATUS.md).
+
 **Where this sits in the stack.** This is a **binding / app** — a reference
 application built on top of the Rust reference implementation
 (`entity-core-rust`) and its SDK. It is **one worked example of the paradigm,

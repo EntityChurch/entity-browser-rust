@@ -409,6 +409,10 @@ struct Inner {
     ///
     /// [`hydrate_durable`]: ContentSiteModel::hydrate_durable
     hydrated: bool,
+    /// The frame look this surface last drew, with the *Site appearance* mode it was drawn under (`B-457`). A
+    /// site with nothing held yet draws in it until its own arrives, so a click from one site to another is one
+    /// change of colours, not a flash of ours between the two. A presentation carry-over, never persisted.
+    last_look: Option<(String, Option<String>)>,
 }
 
 /// Long-lived model for one Content Site surface — a window section or
@@ -1151,6 +1155,16 @@ impl ContentSiteModel {
         // carried on every output so the host-agnostic renderer can reach it
         // (the overlay Home button resets to the real site from anywhere).
         out.home_target = self.home_nav_target();
+        // The bare loading state knows nothing of the site it waits for; it keeps the look last drawn (`B-457`).
+        let mode = crate::base::theme_tokens::site_appearance_current();
+        let mut inner = self.inner.lock().unwrap();
+        if out.loading {
+            if let Some((_, css)) = inner.last_look.as_ref().filter(|(drawn_in, _)| *drawn_in == mode) {
+                out.site_theme_css = css.clone();
+            }
+        } else {
+            inner.last_look = Some((mode, out.site_theme_css.clone()));
+        }
         out
     }
 
@@ -2775,6 +2789,46 @@ mod tests {
             shell.site_theme_css
         );
         assert!(matches!(shell.body, PageRender::Themed(_)), "and so is its page");
+    }
+
+    /// ⛔ **The operator's 12-22 walk on entitysystem.org: between two sites the frame flashed our default look**
+    /// (`B-457`). A site with nothing held is the bare loading state, which knew no look; it keeps the last one
+    /// drawn, and the next site that answers draws its own, unthemed included.
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_site_not_held_yet_loads_in_the_look_last_drawn() {
+        use crate::domain::content_site::{paths, SiteManifest};
+        let peers = pm();
+        let m = model(&peers);
+        let me = peers.primary_peer_id().to_string();
+        let bg = format!("#{}", "0f1318"); // spelled at run time: a colour literal here is a UI-lint hit
+        let mut manifest = SiteManifest::new("labs", "Labs", "index", vec![NavItem::new("Home", "/index")]);
+        manifest.theme = Some("/theme".into());
+        peers.seed_write(&me, paths::manifest_path(&me, "labs"), manifest.to_entity());
+        peers.seed_write(&me, paths::page_path(&me, "labs", "index"), SitePage::markdown("Labs", "hi").to_entity());
+        let theme = entity_sdk_site::theme::Theme::from_json(&format!(r#"{{"title":"T","values":{{"background":"{bg}"}}}}"#))
+            .unwrap()
+            .to_entity();
+        peers.seed_write(&me, paths::theme_path(&me, "labs"), theme);
+
+        m.open_site(&me, "labs", &peers);
+        let drawn = m.render_output(&peers);
+        assert!(!drawn.loading, "the local themed site resolves");
+        let look = drawn.site_theme_css.clone().filter(|c| c.contains(&format!("--site-bg: {bg};")));
+        assert!(look.is_some(), "the themed site draws its look: {:?}", drawn.site_theme_css);
+
+        // A foreign site with an origin and nothing held: Pending on native, the bare loading state.
+        let foreign = Peers::new_direct().primary_peer_id().to_string();
+        crate::domain::content_site::origins::set_origin(&peers, &me, &foreign, "http://other.example");
+        m.open_site(&foreign, "other", &peers);
+        let waiting = m.render_output(&peers);
+        assert!(waiting.loading, "nothing held for the other site: {waiting:?}");
+        assert_eq!(waiting.site_theme_css, look, "the wait is drawn in the look last drawn, not ours");
+
+        // The next site that answers draws its own: the demo has no look, and the wait after it is ours.
+        m.open_site(&me, DEMO_SITE_ID, &peers);
+        assert_eq!(m.render_output(&peers).site_theme_css, None, "an unthemed site draws unthemed");
+        m.open_site(&foreign, "other", &peers);
+        assert_eq!(m.render_output(&peers).site_theme_css, None, "and the wait after it keeps that");
     }
 
     #[test]

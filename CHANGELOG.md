@@ -189,6 +189,20 @@ key was removed.
 
 ### Fixed
 
+- **Moving from one site to another no longer flashes the default look.** While a
+  site the browser has not visited yet loads, the Site Browser keeps the colours of
+  the site it was showing, and changes once, to the new site's, when it arrives.
+- **A site you have not visited before opens much faster, in its own colours.**
+  The Site Browser fetched a page's images one request after another, then the
+  site's theme: on a home page with nine images, the page arrived after about
+  nine seconds, drawn in the default colours until then. The images, their
+  parts and the theme are now fetched together, and the site's colours are drawn
+  as soon as its theme arrives, with its title and menu. The same page now
+  arrives in about two seconds.
+- **Programs and apps follow your app theme.** A program in the Apps window was
+  drawn dark under every theme; it now draws in your theme and changes with it.
+  An app is now told whether your theme is light or dark, when it starts and
+  whenever that changes. Until now it never was, so every app drew dark.
 - **An older desktop no longer opens data a newer one saved.** A desktop updates
   by installing another installer over it, so installing an older one again is an
   ordinary thing to do. The desktop now records the format of its data in its data

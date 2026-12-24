@@ -1986,6 +1986,16 @@ pub fn render_player(
     // is the app's `viewport` (F-4): a rotation, a resize, full screen.
     let inited: Rc<Cell<bool>> = Rc::new(Cell::new(false));
     let viewport_last: Rc<Cell<Option<(i32, i32)>>> = Rc::new(Cell::new(None));
+    // Light or dark, again whenever the app theme changes (`entity-apps` EMBEDDING §2: *if you never send it,
+    // every app is dark*; `init` carries the first). Only once `init` has gone: the app reads it after.
+    if let Some(w) = web_sys::window() {
+        let (frame, inited) = (frame_iframe.clone(), inited.clone());
+        util::listen_on(w.as_ref(), crate::base::theme_tokens::THEME_CHANGE_EVENT, move |_| {
+            if inited.get() {
+                post_scheme(&frame);
+            }
+        }, &ctx.closures);
+    }
     let resize = {
         let refit = refit.clone();
         let (frame, inited, last) = (frame_iframe.clone(), inited.clone(), viewport_last.clone());
@@ -2250,6 +2260,11 @@ pub fn render_player(
                     &JsValue::from_str(locale),
                 );
                 let _ = js_sys::Reflect::set(&out, &JsValue::from_str("dir"), &JsValue::from_str(dir));
+                // Light or dark: the app cannot see our theme (`entity-apps` EMBEDDING §2), and a
+                // `scheme` message follows each change (`post_scheme`).
+                let scheme = crate::base::theme_tokens::current_scheme();
+                let _ = js_sys::Reflect::set(&out, &JsValue::from_str("scheme"), &JsValue::from_str(scheme));
+                let _ = frame_iframe.set_attribute("data-host-scheme", scheme);
                 // The bundles this host answers `x-asset-get` for, so the app can
                 // choose host mode before its first request rather than timing
                 // one out. Only for an app that declared some.
@@ -2780,6 +2795,22 @@ fn file_result(
 /// Tell the app its frame's size (`viewport`, EMBEDDING §4), when it changed
 /// since the last one sent. Safe-area insets are 0: the frame is interior to
 /// our chrome, which owns the screen's edges.
+/// `{type:'scheme', scheme}` to the app, when the app theme changed (`entity-apps` EMBEDDING §2). Stamped on
+/// the frame as what the host last said, the e2e's observable.
+fn post_scheme(frame: &web_sys::HtmlIFrameElement) {
+    let Some(content) = frame.content_window() else { return };
+    let scheme = crate::base::theme_tokens::current_scheme();
+    if frame.get_attribute("data-host-scheme").as_deref() == Some(scheme) {
+        return;
+    }
+    let out = js_sys::Object::new();
+    let _ = js_sys::Reflect::set(&out, &JsValue::from_str("source"), &JsValue::from_str("entity-host"));
+    let _ = js_sys::Reflect::set(&out, &JsValue::from_str("type"), &JsValue::from_str("scheme"));
+    let _ = js_sys::Reflect::set(&out, &JsValue::from_str("scheme"), &JsValue::from_str(scheme));
+    let _ = content.post_message(&out, "*");
+    let _ = frame.set_attribute("data-host-scheme", scheme);
+}
+
 fn post_viewport(frame: &web_sys::HtmlIFrameElement, last: &Cell<Option<(i32, i32)>>) {
     let size = (frame.client_width(), frame.client_height());
     if size.0 <= 0 || last.get() == Some(size) {

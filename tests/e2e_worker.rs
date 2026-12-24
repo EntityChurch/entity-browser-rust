@@ -5682,6 +5682,9 @@ async fn worker_boots_and_opens_all_windows() -> Result<(), Box<dyn std::error::
                         src: fr.getAttribute('src') || '',
                         srcdoc_len: (fr.getAttribute('srcdoc') || '').length,
                         host_locale: fr.getAttribute('data-host-locale'),
+                        // B-457's apps half: the frame draws the page's theme, not the dark fallbacks.
+                        theme_outer: (document.getElementById('theme-vars') || {}).textContent || '',
+                        theme_inner: ((fr.contentDocument && fr.contentDocument.getElementById('theme-vars')) || {}).textContent || '',
                     };
                 }
                 return { found: false };
@@ -5725,6 +5728,12 @@ async fn worker_boots_and_opens_all_windows() -> Result<(), Box<dyn std::error::
         "The host must stamp data-host-locale on the L5 iframe in reply to the payload's \
          ready-for-init — proving the wasm booted in the opaque-origin sandbox and spoke the \
          ③α contract. Empty means the payload never came up (delivery / CORS / CSP). Got: {l5:?}"
+    );
+    let theme_inner = l5.get("theme_inner").and_then(|v| v.as_str()).unwrap_or("");
+    assert!(
+        !theme_inner.is_empty() && Some(theme_inner) == l5.get("theme_outer").and_then(|v| v.as_str()),
+        "The L5 frame must install the page's theme (`#theme-vars`), not fall to the dark fallbacks \
+         under every theme (B-457). Got: {l5:?}"
     );
     eprintln!(
         "Phase 2h.2b: L5 app booted in a sandboxed src-iframe and completed the \
@@ -21084,6 +21093,96 @@ async fn use_this_theme_sets_the_app_theme_and_the_site_browser_rail_follows_it(
         println!("  [{label}] rail: {p}");
         assert_eq!(p["want"], "rgb(244, 244, 248)", "[{label}] the app's --bg is not Light's: {p}");
         assert_eq!(p["rail"], p["want"], "[{label}] the Site Browser's rail is not in the app theme: {p}");
+        Ok::<(), Box<dyn std::error::Error>>(())
+    }
+    .await;
+    client.close().await.ok();
+    r
+}
+
+/// ⭐ **A program and an app follow the app theme** (`B-457`, the operator 12-22 (aa): *"the third-party apps and
+/// the other things seem reasonable too"*). A program's frame (`?app-host=`) never installed the theme and an app
+/// was never told `scheme` (`entity-apps` EMBEDDING §2: *if you never send it, every app is dark*).
+/// 1. Ping open, Light used: the program frame's `#theme-vars` is Light's, without a reload.
+/// 2. Calculator opened under Light: `init` said `light` (`data-host-scheme`).
+/// 3. Dark used: the open app is told `dark`.
+#[tokio::test(flavor = "current_thread")]
+async fn a_program_and_an_app_follow_the_app_theme() -> Result<(), Box<dyn std::error::Error>> {
+    let label = "apps-theme";
+    let (client, _server) = setup().await?;
+    let url = format!("http://localhost:{}/", http_server_port());
+    let r = async {
+        client.goto(&url).await?;
+        wipe_all_storage(&client).await?;
+        client.goto(&url).await?;
+        wait_for_boot(&client, 30_000).await?;
+        let open_card = |name: &'static str| {
+            format!(
+                r#"const root = document.getElementById('dom-layer').shadowRoot;
+                   const sec = [...root.querySelectorAll('section.window')].find(s => (s.querySelector('header h3') || {{}}).textContent?.trim() === 'Apps');
+                   if (!sec) return 'no-apps-window';
+                   const back = [...sec.querySelectorAll('button')].find(b => (b.getAttribute('aria-label') || b.textContent).trim().startsWith('←'));
+                   if (back) {{ back.click(); return 'back'; }}
+                   const card = [...sec.querySelectorAll('button')].find(b => b.textContent.includes('{name}'));
+                   if (!card) return 'no-card';
+                   card.click();
+                   return 'clicked';"#
+            )
+        };
+        let frame = r#"const root = document.getElementById('dom-layer').shadowRoot;
+            const sec = [...root.querySelectorAll('section.window')].find(s => (s.querySelector('header h3') || {}).textContent?.trim() === 'Apps');
+            const fr = sec && sec.querySelector('iframe[sandbox]');
+            if (!fr) return null;
+            let vars = null;
+            try { vars = ((fr.contentDocument && fr.contentDocument.getElementById('theme-vars')) || {}).textContent || ''; } catch (_) {}
+            return { src: fr.getAttribute('src') || '', locale: fr.getAttribute('data-host-locale'), scheme: fr.getAttribute('data-host-scheme'), vars };"#;
+        let use_theme = |name: &'static str| {
+            format!(
+                r#"const root = document.getElementById('dom-layer').shadowRoot;
+                   const card = root.querySelector("[data-theme='{name}']");
+                   if (!card) return 'no-card';
+                   card.click();
+                   return 'clicked';"#
+            )
+        };
+        // Use this theme, once the gallery shows the card just clicked.
+        let press_use = |name: &'static str| {
+            format!(
+                r#"const root = document.getElementById('dom-layer').shadowRoot;
+                   const shown = root.querySelector('[data-gallery-shown]');
+                   const b = root.querySelector("[data-field='theme-use']");
+                   if (!b || !shown || shown.getAttribute('data-gallery-shown') !== '{name}') return false;
+                   b.click();
+                   return true;"#
+            )
+        };
+        let mirror = "return localStorage.getItem('entity_theme');";
+
+        assert_eq!(click_spawn_btn(&client, "+ Theme Editor").await?, "clicked", "[{label}] no Theme Editor button");
+        spawn_window_labeled(&client, "+ Apps").await?;
+        // 1. Ping, then Light.
+        poll_json(&client, &open_card("Ping"), ASYNC_ROUND_TRIP_BUDGET, |v| v == "clicked").await?;
+        let p = poll_json(&client, frame, Duration::from_secs(60), |v| v["locale"].as_str().is_some_and(|l| !l.is_empty())).await?;
+        assert!(p["vars"].as_str().is_some_and(|c| c.contains("color-scheme:dark")), "[{label}] the program frame is not in Dark: {p}");
+        poll_json(&client, &use_theme("light"), ASYNC_ROUND_TRIP_BUDGET, |v| v == "clicked").await?;
+        poll_json(&client, &press_use("light"), ASYNC_ROUND_TRIP_BUDGET, |v| v == true).await?;
+        poll_json(&client, mirror, ASYNC_ROUND_TRIP_BUDGET, |v| v == "light").await?;
+        let p = poll_json(&client, frame, ASYNC_ROUND_TRIP_BUDGET, |v| v["vars"].as_str().is_some_and(|c| c.contains("color-scheme:light"))).await?;
+        println!("  [{label}] program under Light: {}", &p["vars"].as_str().unwrap_or("")[..60.min(p["vars"].as_str().unwrap_or("").len())]);
+        assert!(p["vars"].as_str().is_some_and(|c| c.contains("color-scheme:light")), "[{label}] the program frame did not follow Light: {p}");
+
+        // 2. Calculator, opened under Light.
+        poll_json(&client, &open_card("Calculator"), ASYNC_ROUND_TRIP_BUDGET, |v| v == "clicked").await?;
+        let p = poll_json(&client, frame, Duration::from_secs(30), |v| v["src"] == "" && v["scheme"].is_string()).await?;
+        println!("  [{label}] app opened under Light: {p}");
+        assert_eq!(p["scheme"], "light", "[{label}] init did not tell the app light: {p}");
+
+        // 3. Dark: the open app is told.
+        poll_json(&client, &use_theme("dark"), ASYNC_ROUND_TRIP_BUDGET, |v| v == "clicked").await?;
+        poll_json(&client, &press_use("dark"), ASYNC_ROUND_TRIP_BUDGET, |v| v == true).await?;
+        poll_json(&client, mirror, ASYNC_ROUND_TRIP_BUDGET, |v| v == "dark").await?;
+        let p = poll_json(&client, frame, ASYNC_ROUND_TRIP_BUDGET, |v| v["scheme"] == "dark").await?;
+        assert_eq!(p["scheme"], "dark", "[{label}] the open app was not told dark: {p}");
         Ok::<(), Box<dyn std::error::Error>>(())
     }
     .await;

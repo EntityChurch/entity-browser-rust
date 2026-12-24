@@ -60,7 +60,8 @@ Authored in `entity-apps`; the contract we consume is `entity-apps/docs/EMBEDDIN
   | app→host | `ready-for-init` | mounted, wants saved state → host replies `init` |
   | app→host | `state` `{state}` | "persist this" (opaque, keyed by app id) |
   | app→host | `ready` / `closed` / `error` | running / torn down / `create()` threw |
-  | host→app | `init` `{state, locale, dir}` | saved object (or `null`) **+ the host locale** (BCP-47 id, e.g. `en`/`en-XA`) and `dir` (`ltr`/`rtl`) |
+  | host→app | `init` `{state, locale, dir, scheme}` | saved object (or `null`) **+ the host locale** (BCP-47 id, e.g. `en`/`en-XA`), `dir` (`ltr`/`rtl`) and `scheme` (`light`/`dark`, the app theme's) |
+  | host→app | `scheme` `{scheme}` | the app theme changed between light and dark (`entity-apps` `EMBEDDING.md` §2) |
   | host→app | `viewport` `{width,height,safe}` | iframe size + safe-area insets |
   | host→app | `request-state` / `destroy` | flush latest / tear down |
 
@@ -77,6 +78,10 @@ Authored in `entity-apps`; the contract we consume is `entity-apps/docs/EMBEDDIN
   `viewport` — is a future refinement, added when a real app needs mid-session
   switching without a re-init.) The host records the delivered locale on the
   iframe as `data-host-locale` (debug + test observable).
+- **Light or dark is the host's word** (`B-457`, 12-22): `scheme` in `init`, and a `scheme` message on every change
+  between the two (`dom::games::post_scheme`, on `THEME_CHANGE_EVENT`), read off the installed theme block
+  (`theme_tokens::current_scheme`). Until 12-22 the host sent neither, and by `EMBEDDING.md` §2 every app was
+  dark. Recorded on the frame as `data-host-scheme`. Gate: `a_program_and_an_app_follow_the_app_theme`.
 - **The app owns its own layout.** The SDK canvas (`sdk/canvas.js`,
   `.entity-canvas { flex:1; min-height:0 }`) fills whatever box the host gives it
   via a `ResizeObserver`; board games (`sdk/board.js`, `measureFit`) draw a

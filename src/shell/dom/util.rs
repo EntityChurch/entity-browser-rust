@@ -201,12 +201,22 @@ pub fn listen(
     handler: impl Fn(web_sys::Event) + 'static,
     closures: &ClosureVec,
 ) {
+    listen_on(el.as_ref(), event, handler, closures);
+}
+
+/// [`listen`] on any target — `window`, for an event the page sends there (`THEME_CHANGE_EVENT`).
+pub fn listen_on(
+    target: &web_sys::EventTarget,
+    event: &str,
+    handler: impl Fn(web_sys::Event) + 'static,
+    closures: &ClosureVec,
+) {
     let closure = Closure::wrap(Box::new(handler) as Box<dyn Fn(web_sys::Event)>);
-    el.add_event_listener_with_callback(event, closure.as_ref().unchecked_ref())
+    target.add_event_listener_with_callback(event, closure.as_ref().unchecked_ref())
         .ok();
     // Owned, so a section's rebuild frees it (`ClosureVec`, B-148) — and taken
-    // off its element first ([`Listener`]).
-    closures.borrow_mut().push(Box::new(Listener { target: el.clone().into(), event: event.to_string(), closure }));
+    // off its target first ([`Listener`]).
+    closures.borrow_mut().push(Box::new(Listener { target: target.clone(), event: event.to_string(), closure }));
 }
 
 /// Move every listener the fresh render attached to an element the morph

@@ -36,17 +36,17 @@ clock, and run a static name registry that issues and revokes bindings (`entity-
 
 ## Gate state
 
-**For 0.12.0, measured 2026-12-22 on the code that is cut**, with `entity-core-rust` at the commit this repository pins, except where a row says otherwise: the browser suite, `make wasm-release`, the upgrade test and the two-browser tests were run on the code before its last two changes (a desktop refusing data a newer desktop saved, and a build publishing its intermediate steps by hash). Neither change reaches what those runs exercise beyond the Builds window's wording, which no browser test reads.
+**For 0.12.0, measured 2026-12-22 on the code that is cut**, with `entity-core-rust` at the commit this repository pins, except where a row says otherwise: the upgrade test and the two-browser tests were run on earlier code that day, before a site's first load was made faster and apps were told light or dark. Neither change reaches what those tests exercise.
 On 2026-12-21, a fresh clone of this repository and `entity-core-rust` side by
 side passed `make build` and `make test`.
 
 | Gate | Result |
 |---|---|
-| `make check` | **exit 0.** `make test` **3410 passed / 0 failed / 46 ignored**, plus `make lint`, `make lint-tauri` and the desktop shell's build. The ignored tests are fixture emitters the browser suite drives, plus tests that need a live publisher from another implementation |
+| `make check` | **Its parts, each exit 0:** `make test` **3413 passed / 0 failed / 46 ignored**, `make lint` and `make lint-tauri`. The ignored tests are fixture emitters the browser suite drives, plus tests that need a live publisher from another implementation |
 | `make lint` | **exit 0.** Clippy, the UI-atom, network, cache-policy, encoding, theme-token and vocabulary linters, and the i18n set over 30 locales |
 | `make lint-tauri` | **exit 0.** The desktop shell is compiled and linted; it has no tests of its own. The desktop's native peer and its services are tested inside `make test` |
 | `make wasm-release` | exit 0 |
-| `make e2e-worker` | **157 passed / 2 failed / 2 ignored**, 1527 s, headless: `env -u WAYLAND_DISPLAY -u DISPLAY make e2e-worker WEBDRIVER=http://localhost:<port> E2E_HTTP_PORT=<port>`, on a fresh private Selenium node. **The long test that opens every window in `?worker=1` mode fails at the known limit below** (a Knowledge Base article lost on a reload); a wrong reading by the test of which peer a count came from, which made it fail at an earlier step on some runs, is fixed. **An app told that its file was renamed** was told it disappeared, in this run; it passed alone in the run before. The recovery console's reset, which failed some runs that day, passed. The two ignored tests are the upgrade test (next row) and a measurement run by name |
+| `make e2e-worker` | **158 passed / 2 failed / 2 ignored**, 1428 s, headless: `make e2e-worker WEBDRIVER=http://localhost:<port>`, on a fresh private Selenium node. **The long test that opens every window in `?worker=1` mode fails at the known limit below** (a Knowledge Base article lost on a reload). **A Shell window came back at its default folder after a reload** in `?worker=1` mode, the second time in a full run since 12-03; alone it passed 3 runs of 3, in both modes. It is not shown to predate this version. The two ignored tests are the upgrade test (next row) and a measurement run by name |
 | `make e2e-upgrade` | **PASS, from 0.11.0.** A profile the 0.11.0 release wrote opens in this version with its data and the same peer. It checks one stored record; the one-way conversion of files and kept conversations is covered by `make test` |
 | `e2e-webrtc-chat` · `-comes-back` · `-pause` | **PASS** each: two browsers meeting through a rendezvous node. Chat runs both ways over one channel. A chat comes back by itself after one side was away. A page frozen as a phone in the background is, is back on *Connected* on both sides **1.0 s** after it wakes, run once |
 
