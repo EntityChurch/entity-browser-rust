@@ -51,6 +51,7 @@ use crate::adapters::entity::peers::Peers;
 use crate::shell::windowing::window::{Hydration, WindowId};
 
 use super::output::{ScrollbackEntry, ShellOutput};
+use crate::adapters::entity::writer_handle::WriterExt;
 
 /// Maximum scrollback rows held in memory. Scrollback is in-memory
 /// only — only history persists, matching workbench-go and
@@ -772,7 +773,7 @@ impl ShellModel {
                     };
                     hydrated.store(true, Ordering::SeqCst);
                     match writer {
-                        Some(w) => w.put(path.clone(), merged),
+                        Some(w) => w.put_detached(path.clone(), merged),
                         None => tracing::warn!(path = %path, "shell: no writer for the merged state"),
                     }
                 }

@@ -1,8 +1,12 @@
 src-root-modules 2
 ../entity-core-rust/bindings/sdk-conventions/feed/src/records.rs dead=1 unused=0
+../entity-core-rust/bindings/sdk-conventions/program/src/bundle.rs dead=6 unused=0
+../entity-core-rust/bindings/sdk-conventions/program/src/descriptor.rs dead=1 unused=0
 ../entity-core-rust/bindings/sdk-conventions/published/src/publish_layout.rs dead=3 unused=0
 ../entity-core-rust/bindings/sdk-conventions/published/src/signed_fetch.rs dead=4 unused=0
 ../entity-core-rust/bindings/sdk-conventions/records/src/embed.rs dead=2 unused=0
+../entity-core-rust/bindings/sdk-conventions/records/src/obtained.rs dead=3 unused=0
+../entity-core-rust/bindings/sdk-conventions/site/src/name_dispatch.rs dead=1 unused=0
 backend/src/host.rs dead=1 unused=0
 src/adapters/browser/frame_wedge.rs dead=1 unused=0
 src/adapters/connectivity/reach_keeper.rs dead=1 unused=0
@@ -22,7 +26,6 @@ src/adapters/storage/asset_store.rs dead=4 unused=0
 src/adapters/storage/peer_supersession.rs dead=1 unused=0
 src/base/deployment.rs dead=1 unused=0
 src/base/i18n.rs dead=1 unused=0
-src/base/obtained.rs dead=3 unused=0
 src/base/watchdog_policy.rs dead=1 unused=0
 src/domain/apps/app_reach.rs dead=1 unused=0
 src/domain/apps/assets.rs dead=1 unused=0
@@ -30,12 +33,9 @@ src/domain/apps/catalog.rs dead=2 unused=0
 src/domain/apps/datasets.rs dead=2 unused=0
 src/domain/apps/ingest.rs dead=5 unused=0
 src/domain/apps/mint.rs dead=6 unused=0
-src/domain/apps/program_host/bundle.rs dead=6 unused=0
-src/domain/apps/program_host/descriptor.rs dead=1 unused=0
 src/domain/apps/requests.rs dead=4 unused=0
 src/domain/content_site/doc_css.rs dead=1 unused=0
 src/domain/content_site/foreign_cache.rs dead=2 unused=0
-src/domain/content_site/name_dispatch.rs dead=1 unused=0
 src/domain/content_site/named_site.rs dead=3 unused=0
 src/domain/content_site/session_cache.rs dead=1 unused=0
 src/domain/feed/feed_compose.rs dead=2 unused=0

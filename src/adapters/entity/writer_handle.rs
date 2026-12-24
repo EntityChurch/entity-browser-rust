@@ -1,693 +1,108 @@
-//! Cloneable, arm-agnostic write handle for app-tier modules that
-//! publish to the system peer's tree.
+//! The page's write handle: **a [`DispatchHandle`], and nothing else** (core-rust `-09-h` step 1,
+//! `B-345`, `DESIGN-2026-12-09-l`).
 //!
-//! Use this whenever a writer needs to be moved into a spawned future
-//! (event log appends, peer-registry bumps, connection records, etc.).
-//! The handle owns the underlying transport — `Arc<PeerContext>` for
-//! Direct mode or `Rc<WorkerProxy>` for Worker mode — so the call
-//! site doesn't need to branch on `Peers` arm or hold a `&Peers`
-//! across `.await`.
+//! It was its own two-arm enum, the same two arms as the dispatch handle, with a write engine and
+//! the content forms of its own. Those moved to the SDK: the awaited forms (`put_over`, `load_at`,
+//! the content forms) onto [`DispatchHandle`] in `entity-sdk-dispatch`, the bound-write loop and the
+//! detached writes into `entity-sdk-port::write`. What stays here is the name, while 89 files still
+//! say it, and [`WriterExt`]: the few forms a host spells on top of the handle.
 //!
-//! Construct via [`Peers::writer_handle`](crate::adapters::entity::peers::Peers::writer_handle).
-//! Both `put` and `remove` are fire-and-forget; failures log via
-//! `tracing::warn!` but don't surface to the caller. Consumers that
-//! need read-after-write should use `Peers::put_and_wait` instead.
-//!
-//! ## Why this exists
-//!
-//! Before this module, each app-tier writer
-//! (`event_log_writer`, the since-removed peer-registry signal,
-//! `connections`) carried its own dual-arm boilerplate: an
-//! `Option<Arc<PeerShared>>` field for Direct, an
-//! `Option<Rc<WorkerProxy>>` field for Worker, plus matching cfg
-//! gates and a per-call branch. The Worker arm was easy to
-//! forget, and a stub-only ("trace stub") Worker arm compiled
-//! cleanly while silently no-op'ing — which bit us three times in
-//! one session (event_log_writer, the peer-registry signal,
-//! connections) before the abstraction landed.
-//! See WORKER-MODE-LIVING-DOC §3.7 for the history.
-
-use std::sync::Arc;
+//! ⛔ **A detached write is `*_detached`.** [`DispatchHandle::put`] returns a future; a
+//! `writer.put(p, e);` drops it and writes nothing (rustc warns, and `make lint` denies the warning on
+//! native; a wasm-only site has only the name). Fire-and-forget is
+//! [`WriterExt::put_detached`].
 
 use entity_entity::Entity;
 
-#[cfg(target_arch = "wasm32")]
-use std::rc::Rc;
-#[cfg(target_arch = "wasm32")]
-use entity_wasm_worker_proxy::{WebTransport, WorkerProxy};
+pub use entity_sdk_dispatch::dispatch_handle::{DispatchHandle, Over};
+pub use entity_sdk_files::closure::ClosureLoad;
 
-#[derive(Clone)]
-pub enum WriterHandle {
-    /// Direct mode: the peer's own `PeerContext`. Tree writes are its
-    /// dispatched `system/tree:put` (`B-178` step 5, `B-165`'s one road), so a
-    /// write is **kept before it is seen**: on IndexedDB it is readable once
-    /// its answer is back, never in the pass that made it
-    /// (`same_pass_probe`). A caller that reads its own write back awaits
-    /// [`Self::put_wait`]. Errors are logged.
-    Direct(Arc<entity_sdk::PeerContext>),
-    /// Worker mode: writes spawn a `WorkerProxy::put` (or `::remove`)
-    /// fire-and-forget task. The peer_id targets which peer's tree the
-    /// write lands in; for app-tier writers this is always the system
-    /// peer (captured at handle-construction time).
-    #[cfg(target_arch = "wasm32")]
-    Worker {
-        proxy: Rc<WorkerProxy<WebTransport>>,
-        peer_id: String,
-    },
+/// The page's name for the dispatch handle (S5 renames it away).
+pub type WriterHandle = DispatchHandle;
+
+/// ⭐ **What the page spells on top of the handle**: the detached writes (the port's, numbered in
+/// [`fence`]), the ordering write, and the closure loaders (`entity-sdk-files::closure`). Every one
+/// is a call into the SDK; nothing here chooses an arm.
+pub trait WriterExt {
+    /// The handle a write goes through: an `OpenOnly` mark is for dispatches, and a local write opens
+    /// no connection, so it is unwrapped.
+    fn from_dispatch(dispatch: &DispatchHandle) -> DispatchHandle {
+        let mut arm = dispatch;
+        while let DispatchHandle::OpenOnly(inner) = arm {
+            arm = inner;
+        }
+        arm.clone()
+    }
+
+    /// ⛔ Fire-and-forget write at `path` (`entity_sdk_port::write::put_detached`): spawned, numbered,
+    /// its refusal logged. On wasm it is not visible to the code right after this call: a caller
+    /// that reads the value back awaits [`Self::put_wait`].
+    fn put_detached(&self, path: String, entity: Entity);
+
+    /// Fire-and-forget remove at `path`. Same shape as [`Self::put_detached`].
+    fn remove_detached(&self, path: String);
+
+    /// Binding-safe content reclaim, fire-and-forget (`DispatchHandle::content_remove`, spawned).
+    fn content_remove_detached(&self, hash: entity_hash::Hash);
+
+    /// Awaitable write at `path`, resolved once the owning store took it, so a dispatch made after
+    /// awaiting this observes the value (`program_host`'s tick ordering). No Worker mirror wait:
+    /// `DispatchHandle::put_without_mirror_wait`.
+    fn put_wait(&self, path: String, entity: Entity) -> entity_sdk_dispatch::dispatch_handle::DispatchFuture<()>;
+
+    /// `entity_sdk_files::closure::load_closure`.
+    fn load_closure(&self, blob: &entity_hash::Hash) -> impl std::future::Future<Output = Vec<Entity>>;
+
+    /// `entity_sdk_files::closure::load_closure_outcome`.
+    fn load_closure_outcome(&self, blob: &entity_hash::Hash) -> impl std::future::Future<Output = ClosureLoad>;
+
+    /// `entity_sdk_files::closure::closure_held`.
+    fn closure_held(&self, blob: &entity_hash::Hash) -> bool;
+
+    /// `entity_sdk_files::closure::closure_held_awaited`.
+    fn closure_held_awaited(&self, blob: &entity_hash::Hash) -> impl std::future::Future<Output = bool>;
 }
 
-/// [`WriterHandle::put_over`]'s future: `Send` off wasm, so a native flow
-/// spawned on a multi-thread runtime can await it.
-#[cfg(not(target_arch = "wasm32"))]
-pub type OverFuture = std::pin::Pin<Box<dyn std::future::Future<Output = Result<Over, String>> + Send>>;
-#[cfg(target_arch = "wasm32")]
-pub type OverFuture = std::pin::Pin<Box<dyn std::future::Future<Output = Result<Over, String>>>>;
-
-/// [`WriterHandle::put_over`]'s answer.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Over {
-    /// It landed over what was read.
-    Bound,
-    /// ⛔ The path is no longer what was read. Nothing was written.
-    Moved,
-}
-
-impl WriterHandle {
-    /// ⭐ **The same transport as a [`DispatchHandle`], for a write bound on what
-    /// was read** ([`crate::adapters::entity::peers::rewrite_awaited`]): a flow
-    /// holding a dispatch handle gets `rewrite`'s loop rather than a read and a
-    /// blind put.
-    ///
-    /// ⛔ **The direction is deliberate, and it was the other way until
-    /// 2026-11-27.** `DispatchHandle::writer()` made the portable handle name
-    /// this one, which pinned the dispatch floor to a module that also holds
-    /// `WarmClosures` and two `&Peers` render helpers — so the floor could not
-    /// move to a package B can link. The richer handle knows the narrower
-    /// (`DESIGN-2026-11-27-a` §3). It is the same two arms either way.
-    ///
-    /// [`DispatchHandle`]: crate::adapters::entity::dispatch_handle::DispatchHandle
-    pub fn from_dispatch(dispatch: &crate::adapters::entity::dispatch_handle::DispatchHandle) -> Self {
-        use crate::adapters::entity::dispatch_handle::DispatchHandle;
-        match dispatch {
-            DispatchHandle::Direct(ctx) => WriterHandle::Direct(ctx.clone()),
-            #[cfg(target_arch = "wasm32")]
-            DispatchHandle::Worker { proxy, peer_id } => {
-                WriterHandle::Worker { proxy: proxy.clone(), peer_id: peer_id.clone() }
-            }
-            // A local write opens no connection; the mark is for dispatches.
-            DispatchHandle::OpenOnly(inner) => Self::from_dispatch(inner),
-        }
+impl WriterExt for DispatchHandle {
+    fn put_detached(&self, path: String, entity: Entity) {
+        entity_sdk_port::write::put_detached(self, path, entity);
     }
 
-    /// The peer whose tree this handle writes.
-    pub fn peer_id(&self) -> String {
-        match self {
-            WriterHandle::Direct(ctx) => ctx.peer_id().to_string(),
-            #[cfg(target_arch = "wasm32")]
-            WriterHandle::Worker { peer_id, .. } => peer_id.clone(),
-        }
+    fn remove_detached(&self, path: String) {
+        entity_sdk_port::write::remove_detached(self, path);
     }
 
-    /// Fire-and-forget write at `path`. Direct: the dispatched put, spawned;
-    /// its refusal or halt is logged. Worker: spawns `proxy.put` on the local
-    /// runtime; the consumer-side `tree` reflects the value once the worker
-    /// round-trips a Change event back through any covering subscription
-    /// (~10–20 ms). ⛔ On wasm neither arm's write is visible to the code
-    /// right after this call: a caller that needs the value read back first
-    /// awaits [`Self::put_wait`].
-    pub fn put(&self, path: String, entity: Entity) {
-        match self {
-            WriterHandle::Direct(ctx) => {
-                let (fut, id) = (ctx.put(path.clone(), entity), fence::begin());
-                run_local(async move {
-                    let kept = match fut.await {
-                        Ok((_, entity_store::WriteOutcome::Committed)) => true,
-                        Ok((_, halted)) => {
-                            tracing::warn!(?halted, path = %path, "writer: direct put landed, a consumer halted");
-                            true
-                        }
-                        Err(e) => {
-                            tracing::warn!(error = %e, path = %path, "writer: direct put refused");
-                            false
-                        }
-                    };
-                    fence::end(id, kept);
-                });
-            }
-            #[cfg(target_arch = "wasm32")]
-            WriterHandle::Worker { proxy, peer_id } => {
-                let wire = match entity_wasm_worker_protocol::WireEntity::try_from(entity) {
-                    Ok(w) => w,
-                    Err(err) => {
-                        tracing::warn!(error = %err, path = %path, "writer: WireEntity conversion failed");
-                        return;
-                    }
-                };
-                let proxy_clone = proxy.clone();
-                let pid = peer_id.clone();
-                let path_for_log = path.clone();
-                let id = fence::begin();
-                wasm_bindgen_futures::spawn_local(async move {
-                    let result = proxy_clone.put(pid, path, wire).await;
-                    if let Err(err) = &result {
-                        tracing::warn!(error = ?err, path = %path_for_log, "writer: worker put failed");
-                    }
-                    fence::end(id, result.is_ok());
-                });
-            }
-        }
+    fn content_remove_detached(&self, hash: entity_hash::Hash) {
+        entity_sdk_port::write::content_remove_detached(self, hash);
     }
 
-    /// Store a **content-addressed entity with no tree binding** — a
-    /// `system/content/blob` or `system/content/chunk` behind a site asset's
-    /// `pointer` payload (content-site §4's `[MUST]`, EMBED §3's union).
-    ///
-    /// **Why there is no path.** A pointer names a blob by hash and nothing
-    /// else; giving it a tree key would invent a second address for a thing
-    /// that already has one, and a projection that then enumerated the tree
-    /// would publish it twice. The content store is where the content
-    /// extension's own entities live, and `ContentStore::put` is
-    /// content-addressed, so this is idempotent — the same figure across two
-    /// sites lands once.
-    ///
-    /// **Answered**: `Ok` once the store holds it — the one content write; there is no fire-and-forget
-    /// twin, so nothing can bind a path to bytes not yet kept (`B-165`).
-    /// Direct: `put_content_async`, scoped and kept before it answers. Worker: the proxy's `content_put`,
-    /// which the host answers after the put is kept (K-55).
-    pub async fn content_put_kept(&self, entity: Entity) -> Result<(), String> {
-        match self {
-            // Scoped, and answered once kept (`StoreAccess::put_content_async`, K-55).
-            WriterHandle::Direct(ctx) => ctx.store().put_content_async(entity).await.map(|_| ()).map_err(|e| e.to_string()),
-            #[cfg(target_arch = "wasm32")]
-            WriterHandle::Worker { proxy, peer_id } => {
-                let wire = entity_wasm_worker_protocol::WireEntity::try_from(entity)
-                    .map_err(|e| format!("the entity did not encode for the worker: {e}"))?;
-                proxy
-                    .content_put(peer_id.clone(), wire)
-                    .await
-                    .map(|_| ())
-                    .map_err(|e| format!("the worker did not keep it: {e}"))
-            }
-        }
+    fn put_wait(&self, path: String, entity: Entity) -> entity_sdk_dispatch::dispatch_handle::DispatchFuture<()> {
+        self.put_without_mirror_wait(path, entity)
     }
 
-    /// **Whether this arm can hold content-addressed bytes at all** — the
-    /// single predicate for the bound [`Self::content_put_kept`] and
-    /// [`Self::content_get`] both document.
-    ///
-    /// ⛔ It exists because a caller that only sees `content_get() == None`
-    /// cannot tell *"not fetched yet"* from *"this arm will never hold it"*,
-    /// and those two owe a person completely different sentences — one is a
-    /// wait, the other is *change your storage mode* (`AP40`). `B-62`
-    /// increment 6b made the difference load-bearing: §2.1 puts an app's own
-    /// document in **content** (R3), so on the Worker arm a release's payload
-    /// falls into exactly this gap and the app cannot be opened at all.
-    ///
-    /// ✅ **True on both arms since `B-72`**: the Worker arm holds content in
-    /// the worker's store and reaches it through the proxy's v13 verbs. There
-    /// it is held *after an await* — the synchronous reads below cannot see
-    /// it ([`Self::answers_content_sync`]).
-    pub fn holds_content(&self) -> bool {
-        true
+    fn load_closure(&self, blob: &entity_hash::Hash) -> impl std::future::Future<Output = Vec<Entity>> {
+        entity_sdk_files::closure::load_closure(self, blob)
     }
 
-    /// Whether the synchronous content reads ([`Self::content_get`],
-    /// [`Self::content_has`], [`Self::closure_held`]'s first answer) can see
-    /// what this arm holds. Direct: yes. Worker: no, the store is in the
-    /// worker; ask with an await ([`Self::content_load`],
-    /// [`Self::content_held`]) and never read their `None` / `false` as absent.
-    pub fn answers_content_sync(&self) -> bool {
-        match self {
-            WriterHandle::Direct(_) => true,
-            #[cfg(target_arch = "wasm32")]
-            WriterHandle::Worker { .. } => false,
-        }
+    fn load_closure_outcome(&self, blob: &entity_hash::Hash) -> impl std::future::Future<Output = ClosureLoad> {
+        entity_sdk_files::closure::load_closure_outcome(self, blob)
     }
 
-    /// Read a content-addressed entity back by hash — the paired half of
-    /// [`Self::content_put_kept`], and what a site asset's `pointer` payload is
-    /// resolved through.
-    ///
-    /// `None` on the Worker arm, which cannot answer synchronously
-    /// ([`Self::answers_content_sync`]), and `None` on Direct
-    /// when the blob simply is not held yet — or is held and still being read,
-    /// through the SDK's copy (B-161, K-57). **Those are the same value and
-    /// different facts**; the distinction is drawn one layer up, by
-    /// `asset_store::ResolveError`, which is where a caller has something to
-    /// say about it.
-    pub fn content_get(&self, hash: &entity_hash::Hash) -> Option<Entity> {
-        match self {
-            WriterHandle::Direct(ctx) => ctx.store().get_by_hash(hash),
-            #[cfg(target_arch = "wasm32")]
-            WriterHandle::Worker { .. } => None,
-        }
+    fn closure_held(&self, blob: &entity_hash::Hash) -> bool {
+        entity_sdk_files::closure::closure_held(self, blob)
     }
 
-    /// [`Self::content_get`] for a caller that can await: reads a held large
-    /// body the store keeps on disk, where `content_get` answers `None`
-    /// (`DESIGN-2026-11-15-b`). Worker: the proxy's `content_get`, which the
-    /// host answers with an awaited load (`B-72`).
-    /// ⛔ `Err` is *held and could not be read* (quarantined, a failed read, or
-    /// on Worker no answer) — never treat it as absent, which invites a write
-    /// over it.
-    pub async fn content_load(&self, hash: &entity_hash::Hash) -> entity_store::LoadResult {
-        match self {
-            WriterHandle::Direct(ctx) => ctx.store().load_by_hash(hash).await,
-            #[cfg(target_arch = "wasm32")]
-            WriterHandle::Worker { proxy, peer_id } => {
-                match proxy.content_get(peer_id.clone(), (*hash).into()).await {
-                    Ok(Some(wire)) => Entity::try_from(wire)
-                        .map(Some)
-                        .map_err(|e| entity_store::StoreError::Internal(format!("the worker's entity did not decode: {e}"))),
-                    Ok(None) => Ok(None),
-                    Err(e) => Err(entity_store::StoreError::Internal(format!("the worker did not answer: {e}"))),
-                }
-            }
-        }
-    }
-
-    /// [`Self::content_has`] for a caller that can await, and the only form
-    /// the Worker arm answers (the proxy's `content_has`). `Err` = no answer:
-    /// never read it as *not held*.
-    pub async fn content_held(&self, hash: &entity_hash::Hash) -> Result<bool, String> {
-        match self {
-            WriterHandle::Direct(_) => Ok(self.content_has(hash)),
-            #[cfg(target_arch = "wasm32")]
-            WriterHandle::Worker { proxy, peer_id } => proxy
-                .content_has(peer_id.clone(), (*hash).into())
-                .await
-                .map_err(|e| format!("the worker did not answer: {e}")),
-        }
-    }
-
-    /// The entity at `path`, read with an await wherever its body may be on disk
-    /// — **the arm-agnostic read for a caller that can await** (an action, a
-    /// spawned flow). Direct: the binding, then `ContentStore::load`, so a large
-    /// body the store keeps on disk is read rather than answered `None` (`B-153`).
-    /// Worker: the worker's own tree `get` (OPFS reads a large body in place).
-    /// `Ok(None)` = nothing bound at `path`. ⛔ `Err` = bound, and it could not
-    /// be read (Direct: quarantined or a failed read; Worker: the request
-    /// failed) — say *could not be read*, never *absent*.
-    pub async fn load_at(&self, path: &str) -> entity_store::LoadResult {
-        match self {
-            // The index's waiting read, then the body's (`StoreAccess::load`).
-            WriterHandle::Direct(ctx) => ctx.store().load(path).await,
-            #[cfg(target_arch = "wasm32")]
-            WriterHandle::Worker { proxy, peer_id } => {
-                match proxy.get(peer_id.clone(), path.to_string()).await {
-                    Ok(Some(wire)) => Entity::try_from(wire)
-                        .map(Some)
-                        .map_err(|e| entity_store::StoreError::Internal(format!("the worker's entity did not decode: {e}"))),
-                    Ok(None) => Ok(None),
-                    Err(e) => Err(entity_store::StoreError::Internal(format!("the worker did not answer: {e}"))),
-                }
-            }
-        }
-    }
-
-    /// ⭐ **Every binding under `prefix`, at any depth, read awaited** — the deep
-    /// listing a flow that must not miss a descendant makes (`B-193` R6: a
-    /// site's pages, for its nav and its delete). Walked over the L1 `list` on
-    /// both arms, one level at a time: a child with a hash is a binding, and a
-    /// child with `has_children` is listed in turn, so a section with no page of
-    /// its own is walked through rather than missed. On Worker that needs
-    /// PROTOCOL_VERSION=19 (`B-93`(1)); before it the wire dropped such a child.
-    ///
-    /// Not a mirror read: a binding another tab made is here once the store has
-    /// it. `(path, hash)`, sorted by path. `Err` = a level could not be listed,
-    /// and the caller says so rather than acting on part of the set.
-    pub async fn bound_paths_under(&self, prefix: &str) -> Result<Vec<(String, entity_hash::Hash)>, String> {
-        let mut out = Vec::new();
-        let mut levels = vec![if prefix.ends_with('/') { prefix.to_string() } else { format!("{prefix}/") }];
-        while let Some(level) = levels.pop() {
-            for (path, hash, has_children) in self.children_at(&level).await? {
-                if let Some(h) = hash {
-                    out.push((path.clone(), h));
-                }
-                if has_children {
-                    levels.push(format!("{path}/"));
-                }
-            }
-        }
-        out.sort_by(|a, b| a.0.cmp(&b.0));
-        Ok(out)
-    }
-
-    /// One level of [`Self::bound_paths_under`]: the L1 `list`, rooted paths.
-    async fn children_at(&self, level: &str) -> Result<Vec<(String, Option<entity_hash::Hash>, bool)>, String> {
-        match self {
-            WriterHandle::Direct(ctx) => Ok(ctx
-                .list(level)
-                .await
-                .map_err(|e| format!("list {level}: {e}"))?
-                .into_iter()
-                .map(|e| (format!("{level}{}", e.name), e.hash, e.has_children))
-                .collect()),
-            #[cfg(target_arch = "wasm32")]
-            WriterHandle::Worker { proxy, peer_id } => proxy
-                .list(peer_id.clone(), level.to_string())
-                .await
-                .map_err(|e| format!("list {level}: {e:?}"))?
-                .into_iter()
-                .map(|w| {
-                    let hash = match &w.content_hash {
-                        Some(h) => Some(entity_hash::Hash::try_from(h).map_err(|e| format!("{}: {e}", w.path))?),
-                        None => None,
-                    };
-                    Ok((w.path, hash, w.has_children))
-                })
-                .collect(),
-        }
-    }
-
-    /// A blob and every chunk of it this peer holds, read with
-    /// [`Self::content_load`] — **the async step before a synchronous
-    /// reassembly.** Hand the result to a `lookup` closure
-    /// (`|h| closure.iter().find(..)`) and the pure resolvers
-    /// (`assets::resolve_entry`, `release::resolve_payload`, `asset_store::resolve`)
-    /// run unchanged over bytes that were cold. What is not held is simply
-    /// absent, so the resolver reports it missing exactly as before.
-    /// A blob that could not be read is an empty closure (the caller held it,
-    /// so empty is *unreadable*); a chunk that could not be read is left out,
-    /// and the resolver names it.
-    pub async fn load_closure(&self, blob: &entity_hash::Hash) -> Vec<Entity> {
-        match self.load_closure_outcome(blob).await {
-            ClosureLoad::Ready(c) => c,
-            ClosureLoad::Absent | ClosureLoad::Unreadable => Vec::new(),
-        }
-    }
-
-    /// [`Self::load_closure`] with *not held* kept apart from *could not be
-    /// read*: on the Worker arm a caller cannot ask first (`B-72`), so the load
-    /// is the question.
-    pub async fn load_closure_outcome(&self, blob: &entity_hash::Hash) -> ClosureLoad {
-        let blob_entity = match self.content_load(blob).await {
-            Ok(Some(e)) => e,
-            Ok(None) => return ClosureLoad::Absent,
-            Err(e) => {
-                tracing::warn!(blob = %blob.to_hex(), error = %e, "load_closure: the blob could not be read");
-                return ClosureLoad::Unreadable;
-            }
-        };
-        let chunks = crate::adapters::storage::blob::chunk_hashes_of(&blob_entity).unwrap_or_default();
-        let mut out = Vec::with_capacity(chunks.len() + 1);
-        out.push(blob_entity);
-        for ch in &chunks {
-            match self.content_load(ch).await {
-                Ok(Some(e)) => out.push(e),
-                Ok(None) => {}
-                Err(e) => tracing::warn!(chunk = %ch.to_hex(), error = %e, "load_closure: a chunk could not be read"),
-            }
-        }
-        ClosureLoad::Ready(out)
-    }
-
-    /// Whether this peer holds `blob` **and every chunk of it**, without reading
-    /// a chunk: the question *can this be read with an await*, as opposed to
-    /// *must it be fetched*. The blob entity is read when it is in memory, for
-    /// its chunk list.
-    ///
-    /// ⛔ **Held and not in memory is HELD.** Since core step 5 (e) every body is
-    /// on disk after a boot, the blob entity too, and its first synchronous read
-    /// answers *loading*. Read as *not held*, that skipped the warm that reads it,
-    /// and a site's figure or an app's payload was missing on the first render
-    /// after a reload. The chunks are then not checked here: the warm loads the
-    /// closure, and a resolver names a chunk it lacks.
-    ///
-    /// Worker: **true** — this arm cannot answer synchronously, so the caller
-    /// warms, and the warm says whether it was held ([`WarmClosures::absent`]).
-    pub fn closure_held(&self, blob: &entity_hash::Hash) -> bool {
-        if !self.answers_content_sync() {
-            return true;
-        }
-        if !self.content_has(blob) {
-            return false;
-        }
-        match self.content_get(blob) {
-            Some(blob_entity) => crate::adapters::storage::blob::chunk_hashes_of(&blob_entity)
-                .is_ok_and(|chunks| chunks.iter().all(|h| self.content_has(h))),
-            None => true,
-        }
-    }
-
-    /// [`Self::closure_held`] for a caller that can await, answered on both
-    /// arms: on the Worker arm the blob and each chunk are asked through the
-    /// proxy (`B-72`), where the synchronous form can only say *warm it*.
-    /// No answer reads as *not held yet*; a held blob that cannot be read is
-    /// held.
-    pub async fn closure_held_awaited(&self, blob: &entity_hash::Hash) -> bool {
-        if self.answers_content_sync() {
-            return self.closure_held(blob);
-        }
-        if !self.content_held(blob).await.unwrap_or(false) {
-            return false;
-        }
-        let Ok(Some(blob_entity)) = self.content_load(blob).await else {
-            return true;
-        };
-        let Ok(chunks) = crate::adapters::storage::blob::chunk_hashes_of(&blob_entity) else {
-            return true;
-        };
-        for ch in &chunks {
-            if !self.content_held(ch).await.unwrap_or(false) {
-                return false;
-            }
-        }
-        true
-    }
-
-    /// Whether this peer holds `hash`, without reading the body. Ask this,
-    /// never `content_get(..).is_none()`: a held large body need not be in
-    /// memory (`DESIGN-2026-11-15-b`), and *not in memory* read as *not held*
-    /// is a fetch from the network for bytes we already have. `false` on the
-    /// Worker arm, which cannot answer synchronously: there ask
-    /// [`Self::content_held`] ([`Self::answers_content_sync`]).
-    pub fn content_has(&self, hash: &entity_hash::Hash) -> bool {
-        match self {
-            WriterHandle::Direct(ctx) => ctx.store().has_content(hash),
-            #[cfg(target_arch = "wasm32")]
-            WriterHandle::Worker { .. } => false,
-        }
-    }
-
-    /// Binding-safe content-store reclaim: drop the blob `hash` **iff** no
-    /// live path still binds it (`entity_sdk::content_remove_if_unbound` —
-    /// GUIDE-GC pitfall #1). Fire-and-forget; used by app-level retention
-    /// policies (bounded save-state) to reclaim the superseded blobs the
-    /// append-only content store would otherwise keep forever. A live set it
-    /// cannot read (a cold body that fails to load, an index that cannot be
-    /// scanned) keeps the blob (`K-57`, `B-167`).
-    ///
-    /// Direct (IDB) arm only — that's where games run, and where the
-    /// content store reclaims a real per-record delete. The Worker/OPFS
-    /// arm is a no-op here (its remove would be a soft delete pending log
-    /// compaction, and the proxy has no content-remove verb yet); growth
-    /// there is bounded later by kernel GC, not this handle.
-    pub fn content_remove(&self, hash: entity_hash::Hash) {
-        match self {
-            WriterHandle::Direct(ctx) => {
-                // The SDK's own reclaim (`PeerContext::content_remove`): no `PeerShared` here (`B-165`).
-                let ctx = ctx.clone();
-                run_local(async move {
-                    let outcome = ctx.content_remove(&hash).await;
-                    tracing::trace!(?outcome, hash = %hash.to_hex(), "writer: content_remove");
-                });
-            }
-            #[cfg(target_arch = "wasm32")]
-            WriterHandle::Worker { .. } => {
-                tracing::debug!(
-                    hash = %hash.to_hex(),
-                    "writer: content_remove skipped on Worker arm (no proxy verb; \
-                     OPFS reclaim is kernel-GC's job)"
-                );
-            }
-        }
-    }
-
-    /// Awaitable write at `path` — resolves once the write has been
-    /// applied by the owning store (Direct: once the dispatched put has kept
-    /// it; Worker: after the worker round-trips the put), so a
-    /// dispatch created *after* awaiting this observes the value.
-    ///
-    /// This is the ordering primitive the compute-program tick
-    /// pipeline needs (`program_host`): the step's state write must be
-    /// visible before the display projection evals `lookup/tree` reads
-    /// it. Plain [`WriterHandle::put`] can't promise that on the
-    /// Worker arm (it spawns the proxy put fire-and-forget). Errors
-    /// surface to the caller instead of only logging.
-    pub fn put_wait(
-        &self,
-        path: String,
-        entity: Entity,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>>>> {
-        match self {
-            WriterHandle::Direct(ctx) => {
-                let fut = ctx.put(path.clone(), entity);
-                Box::pin(async move { fut.await.map(|_| ()).map_err(|e| format!("direct put {path}: {e}")) })
-            }
-            #[cfg(target_arch = "wasm32")]
-            WriterHandle::Worker { proxy, peer_id } => {
-                let proxy = proxy.clone();
-                let pid = peer_id.clone();
-                Box::pin(async move {
-                    let wire = entity_wasm_worker_protocol::WireEntity::try_from(entity)
-                        .map_err(|e| format!("WireEntity conversion {path}: {e}"))?;
-                    proxy
-                        .put(pid, path.clone(), wire)
-                        .await
-                        .map(|_| ())
-                        .map_err(|e| format!("worker put {path}: {e:?}"))
-                })
-            }
-        }
-    }
-
-    /// **A write bound to what was read** (`B-178`): it lands only if `path`
-    /// is still bound to `expected`, or is still unbound when `expected` is
-    /// `None` (CAS-create). Anything else answers [`Over::Moved`] and writes
-    /// nothing. Use [`crate::adapters::entity::peers::Peers::rewrite`], which re-reads and
-    /// re-applies, rather than calling this directly.
-    ///
-    /// Direct: the dispatched `ctx.put_cas`, whose `expected_hash` the tree
-    /// handler checks under the write (`409` = [`Over::Moved`]). Kept before it
-    /// is seen, as [`Self::put`]. Worker: `proxy.put_cas`.
-    pub fn put_over(
-        &self,
-        path: String,
-        entity: Entity,
-        expected: Option<entity_hash::Hash>,
-    ) -> OverFuture {
-        match self {
-            WriterHandle::Direct(ctx) => {
-                let fut = ctx.put_cas(path.clone(), entity, expected);
-                Box::pin(async move {
-                    match fut.await {
-                        Ok((_, entity_store::WriteOutcome::Committed)) => Ok(Over::Bound),
-                        Ok((_, halted)) => {
-                            tracing::warn!(?halted, path = %path, "writer: bound put landed, a consumer halted");
-                            Ok(Over::Bound)
-                        }
-                        Err(entity_sdk::SdkError::Conflict { .. }) => Ok(Over::Moved),
-                        Err(e) => Err(format!("direct put {path}: {e}")),
-                    }
-                })
-            }
-            #[cfg(target_arch = "wasm32")]
-            WriterHandle::Worker { proxy, peer_id } => {
-                let (proxy, pid) = (proxy.clone(), peer_id.clone());
-                Box::pin(async move {
-                    let wire = entity_wasm_worker_protocol::WireEntity::try_from(entity)
-                        .map_err(|e| format!("WireEntity conversion {path}: {e}"))?;
-                    let expected = entity_wasm_worker_protocol::WireHash::from(expected.unwrap_or_else(entity_hash::Hash::zero));
-                    match proxy.put_cas(pid, path.clone(), wire, expected).await {
-                        Ok(Ok(_)) => Ok(Over::Bound),
-                        Ok(Err(_moved)) => Ok(Over::Moved),
-                        Err(e) => Err(format!("worker put {path}: {e:?}")),
-                    }
-                })
-            }
-        }
-    }
-
-    /// **A remove bound to what was read** (`B-184`): it lands only while
-    /// `path` is still bound to `expected`; bound to anything else, or to
-    /// nothing, it answers [`Over::Moved`] and removes nothing. Use
-    /// [`crate::adapters::entity::peers::Peers::remove_if`], which re-reads and
-    /// asks again, rather than calling this directly.
-    ///
-    /// Direct: the dispatched `ctx.remove_cas` (`409` = [`Over::Moved`]).
-    /// Worker: `proxy.remove_cas`.
-    pub fn remove_over(&self, path: String, expected: entity_hash::Hash) -> OverFuture {
-        match self {
-            WriterHandle::Direct(ctx) => {
-                let fut = ctx.remove_cas(&path, expected);
-                Box::pin(async move {
-                    match fut.await {
-                        Ok(()) => Ok(Over::Bound),
-                        Err(entity_sdk::SdkError::Conflict { .. }) => Ok(Over::Moved),
-                        Err(e) => Err(format!("direct remove {path}: {e}")),
-                    }
-                })
-            }
-            #[cfg(target_arch = "wasm32")]
-            WriterHandle::Worker { proxy, peer_id } => {
-                let (proxy, pid) = (proxy.clone(), peer_id.clone());
-                Box::pin(async move {
-                    let expected = entity_wasm_worker_protocol::WireHash::from(expected);
-                    match proxy.remove_cas(pid, path.clone(), expected).await {
-                        Ok(None) => Ok(Over::Bound),
-                        Ok(Some(_moved)) => Ok(Over::Moved),
-                        Err(e) => Err(format!("worker remove {path}: {e:?}")),
-                    }
-                })
-            }
-        }
-    }
-
-    /// Fire-and-forget remove at `path`. Same shape as `put`.
-    pub fn remove(&self, path: String) {
-        match self {
-            WriterHandle::Direct(ctx) => {
-                let (fut, id) = (ctx.remove(&path), fence::begin());
-                run_local(async move {
-                    let result = fut.await;
-                    if let Err(e) = &result {
-                        tracing::warn!(error = %e, path = %path, "writer: direct remove refused");
-                    }
-                    fence::end(id, result.is_ok());
-                });
-            }
-            #[cfg(target_arch = "wasm32")]
-            WriterHandle::Worker { proxy, peer_id } => {
-                let proxy_clone = proxy.clone();
-                let pid = peer_id.clone();
-                let path_for_log = path.clone();
-                let id = fence::begin();
-                wasm_bindgen_futures::spawn_local(async move {
-                    let result = proxy_clone.remove(pid, path).await;
-                    if let Err(err) = &result {
-                        tracing::warn!(error = ?err, path = %path_for_log, "writer: worker remove failed");
-                    }
-                    fence::end(id, result.is_ok());
-                });
-            }
-        }
+    fn closure_held_awaited(&self, blob: &entity_hash::Hash) -> impl std::future::Future<Output = bool> {
+        entity_sdk_files::closure::closure_held_awaited(self, blob)
     }
 }
-/// ⛔ **The writes [`WriterHandle`] has spawned and not yet had answered**
-/// (`B-178` step 5) — the numbering and the barrier live in
-/// `entity_sdk_dispatch::fence`, because they are the same on every arm
-/// and a non-window host needs them (`DESIGN-2026-11-27-a` §4).
-///
-/// ⭐ **What stays HERE is the spawner**, and that is the whole reason this
-/// module is not just a `pub use`: [`fence::spawn_tracked`] needs a runtime,
-/// and which runtime exists is the HOST's fact. The page has
-/// `wasm_bindgen_futures`; a native test has the deferred queue; B has a
-/// `LocalSet`. The portable crate must not pick one.
+
+/// ⛔ **The writes a host has spawned and not yet had answered** (`B-178` step 5): the numbering and
+/// the barrier are `entity_sdk_dispatch::fence`, and [`fence::spawn_tracked`] is the port's
+/// (`entity_sdk_port::write`), on the spawner the host installed.
 pub mod fence {
     pub use entity_sdk_dispatch::fence::{all_kept, begin, end, in_flight, now, range, settled, Range};
-
-    /// Spawn a flow of writes as ONE numbered write: a mark taken after this
-    /// call waits for the whole flow, and `false` from it is a refusal. For an
-    /// order the writes need (write the new binding, THEN remove the old one).
-    ///
-    /// Uses [`run_local`](super::run_local): on native it completes only where
-    /// the host installed a spawner (`entity_sdk_port::spawn`).
-    pub fn spawn_tracked(flow: impl std::future::Future<Output = bool> + 'static) {
-        let id = begin();
-        super::run_local(async move { end(id, flow.await) });
-    }
-}
-
-/// What [`WriterHandle::load_closure_outcome`] found.
-pub enum ClosureLoad {
-    /// The blob and every chunk this peer holds (a missing chunk is left out;
-    /// the resolver names it).
-    Ready(Vec<Entity>),
-    /// The blob is not held.
-    Absent,
-    /// The blob is held and could not be read.
-    Unreadable,
+    pub use entity_sdk_port::write::spawn_tracked;
 }
 
 /// Blob closures a **synchronous render** needs, read ahead of it.
@@ -939,7 +354,7 @@ pub fn copy_entity(writer: &WriterHandle, from: String, to: String, done: impl F
         match writer.load_at(&from).await {
             Ok(Some(e)) => {
                 let copied = e.content_hash;
-                writer.put(to, e);
+                writer.put_detached(to, e);
                 done(Copied::Done(copied));
             }
             Ok(None) => {
@@ -974,16 +389,9 @@ pub(crate) fn write_now(fut: impl std::future::Future<Output = ()> + 'static) {
 }
 
 /// Run a local future: spawned on wasm; on native, through the host's installed
-/// spawner, else polled once (`entity_sdk_port::spawn::run_local`,
-/// whose module doc carries the ⛔). Tests may defer it first ([`deferred`]),
-/// which is why this wrapper stays in the app: `#[cfg(test)]` does not cross a
-/// crate.
+/// spawner, else polled once (`entity_sdk_port::spawn::run_local`, whose module
+/// doc carries the ⛔). A test defers it by installing one ([`deferred`]).
 pub(crate) fn run_local(fut: impl std::future::Future<Output = ()> + 'static) {
-    #[cfg(all(test, not(target_arch = "wasm32")))]
-    if let Some(queue) = deferred::QUEUE.with(|q| q.borrow().is_some().then(|| q.clone())) {
-        queue.borrow_mut().as_mut().expect("checked").push(Box::pin(fut));
-        return;
-    }
     entity_sdk_port::spawn::run_local(fut);
 }
 
@@ -992,26 +400,26 @@ pub(crate) fn run_local(fut: impl std::future::Future<Output = ()> + 'static) {
 /// polls inline, so a caller that writes right after spawning a read of the
 /// same path passes natively and is wrong in the browser — an import's backup
 /// read the save the import had just put (`B-153`).
+///
+/// The host's own spawner seam (`entity_sdk_port::spawn::install`), so it defers
+/// every spawn the SDK makes for this thread too: the port's detached writes, a
+/// bound write that pended, a tracked flow.
 #[cfg(all(test, not(target_arch = "wasm32")))]
 pub(crate) mod deferred {
     use std::cell::RefCell;
-    use std::future::Future;
-    use std::pin::Pin;
     use std::rc::Rc;
 
-    type Queue = Rc<RefCell<Option<Vec<Pin<Box<dyn Future<Output = ()>>>>>>>;
-
-    thread_local! {
-        pub(super) static QUEUE: Queue = Rc::new(RefCell::new(None));
-    }
+    use entity_sdk_port::spawn::LocalFuture;
 
     /// Run `f` with spawning deferred, then run what it spawned (and what
     /// that spawned) until nothing is left.
     pub fn spawn_after<R>(f: impl FnOnce() -> R) -> R {
-        QUEUE.with(|q| *q.borrow_mut() = Some(Vec::new()));
+        let queue: Rc<RefCell<Vec<LocalFuture>>> = Rc::default();
+        let into = queue.clone();
+        let installed = entity_sdk_port::spawn::install(Rc::new(move |fut| into.borrow_mut().push(fut)));
         let out = f();
         loop {
-            let batch = QUEUE.with(|q| std::mem::take(q.borrow_mut().as_mut().expect("set above")));
+            let batch = std::mem::take(&mut *queue.borrow_mut());
             if batch.is_empty() {
                 break;
             }
@@ -1020,29 +428,15 @@ pub(crate) mod deferred {
                 assert!(fut.as_mut().poll(&mut cx).is_ready(), "a native store pended");
             }
         }
-        QUEUE.with(|q| *q.borrow_mut() = None);
+        drop(installed);
         out
-    }
-}
-
-/// The page's transport for `published-host::floor` (B-324 4d): the store's awaited read and the
-/// awaited put. The rule is the package's; this is only how the page reaches its tree.
-impl entity_sdk_published::floor::TreeIo for WriterHandle {
-    fn my_peer_id(&self) -> String {
-        self.peer_id()
-    }
-    fn load(&self, path: String) -> entity_sdk_published::floor::TreeFuture<Option<Entity>> {
-        let me = self.clone();
-        Box::pin(async move { me.load_at(&path).await.map_err(|e| e.to_string()) })
-    }
-    fn put(&self, path: String, entity: Entity) -> entity_sdk_published::floor::TreeFuture<()> {
-        self.put_wait(path, entity)
     }
 }
 
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use std::sync::Arc;
 
     use crate::adapters::entity::peers::Peers;
     use entity_ecf::{cbor_map, to_ecf};
@@ -1202,7 +596,7 @@ pub(crate) mod tests {
         crate::domain::feed::feed_read::block_on(peers.put_and_wait(&pid, format!("/{pid}/app/test/save"), record, 0)).expect("the fixture is kept");
 
         let writer = peers.writer_handle_for(&pid).expect("a direct peer has a writer");
-        writer.content_remove(blob_h);
+        writer.content_remove_detached(blob_h);
         assert!(writer.content_has(&blob_h), "a blob an unreadable bound body may name is kept");
     }
 
@@ -1384,6 +778,7 @@ pub(crate) mod tests {
             WriterHandle::Direct(_) => {}
             #[cfg(target_arch = "wasm32")]
             WriterHandle::Worker { .. } => panic!("expected Direct variant"),
+            WriterHandle::OpenOnly(_) => panic!("expected Direct variant"),
         }
     }
 
@@ -1395,7 +790,7 @@ pub(crate) mod tests {
         let handle = peers.writer_handle().expect("handle");
         let pid = peers.primary_peer_id().to_string();
         let path = format!("/{}/app/test/marker", pid);
-        handle.put(path.clone(), make_entity());
+        handle.put_detached(path.clone(), make_entity());
 
         let read_back = peers.get_entity(&pid, &path).expect("entity present");
         assert_eq!(read_back.entity_type, "app/test/marker");
@@ -1408,10 +803,10 @@ pub(crate) mod tests {
         let handle = peers.writer_handle().expect("handle");
         let pid = peers.primary_peer_id().to_string();
         let path = format!("/{}/app/test/marker", pid);
-        handle.put(path.clone(), make_entity());
+        handle.put_detached(path.clone(), make_entity());
         assert!(peers.get_entity(&pid, &path).is_some(), "put landed");
 
-        handle.remove(path.clone());
+        handle.remove_detached(path.clone());
         assert!(peers.get_entity(&pid, &path).is_none(), "remove dropped it");
     }
 
@@ -1429,7 +824,7 @@ pub(crate) mod tests {
             .writer_handle_for(&pid)
             .expect("per-peer handle for a hosted peer");
         let path = format!("/{}/app/test/per_peer", pid);
-        handle.put(path.clone(), make_entity());
+        handle.put_detached(path.clone(), make_entity());
         assert!(
             peers.get_entity(&pid, &path).is_some(),
             "per-peer writer lands where get_entity(peer, …) reads"
@@ -1451,7 +846,7 @@ pub(crate) mod tests {
 
         let pid = peers.primary_peer_id().to_string();
         let path = format!("/{}/app/test/from_clone", pid);
-        clone.put(path.clone(), make_entity());
+        clone.put_detached(path.clone(), make_entity());
 
         // Original handle (not the clone) reads via the same Peers —
         // they're two views of the same underlying transport.

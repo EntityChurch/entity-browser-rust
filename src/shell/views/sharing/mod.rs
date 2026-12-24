@@ -33,6 +33,8 @@
 //! take something back. The per-file view of the same fact belongs in the Files
 //! window and is the row beside it, not instead of it.
 
+use crate::adapters::entity::writer_handle::WriterExt;
+
 pub mod output;
 
 #[allow(unused_imports)]
@@ -251,7 +253,7 @@ impl SharingWindow {
             _ => crate::domain::share::withdraw_share(&writer, &self.peer_id, share_id),
         }
         for path in members {
-            writer.remove(path);
+            writer.remove_detached(path);
         }
         // ⛔ Said from the tree, never on the row (`B-176` item 4): until every
         // revoke has answered a connected grantee still reads, so the line is

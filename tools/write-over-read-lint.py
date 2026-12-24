@@ -9,10 +9,10 @@ and the charter's AP96 entry names what was missing: a check that a new one has
 not appeared.
 
 What it counts, per function body outside test-gated items (`tools/rustlex.py`): a synchronous
-`get_entity(` whose answer is defaulted or presence-tested in the same statement
+`get_entity(` (or the port's `.read(…).entity()`, `B-345`) whose answer is defaulted or presence-tested in the same statement
 (`unwrap_or_default()`, `unwrap_or(`, `unwrap_or_else(`, `.is_some()`,
 `.is_none()`, `.is_some_and(`), in a function that also writes
-(`dispatch_write(`, `seed_write(`, `.put(`, `put_entity(`). **And through one
+(`dispatch_write(`, `seed_write(`, `.put(`, `.put_detached(`, `put_entity(`). **And through one
 helper:** most of `B-161`'s writers defaulted the read in a helper
 (`fn read_x(..) { get_entity(..).unwrap_or_default() }`) and wrote in the
 caller, so a writing function that CALLS such a helper by name counts too — **one hop, by
@@ -45,11 +45,13 @@ ROOT = os.path.normpath(os.path.join(os.path.dirname(__file__), ".."))
 BASELINE = os.path.join(ROOT, "tools", "write-over-read-lint-baseline.txt")
 KEY = "write_over_read"
 
-READ = re.compile(r"\bget_entity\(")
+# The port's spelling of the same read (`B-345` phase 3): `port.read(p).entity()` folds *loading* into
+# `None` exactly as `get_entity` does. Without it, moving a file onto the port retired its sites unseen.
+READ = re.compile(r"\bget_entity\(|\.read\((?=[^;]*?\)\s*\.entity\(\))")
 DEFAULTED = re.compile(
     r"unwrap_or_default\(\)|unwrap_or\(|unwrap_or_else\(|\.is_some\(\)|\.is_none\(\)|\.is_some_and\(|\.is_none_or\("
 )
-WRITE = re.compile(r"\bdispatch_write\(|\bseed_write\(|\.put\(|\bput_entity\(")
+WRITE = re.compile(r"\bdispatch_write\(|\bseed_write\(|\.put\(|\.put_detached\(|\bput_entity\(")
 FN = re.compile(r"\bfn\s+(\w+)\s*(<[^>{]*>)?\s*\(")
 
 

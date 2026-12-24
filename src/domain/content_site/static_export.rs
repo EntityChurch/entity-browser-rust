@@ -1581,10 +1581,10 @@ mod tests {
         // the emitter and the CLI exercise identical data.
         let peers = Peers::new_direct();
         let pid = peers.primary_peer_id().to_string();
-        seed_demo_site_set(&peers, &pid);
+        seed_demo_site_set(&peers.folder_peer(&pid));
 
         // Read EVERY site off the live tree, then project to static HTML.
-        let sites = read::read_all_sites(&peers, &pid);
+        let sites = read::read_all_sites(&peers.folder_peer(&pid));
         eprintln!(
             "read {} site(s) off the live tree: {:?}",
             sites.len(),

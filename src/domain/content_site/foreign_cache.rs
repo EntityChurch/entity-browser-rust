@@ -72,8 +72,8 @@ use super::http_poll::{self, BinSource, PollError};
 use super::cache::PublishedRootFloor;
 use super::session_cache::{load_floor, raise_floor};
 use super::signed_fetch::{prefix_covers, SignedFetchError, SignedSession, Withheld};
-use crate::adapters::entity::peers::Peers;
 use crate::adapters::entity::writer_handle::WriterHandle;
+use crate::adapters::entity::writer_handle::WriterExt;
 
 /// A foreign artifact we keep a durable copy of: what it is, where it lives on
 /// the origin, and where it lands in our tree.
@@ -246,14 +246,11 @@ impl HeldHash {
 ///
 /// Sync, one L0/mirror read, no hashing: an [`Entity`] already carries its
 /// canonical `content_hash`.
-pub fn held_hash(peers: &Peers, me: &str, what: &ForeignArtifact) -> HeldHash {
-    // The hash, not the body: an app bundle is far over the large-body line, and
-    // reading it to learn its hash answered "nothing held" after every reload,
-    // so the whole artifact was downloaded again (`B-153`).
-    held_hash_at(&peers.folder_peer(me), what)
-}
-
-/// [`held_hash`] over any host's port (`AppCatalogKind`, `DESIGN-2026-12-08-j`).
+///
+/// The hash, not the body: an app bundle is far over the large-body line, and
+/// reading it to learn its hash answered "nothing held" after every reload,
+/// so the whole artifact was downloaded again (`B-153`).
+/// Over any host's port (`AppCatalogKind`, `DESIGN-2026-12-08-j`).
 pub fn held_hash_at(port: &dyn entity_sdk_port::port::HostPeer, what: &ForeignArtifact) -> HeldHash {
     HeldHash(port.hash_at(&what.store_path()))
 }
@@ -284,14 +281,13 @@ impl HeldSet {
 
 /// Snapshot the pins for `artifacts`, synchronously.
 pub fn held_set<'a>(
-    peers: &Peers,
-    me: &str,
+    port: &dyn entity_sdk_port::port::HostPeer,
     artifacts: impl IntoIterator<Item = &'a ForeignArtifact>,
 ) -> HeldSet {
     let mut out = std::collections::BTreeMap::new();
     for what in artifacts {
         let path = what.store_path();
-        if let Some(hash) = peers.entity_hash(me, &path) {
+        if let Some(hash) = port.hash_at(&path) {
             out.insert(path, hash);
         }
     }
@@ -984,6 +980,7 @@ pub fn worth_retrying(o: &AttemptOutcome) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::adapters::entity::peers::Peers;
     use crate::domain::apps::format::AppBundle;
     use crate::domain::content_site::http_poll::fixture::PublishedFixture;
     use crate::domain::content_site::http_poll::Freshness;
@@ -1142,7 +1139,7 @@ mod tests {
         let out = block_on(ensure_current(
             &src,
             &writer,
-            held_hash(&peers, &me, &what),
+            held_hash_at(&peers.folder_peer(&me), &what),
             ORIGIN,
             &what,
             Trigger::Need,
@@ -1165,7 +1162,7 @@ mod tests {
         let seen = Rc::new(RefCell::new(Vec::new()));
         let mut src =
             RecordingSource { fx: origin_serving(&foreign, "V1"), seen: seen.clone(), dead: false };
-        block_on(ensure_current(&src, &writer, held_hash(&peers, &me, &what), ORIGIN, &what, Trigger::Need));
+        block_on(ensure_current(&src, &writer, held_hash_at(&peers.folder_peer(&me), &what), ORIGIN, &what, Trigger::Need));
 
         // The publisher ships new app code. The old body stays served (a content
         // hotfix does not prune) — which is why the stale copy never 404s.
@@ -1173,7 +1170,7 @@ mod tests {
         let out = block_on(ensure_current(
             &src,
             &writer,
-            held_hash(&peers, &me, &what),
+            held_hash_at(&peers.folder_peer(&me), &what),
             ORIGIN,
             &what,
             Trigger::Need,
@@ -1196,14 +1193,14 @@ mod tests {
         let seen = Rc::new(RefCell::new(Vec::new()));
         let src =
             RecordingSource { fx: origin_serving(&foreign, "V1"), seen: seen.clone(), dead: false };
-        block_on(ensure_current(&src, &writer, held_hash(&peers, &me, &what), ORIGIN, &what, Trigger::Need));
+        block_on(ensure_current(&src, &writer, held_hash_at(&peers.folder_peer(&me), &what), ORIGIN, &what, Trigger::Need));
         assert_eq!(body_requests(&seen), 1, "the first call must download the body");
         seen.borrow_mut().clear();
 
         let out = block_on(ensure_current(
             &src,
             &writer,
-            held_hash(&peers, &me, &what),
+            held_hash_at(&peers.folder_peer(&me), &what),
             ORIGIN,
             &what,
             Trigger::Need,
@@ -1230,7 +1227,7 @@ mod tests {
         let seen = Rc::new(RefCell::new(Vec::new()));
         let src =
             RecordingSource { fx: origin_serving(&foreign, "V1"), seen: seen.clone(), dead: false };
-        block_on(ensure_current(&src, &writer, held_hash(&peers, &me, &what), ORIGIN, &what, Trigger::Need));
+        block_on(ensure_current(&src, &writer, held_hash_at(&peers.folder_peer(&me), &what), ORIGIN, &what, Trigger::Need));
         let before = peers.get_entity(&me, &what.store_path()).expect("cached");
 
         let dead = RecordingSource {
@@ -1241,7 +1238,7 @@ mod tests {
         let out = block_on(ensure_current(
             &dead,
             &writer,
-            held_hash(&peers, &me, &what),
+            held_hash_at(&peers.folder_peer(&me), &what),
             ORIGIN,
             &what,
             Trigger::Need,
@@ -1266,13 +1263,13 @@ mod tests {
         let seen = Rc::new(RefCell::new(Vec::new()));
         let src = RecordingSource { fx: origin_serving(&foreign, "V1"), seen: seen.clone(), dead: false };
 
-        let out = block_on(ensure_current(&src, &writer, held_hash(&peers, &me, &what), ORIGIN, &what, Trigger::Timer));
+        let out = block_on(ensure_current(&src, &writer, held_hash_at(&peers.folder_peer(&me), &what), ORIGIN, &what, Trigger::Timer));
         assert!(matches!(out, Currency::NotLooked), "a timer pass claims nothing. Got {out:?}");
         assert!(seen.borrow().is_empty(), "a timer pass made a request: {:?}", seen.borrow());
         assert!(peers.get_entity(&me, &what.store_path()).is_none(), "and wrote nothing");
 
         // The same call on need fetches it: the trigger is the only difference.
-        let out = block_on(ensure_current(&src, &writer, held_hash(&peers, &me, &what), ORIGIN, &what, Trigger::Need));
+        let out = block_on(ensure_current(&src, &writer, held_hash_at(&peers.folder_peer(&me), &what), ORIGIN, &what, Trigger::Need));
         assert!(matches!(out, Currency::Fetched(_)), "on need it is fetched. Got {out:?}");
     }
 
@@ -1310,7 +1307,7 @@ mod tests {
         let out = block_on(ensure_current(
             &src,
             &writer,
-            held_hash(&peers, &me, &what),
+            held_hash_at(&peers.folder_peer(&me), &what),
             ORIGIN,
             &what,
             Trigger::Need,
@@ -1343,7 +1340,7 @@ mod tests {
 
         let remote = block_on(http_poll::fetch_pointer(&src, &what.bin_url(ORIGIN)))
             .expect("the fixture serves a pointer");
-        let held = held_hash(&peers, &me, &what);
+        let held = held_hash_at(&peers.folder_peer(&me), &what);
         assert_eq!(held.0, Some(remote), "the store's content hash IS the published pointer");
     }
 
@@ -1398,13 +1395,13 @@ mod tests {
             seen: seen.clone(),
             dead: false,
         };
-        block_on(ensure_current(&src, &writer, held_hash(&peers, &me, &what), ORIGIN, &what, Trigger::Need));
+        block_on(ensure_current(&src, &writer, held_hash_at(&peers.folder_peer(&me), &what), ORIGIN, &what, Trigger::Need));
 
         publish_manifest(&mut src.fx, &foreign, "Labs — Renamed");
         let out = block_on(ensure_current(
             &src,
             &writer,
-            held_hash(&peers, &me, &what),
+            held_hash_at(&peers.folder_peer(&me), &what),
             ORIGIN,
             &what,
             Trigger::Need,
@@ -1433,14 +1430,14 @@ mod tests {
             seen: seen.clone(),
             dead: false,
         };
-        block_on(ensure_current(&src, &writer, held_hash(&peers, &me, &what), ORIGIN, &what, Trigger::Need));
+        block_on(ensure_current(&src, &writer, held_hash_at(&peers.folder_peer(&me), &what), ORIGIN, &what, Trigger::Need));
         assert_eq!(body_requests(&seen), 1, "the first call must download the body");
         seen.borrow_mut().clear();
 
         let out = block_on(ensure_current(
             &src,
             &writer,
-            held_hash(&peers, &me, &what),
+            held_hash_at(&peers.folder_peer(&me), &what),
             ORIGIN,
             &what,
             Trigger::Need,
@@ -1464,7 +1461,7 @@ mod tests {
             seen: Rc::new(RefCell::new(Vec::new())),
             dead: false,
         };
-        block_on(ensure_current(&src, &writer, held_hash(&peers, &me, &what), ORIGIN, &what, Trigger::Need));
+        block_on(ensure_current(&src, &writer, held_hash_at(&peers.folder_peer(&me), &what), ORIGIN, &what, Trigger::Need));
         let before = peers.get_entity(&me, &what.store_path()).expect("cached");
 
         let dead = RecordingSource {
@@ -1475,7 +1472,7 @@ mod tests {
         let out = block_on(ensure_current(
             &dead,
             &writer,
-            held_hash(&peers, &me, &what),
+            held_hash_at(&peers.folder_peer(&me), &what),
             ORIGIN,
             &what,
             Trigger::Need,

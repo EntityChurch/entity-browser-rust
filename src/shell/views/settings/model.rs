@@ -26,6 +26,8 @@ use super::output::{
     TargetOption, ThemeOption,
 };
 use crate::shell::session_config::{self, BootSurface};
+#[cfg(test)] // used only by this file's tests, through `use super::*`
+use crate::adapters::entity::writer_handle::WriterExt;
 
 /// Tree path stem (under `app/{app-id}/settings/`) where the global
 /// settings entity lives.
@@ -538,7 +540,7 @@ impl SettingsModel {
                 // ⛔ Decided INSIDE the write (`set_home_site_if_none`), on the config it builds on:
                 // a check on a separate read let a home that landed in between be written over.
                 if session_config::read(peers, &self.peer_id).home_site.id.is_empty() {
-                    let id = crate::domain::content_site::discovery::list_sites(peers, &peer)
+                    let id = crate::domain::content_site::discovery::list_sites(&peers.folder_peer(&peer))
                         .into_iter()
                         .next()
                         .unwrap_or_default();
@@ -1294,7 +1296,7 @@ mod tests {
         flush_writes().await;
         let other = pm.writer_handle_for(&pid).unwrap();
         let raced = crate::adapters::entity::peers::race::between_read_and_write(move |path| {
-            other.put(path.to_string(), SettingsState { language: "fr".into(), ..SettingsState::default() }.to_entity());
+            other.put_detached(path.to_string(), SettingsState { language: "fr".into(), ..SettingsState::default() }.to_entity());
         });
         model.set_theme("light", &pm);
         flush_writes().await;
@@ -1330,7 +1332,7 @@ mod tests {
                 let mut cfg = crate::shell::session_config::SessionConfig::default();
                 cfg.home_site.peer_id = "2KTheirs".into();
                 cfg.home_site.id = "their-site".into();
-                other.put(at.to_string(), cfg.to_entity());
+                other.put_detached(at.to_string(), cfg.to_entity());
             }
         });
         model.set_boot_kind("site", &pm);
@@ -1351,7 +1353,7 @@ mod tests {
         flush_writes().await;
         let other = pm.writer_handle_for(&pid).unwrap();
         let raced = crate::adapters::entity::peers::race::between_read_and_write(move |path| {
-            other.put(path.to_string(), SettingsState { show_inspector: false, ..SettingsState::default() }.to_entity());
+            other.put_detached(path.to_string(), SettingsState { show_inspector: false, ..SettingsState::default() }.to_entity());
         });
         model.toggle_inspector(&pm);
         flush_writes().await;

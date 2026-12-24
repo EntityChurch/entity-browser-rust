@@ -1326,6 +1326,7 @@ fn sanitize_svg(root: &Element) {
 // `EMBEDDING.md` §5 documents as required stayed missing for two months with
 // every gate green. Re-exported so no call site changed.
 pub use crate::domain::apps::app_sandbox::AppDelivery;
+use crate::adapters::entity::writer_handle::WriterExt;
 
 /// Fixed inputs the host loop needs for one loaded app.
 pub struct GamesHostConfig {
@@ -2124,7 +2125,7 @@ pub fn render_player(
                 }
             });
             if let Some(evicted) = ring.record(hash) {
-                writer.content_remove(evicted);
+                writer.content_remove_detached(evicted);
             }
         })
     };

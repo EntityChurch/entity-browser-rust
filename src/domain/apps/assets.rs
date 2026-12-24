@@ -64,7 +64,6 @@ use entity_store::ContentStore;
 use entity_store::MemoryContentStore;
 
 use crate::adapters::storage::asset_store::{self, ResolveError};
-use crate::base::site_format::CANONICAL_CHUNK_SIZE;
 
 /// The catalog key an app sets to the list of bundle names it reads.
 pub const MANIFEST_KEY: &str = "x-assets";
@@ -320,7 +319,7 @@ pub fn stage_bytes(
     bytes: &[u8],
     store: &Arc<dyn ContentStore>,
 ) -> Result<(AssetEntry, Vec<Entity>), String> {
-    let blob = entity_content::create_blob_fastcdc(store, bytes, CANONICAL_CHUNK_SIZE)
+    let blob = entity_content::create_blob(store, bytes)
         .map_err(|e| format!("chunk {} bytes: {e}", bytes.len()))?;
     let closure = asset_store::blob_closure(store, &blob)?;
     Ok((AssetEntry { size: bytes.len() as u64, blob }, closure))
@@ -477,6 +476,7 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::base::site_format::CANONICAL_CHUNK_SIZE;
 
     fn store() -> Arc<dyn ContentStore> {
         Arc::new(MemoryContentStore::new())

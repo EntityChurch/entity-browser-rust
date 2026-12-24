@@ -55,9 +55,12 @@
 
 use crate::domain::apps::foreign::ExchangeDisposition;
 use crate::base::entity_ref::EntityRef;
-use crate::adapters::entity::peers::Peers;
+use crate::adapters::entity::port_write::PortWrite;
+use entity_sdk_port::port::HostPeer;
 use entity_entity::Entity;
 use entity_hash::Hash;
+#[cfg(test)] // used only by this file's tests, through `use super::*`
+use crate::adapters::entity::writer_handle::WriterExt;
 
 /// Entity type — the convention's (§2.5).
 pub const ADOPTION_TYPE: &str = "app/application/adoption"; // i18n-ignore — a type tag
@@ -144,13 +147,8 @@ impl Adoption {
 /// Every app this profile installed, sorted by key. A row whose key is not
 /// R12's segment for its own body is skipped — the key is what [`remove`]
 /// deletes and what [`get`] finds, so the two must agree.
-pub fn list(peers: &Peers, me: &str) -> Vec<Adoption> {
-    list_in(&peers.folder_peer(me))
-}
-
-/// [`list`] over any host's port: the adoptions in the port's own tree (`AppCatalogKind`'s
-/// declarations, `DESIGN-2026-12-08-j`).
-pub fn list_in(port: &dyn entity_sdk_port::port::HostPeer) -> Vec<Adoption> {
+/// The adoptions in the port's own tree, on any host (`AppCatalogKind`'s declarations, `DESIGN-2026-12-08-j`).
+pub fn list(port: &dyn HostPeer) -> Vec<Adoption> {
     let prefix = adoptions_prefix(&port.peer_id());
     let mut out = std::collections::BTreeMap::new();
     for entry in port.list(&prefix) {
@@ -167,8 +165,8 @@ pub fn list_in(port: &dyn entity_sdk_port::port::HostPeer) -> Vec<Adoption> {
 }
 
 /// The adoption of `{publisher, id}`, if this profile installed it.
-pub fn get(peers: &Peers, me: &str, publisher: &str, id: &str) -> Option<Adoption> {
-    let a = peers.get_entity(me, &adoption_path(me, publisher, id)).and_then(|e| Adoption::from_entity(&e).ok())?;
+pub fn get(port: &dyn HostPeer, publisher: &str, id: &str) -> Option<Adoption> {
+    let a = port.read(&adoption_path(&port.peer_id(), publisher, id)).entity().and_then(|e| Adoption::from_entity(&e).ok())?;
     (a.publisher == publisher && a.id == id).then_some(a)
 }
 
@@ -189,8 +187,7 @@ pub enum AdoptRefusal {
 /// A rewrite keeps every field it does not set (`granted` above all: R6, a
 /// grant is never widened by an update — and never dropped by one).
 pub fn adopt(
-    peers: &Peers,
-    me: &str,
+    port: &dyn HostPeer,
     publisher: &str,
     id: &str,
     release: Hash,
@@ -206,8 +203,8 @@ pub fn adopt(
     // ⛔ B-178: over what was read, so a grant another host wrote meanwhile
     // is re-read and kept, never written over.
     let (publisher, id) = (publisher.to_string(), id.to_string());
-    let path = adoption_path(me, &publisher, &id);
-    let written = peers.rewrite(me, path, move |now| {
+    let path = adoption_path(&port.peer_id(), &publisher, &id);
+    let written = port.rewrite(path, move |now| {
         let prior = now.and_then(|e| Adoption::from_entity(e).ok()).filter(|a| a.publisher == publisher && a.id == id);
         let record = match prior {
             Some(prior) => Adoption { release, taken_at: Some(now_ms), ..prior },
@@ -224,8 +221,8 @@ pub fn adopt(
 /// **Uninstall** — the record, and only the record (R8). The release and
 /// payload stay as a cache; saves stay under R12's key; the person's files are
 /// not this module's to touch.
-pub fn remove(peers: &Peers, me: &str, publisher: &str, id: &str) {
-    peers.seed_remove(me, adoption_path(me, publisher, id));
+pub fn remove(port: &dyn HostPeer, publisher: &str, id: &str) {
+    port.seed_remove(adoption_path(&port.peer_id(), publisher, id));
 }
 
 /// How far a `replaces` walk goes before it calls the listed release
@@ -283,12 +280,12 @@ pub fn standing(
 }
 
 /// [`standing`]'s `replaces_of`, over the releases held in this tree.
-pub fn held_replaces<'a>(peers: &'a Peers, me: &'a str, publisher: &str, id: &str) -> impl Fn(&Hash) -> Option<Option<Hash>> + 'a {
+pub fn held_replaces<'a>(port: &'a dyn HostPeer, publisher: &str, id: &str) -> impl Fn(&Hash) -> Option<Option<Hash>> + 'a {
     let publisher = publisher.to_string();
     let id = id.to_string();
     move |h: &Hash| {
         let rref = crate::domain::apps::foreign::ReleaseRef { publisher: publisher.clone(), id: id.clone(), hash: *h };
-        let entity = peers.get_entity(me, &rref.tree_path())?;
+        let entity = port.read(&rref.tree_path()).entity()?;
         rref.verify(&entity).ok().map(|r| r.replaces)
     }
 }
@@ -330,6 +327,7 @@ pub fn pin_taken(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::adapters::entity::peers::Peers;
     use crate::domain::feed::feed_read::Unattributed;
 
     fn h(b: u8) -> Hash {
@@ -382,22 +380,22 @@ mod tests {
         let me = peers.primary_peer_id().to_string();
         let pubr = Peers::new_direct().primary_peer_id().to_string();
         let unsigned = ExchangeDisposition::ListableOnly(Unattributed::NoSignature);
-        assert_eq!(adopt(&peers, &me, &pubr, "sudoku", h(1), &unsigned, 1), Err(AdoptRefusal::Unattributed));
-        assert!(get(&peers, &me, &pubr, "sudoku").is_none());
+        assert_eq!(adopt(&peers.folder_peer(&me), &pubr, "sudoku", h(1), &unsigned, 1), Err(AdoptRefusal::Unattributed));
+        assert!(get(&peers.folder_peer(&me), &pubr, "sudoku").is_none());
 
-        adopt(&peers, &me, &pubr, "sudoku", h(1), &ExchangeDisposition::Attributed, 1).unwrap();
+        adopt(&peers.folder_peer(&me), &pubr, "sudoku", h(1), &ExchangeDisposition::Attributed, 1).unwrap();
         // Another host wrote a grant beside it.
-        let mut rec = get(&peers, &me, &pubr, "sudoku").unwrap();
+        let mut rec = get(&peers.folder_peer(&me), &pubr, "sudoku").unwrap();
         rec.extra.push((ciborium::Value::Text("granted".into()), ciborium::Value::Map(vec![])));
         peers.seed_write(&me, adoption_path(&me, &pubr, "sudoku"), rec.to_entity());
 
-        adopt(&peers, &me, &pubr, "sudoku", h(2), &ExchangeDisposition::Attributed, 9).unwrap();
-        let after = get(&peers, &me, &pubr, "sudoku").unwrap();
+        adopt(&peers.folder_peer(&me), &pubr, "sudoku", h(2), &ExchangeDisposition::Attributed, 9).unwrap();
+        let after = get(&peers.folder_peer(&me), &pubr, "sudoku").unwrap();
         assert_eq!((after.release, after.taken_at), (h(2), Some(9)));
         assert_eq!(after.extra.len(), 1, "an update never drops the grant");
-        assert_eq!(list(&peers, &me).len(), 1);
-        remove(&peers, &me, &pubr, "sudoku");
-        assert!(list(&peers, &me).is_empty());
+        assert_eq!(list(&peers.folder_peer(&me)).len(), 1);
+        remove(&peers.folder_peer(&me), &pubr, "sudoku");
+        assert!(list(&peers.folder_peer(&me)).is_empty());
     }
 
     /// ⛔ **B-178, red first**: another host writes a grant beside the record
@@ -408,14 +406,14 @@ mod tests {
         let peers = Peers::new_direct();
         let me = peers.primary_peer_id().to_string();
         let pubr = Peers::new_direct().primary_peer_id().to_string();
-        adopt(&peers, &me, &pubr, "sudoku", h(1), &ExchangeDisposition::Attributed, 1).unwrap();
-        let mut theirs = get(&peers, &me, &pubr, "sudoku").unwrap();
+        adopt(&peers.folder_peer(&me), &pubr, "sudoku", h(1), &ExchangeDisposition::Attributed, 1).unwrap();
+        let mut theirs = get(&peers.folder_peer(&me), &pubr, "sudoku").unwrap();
         theirs.extra.push((ciborium::Value::Text("granted".into()), ciborium::Value::Map(vec![])));
         let other = peers.writer_handle_for(&me).unwrap();
-        let raced = crate::adapters::entity::peers::race::between_read_and_write(move |path| other.put(path.to_string(), theirs.to_entity()));
-        adopt(&peers, &me, &pubr, "sudoku", h(2), &ExchangeDisposition::Attributed, 9).unwrap();
+        let raced = crate::adapters::entity::peers::race::between_read_and_write(move |path| other.put_detached(path.to_string(), theirs.to_entity()));
+        adopt(&peers.folder_peer(&me), &pubr, "sudoku", h(2), &ExchangeDisposition::Attributed, 9).unwrap();
         assert!(raced.fired(), "the adoption's write is not bound to what it read");
-        let after = get(&peers, &me, &pubr, "sudoku").unwrap();
+        let after = get(&peers.folder_peer(&me), &pubr, "sudoku").unwrap();
         assert_eq!(after.release, h(2), "the update landed");
         assert_eq!(after.extra.len(), 1, "the update dropped a grant written while it was taken");
     }

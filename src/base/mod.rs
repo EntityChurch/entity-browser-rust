@@ -35,15 +35,16 @@ pub use entity_sdk_records::embed;
 // `publish_axes`' list read backwards: given an address, which viewer shows it.
 // `Action::SpawnWindow` carried a window kind and a peer and no address, so the
 // two callers that knew what a reader wanted to look at used a side channel.
-pub mod obtained;
-// `entity_ref`, `embed` and `percent` live in `records/` (a package B links); re-exported at their old paths.
+pub use entity_sdk_records::obtained;
+// `entity_ref`, `embed`, `percent` and `obtained` live in `records/` (a package B links); re-exported at their old paths.
 pub use entity_sdk_records::percent;
 pub mod format;
 // The content-site WIRE vocabulary — manifest, page, nav, asset and their CBOR
 // codec. Moved out of `content_site` (P5): it uses only `embed`, and the
 // publisher, the readers and the asset store below the domain all speak it.
-// Not `base::format`, which is the CBOR pretty-printer above.
-pub mod site_format;
+// Not `base::format`, which is the CBOR pretty-printer above. In `entity-sdk-site`
+// since `B-345` slice 3; re-exported here.
+pub use entity_sdk_site::site_format;
 #[cfg(feature = "measurement")]
 pub mod frame_counters;
 pub mod i18n;

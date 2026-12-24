@@ -26,7 +26,7 @@
 //!
 //! | road | what |
 //! |---|---|
-//! | `put` | `WriterHandle::put`, fire-and-forget; read again until it lands |
+//! | `put` | `WriterHandle::put_detached`, fire-and-forget; read again until it lands |
 //! | `rewrite` | `Peers::rewrite`; read again until it lands |
 //! | `dispatched` | `PeerContext::put_cas(.., None)`, polled once, then read; then awaited and read again |
 //!
@@ -42,6 +42,7 @@ use entity_entity::Entity;
 
 use crate::adapters::entity::dispatch_handle::DispatchHandle;
 use crate::adapters::entity::peers::{Peers, Rewrite, WriteBase};
+use crate::adapters::entity::writer_handle::WriterExt;
 
 /// The prefix every road writes under.
 pub fn probe_prefix(peer_id: &str) -> String {
@@ -108,7 +109,7 @@ pub async fn run(peers: &Peers, peer_id: &str, seed: u64) -> serde_json::Value {
 
     // 1. The fire-and-forget put.
     let (put_path, put_e) = (format!("{prefix}put"), probe_entity(seed));
-    writer.put(put_path.clone(), put_e.clone());
+    writer.put_detached(put_path.clone(), put_e.clone());
     report["put_same_pass"] = read_back(peers, peer_id, &put_path, &put_e).into();
 
     // 2. The bound write, through the combinator the sites use.

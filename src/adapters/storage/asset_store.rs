@@ -44,7 +44,7 @@ use entity_store::ContentStore;
 #[cfg(not(target_arch = "wasm32"))] // its readers here are the native publish path and tests
 use entity_store::MemoryContentStore;
 
-use crate::base::site_format::{AssetPayload, SiteAsset, CANONICAL_CHUNK_SIZE};
+use crate::base::site_format::{AssetPayload, SiteAsset};
 use crate::base::embed::EmbedPayload;
 
 /// One staged asset: the wire entity's contents, plus the content-store
@@ -76,7 +76,8 @@ pub struct StagedAsset {
 /// side passes for an implementation that only ever went one way — and here
 /// each direction has a *different* wrong implementation.
 ///
-/// Chunking is [`CANONICAL_CHUNK_SIZE`] FastCDC, §6.1's locked default.
+/// Chunking is the kernel's canonical producer ([`entity_content::create_blob`]:
+/// 1 MiB-average FastCDC, §6.1's locked default and CONTENT v3.9's one chunker).
 /// **Do not make this a parameter** — a per-caller chunk size is precisely
 /// the divergence §6.1 exists to prevent, and the one legitimate consumer of
 /// a *different* size (`blob_chunk_size`, re-chunking someone else's blob
@@ -105,7 +106,7 @@ pub fn stage(
             content: Vec::new(),
         });
     }
-    let blob_hash = entity_content::create_blob_fastcdc(store, &bytes, CANONICAL_CHUNK_SIZE)
+    let blob_hash = entity_content::create_blob(store, &bytes)
         .map_err(|e| format!("chunk asset ({} bytes): {e}", bytes.len()))?;
     let content = blob_closure(store, &blob_hash)?;
     Ok(StagedAsset {

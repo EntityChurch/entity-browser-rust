@@ -347,10 +347,10 @@ impl FsTree for Mem {
     fn list(&self, prefix: &str) -> Vec<String> {
         self.0.borrow().keys().filter(|k| k.starts_with(prefix)).cloned().collect()
     }
-    fn put(&self, path: String, entity: Entity) {
+    fn put_detached(&self, path: String, entity: Entity) {
         self.0.borrow_mut().insert(path, entity);
     }
-    fn remove(&self, path: String) {
+    fn remove_detached(&self, path: String) {
         self.0.borrow_mut().remove(&path);
     }
     fn remove_over(&self, path: String, _expected: Hash) -> app_fs::CreateFuture {
@@ -377,10 +377,10 @@ fn tree() -> Mem {
     use crate::domain::files::person_files::file_path;
     let m = Mem::default();
     for rel in ["Recipes/hello.recipe.json", "Recipes/hello.c", "Recipes/hello — output/old.txt"] {
-        m.put(file_path(ME, FOLDER, rel), rec(rel.as_bytes()).to_entity().unwrap());
+        m.put_detached(file_path(ME, FOLDER, rel), rec(rel.as_bytes()).to_entity().unwrap());
     }
     let grant = |h: &str, root: &str, kind: Kind| Grant { handle: h.into(), folder: FOLDER.into(), root: root.into(), kind, mode: Mode::Write, granted_at: 1 };
-    m.put(app_fs::grant_path(ME, "ed-1", "h1"), grant("h1", "Recipes", Kind::Folder).to_entity().unwrap());
+    m.put_detached(app_fs::grant_path(ME, "ed-1", "h1"), grant("h1", "Recipes", Kind::Folder).to_entity().unwrap());
     m
 }
 
@@ -404,7 +404,7 @@ fn the_receiver_gets_its_own_grant_and_the_same_handle_again() {
     let (path, g) = receiver_grant(&t, ME, "nix-1", &d, Mode::Read, 5);
     assert!(path.starts_with(&app_fs::grants_prefix(ME, "nix-1")), "filed under the RECEIVER");
     assert_eq!((g.root.as_str(), g.kind, g.mode), ("Recipes/hello.c", Kind::File, Mode::Read));
-    t.put(path.clone(), g.to_entity().unwrap());
+    t.put_detached(path.clone(), g.to_entity().unwrap());
     let (again, g2) = receiver_grant(&t, ME, "nix-1", &d, Mode::Read, 6);
     assert_eq!((again, g2.handle.clone()), (path, g.handle.clone()), "handed the same file again: the same handle");
     let item = granted_item(&g, &d);

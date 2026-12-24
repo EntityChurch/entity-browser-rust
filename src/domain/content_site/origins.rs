@@ -30,6 +30,8 @@ use crate::adapters::entity::peers::Peers;
 /// Entity type for a registry entry (frontend app state).
 // The record's type, its encoder and its `apps` token live in `published-host::origins` (B-324 4f).
 use entity_sdk_published::origins::{origin_record, FOR_APPS};
+#[cfg(test)] // used only by this file's tests, through `use super::*`
+use crate::adapters::entity::writer_handle::WriterExt;
 #[cfg(test)]
 use entity_sdk_published::origins::ORIGIN_TYPE;
 /// The one lookup and its pure resolve are `published-host`'s, so B answers the same (`B-341` 1b).
@@ -1001,7 +1003,7 @@ mod tests {
         let me = peers.primary_peer_id().to_string();
         let other = peers.writer_handle_for(&me).unwrap();
         let raced = crate::adapters::entity::peers::race::between_read_and_write(move |path| {
-            other.put(path.to_string(), origin_entity("https://deployed.example"));
+            other.put_detached(path.to_string(), origin_entity("https://deployed.example"));
         });
         set_origin(&peers, &me, "PUBD", "https://looked-up.example");
         assert!(raced.fired(), "the lookup's write is not bound to what it read");
@@ -1409,7 +1411,7 @@ mod tests {
         peers
             .writer_handle_for(&me)
             .expect("direct arm always has a writer")
-            .put(
+            .put_detached(
                 paths::catalog_path(withdrawn, paths::APPS_SET),
                 AppCatalog::default().to_entity(),
             );

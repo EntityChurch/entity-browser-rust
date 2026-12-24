@@ -29,9 +29,13 @@
 //! window so a write marks it dirty. `via` is the name the person looked up,
 //! display only — the same slot §2.4 gives a follow.
 
+use entity_sdk_port::port::HostPeer;
+use crate::adapters::entity::port_write::PortWrite;
 use crate::app_paths::{self, APP_ID};
-use crate::adapters::entity::peers::{Peers, Rewrite};
+use crate::adapters::entity::peers::Rewrite;
 use entity_entity::Entity;
+#[cfg(test)] // used only by this file's tests, through `use super::*`
+use crate::adapters::entity::writer_handle::WriterExt;
 
 /// Entity type of one added publisher — host-private (§2.6).
 pub const APP_SOURCE_TYPE: &str = "app/entity-browser/app-source"; // i18n-ignore — a type tag
@@ -83,15 +87,16 @@ impl AddedSource {
 ///
 /// ⚠ The row's KEY is the publisher, and a row whose body names somebody else
 /// is skipped — the key is what [`remove`] deletes, so the two must agree.
-pub fn list(peers: &Peers, me: &str) -> Vec<AddedSource> {
+pub fn list(port: &dyn HostPeer) -> Vec<AddedSource> {
+    let me = &port.peer_id();
     let prefix = app_paths::app_sources_prefix(APP_ID, me);
     let mut out: std::collections::BTreeMap<String, AddedSource> = std::collections::BTreeMap::new();
-    for entry in peers.tree_listing(me, &prefix) {
+    for entry in port.list(&prefix) {
         let Some(key) = entry.path.strip_prefix(&prefix).map(|r| r.trim_start_matches('/')) else { continue };
         if key.is_empty() || key.contains('/') {
             continue;
         }
-        let Some(source) = peers.get_entity(me, &entry.path).and_then(|e| AddedSource::from_entity(&e)) else { continue };
+        let Some(source) = port.read(&entry.path).entity().and_then(|e| AddedSource::from_entity(&e)) else { continue };
         if source.publisher == key {
             out.insert(key.to_string(), source);
         }
@@ -100,8 +105,8 @@ pub fn list(peers: &Peers, me: &str) -> Vec<AddedSource> {
 }
 
 /// [`list`] as the set [`crate::domain::apps::sources::sources_for_added`] reads.
-pub fn set(peers: &Peers, me: &str) -> crate::domain::apps::sources::Added {
-    list(peers, me).into_iter().map(|s| s.publisher).collect()
+pub fn set(port: &dyn HostPeer) -> crate::domain::apps::sources::Added {
+    list(port).into_iter().map(|s| s.publisher).collect()
 }
 
 /// What [`add`] did.
@@ -120,7 +125,8 @@ pub enum AddOutcome {
 }
 
 /// Add `publisher` to this profile's Apps list.
-pub fn add(peers: &Peers, me: &str, publisher: &str, since: u64, via: Option<&str>) -> AddOutcome {
+pub fn add(port: &dyn HostPeer, publisher: &str, since: u64, via: Option<&str>) -> AddOutcome {
+    let me = &port.peer_id();
     let publisher = publisher.trim();
     if publisher.is_empty() || publisher.contains('/') {
         return AddOutcome::NotAPeerId;
@@ -134,7 +140,7 @@ pub fn add(peers: &Peers, me: &str, publisher: &str, since: u64, via: Option<&st
     // ⛔ A create, never a presence check then a write (`B-184` item 4): a row
     // that lands here between the two keeps its own `since`/`via`. ⚠ Bound: a
     // remove still being kept reads as *added*, and then lands.
-    match peers.rewrite(me, path, move |now| now.is_none().then(|| entity.clone())) {
+    match port.rewrite(path, move |now| now.is_none().then(|| entity.clone())) {
         Rewrite::Wrote | Rewrite::Sent => AddOutcome::Added,
         Rewrite::Left => AddOutcome::AlreadyAdded,
         Rewrite::NotYet => AddOutcome::NotYet,
@@ -145,13 +151,15 @@ pub fn add(peers: &Peers, me: &str, publisher: &str, since: u64, via: Option<&st
 /// Take `publisher` out of this profile's Apps list. Their cached catalog is
 /// the publisher's bytes and is left where it is (§2.5's removal table: a
 /// cache); nothing of the person's is touched.
-pub fn remove(peers: &Peers, me: &str, publisher: &str) {
-    peers.seed_remove(me, app_paths::app_source_path(APP_ID, me, publisher.trim()));
+pub fn remove(port: &dyn HostPeer, publisher: &str) {
+    let me = &port.peer_id();
+    port.seed_remove(app_paths::app_source_path(APP_ID, me, publisher.trim()));
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::adapters::entity::peers::Peers;
 
     /// ⛔ `B-184` item 4: **an add never writes over a row that landed
     /// meanwhile.** It was `has_entity` then a blind `seed_write`: the same
@@ -163,32 +171,32 @@ mod tests {
         let theirs = AddedSource { publisher: "2KPubA".into(), since: 1, via: Some("theirs.example".into()) };
         let landed = theirs.to_entity().unwrap();
         let other = peers.writer_handle_for(&me).unwrap();
-        let raced = crate::adapters::entity::peers::race::between_read_and_write(move |path| other.put(path.to_string(), landed));
+        let raced = crate::adapters::entity::peers::race::between_read_and_write(move |path| other.put_detached(path.to_string(), landed));
 
-        let outcome = add(&peers, &me, "2KPubA", 7, Some("games.example"));
+        let outcome = add(&peers.folder_peer(&me), "2KPubA", 7, Some("games.example"));
 
         assert!(raced.fired(), "adding is not bound to what it read (a presence check, then a blind write)");
         assert_eq!(outcome, AddOutcome::AlreadyAdded, "the row that landed meanwhile is the add");
-        assert_eq!(list(&peers, &me), vec![theirs], "the row that landed meanwhile was written over");
+        assert_eq!(list(&peers.folder_peer(&me)), vec![theirs], "the row that landed meanwhile was written over");
     }
 
     #[test]
     fn add_list_remove_round_trip() {
         let peers = Peers::new_direct();
         let me = peers.primary_peer_id().to_string();
-        assert!(list(&peers, &me).is_empty());
-        assert_eq!(add(&peers, &me, "2KPubA", 7, Some("games.example")), AddOutcome::Added);
-        assert_eq!(add(&peers, &me, "2KPubA", 9, None), AddOutcome::AlreadyAdded);
-        assert_eq!(add(&peers, &me, &me, 9, None), AddOutcome::ThatIsYou);
-        assert_eq!(add(&peers, &me, "", 9, None), AddOutcome::NotAPeerId);
+        assert!(list(&peers.folder_peer(&me)).is_empty());
+        assert_eq!(add(&peers.folder_peer(&me), "2KPubA", 7, Some("games.example")), AddOutcome::Added);
+        assert_eq!(add(&peers.folder_peer(&me), "2KPubA", 9, None), AddOutcome::AlreadyAdded);
+        assert_eq!(add(&peers.folder_peer(&me), &me, 9, None), AddOutcome::ThatIsYou);
+        assert_eq!(add(&peers.folder_peer(&me), "", 9, None), AddOutcome::NotAPeerId);
         assert_eq!(
-            list(&peers, &me),
+            list(&peers.folder_peer(&me)),
             vec![AddedSource { publisher: "2KPubA".into(), since: 7, via: Some("games.example".into()) }],
             "the first add's since/via stand"
         );
-        assert!(set(&peers, &me).contains("2KPubA"));
-        remove(&peers, &me, "2KPubA");
-        assert!(list(&peers, &me).is_empty());
+        assert!(set(&peers.folder_peer(&me)).contains("2KPubA"));
+        remove(&peers.folder_peer(&me), "2KPubA");
+        assert!(list(&peers.folder_peer(&me)).is_empty());
     }
 
     /// The estate reads the record: an added publisher whose only route is a
@@ -199,9 +207,9 @@ mod tests {
         let me = peers.primary_peer_id().to_string();
         crate::domain::content_site::origins::set_origin(&peers, &me, "2KLooked", "https://looked.example");
         crate::domain::content_site::origins::set_origin(&peers, &me, "2KAddedPub", "https://added.example");
-        add(&peers, &me, "2KAddedPub", 1, None);
+        add(&peers.folder_peer(&me), "2KAddedPub", 1, None);
         let rows = crate::domain::content_site::origins::list_origins_marked(&peers, &me);
-        let estate = crate::domain::apps::sources::sources_for_added(&rows, &me, &crate::domain::apps::sources::AppScope::Estate, &set(&peers, &me), &[]);
+        let estate = crate::domain::apps::sources::sources_for_added(&rows, &me, &crate::domain::apps::sources::AppScope::Estate, &set(&peers.folder_peer(&me)), &[]);
         let listed: Vec<&str> = estate.iter().map(|(p, _)| p.as_str()).collect();
         assert!(
             estate.contains(&("2KAddedPub".to_string(), Some("https://added.example".to_string()))),

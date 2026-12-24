@@ -14,6 +14,10 @@ in `src/` may depend on the symbols a patch adds until it has landed in their
 tree — see "the ordering" below, which is the whole reason this directory is not
 a vendor fork.
 
+⭐ **No live file since 2026-12-09 (l).** The last pin patch (`B-345-read-for-write-on-311d17a6.patch`, `B-345`
+phase 2's `HostPeer::read_for_write`) was deleted when our tree began running at their `dev` again (`B-349`).
+`K-72-experiment.patch` is a measurement kept for its record.
+
 ## Why the patch lives in our tree
 
 `bindings/{sdk,shell,wasm-worker-*}` in `entity-core-rust` is ours to fix

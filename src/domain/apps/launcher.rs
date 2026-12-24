@@ -90,7 +90,7 @@ use entity_hash::Hash;
 use crate::domain::apps::catalog::{self, AppCatalog as ApplicationCatalog, CatalogEntry, EntryError};
 use crate::domain::apps::format::{AppCatalog as DeployedCatalog, AppEntry};
 use crate::domain::apps::paths;
-use crate::adapters::entity::peers::Peers;
+use entity_sdk_port::port::HostPeer;
 
 /// Where one set's apps are published from — the window's half of the read,
 /// passed in so this module stays free of origin resolution.
@@ -396,9 +396,9 @@ impl Launcher {
 /// (and their save paths) on a publisher's rename. `A-113` is the ask that
 /// retires this; the end state if arch rules *host-side grouping* is a category
 /// fold **plus** R12's re-key, so that a regrouping stops moving state at all.
-pub fn set_for_release(peers: &Peers, me: &str, publisher: &str, id: &str) -> &'static str {
+pub fn set_for_release(port: &dyn HostPeer, publisher: &str, id: &str) -> &'static str {
     for set in paths::APP_SETS {
-        let Some(entity) = peers.get_entity(me, &paths::catalog_path(publisher, set)) else {
+        let Some(entity) = port.read(&paths::catalog_path(publisher, set)).entity() else {
             continue;
         };
         if DeployedCatalog::from_entity(&entity).entries.iter().any(|e| e.id == id) {
@@ -413,7 +413,7 @@ pub fn set_for_release(peers: &Peers, me: &str, publisher: &str, id: &str) -> &'
 /// ⚠ **§2.4's catalog is read once per PUBLISHER, not once per set** — it is one
 /// catalog for the publisher's whole list (§2.4) and two sets commonly resolve
 /// to the same peer, so reading it per set would list every app twice.
-pub fn read_launcher(peers: &Peers, me: &str, sources: &[SetOrigin]) -> Launcher {
+pub fn read_launcher(port: &dyn HostPeer, sources: &[SetOrigin]) -> Launcher {
     let mut out: Vec<LauncherApp> = Vec::new();
     let mut notes: Vec<LauncherNote> = Vec::new();
 
@@ -427,7 +427,7 @@ pub fn read_launcher(peers: &Peers, me: &str, sources: &[SetOrigin]) -> Launcher
             continue;
         }
         done.push(&src.apps_peer);
-        let Some(entity) = peers.get_entity(me, &catalog::catalog_path(&src.apps_peer)) else {
+        let Some(entity) = port.read(&catalog::catalog_path(&src.apps_peer)).entity() else {
             continue;
         };
         // ⏳ The dual read dispatches on the entity TYPE and never sniffs
@@ -446,7 +446,7 @@ pub fn read_launcher(peers: &Peers, me: &str, sources: &[SetOrigin]) -> Launcher
             });
         }
         for entry in &cat.entries {
-            out.push(application_app(peers, me, &src.apps_peer, src.origin.clone(), entry));
+            out.push(application_app(port, &src.apps_peer, src.origin.clone(), entry));
         }
     }
 
@@ -474,7 +474,7 @@ pub fn read_launcher(peers: &Peers, me: &str, sources: &[SetOrigin]) -> Launcher
     // between them.
     let mut catalogs: Vec<(&SetOrigin, DeployedCatalog)> = Vec::new();
     for src in sources {
-        if let Some(entity) = peers.get_entity(me, &paths::catalog_path(&src.apps_peer, src.set)) {
+        if let Some(entity) = port.read(&paths::catalog_path(&src.apps_peer, src.set)).entity() {
             catalogs.push((src, DeployedCatalog::from_entity(&entity)));
         }
     }
@@ -590,14 +590,13 @@ fn id_collisions(apps: &[LauncherApp]) -> Vec<LauncherNote> {
 /// launcher renders without fetching every release"*), and `A-92`'s
 /// `description` is why a card can be drawn at all without one.
 fn application_app(
-    peers: &Peers,
-    me: &str,
+    port: &dyn HostPeer,
     publisher: &str,
     origin: Option<String>,
     entry: &CatalogEntry,
 ) -> LauncherApp {
     LauncherApp {
-        set: set_for_release(peers, me, publisher, &entry.id),
+        set: set_for_release(port, publisher, &entry.id),
         id: entry.id.clone(),
         publisher: publisher.to_string(),
         origin,
@@ -622,6 +621,7 @@ fn application_app(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::adapters::entity::peers::Peers;
     use crate::domain::apps::format::{AppBundle, AppSize};
     use crate::domain::apps::mint::{mint_set, SourceDeclarations};
     use std::collections::BTreeMap;
@@ -736,7 +736,7 @@ mod tests {
         seed_deployed(&peers, &me, paths::GAMES_SET, vec![entry("war", "War")]);
         seed_deployed(&peers, &me, paths::APPS_SET, vec![entry("calculator", "Calculator")]);
 
-        let l = read_launcher(&peers, &me, &sources(&me));
+        let l = read_launcher(&peers.folder_peer(&me), &sources(&me));
         assert_eq!(l.apps.len(), 2);
         assert!(!l.reads_releases());
         assert_eq!(l.find("games/war").unwrap().name, "War");
@@ -757,7 +757,7 @@ mod tests {
         let me = peers.primary_peer_id().to_string();
         seed_application(&peers, &me, vec![entry("chess", "Chess")]);
 
-        let l = read_launcher(&peers, &me, &sources(&me));
+        let l = read_launcher(&peers.folder_peer(&me), &sources(&me));
         assert_eq!(l.apps.len(), 1);
         assert!(l.reads_releases());
         let app = &l.apps[0];
@@ -794,7 +794,7 @@ mod tests {
         seed_deployed_held_by(&peers, &me, &legacy, paths::APPS_SET, vec![tagged("calculator", "Calculator")]);
         seed_application(&peers, &me, vec![tagged("chess", "Chess"), entry("sudoku", "Sudoku")]);
 
-        let l = read_launcher(&peers, &me, &sources_over(&[me.as_str(), legacy.as_str()]));
+        let l = read_launcher(&peers.folder_peer(&me), &sources_over(&[me.as_str(), legacy.as_str()]));
         let want = vec!["category:games".to_string(), "maturity:labs".to_string()];
         let calc = l.find("apps/calculator").unwrap();
         assert!(matches!(calc.pin, AppPin::Deployed(..)));
@@ -819,7 +819,7 @@ mod tests {
         // …and the publisher's flipped catalog, arriving over the same profile.
         seed_application(&peers, &me, vec![entry("calculator", "Calculator")]);
 
-        let l = read_launcher(&peers, &me, &sources(&me));
+        let l = read_launcher(&peers.folder_peer(&me), &sources(&me));
         assert_eq!(l.apps.len(), 1, "{:?}", l.apps);
         let app = &l.apps[0];
         assert_eq!(app.name, "Calculator", "the §2 listing is the one used");
@@ -862,7 +862,7 @@ mod tests {
         );
         seed_application_held_by(&peers, &me, &publisher, vec![entry("a", "A")]);
 
-        let l = read_launcher(&peers, &me, &sources_over(&[publisher.as_str()]));
+        let l = read_launcher(&peers.folder_peer(&me), &sources_over(&[publisher.as_str()]));
         let ids: Vec<&str> = l.apps.iter().map(|a| a.id.as_str()).collect();
         assert_eq!(ids, ["a"], "{:?}", l.apps);
         assert!(matches!(l.apps[0].pin, AppPin::Release(_)));
@@ -877,7 +877,7 @@ mod tests {
             .collect();
         withdrawn.sort();
         assert_eq!(withdrawn, ["b", "c"], "{:?}", l.notes);
-        assert_eq!(set_for_release(&peers, &me, &publisher, "a"), paths::GAMES_SET);
+        assert_eq!(set_for_release(&peers.folder_peer(&me), &publisher, "a"), paths::GAMES_SET);
     }
 
     /// ⭐ **This profile's OWN tree keeps both shapes** — `B-281` is about a copy
@@ -891,7 +891,7 @@ mod tests {
         seed_deployed(&peers, &me, paths::GAMES_SET, vec![entry("war", "War")]);
         seed_application(&peers, &me, vec![entry("chess", "Chess")]);
 
-        let l = read_launcher(&peers, &me, &sources(&me));
+        let l = read_launcher(&peers.folder_peer(&me), &sources(&me));
         let mut ids: Vec<&str> = l.apps.iter().map(|a| a.id.as_str()).collect();
         ids.sort();
         assert_eq!(ids, ["chess", "war"], "{:?}", l.notes);
@@ -907,7 +907,7 @@ mod tests {
         seed_deployed_held_by(&peers, &me, &publisher, paths::APPS_SET, vec![entry("a", "A")]);
         seed_application_held_by(&peers, &me, &publisher, vec![]);
 
-        let l = read_launcher(&peers, &me, &sources_over(&[publisher.as_str()]));
+        let l = read_launcher(&peers.folder_peer(&me), &sources_over(&[publisher.as_str()]));
         assert!(l.apps.is_empty(), "{:?}", l.apps);
     }
 
@@ -923,7 +923,7 @@ mod tests {
         seed_application_held_by(&peers, &me, &flipped, vec![entry("new", "New")]);
         seed_deployed_held_by(&peers, &me, &legacy, paths::APPS_SET, vec![entry("calc", "Calc")]);
 
-        let l = read_launcher(&peers, &me, &sources_over(&[flipped.as_str(), legacy.as_str()]));
+        let l = read_launcher(&peers.folder_peer(&me), &sources_over(&[flipped.as_str(), legacy.as_str()]));
         let mut got: Vec<(&str, &str)> =
             l.apps.iter().map(|a| (a.id.as_str(), a.publisher.as_str())).collect();
         got.sort();
@@ -951,9 +951,7 @@ mod tests {
         seed_application_held_by(&peers, &me, &weather, vec![entry("us-weather", "US Weather")]);
         seed_application(&peers, &me, vec![entry("calculator", "Calculator")]);
 
-        let l = read_launcher(
-            &peers,
-            &me,
+        let l = read_launcher(&peers.folder_peer(&me),
             &sources_over(&[me.as_str(), editors.as_str(), weather.as_str()]),
         );
 
@@ -992,7 +990,7 @@ mod tests {
         seed_application_held_by(&peers, &me, first, vec![entry("chess", "Chess")]);
         seed_application_held_by(&peers, &me, second, vec![entry("chess", "Chess Deluxe")]);
 
-        let l = read_launcher(&peers, &me, &sources_over(&[first.as_str(), second.as_str()]));
+        let l = read_launcher(&peers.folder_peer(&me), &sources_over(&[first.as_str(), second.as_str()]));
         assert_eq!(l.apps.len(), 2, "R1: different apps, both kept — {:?}", l.apps);
 
         // Each selection key resolves to its own publisher's app…
@@ -1044,7 +1042,7 @@ mod tests {
             vec![entry("calculator", "Calculator (legacy publisher)")],
         );
 
-        let l = read_launcher(&peers, &me, &sources_over(&[flipped.as_str(), legacy.as_str()]));
+        let l = read_launcher(&peers.folder_peer(&me), &sources_over(&[flipped.as_str(), legacy.as_str()]));
         assert_eq!(l.apps.len(), 2, "two publishers, two apps — {:?}", l.apps);
         assert!(
             !l.notes.iter().any(|n| matches!(n, LauncherNote::Shadowed { .. })),
@@ -1064,12 +1062,12 @@ mod tests {
         seed_deployed(&peers, &me, paths::GAMES_SET, vec![entry("war", "War")]);
         seed_application(&peers, &me, vec![entry("war", "War"), entry("calculator", "Calculator")]);
 
-        let l = read_launcher(&peers, &me, &sources(&me));
+        let l = read_launcher(&peers.folder_peer(&me), &sources(&me));
         let war = l.find("games/war").expect("war is still a game");
         assert!(matches!(war.pin, AppPin::Release(_)), "and it runs off the release now");
         // ⚠ The one the deployed catalog never listed takes rule 2.
         assert_eq!(l.find("apps/calculator").expect("the new app is listed").set, paths::APPS_SET);
-        assert_eq!(set_for_release(&peers, &me, &me, "nobody-listed-this"), paths::APPS_SET);
+        assert_eq!(set_for_release(&peers.folder_peer(&me), &me, "nobody-listed-this"), paths::APPS_SET);
     }
 
     /// ⚠ **§2.4's catalog is per publisher, so it is read once even though two
@@ -1079,7 +1077,7 @@ mod tests {
         let peers = Peers::new_direct();
         let me = peers.primary_peer_id().to_string();
         seed_application(&peers, &me, vec![entry("chess", "Chess")]);
-        let l = read_launcher(&peers, &me, &sources(&me));
+        let l = read_launcher(&peers.folder_peer(&me), &sources(&me));
         assert_eq!(l.apps.len(), 1, "listed once per app, not once per set: {:?}", l.apps);
     }
 
@@ -1110,7 +1108,7 @@ mod tests {
         // ⚠ The second publisher's catalog is in THEIR tree in this fixture;
         // read it as the profile would (foreign entities cached at their own
         // paths in my tree) by reading with `me` as the reader.
-        let l = read_launcher(&peers, &me, &srcs);
+        let l = read_launcher(&peers.folder_peer(&me), &srcs);
         let chess = l.find("chess").expect("ours is listed");
         assert_eq!(chess.publisher, me);
         assert!(chess.origin.is_none());
@@ -1158,7 +1156,7 @@ mod tests {
             entity_entity::Entity::new(catalog::APP_APPLICATION_CATALOG_TYPE, data).unwrap(),
         );
 
-        let l = read_launcher(&peers, &me, &sources(&me));
+        let l = read_launcher(&peers.folder_peer(&me), &sources(&me));
         assert_eq!(l.apps.len(), 1, "the readable entry still renders");
         assert!(
             matches!(
@@ -1177,7 +1175,7 @@ mod tests {
     async fn an_empty_profile_lists_nothing() {
         let peers = Peers::new_direct();
         let me = peers.primary_peer_id().to_string();
-        let l = read_launcher(&peers, &me, &sources(&me));
+        let l = read_launcher(&peers.folder_peer(&me), &sources(&me));
         assert!(l.apps.is_empty() && l.notes.is_empty());
         assert!(l.find("apps/anything").is_none());
         assert!(l.find("").is_none());

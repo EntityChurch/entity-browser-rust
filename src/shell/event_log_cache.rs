@@ -204,7 +204,7 @@ mod tests {
         let pid = pm.primary_peer_id().to_string();
         let prefix = crate::app_paths::event_log_prefix(crate::app_paths::APP_ID, &pid);
         let ctx = pm.writer_handle_for(&pid).expect("a direct peer has a writer");
-        let crate::adapters::entity::writer_handle::WriterHandle::Direct(ctx) = ctx;
+        let crate::adapters::entity::writer_handle::WriterHandle::Direct(ctx) = ctx else { panic!("a direct peer") };
         assert_eq!(ctx.store().list(&prefix).len(), 3, "fixture: three entries");
 
         writer.clear();

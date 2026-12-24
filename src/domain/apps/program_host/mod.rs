@@ -50,13 +50,13 @@
 //!    tick. Same shape whether run in the Programs window or behind the L5
 //!    `?app-host=` boundary (`app_host`).
 
+// The convention's host half is `entity_sdk_program` (`B-345` slice 3), re-exported at the old
+// paths; what stays is this app's programs (`bundle`) and the tick loop over a peer (`host`).
+pub use entity_sdk_program::{controls, descriptor, input, sexpr, shapes};
 pub mod bundle;
-pub mod controls;
-pub mod descriptor;
 pub mod host;
-pub mod input;
-pub mod sexpr;
-pub mod shapes;
 
+#[cfg(test)]
+mod descriptor_fixture_tests;
 #[cfg(test)]
 mod oracle_tests;

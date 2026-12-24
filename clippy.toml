@@ -1,0 +1,11 @@
+disallowed-methods = [
+    # CONTENT v3.9 (OC1/OC2): every producer writes the canonical blob, FastCDC at the 1 MiB
+    # target, through a form that takes no size. A production call that names a size splits
+    # deduplication along that choice: the same bytes stop being one blob. The forms that take
+    # one are for a reader that chunks again to compare, and for fixtures. core-rust's
+    # `extensions/content/tests/blob_producer_sites.rs` is the same rule over their tree.
+    { path = "entity_content::create_blob_fixed", reason = "a producer chooses no size: `entity_content::create_blob` (CONTENT v3.9)" },
+    { path = "entity_content::create_blob_fastcdc", reason = "a producer chooses no size: `entity_content::create_blob` (CONTENT v3.9)" },
+    { path = "entity_content::create_blob_fastcdc_stream", reason = "a producer chooses no size: `entity_content::create_blob_stream` (CONTENT v3.9)" },
+    { path = "entity_content::FastCdcChunker::new", reason = "a producer chooses no size: `entity_content::FastCdcChunker::canonical` (CONTENT v3.9)" },
+]

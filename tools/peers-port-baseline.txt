@@ -1,0 +1,32 @@
+# peers-port-ratchet baseline — `Peers` uses per src/domain file. Only ever lowered.
+# Regenerate with `python3 tools/peers-port-ratchet.py --update-baseline` after paying debt down.
+src/domain/apps/app_fs.rs 1
+src/domain/apps/ingest.rs 3
+src/domain/apps/program_host/host.rs 6
+src/domain/apps/program_host/oracle_tests.rs 6
+src/domain/apps/saves.rs 10
+src/domain/content_site/discovery.rs 10
+src/domain/content_site/ingest.rs 3
+src/domain/content_site/named_site.rs 1
+src/domain/content_site/origins.rs 15
+src/domain/content_site/publish.rs 3
+src/domain/content_site/resolver.rs 15
+src/domain/feed/feed_current_tests.rs 13
+src/domain/feed/feed_disclosure.rs 2
+src/domain/feed/feed_follows.rs 9
+src/domain/feed/feed_ingest.rs 2
+src/domain/feed/feed_keep.rs 2
+src/domain/feed/feed_peer.rs 7
+src/domain/feed/feed_tree.rs 2
+src/domain/files/accumulation_probe_tests.rs 2
+src/domain/files/file_kinds.rs 2
+src/domain/files/file_offer.rs 2
+src/domain/files/folder_sync.rs 16
+src/domain/files/kept_files.rs 5
+src/domain/files/person_files.rs 16
+src/domain/files/three_members_tests.rs 2
+src/domain/peer_duties.rs 3
+src/domain/share/publish.rs 2
+src/domain/share/reconcile.rs 3
+src/domain/share/tests/mod.rs 1
+src/domain/share/tests/withdrawal_tests.rs 3

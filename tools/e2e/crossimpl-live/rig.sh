@@ -39,6 +39,8 @@ HERE="$(cd "$(dirname "$0")" && pwd)"
 FX_IMG="${XI_FX_IMG:-docker.io/selenium/standalone-firefox:149.0.2-geckodriver-0.36.0-20260404}"
 IMAGE="${XI_IMAGE:-entity-browser-rust-build}"
 PARENT="$(dirname "$PWD")"
+# Where PARENT is mounted in the container: the Makefile passes its `CONTAINER_SRC_ROOT` (meta `-09-c` MF-09c-2).
+CONTAINER_SRC_ROOT="${CONTAINER_SRC_ROOT:-/src/entity-systems}"
 
 SLOT="${XI_SLOT:-0}"
 case "$SLOT" in ''|*[!0-9]*) echo "!! XI_SLOT must be 0-9 (got '$SLOT')" >&2; exit 1 ;; esac
@@ -125,8 +127,8 @@ if ss -ltn "sport = :$DISTPORT" 2>/dev/null | grep -q LISTEN; then
 fi
 echo ">> dist on :$DISTPORT"
 podman run -d --rm --name "$CTR_DIST" --security-opt label=disable --network host \
-  -v "$PARENT:/src/entity-systems" \
-  -w "/src/entity-systems/$(basename "$PWD")" \
+  -v "$PARENT:$CONTAINER_SRC_ROOT" \
+  -w "$CONTAINER_SRC_ROOT/$(basename "$PWD")" \
   "$IMAGE" python3 tools/cors-serve.py dist "$DISTPORT" >/dev/null
 for _ in $(seq 1 20); do
   curl -s -m 2 -o /dev/null "http://localhost:$DISTPORT/index.html" && break

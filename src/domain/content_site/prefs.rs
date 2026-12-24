@@ -34,7 +34,10 @@
 use entity_entity::Entity;
 
 use crate::app_paths::{self, APP_ID};
-use crate::adapters::entity::peers::Peers;
+use entity_sdk_port::port::HostPeer;
+use crate::adapters::entity::port_write::PortWrite;
+#[cfg(test)] // used only by this file's tests, through `use super::*`
+use crate::adapters::entity::writer_handle::WriterExt;
 
 /// Entity type for an app-tier site preferences record.
 const PREFS_TYPE: &str = "app/state/site_cache_prefs";
@@ -119,10 +122,10 @@ impl SitePrefs {
 /// [`SitePrefs::default`] when none have been recorded. Selector = my peer
 /// (the prefs ledger is under my namespace). On the Worker arm the reader must
 /// observe [`app_paths::site_cache_prefix`] for this to reflect writes.
-pub fn read_prefs(peers: &Peers, my_peer_id: &str, site_peer_id: &str, site_id: &str) -> SitePrefs {
+pub fn read_prefs(port: &dyn HostPeer, site_peer_id: &str, site_id: &str) -> SitePrefs {
+    let my_peer_id = &port.peer_id();
     let path = app_paths::site_cache_prefs_path(APP_ID, my_peer_id, site_peer_id, site_id);
-    peers
-        .get_entity(my_peer_id, &path)
+    port.read(&path).entity()
         .map(|e| SitePrefs::from_entity(&e))
         .unwrap_or_default()
 }
@@ -136,14 +139,14 @@ pub fn read_prefs(peers: &Peers, my_peer_id: &str, site_peer_id: &str, site_id: 
 /// runs again on the record as it is now, so it must apply a change, never set
 /// the whole record. ⛔ `B-161`: a record still being read is left alone.
 pub fn update_prefs(
-    peers: &Peers,
-    my_peer_id: &str,
+    port: &dyn HostPeer,
     site_peer_id: &str,
     site_id: &str,
     mutate: impl Fn(&mut SitePrefs) + 'static,
 ) {
+    let my_peer_id = &port.peer_id();
     let path = app_paths::site_cache_prefs_path(APP_ID, my_peer_id, site_peer_id, site_id);
-    peers.rewrite(my_peer_id, path, move |now| {
+    port.rewrite(path, move |now| {
         let mut prefs = now.map(SitePrefs::from_entity).unwrap_or_default();
         mutate(&mut prefs);
         Some(prefs.to_entity())
@@ -153,6 +156,7 @@ pub fn update_prefs(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::adapters::entity::peers::Peers;
 
     /// Write the preferences blind, to set a test up. Every production write is
     /// [`update_prefs`], bound to what it read (`B-178`).
@@ -193,7 +197,7 @@ mod tests {
     fn absent_record_reads_as_default() {
         let peers = Peers::new_direct();
         let me = peers.primary_peer_id().to_string();
-        assert_eq!(read_prefs(&peers, &me, "BOB", "blog"), SitePrefs::default());
+        assert_eq!(read_prefs(&peers.folder_peer(&me), "BOB", "blog"), SitePrefs::default());
     }
 
     #[test]
@@ -202,7 +206,7 @@ mod tests {
         let me = peers.primary_peer_id().to_string();
         let p = SitePrefs { visit_count: 3, bookmarked: true, ..Default::default() };
         write_prefs(&peers, &me, "BOB", "blog", &p);
-        assert_eq!(read_prefs(&peers, &me, "BOB", "blog"), p);
+        assert_eq!(read_prefs(&peers.folder_peer(&me), "BOB", "blog"), p);
     }
 
     #[test]
@@ -211,9 +215,9 @@ mod tests {
         let me = peers.primary_peer_id().to_string();
         // First toggle bookmarks; a second toggle, on the persisted record,
         // bumps visit_count — proving the read-modify-write sees prior state.
-        update_prefs(&peers, &me, "BOB", "blog", |p| p.bookmarked = true);
-        update_prefs(&peers, &me, "BOB", "blog", |p| p.visit_count += 1);
-        let got = read_prefs(&peers, &me, "BOB", "blog");
+        update_prefs(&peers.folder_peer(&me), "BOB", "blog", |p| p.bookmarked = true);
+        update_prefs(&peers.folder_peer(&me), "BOB", "blog", |p| p.visit_count += 1);
+        let got = read_prefs(&peers.folder_peer(&me), "BOB", "blog");
         assert!(got.bookmarked, "first update persisted across the second");
         assert_eq!(got.visit_count, 1);
     }
@@ -228,11 +232,11 @@ mod tests {
         write_prefs(&peers, &me, "BOB", "blog", &SitePrefs { visit_count: 3, ..Default::default() });
         let other = peers.writer_handle_for(&me).unwrap();
         let raced = crate::adapters::entity::peers::race::between_read_and_write(move |path| {
-            other.put(path.to_string(), SitePrefs { visit_count: 3, bookmarked: true, ..Default::default() }.to_entity());
+            other.put_detached(path.to_string(), SitePrefs { visit_count: 3, bookmarked: true, ..Default::default() }.to_entity());
         });
-        update_prefs(&peers, &me, "BOB", "blog", |p| p.keep_offline = true);
+        update_prefs(&peers.folder_peer(&me), "BOB", "blog", |p| p.keep_offline = true);
         assert!(raced.fired(), "the toggle's write is not bound to what it read");
-        let got = read_prefs(&peers, &me, "BOB", "blog");
+        let got = read_prefs(&peers.folder_peer(&me), "BOB", "blog");
         assert!(got.keep_offline, "this toggle landed");
         assert!(got.bookmarked, "the other window's bookmark was written over");
         assert_eq!(got.visit_count, 3);
@@ -243,7 +247,7 @@ mod tests {
         // is_home applies to an owned site too — keyed by my id, same shape.
         let peers = Peers::new_direct();
         let me = peers.primary_peer_id().to_string();
-        update_prefs(&peers, &me, &me, "demo", |p| p.is_home = true);
-        assert!(read_prefs(&peers, &me, &me, "demo").is_home);
+        update_prefs(&peers.folder_peer(&me), &me, "demo", |p| p.is_home = true);
+        assert!(read_prefs(&peers.folder_peer(&me), &me, "demo").is_home);
     }
 }

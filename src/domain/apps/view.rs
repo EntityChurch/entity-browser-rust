@@ -66,7 +66,8 @@ use crate::domain::apps::datasets::{BundleBinding, IndexBinding, Supply};
 use crate::domain::apps::foreign::{ExchangeDisposition, ForeignReleaseError, ReleaseRef};
 use crate::domain::apps::format::AppSize;
 use crate::domain::apps::release::{AppRelease, PayloadRefusal, PayloadKind};
-use crate::adapters::entity::peers::Peers;
+use entity_sdk_port::port::HostPeer;
+use crate::adapters::entity::port_write::PortWrite;
 
 /// ⏳ **The date the `A-111` waiver below is reviewed**, and the same date the
 /// dual read ends ([`crate::domain::apps::catalog::DUAL_READ_UNTIL`]) — deliberately
@@ -220,15 +221,15 @@ impl ReleaseView {
     /// check lives).
     #[allow(clippy::result_large_err)] // Err carries two inline 66-byte Hashes; returned once per verify, boxing would churn every match site
     #[cfg(test)]
-    pub fn payload_bytes(&self, peers: &Peers, me: &str) -> Result<Vec<u8>, PayloadError> {
-        crate::domain::apps::release::resolve_payload(&self.release, |h| peers.content_by_hash(me, h))
+    pub fn payload_bytes(&self, port: &dyn HostPeer) -> Result<Vec<u8>, PayloadError> {
+        crate::domain::apps::release::resolve_payload(&self.release, |h| port.content_by_hash(h))
             .map_err(PayloadError::Refused)
     }
 
     /// The document to hand a frame — `web-document` only.
     #[allow(clippy::result_large_err)] // Err carries two inline 66-byte Hashes; returned once per verify, boxing would churn every match site
-    pub fn html(&self, peers: &Peers, me: &str) -> Result<String, PayloadError> {
-        self.html_from(|h| peers.content_by_hash(me, h))
+    pub fn html(&self, port: &dyn HostPeer) -> Result<String, PayloadError> {
+        self.html_from(|h| port.content_by_hash(h))
     }
 
     /// [`Self::html`] over any content lookup — a closure already read with an
@@ -260,21 +261,19 @@ impl ReleaseView {
 /// [`ExchangeDisposition`] comes back as.
 #[allow(clippy::result_large_err)] // Err carries two inline 66-byte Hashes; returned once per verify, boxing would churn every match site
 pub fn read_app(
-    peers: &Peers,
-    me: &str,
+    port: &dyn HostPeer,
     publisher: &str,
     entry: &CatalogEntry,
 ) -> Result<ReleaseView, ViewError> {
     let rref = ReleaseRef::from_entry(publisher, entry);
     let path = rref.tree_path();
-    let entity = peers
-        .get_entity(me, &path)
+    let entity = port.read(&path).entity()
         .ok_or_else(|| ViewError::ReleaseMissing(path.clone()))?;
     let release = rref.verify(&entity).map_err(ViewError::ReleaseRefused)?;
 
     // R13: the detached signature at the invariant pointer. `None` is ordinary
     // (nothing fetched, or nothing published there), never an error here.
-    let signature = peers.get_entity(me, &rref.signature_path());
+    let signature = port.read(&rref.signature_path()).entity();
     let disposition = ExchangeDisposition::of(&release, &rref.hash, signature.as_ref());
 
     let bundles = release
@@ -303,6 +302,7 @@ pub fn read_app(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::adapters::entity::peers::Peers;
     use crate::domain::apps::catalog::{catalog_path, AppCatalog};
     use crate::domain::apps::format::{AppBundle, AppEntry};
     use crate::domain::apps::mint::{mint_set, SourceDeclarations};
@@ -404,7 +404,7 @@ mod tests {
         let catalog = seed(&peers, &me, recorder_app(), html);
 
         let entry = catalog.entry("sfx-lab").expect("the minted app is listed");
-        let view = read_app(&peers, &me, &me, entry).expect("the release reads back");
+        let view = read_app(&peers.folder_peer(&me), &me, entry).expect("the release reads back");
 
         // Identity, and the hash the entry pinned (R2/R3).
         assert_eq!(view.release.id, "sfx-lab");
@@ -413,7 +413,7 @@ mod tests {
         assert_eq!(view.release.version, "4.2.0");
 
         // The payload, resolved out of content and verified (APP-3).
-        assert_eq!(view.html(&peers, &me).unwrap(), html);
+        assert_eq!(view.html(&peers.folder_peer(&me)).unwrap(), html);
 
         // §6 and §7 survived the trip.
         assert!(view.release.requests.declares(&crate::domain::apps::requests::Service::Files));
@@ -464,7 +464,7 @@ mod tests {
         // Point the entry at a release nobody published.
         entry.release = Hash::compute(crate::domain::apps::release::APP_RELEASE_TYPE, b"not ours");
 
-        let got = read_app(&peers, &me, &me, &entry);
+        let got = read_app(&peers.folder_peer(&me), &me, &entry);
         let path = match &got {
             Err(ViewError::ReleaseMissing(p)) => p.clone(),
             other => panic!("{other:?}"),
@@ -494,7 +494,7 @@ mod tests {
         let pinned_path = ReleaseRef::from_entry(&me, &entry).tree_path();
         peers.seed_write(&me, pinned_path, imposter);
 
-        let got = read_app(&peers, &me, &me, &entry);
+        let got = read_app(&peers.folder_peer(&me), &me, &entry);
         assert!(matches!(got, Err(ViewError::ReleaseRefused(_))), "{got:?}");
     }
 
@@ -515,16 +515,16 @@ mod tests {
             },
             "a wasm-ish payload",
         );
-        let view = read_app(&peers, &me, &me, catalog.entry("l5").unwrap()).unwrap();
+        let view = read_app(&peers.folder_peer(&me), &me, catalog.entry("l5").unwrap()).unwrap();
         assert_eq!(view.release.payload_kind, PayloadKind::EntityPeer);
         assert!(!view.is_runnable_here(), "R4: held and shown, not run");
         assert!(matches!(
-            view.html(&peers, &me),
+            view.html(&peers.folder_peer(&me)),
             Err(PayloadError::NotAWebDocument(PayloadKind::EntityPeer))
         ));
         // …and the bytes are still reachable, because holding and serving is
         // the other half of R4.
-        assert_eq!(view.payload_bytes(&peers, &me).unwrap(), b"a wasm-ish payload".to_vec());
+        assert_eq!(view.payload_bytes(&peers.folder_peer(&me)).unwrap(), b"a wasm-ish payload".to_vec());
     }
 
     /// ⛔ **A payload whose bytes are not held is a refusal a person can be
@@ -548,9 +548,9 @@ mod tests {
         }
         peers.seed_write(&me, catalog_path(&me), catalog.to_entity());
 
-        let view = read_app(&peers, &me, &me, catalog.entry("calc").unwrap())
+        let view = read_app(&peers.folder_peer(&me), &me, catalog.entry("calc").unwrap())
             .expect("the release itself reads");
-        let got = view.html(&peers, &me);
+        let got = view.html(&peers.folder_peer(&me));
         assert!(
             matches!(got, Err(PayloadError::Refused(PayloadRefusal::Unavailable(_)))),
             "{got:?}"

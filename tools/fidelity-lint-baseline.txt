@@ -6,7 +6,7 @@
 # here is a claim that somebody asked "whose bytes are these?" and answered
 # "ours". See tools/fidelity-lint.py for why a count would not do.
 #
-# Read src/base/obtained.rs before adding a row. The short version: re-encoding is
+# Read entity_sdk_records::obtained (core-rust bindings/sdk-conventions/records/src/obtained.rs) before adding a row. The short version: re-encoding is
 # correct when we ARE the author, and a defect when the value came from
 # somebody else — because it drops what we do not model and moves the address.
 

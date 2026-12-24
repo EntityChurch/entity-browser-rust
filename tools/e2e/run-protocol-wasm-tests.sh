@@ -24,7 +24,9 @@ set -e
 NODE_VER=${NODE_VER:-22.11.0}
 WB_VER=${WB_VER:-0.2.117}   # MUST match the crate's wasm-bindgen (Cargo.lock)
 CRATE=${CRATE:-entity-wasm-worker-protocol}
-WORKSPACE=${WORKSPACE:-/src/entity-systems/entity-core-rust}
+# The sibling kernel, found from where this script sits (`<root>/<repo>/tools/e2e/`), never from a literal
+# in-container root: the Makefile chooses that root (`CONTAINER_SRC_ROOT`, meta `-09-c` MF-09c-2).
+WORKSPACE=${WORKSPACE:-$(cd "$(dirname "$0")/../../.." && pwd)/entity-core-rust}
 
 echo "=== fetch node v$NODE_VER (official static) ==="
 cd /tmp

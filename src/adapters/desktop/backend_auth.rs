@@ -32,6 +32,7 @@ use entity_types::TYPE_TREE_LISTING;
 use crate::adapters::desktop::peer_auth::{AuthState, PeerAuthRow};
 use crate::adapters::entity::peers::Peers;
 use crate::adapters::entity::writer_handle::WriterHandle;
+use crate::adapters::entity::writer_handle::WriterExt;
 
 /// Entity type for the backend-auth observation mirror.
 pub const BACKEND_AUTH_TYPE: &str = "app/entity-browser/backend-auth";
@@ -477,7 +478,7 @@ impl BackendAuthWriter {
             &self.system_peer_id,
             &obs.backend_pid,
         );
-        handle.put(path, obs.to_entity());
+        handle.put_detached(path, obs.to_entity());
     }
 }
 

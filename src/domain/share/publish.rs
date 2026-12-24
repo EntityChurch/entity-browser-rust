@@ -1,6 +1,7 @@
 //! Reading, publishing and withdrawing this peer's own shares — the writes a person makes.
 
 use super::*;
+use crate::adapters::entity::writer_handle::WriterExt;
 
 /// Every share this peer publishes, sorted by title (so the list does not
 /// reshuffle under the cursor when one is added — tree order is by content
@@ -56,7 +57,7 @@ pub fn publish_share(
     peer_id: &str,
     share: &Share,
 ) -> Result<(), String> {
-    writer.put(
+    writer.put_detached(
         crate::app_paths::share_path(crate::app_paths::APP_ID, peer_id, &share.id()),
         share_entity(share)?,
     );
@@ -84,7 +85,7 @@ pub fn withdraw_share(
     peer_id: &str,
     share_id: &str,
 ) {
-    writer.remove(crate::app_paths::share_path(
+    writer.remove_detached(crate::app_paths::share_path(
         crate::app_paths::APP_ID,
         peer_id,
         share_id,

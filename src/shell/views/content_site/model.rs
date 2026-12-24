@@ -225,6 +225,8 @@ fn build_sidebar(
 /// The five outcomes and the reason it is not a `bool` are documented at the
 /// definition.
 pub use crate::shell::windowing::window::Hydration;
+#[cfg(test)] // used only by this file's tests, through `use super::*`
+use crate::adapters::entity::writer_handle::WriterExt;
 
 /// Persisted per-window navigation state: which location we're viewing.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -888,8 +890,7 @@ impl ContentSiteModel {
         // owned site keys by my own id (`peer` empty → my bound peer).
         let key_peer = peer_id.clone().unwrap_or_else(|| self.peer_id.clone());
         crate::domain::content_site::prefs::update_prefs(
-            peers,
-            &self.peer_id,
+            &peers.folder_peer(&self.peer_id),
             &key_peer,
             site,
             |p| p.visit_count = p.visit_count.saturating_add(1),
@@ -922,7 +923,7 @@ impl ContentSiteModel {
     /// read when another window wrote first (`B-178`), and two clicks that
     /// both meant *on* left it *off*.
     fn shown_prefs(&self, peer: &str, site: &str, peers: &Peers) -> crate::domain::content_site::prefs::SitePrefs {
-        crate::domain::content_site::prefs::read_prefs(peers, &self.peer_id, &self.prefs_key_peer(peer), site)
+        crate::domain::content_site::prefs::read_prefs(&peers.folder_peer(&self.peer_id), &self.prefs_key_peer(peer), site)
     }
 
     fn prefs_key_peer(&self, peer: &str) -> String {
@@ -936,7 +937,7 @@ impl ContentSiteModel {
         peers: &Peers,
         set: impl Fn(&mut crate::domain::content_site::prefs::SitePrefs) + 'static,
     ) {
-        crate::domain::content_site::prefs::update_prefs(peers, &self.peer_id, &self.prefs_key_peer(peer), site, set);
+        crate::domain::content_site::prefs::update_prefs(&peers.folder_peer(&self.peer_id), &self.prefs_key_peer(peer), site, set);
     }
 
     /// Assemble the directory rail: every site my store holds (the derived
@@ -966,13 +967,13 @@ impl ContentSiteModel {
         let mut entries: Vec<SiteEntry> = refs
             .into_iter()
             .map(|r| {
-                let prefs = prefs::read_prefs(peers, me, &r.peer, &r.site);
+                let prefs = prefs::read_prefs(&peers.folder_peer(me), &r.peer, &r.site);
                 // Provenance only exists for cached foreign content; owned sites
                 // were authored locally, never fetched + recorded.
                 let prov = if r.owned {
                     None
                 } else {
-                    cache::read_provenance(peers, me, &r.peer, &r.site)
+                    cache::read_provenance(&peers.folder_peer(me), &r.peer, &r.site)
                 };
                 SiteEntry {
                     is_current: r.site == cur.site_id && r.peer == cur_peer,
@@ -1449,7 +1450,7 @@ mod tests {
         let pid = peers.primary_peer_id().to_string();
         // Seeding is now owned by `boot_load` in production; seed explicitly
         // here so these unit tests have the demo content to render.
-        crate::shell::views::content_site::ensure_demo_site(peers, &pid);
+        crate::shell::views::content_site::ensure_demo_site(&peers.folder_peer(&pid));
         let mut m = ContentSiteModel::new(1, pid);
         m.initialize(peers);
         m
@@ -1473,7 +1474,7 @@ mod tests {
     async fn hydrate_adopts_the_persisted_location() {
         let peers = pm();
         let pid = peers.primary_peer_id().to_string();
-        crate::shell::views::content_site::ensure_demo_site(&peers, &pid);
+        crate::shell::views::content_site::ensure_demo_site(&peers.folder_peer(&pid));
         let m = ContentSiteModel::new(7, pid.clone());
         // Deliberately NO `initialize` — this is the surface whose sync read
         // answered nothing, which on the Worker arm is every surface.
@@ -1501,7 +1502,7 @@ mod tests {
     async fn hydrate_with_nothing_persisted_keeps_the_default() {
         let peers = pm();
         let pid = peers.primary_peer_id().to_string();
-        crate::shell::views::content_site::ensure_demo_site(&peers, &pid);
+        crate::shell::views::content_site::ensure_demo_site(&peers.folder_peer(&pid));
         let m = ContentSiteModel::new(8, pid.clone());
 
         assert_eq!(m.hydrate_durable(&peers).await, Hydration::NonePersisted);
@@ -1559,7 +1560,7 @@ mod tests {
     async fn a_stored_location_decoded_before_the_records_load_keeps_the_retired_peer() {
         let peers = pm();
         let pid = peers.primary_peer_id().to_string();
-        crate::shell::views::content_site::ensure_demo_site(&peers, &pid);
+        crate::shell::views::content_site::ensure_demo_site(&peers.folder_peer(&pid));
 
         let mut m = ContentSiteModel::new(21, pid.clone());
         let persisted = ContentSiteState {
@@ -1627,7 +1628,7 @@ mod tests {
     async fn a_stored_location_decoded_after_the_records_load_resolves_to_the_live_peer() {
         let peers = pm();
         let pid = peers.primary_peer_id().to_string();
-        crate::shell::views::content_site::ensure_demo_site(&peers, &pid);
+        crate::shell::views::content_site::ensure_demo_site(&peers.folder_peer(&pid));
 
         let mut m = ContentSiteModel::new(22, pid.clone());
         let persisted = ContentSiteState {
@@ -1673,7 +1674,7 @@ mod tests {
     async fn a_record_adopted_in_phase_2_repoints_a_surface_that_already_hydrated() {
         let peers = pm();
         let pid = peers.primary_peer_id().to_string();
-        crate::shell::views::content_site::ensure_demo_site(&peers, &pid);
+        crate::shell::views::content_site::ensure_demo_site(&peers.folder_peer(&pid));
 
         let mut m = ContentSiteModel::new(31, pid.clone());
         let persisted = ContentSiteState {
@@ -1735,7 +1736,7 @@ mod tests {
     async fn repointing_after_a_phase_2_adoption_writes_nothing() {
         let peers = pm();
         let pid = peers.primary_peer_id().to_string();
-        crate::shell::views::content_site::ensure_demo_site(&peers, &pid);
+        crate::shell::views::content_site::ensure_demo_site(&peers.folder_peer(&pid));
 
         let mut m = ContentSiteModel::new(32, pid.clone());
         crate::adapters::storage::peer_supersession::set_all(Default::default());
@@ -1765,7 +1766,7 @@ mod tests {
     async fn repointing_leaves_a_live_publisher_alone_and_is_idempotent() {
         let peers = pm();
         let pid = peers.primary_peer_id().to_string();
-        crate::shell::views::content_site::ensure_demo_site(&peers, &pid);
+        crate::shell::views::content_site::ensure_demo_site(&peers.folder_peer(&pid));
 
         let mut m = ContentSiteModel::new(33, pid.clone());
         let persisted = ContentSiteState {
@@ -1802,7 +1803,7 @@ mod tests {
     async fn a_navigation_during_the_read_is_not_clobbered() {
         let peers = pm();
         let pid = peers.primary_peer_id().to_string();
-        crate::shell::views::content_site::ensure_demo_site(&peers, &pid);
+        crate::shell::views::content_site::ensure_demo_site(&peers.folder_peer(&pid));
         let m = ContentSiteModel::new(9, pid.clone());
         let stale = ContentSiteState {
             peer: None,
@@ -1834,7 +1835,7 @@ mod tests {
     async fn a_surface_the_sync_read_hydrated_does_no_round_trip() {
         let peers = pm();
         let pid = peers.primary_peer_id().to_string();
-        crate::shell::views::content_site::ensure_demo_site(&peers, &pid);
+        crate::shell::views::content_site::ensure_demo_site(&peers.folder_peer(&pid));
         let mut m = ContentSiteModel::new(10, pid.clone());
         // Persist FIRST (synchronously on Direct), so `initialize`'s sync read
         // is the one that answers — which is the whole Direct-arm story.
@@ -2058,8 +2059,8 @@ mod tests {
         use crate::domain::content_site::PageRender;
         let peers = crate::adapters::entity::peers::Peers::new_direct();
         let pid = peers.primary_peer_id().to_string();
-        super::super::ensure_demo_site(&peers, &pid);
-        let site = crate::domain::content_site::read::read_site(&peers, &pid, super::super::DEMO_SITE_ID)
+        super::super::ensure_demo_site(&peers.folder_peer(&pid));
+        let site = crate::domain::content_site::read::read_site(&peers.folder_peer(&pid), super::super::DEMO_SITE_ID)
             .expect("demo site reads");
         let (_, page) = site
             .pages
@@ -2402,8 +2403,7 @@ mod tests {
             SitePage::markdown("Home", "# Labs\n\nHello.").to_entity(),
         );
         cache::write_provenance(
-            peers,
-            me,
+            &peers.folder_peer(me),
             &foreign,
             "labs",
             &cache::CacheProvenance {
@@ -2555,7 +2555,7 @@ mod tests {
         assert_eq!(st.site_id, "labs");
         assert_eq!(st.peer.as_deref(), Some(foreign.as_str()), "cached open threads the peer");
         assert_eq!(st.page, "", "opens at the site root");
-        assert_eq!(prefs::read_prefs(&peers, &me, &foreign, "labs").visit_count, 1);
+        assert_eq!(prefs::read_prefs(&peers.folder_peer(&me), &foreign, "labs").visit_count, 1);
         // It resolves from MY store (the §2 cache hit) — no network needed.
         let out = m.render_output(&peers);
         assert!(out.error.is_none(), "cached site opens + renders: {:?}", out.error);
@@ -2624,7 +2624,7 @@ mod tests {
         assert_eq!(st.site_id, DEMO_SITE_ID);
         assert_eq!(st.page, "");
         // An owned open counts under MY id.
-        assert_eq!(prefs::read_prefs(&peers, &me, &me, DEMO_SITE_ID).visit_count, 1);
+        assert_eq!(prefs::read_prefs(&peers.folder_peer(&me), &me, DEMO_SITE_ID).visit_count, 1);
     }
 
     #[test]
@@ -2633,11 +2633,11 @@ mod tests {
         let peers = pm();
         let m = model(&peers);
         let me = peers.primary_peer_id().to_string();
-        assert!(!prefs::read_prefs(&peers, &me, &me, DEMO_SITE_ID).bookmarked);
+        assert!(!prefs::read_prefs(&peers.folder_peer(&me), &me, DEMO_SITE_ID).bookmarked);
         m.toggle_bookmark("", DEMO_SITE_ID, &peers);
-        assert!(prefs::read_prefs(&peers, &me, &me, DEMO_SITE_ID).bookmarked);
+        assert!(prefs::read_prefs(&peers.folder_peer(&me), &me, DEMO_SITE_ID).bookmarked);
         m.toggle_bookmark("", DEMO_SITE_ID, &peers);
-        assert!(!prefs::read_prefs(&peers, &me, &me, DEMO_SITE_ID).bookmarked, "second toggle clears");
+        assert!(!prefs::read_prefs(&peers.folder_peer(&me), &me, DEMO_SITE_ID).bookmarked, "second toggle clears");
     }
 
     /// ⛔ **B-178, red first**: another window bookmarks the site while this
@@ -2652,11 +2652,11 @@ mod tests {
         let me = peers.primary_peer_id().to_string();
         let other = peers.writer_handle_for(&me).unwrap();
         let raced = crate::adapters::entity::peers::race::between_read_and_write(move |path| {
-            other.put(path.to_string(), prefs::SitePrefs { bookmarked: true, ..Default::default() }.to_entity());
+            other.put_detached(path.to_string(), prefs::SitePrefs { bookmarked: true, ..Default::default() }.to_entity());
         });
         m.toggle_bookmark("", DEMO_SITE_ID, &peers);
         assert!(raced.fired(), "the click's write is not bound to what it read");
-        assert!(prefs::read_prefs(&peers, &me, &me, DEMO_SITE_ID).bookmarked, "two clicks meaning on left it off");
+        assert!(prefs::read_prefs(&peers.folder_peer(&me), &me, DEMO_SITE_ID).bookmarked, "two clicks meaning on left it off");
     }
 
     #[test]

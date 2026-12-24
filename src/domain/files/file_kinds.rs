@@ -273,7 +273,7 @@ impl FileRow {
 pub fn list(peers: &Peers, peer_id: &str) -> Vec<FileRow> {
     let mut rows = Vec::new();
 
-    for f in user_files::read_mine(peers, peer_id) {
+    for f in user_files::read_mine(&peers.folder_peer(peer_id)) {
         rows.push(FileRow {
             name: f.name.clone(),
             size: f.size,

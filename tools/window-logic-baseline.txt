@@ -1,24 +1,16 @@
 # tools/window-logic-lint.py — calls by which a window does a verb's work itself,
 # and domain functions that write over &Peers. Per file and kind (the tool's header).
 # May only go DOWN; --update-baseline refuses to raise a number.
-src/domain/apps/added.rs peers-verb 2
-src/domain/apps/adoption.rs peers-verb 2
 src/domain/apps/app_fs.rs peers-verb 1
 src/domain/apps/ingest.rs peers-verb 1
 src/domain/apps/program_host/host.rs peers-verb 4
-src/domain/apps/ran.rs peers-verb 2
 src/domain/apps/saves.rs peers-verb 2
-src/domain/content_site/cache.rs peers-verb 1
-src/domain/content_site/demo_content.rs peers-verb 1
 src/domain/content_site/discovery.rs peers-verb 3
 src/domain/content_site/ingest.rs peers-verb 1
 src/domain/content_site/origins.rs peers-verb 4
-src/domain/content_site/prefs.rs peers-verb 1
-src/domain/content_site/publish.rs peers-verb 1
 src/domain/content_site/resolver.rs peers-verb 1
 src/domain/feed/feed_disclosure.rs peers-verb 1
 src/domain/feed/feed_follows.rs peers-verb 3
-src/domain/feed/feed_gatherers.rs peers-verb 2
 src/domain/feed/feed_ingest.rs peers-verb 1
 src/shell/app/actions.rs handle 1
 src/shell/app/actions.rs remove 2

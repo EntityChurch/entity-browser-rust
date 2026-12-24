@@ -694,7 +694,7 @@ mod tests {
         assert_eq!(ids, vec!["lab"]);
 
         // Round-trip through the tree reader the publish pipeline uses.
-        let site = super::super::read::read_site(&peers, &pid, "lab").expect("reads back");
+        let site = super::super::read::read_site(&peers.folder_peer(&pid), "lab").expect("reads back");
         assert_eq!(site.manifest.title, "Bill's Lab");
         assert_eq!(site.manifest.root(), "index");
         // `"theme": "lab"` is a deliberately UNKNOWN theme name: ingest copies
@@ -749,7 +749,7 @@ mod tests {
         let ids = ingest_path(&peers, &pid, dir).expect("ingest");
         assert_eq!(ids, vec!["figs"]);
 
-        let site = super::super::read::read_site(&peers, &pid, "figs").expect("reads back");
+        let site = super::super::read::read_site(&peers.folder_peer(&pid), "figs").expect("reads back");
 
         // Body: BOTH image grammars are now the canonical embed directive.
         let index = site.pages.iter().find(|(s, _)| s == "index").unwrap();
@@ -799,7 +799,7 @@ mod tests {
         let peers = Peers::new_direct();
         let pid = peers.primary_peer_id().to_string();
         ingest_path(&peers, &pid, dir).expect("ingest");
-        let site = super::super::read::read_site(&peers, &pid, "lit").expect("reads back");
+        let site = super::super::read::read_site(&peers.folder_peer(&pid), "lit").expect("reads back");
         assert_eq!(site.manifest.params.get("theme").map(String::as_str), Some("light"));
         let block = crate::base::theme_tokens::site_container_block("light")
             .expect("registered name resolves");
@@ -847,7 +847,7 @@ mod tests {
         );
         // Each reads back as a real site through the publish-side reader.
         for id in &ids {
-            let s = super::super::read::read_site(&peers, &pid, id).expect("reads back");
+            let s = super::super::read::read_site(&peers.folder_peer(&pid), id).expect("reads back");
             assert!(s.pages.iter().any(|(slug, _)| slug == "index"));
         }
     }

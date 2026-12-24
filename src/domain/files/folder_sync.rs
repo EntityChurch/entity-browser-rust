@@ -10,6 +10,8 @@
 pub use entity_sdk_files::folder_sync::*;
 pub use entity_sdk_files::members::{join, stop_syncing, JoinRefused};
 #[cfg(test)] // used only by this file's tests, through `use super::*`
+use crate::adapters::entity::writer_handle::WriterExt;
+#[cfg(test)] // used only by this file's tests, through `use super::*`
 use entity_sdk_files::members::add_member;
 
 #[cfg(test)] // used only by this file's tests, through `use super::*`
@@ -280,7 +282,7 @@ mod two_peer_tests {
         );
 
         // ── 4. Delete on A travels.
-        writer_a.remove(person_files::file_path(&pid_a, &made.id, "trip/photo.bin"));
+        writer_a.remove_detached(person_files::file_path(&pid_a, &made.id, "trip/photo.bin"));
         crate::adapters::entity::dispatch_handle::delay_ms(20).await;
         let after_delete = sync(&dispatch_b, &ours, &k, renew()).await;
         eprintln!("[keep] after delete = {:?}", after_delete.pull);
@@ -743,7 +745,7 @@ mod two_peer_tests {
         assert_eq!(bytes_here(&dispatch_b, &follower, &pid_b, &fb, "notes.md").await.as_deref(), Some(b"v3 from A".as_slice()));
         assert_eq!(names(&owner, &pid_a, &made.id), ["notes.md", "todo.md"], "B's new file did not reach A");
         let writer_b = follower.writer_handle_for(&pid_b).expect("writer");
-        writer_b.remove(person_files::file_path(&pid_b, &fb, "todo.md"));
+        writer_b.remove_detached(person_files::file_path(&pid_b, &fb, "todo.md"));
         crate::adapters::entity::dispatch_handle::delay_ms(20).await;
         let sa = sync(&dispatch_a, &made.id, &k_a, owner.renew_peer(&pid_a, &pid_b)).await;
         assert!(sa.current(), "{sa:?}");
@@ -861,7 +863,7 @@ mod two_peer_tests {
         let real = person_files::place_bytes(&w.dispatch_a, &w.folder_a, "real.bin", &raw, None, None, None).await.expect("placed");
         let (_, chunks) = crate::domain::files::file_offer::chunk_bytes(&raw).unwrap();
         let chunk = chunks[0].content_hash;
-        let big = crate::domain::files::file_offer::declared_manifest(crate::base::bytes::MAX_OFFER_BYTES + 1, &[chunk]);
+        let big = crate::domain::files::file_offer::declared_manifest(&[crate::base::bytes::MAX_OFFER_BYTES + 1], &[chunk]);
         let ns_a = crate::domain::files::file_offer::namespace_resource_for(&w.pid_a, person_files::NAMESPACE);
         crate::domain::files::file_offer::ingest_batch(&w.dispatch_a, &ns_a, Some(&big), Vec::new()).await.unwrap();
         // The owner's record names it — the folder road serves only what a record

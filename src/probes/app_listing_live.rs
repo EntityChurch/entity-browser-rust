@@ -34,7 +34,7 @@ use crate::domain::apps::catalog::{self as application, AppCatalog as Applicatio
 use crate::domain::apps::format::AppCatalog as DeployedCatalog;
 use crate::domain::apps::launcher::{read_launcher, LauncherNote};
 use crate::domain::apps::paths;
-use crate::domain::content_site::foreign_cache::{ensure_current, held_hash, Currency, ForeignArtifact};
+use crate::domain::content_site::foreign_cache::{ensure_current, held_hash_at, Currency, ForeignArtifact};
 use crate::domain::content_site::http_poll::{BinSource, Freshness, PollError};
 
 /// A [`BinSource`] over `curl`. 404/410 is the origin choosing; anything else stays retryable,
@@ -135,7 +135,7 @@ async fn one_domain(domain: &str, src: &Curl) -> (Vec<String>, bool) {
         asked.push(&s.apps_peer);
         let art = ForeignArtifact::ApplicationCatalog { peer: s.apps_peer.clone() };
         lines.push(format!("   {} @ {origin}: signed root says {}", s.apps_peer, signed(src, &art, origin).await));
-        let got = ensure_current(src, &writer, held_hash(&peers, &me, &art), origin, &art, entity_sdk::exchange::Trigger::Need).await;
+        let got = ensure_current(src, &writer, held_hash_at(&peers.folder_peer(&me), &art), origin, &art, entity_sdk::exchange::Trigger::Need).await;
         lines.push(format!("      §2.4 catalog {}", outcome(&got)));
         if let Some(e) = peers.get_entity(&me, &application::catalog_path(&s.apps_peer)) {
             if let Ok(cat) = ApplicationCatalog::from_entity(&e) {
@@ -150,7 +150,7 @@ async fn one_domain(domain: &str, src: &Curl) -> (Vec<String>, bool) {
         for set in paths::APP_SETS {
             let art = ForeignArtifact::AppCatalog { peer: s.apps_peer.clone(), set: set.to_string() };
             let root = signed(src, &art, origin).await;
-            let got = ensure_current(src, &writer, held_hash(&peers, &me, &art), origin, &art, entity_sdk::exchange::Trigger::Need).await;
+            let got = ensure_current(src, &writer, held_hash_at(&peers.folder_peer(&me), &art), origin, &art, entity_sdk::exchange::Trigger::Need).await;
             lines.push(format!("      per-set {set}: signed root says {root}; {}", outcome(&got)));
             if let Some(e) = peers.get_entity(&me, &paths::catalog_path(&s.apps_peer, set)) {
                 *declared.entry(s.apps_peer.clone()).or_default() += DeployedCatalog::from_entity(&e).entries.len();
@@ -158,7 +158,7 @@ async fn one_domain(domain: &str, src: &Curl) -> (Vec<String>, bool) {
         }
     }
 
-    let l = read_launcher(&peers, &me, &sources);
+    let l = read_launcher(&peers.folder_peer(&me), &sources);
     let mut listed: BTreeMap<&str, usize> = BTreeMap::new();
     let mut keys: BTreeMap<(&str, &str, &str), usize> = BTreeMap::new();
     for a in &l.apps {

@@ -867,7 +867,7 @@ impl ChatModel {
         // behind their back.
         let taken_back = bound
             && self.participants.iter().filter(|p| p.as_str() != me).any(|other| {
-                crate::domain::share::conversation::taken_back(peers, me, &self.conversation_id, other)
+                crate::domain::share::conversation::taken_back(&peers.folder_peer(me), &self.conversation_id, other)
             });
 
         ChatOutput {

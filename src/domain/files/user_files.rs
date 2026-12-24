@@ -108,17 +108,17 @@ pub fn clean_name(name: &str) -> String {
 /// Every file in My files, from our own tree, sorted by name then blob so rows
 /// do not reshuffle. The caller subscribes [`user_files_prefix`] on the Worker
 /// arm.
-pub fn read_mine(peers: &crate::adapters::entity::peers::Peers, peer_id: &str) -> Vec<FileOffer> {
+pub fn read_mine(port: &dyn entity_sdk_port::port::HostPeer) -> Vec<FileOffer> {
+    let peer_id = &port.peer_id();
     let prefix = user_files_prefix(APP_ID, peer_id);
-    let mut out: Vec<FileOffer> = peers
-        .tree_listing(peer_id, &prefix)
+    let mut out: Vec<FileOffer> = port.list(&prefix)
         .into_iter()
         .filter_map(|entry| {
             let id = entry.path.strip_prefix(&prefix)?;
             if id.is_empty() || id.contains('/') {
                 return None;
             }
-            file_offer::decode_manifest_as(&peers.get_entity(peer_id, &entry.path)?, USER_FILE_TYPE)
+            file_offer::decode_manifest_as(&port.read(&entry.path).entity()?, USER_FILE_TYPE)
         })
         .collect();
     out.sort_by(|a, b| a.name.cmp(&b.name).then(a.blob.to_hex().cmp(&b.blob.to_hex())));

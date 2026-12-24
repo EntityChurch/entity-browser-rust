@@ -31,6 +31,8 @@ pub mod composition;
 pub mod folder_peer;
 pub mod ops;
 pub mod peers;
+/// ⭐ The port's write side (`B-345` phase 2): `rewrite`, `seed_write`, … over any `HostPeer`.
+pub mod port_write;
 #[cfg(target_arch = "wasm32")]
 pub mod peers_worker;
 pub mod window_watch;

@@ -6,11 +6,12 @@
 //! window watch, or the app's words.
 
 pub use entity_sdk_files::file_offer::*;
+use crate::adapters::entity::writer_handle::WriterExt;
 
 #[cfg(test)] // used only by this file's tests, through `use super::*`
 use std::sync::Arc;
 #[cfg(test)] // used only by this file's tests, through `use super::*`
-use entity_content::{blob_chunk_hashes_async, create_blob_fastcdc};
+use entity_content::blob_chunk_hashes_async;
 #[cfg(test)] // used only by this file's tests, through `use super::*`
 use entity_ecf::{bytes as ecf_bytes, integer, text, to_ecf, Value};
 #[cfg(test)] // used only by this file's tests, through `use super::*`
@@ -97,7 +98,7 @@ pub fn read_own_offers(peers: &crate::adapters::entity::peers::Peers, peer_id: &
 /// the presence binding is exactly such a path), so the honest surface says
 /// "stop offering", never "delete".
 pub fn withdraw_offer(writer: &crate::adapters::entity::writer_handle::WriterHandle, peer_id: &str, offer_id: &str) {
-    writer.remove(offer_path(APP_ID, peer_id, offer_id));
+    writer.remove_detached(offer_path(APP_ID, peer_id, offer_id));
 }
 
 /// ⭐ **Stop offering one file, in all three places it is recorded** — the one
@@ -186,18 +187,24 @@ pub fn publish_offer_shares(
     failed
 }
 
-/// A `system/content/blob` that DECLARES `total_size` over `chunks` — whatever
-/// they really add up to. What a modified build or a careless implementation
-/// can send; the receiving walks must not take it at its word.
+/// A `system/content/blob` that DECLARES `sizes` (one per chunk, summing to its
+/// `total_size`) over `chunks` — whatever they really hold. What a modified build
+/// or a careless implementation can send; the receiving walks must not take it at
+/// its word. ⛔ **Well-formed on purpose** (CONTENT v3.9): a blob without `sizes`,
+/// or whose sizes do not add up to its total, is refused by the kernel's one decode
+/// before any walk of ours runs, so a lie a walk must catch is a lie about the
+/// chunks, never about the arithmetic.
 #[cfg(test)]
-pub(crate) fn declared_manifest(total_size: u64, chunks: &[Hash]) -> Entity {
+pub(crate) fn declared_manifest(sizes: &[u64], chunks: &[Hash]) -> Entity {
+    assert_eq!(sizes.len(), chunks.len(), "fixture: one declared size per chunk");
     Entity::new(
         entity_types::TYPE_CONTENT_BLOB,
         to_ecf(&Value::Map(vec![
-            (text("total_size"), integer(total_size as i64)),
+            (text("total_size"), integer(sizes.iter().sum::<u64>() as i64)),
             (text("chunk_size"), integer(CHUNK_TARGET as i64)),
-            (text("chunking"), integer(1)),
+            (text("chunking"), integer(entity_types::CONTENT_CHUNKING_FASTCDC as i64)),
             (text("chunks"), Value::Array(chunks.iter().map(|c| ecf_bytes(c.to_bytes())).collect())),
+            (text("sizes"), Value::Array(sizes.iter().map(|n| integer(*n as i64)).collect())),
         ])),
     )
     .unwrap()
@@ -219,14 +226,14 @@ mod tests {
         let pid = peers.primary_peer_id().to_string();
         let dispatch = peers.dispatch_handle(&pid).expect("routed");
         let (ghost, _) = chunk_bytes(b"a chunk nobody holds").unwrap();
-        let big = declared_manifest(MAX_OFFER_BYTES + 1, &[ghost.content_hash]);
+        let big = declared_manifest(&[MAX_OFFER_BYTES + 1], &[ghost.content_hash]);
         ingest_batch(&dispatch, &namespace_resource_for(&pid, NAMESPACE), Some(&big), Vec::new()).await.unwrap();
 
         let err = read_own_offer(&dispatch, &big.content_hash).await.expect_err("over the limit");
         assert!(err.contains("files up to 16.0 MB are supported"), "refused for its size, before a chunk: {err}");
         assert!(err.contains("16.0 MB"), "{err}");
 
-        let at_limit = declared_manifest(MAX_OFFER_BYTES, &[ghost.content_hash]);
+        let at_limit = declared_manifest(&[MAX_OFFER_BYTES], &[ghost.content_hash]);
         ingest_batch(&dispatch, &namespace_resource_for(&pid, NAMESPACE), Some(&at_limit), Vec::new()).await.unwrap();
         let err = read_own_offer(&dispatch, &at_limit.content_hash).await.expect_err("its chunk is not held");
         assert!(err.contains("stalled"), "exactly the limit is admitted, and then walked: {err}");
@@ -249,26 +256,65 @@ mod tests {
         ingest_into(&dispatch, NAMESPACE, &raw).await.unwrap();
         let (_, chunks) = chunk_bytes(&raw).unwrap();
         let hashes: Vec<Hash> = chunks.iter().map(|c| c.content_hash).collect();
-        let lie = declared_manifest(10, &hashes);
+        let lie = declared_manifest(&[8, 1, 1], &hashes);
         ingest_batch(&dispatch, &namespace_resource_for(&pid, NAMESPACE), Some(&lie), Vec::new()).await.unwrap();
 
         let mut fed = 0usize;
         let err = walk_closure_into(&dispatch, Holder::Local, NAMESPACE, &lie.content_hash, |_, _| {}, |p| fed += p.len())
             .await
             .expect_err("more than it declared");
-        assert!(err.contains("carry more than the 10 bytes"), "{err}");
+        assert!(err.contains("the blob's sizes[0] is 8"), "{err}");
         assert!(fed <= 10, "the sink was fed {fed} bytes of a file that declared 10");
         assert!(read_own_offer(&dispatch, &lie.content_hash).await.is_err());
         // Keeping it stops at the same byte (everything is here, so no peer is asked).
         let err = hold_from(&dispatch, "nobody", NAMESPACE, &lie.content_hash).await.expect_err("more than it declared");
-        assert!(err.contains("carry more than the 10 bytes"), "{err}");
+        assert!(err.contains("the blob's sizes[0] is 8"), "{err}");
+    }
+
+    /// ⛔ **`B-349`, red first — CONTENT v3.9 R1 on every walk**: a manifest
+    /// whose sizes add up to its total, over its real chunks, but which puts a
+    /// byte in the wrong chunk. A walk that kept only a running sum fed every
+    /// byte and answered *ok*; v3.9 says a chunk is the length its `sizes[i]`
+    /// names or it is refused — the whole read, the stream, a keep and a range
+    /// read alike, before a byte of it is used.
+    #[tokio::test]
+    async fn a_chunk_that_is_not_its_declared_size_is_refused_by_every_walk() {
+        let peers = crate::adapters::entity::peers::Peers::new_direct();
+        let pid = peers.primary_peer_id().to_string();
+        let dispatch = peers.dispatch_handle(&pid).expect("routed");
+        let raw = noise(CHUNK_TARGET * 3, 0x5123);
+        ingest_into(&dispatch, NAMESPACE, &raw).await.unwrap();
+        let (_, chunks) = chunk_bytes(&raw).unwrap();
+        assert!(chunks.len() >= 2, "fixture: two chunks at least, got {}", chunks.len());
+        let mut sizes: Vec<u64> = chunks.iter().map(|c| entity_content::chunk_payload_size(c).unwrap()).collect();
+        sizes[0] += 1;
+        sizes[1] -= 1;
+        let hashes: Vec<Hash> = chunks.iter().map(|c| c.content_hash).collect();
+        let lie = declared_manifest(&sizes, &hashes);
+        assert_eq!(sizes.iter().sum::<u64>(), raw.len() as u64, "fixture: the sum is honest");
+        ingest_batch(&dispatch, &namespace_resource_for(&pid, NAMESPACE), Some(&lie), Vec::new()).await.unwrap();
+
+        let mut fed = 0usize;
+        let err = walk_closure_into(&dispatch, Holder::Local, NAMESPACE, &lie.content_hash, |_, _| {}, |p| fed += p.len())
+            .await
+            .expect_err("chunk 0 is not its declared size");
+        assert!(err.contains("sizes[0]"), "{err}");
+        assert_eq!(fed, 0, "a chunk of the wrong size fed the sink");
+        let err = read_own_offer(&dispatch, &lie.content_hash).await.expect_err("the whole read");
+        assert!(err.contains("sizes[0]"), "{err}");
+        let err = hold_from(&dispatch, "nobody", NAMESPACE, &lie.content_hash).await.expect_err("a keep");
+        assert!(err.contains("sizes[0]"), "{err}");
+        let err = read_range_in(&dispatch, NAMESPACE, &lie.content_hash, 0, 10).await.expect_err("a range read");
+        assert!(err.contains("sizes[0]"), "{err}");
     }
 
     /// ⭐ `B-153` H8: **a ranged read reads only the chunks that cover it** —
     /// the bytes are `raw[start..end]` for every range, clamped like a slice,
-    /// and once the lengths are known a range inside one chunk asks for that
-    /// chunk and the manifest, not the file. (It reassembled the whole file per
-    /// range: an app reading 64 KiB at a time was O(n²).)
+    /// and a range inside one chunk asks for that chunk and the manifest, not
+    /// the file. (It reassembled the whole file per range: an app reading 64 KiB
+    /// at a time was O(n²).) ⭐ **On the first read of a file too**: the
+    /// manifest's `sizes` (CONTENT v3.9) say where each chunk starts, so nothing
+    /// before the range is read to learn it.
     #[tokio::test]
     async fn a_ranged_read_reads_only_the_chunks_that_cover_it() {
         let peers = crate::adapters::entity::peers::Peers::new_direct();
@@ -279,22 +325,22 @@ mod tests {
         let (_, chunks) = chunk_bytes(&raw).unwrap();
         assert!(chunks.len() >= 5, "fixture: several chunks, got {}", chunks.len());
         let len = raw.len() as u64;
-        let mut known = ChunkLengths::default();
+
+        // The last chunk alone, before anything else is read: one chunk and the
+        // manifest, not the file.
+        let last = len - 1;
+        let before = FETCHED.with(|f| f.get());
+        let (got, _) = read_range_in(&dispatch, NAMESPACE, &blob, last, len).await.unwrap();
+        assert_eq!(got, raw[last as usize..]);
+        let asked = FETCHED.with(|f| f.get()) - before;
+        assert_eq!(asked, 2, "a cold range in the last chunk asked for {asked} hashes of a {}-chunk file", chunks.len());
+
         for (start, end) in [(0, 10), (len - 5, len), (len - 5, len + 100), (len + 1, len + 9), (77, 77), (1000, 3 * CHUNK_TARGET as u64 + 17), (0, len)] {
-            let (got, size) = read_range_in(&dispatch, NAMESPACE, &blob, start, end, &mut known).await.unwrap();
+            let (got, size) = read_range_in(&dispatch, NAMESPACE, &blob, start, end).await.unwrap();
             let (s, e) = (start.min(len) as usize, end.min(len) as usize);
             assert_eq!(size, len);
             assert!(got == raw[s.min(e)..e], "bytes {start}..{end}");
         }
-        assert_eq!(known.lens.len(), chunks.len(), "a whole read learned every length");
-
-        // The last chunk alone: one chunk and the manifest, not the file.
-        let last = len - 1;
-        let before = FETCHED.with(|f| f.get());
-        let (got, _) = read_range_in(&dispatch, NAMESPACE, &blob, last, len, &mut known).await.unwrap();
-        assert_eq!(got, raw[last as usize..]);
-        let asked = FETCHED.with(|f| f.get()) - before;
-        assert_eq!(asked, 2, "a range in the last chunk asked for {asked} hashes of a {}-chunk file", chunks.len());
     }
 
     /// ⭐ `B-153` P3: **a file ingested a piece at a time is the same file** — the
@@ -394,21 +440,16 @@ mod tests {
         assert_eq!((n, got == raw), (raw.len() as u64, true), "fed in order, every byte");
 
         let (_, chunks) = chunk_bytes(&raw).unwrap();
-        let lie = Entity::new(
-            entity_types::TYPE_CONTENT_BLOB,
-            to_ecf(&Value::Map(vec![
-                (text("total_size"), integer(raw.len() as i64 + 1)),
-                (text("chunk_size"), integer(CHUNK_TARGET as i64)),
-                (text("chunking"), integer(1)),
-                (text("chunks"), Value::Array(chunks.iter().map(|c| ecf_bytes(c.content_hash.to_bytes())).collect())),
-            ])),
-        )
-        .unwrap();
+        // Its real sizes, the last one byte longer: one byte more than its chunks hold.
+        let mut sizes: Vec<u64> = chunks.iter().map(|c| entity_content::chunk_payload_size(c).unwrap()).collect();
+        *sizes.last_mut().unwrap() += 1;
+        let hashes: Vec<Hash> = chunks.iter().map(|c| c.content_hash).collect();
+        let lie = declared_manifest(&sizes, &hashes);
         ingest_batch(&dispatch, &namespace_resource_for(&pid, NAMESPACE), Some(&lie), Vec::new()).await.unwrap();
         let err = walk_closure_into(&dispatch, Holder::Local, NAMESPACE, &lie.content_hash, |_, _| {}, |_| {})
             .await
             .expect_err("a manifest one byte longer than its chunks");
-        assert!(err.contains("add up to"), "{err}");
+        assert!(err.contains(&format!("the blob's sizes[{}]", sizes.len() - 1)), "the last chunk is one byte short: {err}");
     }
 
     /// A file that is shorter than it said (changed on disk while being read) is

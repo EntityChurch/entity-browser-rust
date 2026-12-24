@@ -7,7 +7,8 @@
 
 pub use entity_sdk_files::share::conversation::*;
 
-use crate::adapters::entity::peers::{rewrite_awaited, Peers, Rewrite};
+use crate::adapters::entity::peers::{rewrite_awaited, Rewrite};
+use entity_sdk_port::port::HostPeer;
 use crate::adapters::entity::writer_handle::WriterHandle;
 use crate::domain::share::{self, Share};
 
@@ -132,13 +133,15 @@ pub async fn stop_keeping(writer: WriterHandle, owner: String, conversation_id: 
 /// and its share is not there. Not *not shared yet* — before the marker lands,
 /// this is `false`. A window asking this subscribes [`markers_prefix`] and the
 /// shares prefix (D27).
-pub fn taken_back(peers: &Peers, owner: &str, conversation_id: &str, other: &str) -> bool {
-    peers.has_entity(owner, &marker_path(owner, conversation_id)) && !peers.has_entity(owner, &share_path(owner, conversation_id, other))
+pub fn taken_back(port: &dyn HostPeer, conversation_id: &str, other: &str) -> bool {
+    let owner = &port.peer_id();
+    port.hash_at(&marker_path(owner, conversation_id)).is_some() && port.hash_at(&share_path(owner, conversation_id, other)).is_none()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::adapters::entity::peers::Peers;
 
     const NOW: u64 = 1_762_300_000_000;
 
@@ -154,19 +157,19 @@ mod tests {
 
         assert!(apply_default(writer.clone(), me.clone(), "ROOM".into(), other.clone(), NOW).await);
         assert_eq!(shared(), 1, "opening a conversation shares our side of it");
-        assert!(!taken_back(&peers, &me, "ROOM", &other));
+        assert!(!taken_back(&peers.folder_peer(&me), "ROOM", &other));
 
         // The person stops sharing it, in Sharing.
         share::withdraw_share(&writer, &me, &Share::conversation(&me, "ROOM", &other, 0).id());
         tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-        assert!(taken_back(&peers, &me, "ROOM", &other), "Chat can say so");
+        assert!(taken_back(&peers.folder_peer(&me), "ROOM", &other), "Chat can say so");
 
         assert!(apply_default(writer.clone(), me.clone(), "ROOM".into(), other.clone(), NOW + 1).await);
         assert_eq!(shared(), 0, "re-opening the chat re-granted a conversation the person took back");
 
         assert!(publish(writer.clone(), me.clone(), "ROOM".into(), other.clone(), NOW + 2).await);
         assert_eq!(shared(), 1);
-        assert!(!taken_back(&peers, &me, "ROOM", &other));
+        assert!(!taken_back(&peers.folder_peer(&me), "ROOM", &other));
     }
 
     /// An open never re-authors a share that is there: its `created_at` stays.

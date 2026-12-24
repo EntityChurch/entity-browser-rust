@@ -99,6 +99,7 @@ use entity_entity::Entity;
 
 use crate::adapters::entity::peers::Peers;
 use crate::shell::windowing::window::Hydration;
+use crate::adapters::entity::writer_handle::WriterExt;
 
 /// The D13 line for the whole AP41 class: **exactly one line per surface per
 /// resolution, naming which of the five outcomes it was.**
@@ -275,7 +276,7 @@ where
             if let Some(entity) = write {
                 hydrated.store(true, Ordering::SeqCst);
                 match writer {
-                    Some(w) => w.put(path.clone(), entity),
+                    Some(w) => w.put_detached(path.clone(), entity),
                     None => tracing::warn!(path = %path, "window state: no writer for the merged state"),
                 }
             }

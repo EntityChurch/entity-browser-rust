@@ -52,6 +52,8 @@ const OVERLAY_LOCATION_STEM: &str = "site-overlay/location";
 const STATE_TYPE: &str = "app/state/session_config";
 
 pub use crate::base::deployment::DEMO_SITE_ID;
+#[cfg(test)] // used only by this file's tests, through `use super::*`
+use crate::adapters::entity::writer_handle::WriterExt;
 
 /// Which surface boot lands in (reframe §4-B).
 ///
@@ -2184,7 +2186,7 @@ mod tests {
         let other = peers.writer_handle_for(&pid).unwrap();
         let raced = crate::adapters::entity::peers::race::between_read_and_write(move |path| {
             let theirs = SessionConfig { boot_surface: BootSurface::Site, ..SessionConfig::default() };
-            other.put(path.to_string(), theirs.to_entity());
+            other.put_detached(path.to_string(), theirs.to_entity());
         });
         set_home_site(&peers, &pid, "labs-peer", "labs");
         assert!(raced.fired(), "the config write is not bound to what it read");
@@ -2204,7 +2206,7 @@ mod tests {
         let raced = crate::adapters::entity::peers::race::between_read_and_write(move |path| {
             let mut theirs = SessionConfig::default();
             theirs.site_mode.show_toggle = false;
-            other.put(path.to_string(), theirs.to_entity());
+            other.put_detached(path.to_string(), theirs.to_entity());
         });
         toggle_show_toggle(&peers, &pid);
         assert!(raced.fired(), "the toggle's write is not bound to what it read");

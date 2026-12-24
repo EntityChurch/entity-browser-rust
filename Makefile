@@ -25,7 +25,7 @@
 # A bare machine needs ONLY `make` and `podman` (no rust/cargo/trunk on host).
 # The real deliverable is the browser build: `make wasm` (debug) /
 # `make wasm-release`. Both run Trunk INSIDE the toolchain container defined by
-# the Dockerfile. The PARENT meta dir is bind-mounted at /src/entity-systems so
+# the Dockerfile. The PARENT meta dir is bind-mounted at $(CONTAINER_SRC_ROOT) so
 # the sibling `../entity-core-rust` workspace path-deps resolve, with workdir set
 # to this repo. A persistent cargo registry cache volume makes rebuilds fast.
 #
@@ -42,6 +42,16 @@
 # `tauri-run` (needs a desktop session). `make native` is a deprecation stub.
 IMAGE       := entity-browser-rust-build
 PARENT      := $(shell dirname $(CURDIR))
+# Where PARENT is mounted inside every container (meta `-09-c` MF-09c-2): ONE variable, so a
+# repeat build can run at another in-container path and show whether a path leaks into its output.
+CONTAINER_SRC_ROOT ?= /src/entity-systems
+# ...and so the root must not reach the output (`B-347`): our sibling path deps compile with absolute paths, which
+# land in panic locations and debug info, so two roots made two builds. Every wasm compile remaps the root to one
+# fixed name. ⛔ Through cargo's per-target variable, NOT `RUSTFLAGS`: cargo MERGES this one with
+# `.cargo/config.toml`'s `[target.wasm32-unknown-unknown] rustflags` (measured), and `RUSTFLAGS` would REPLACE
+# them — the 2 MB stack would silently go. Native builds are not remapped (not measured across roots).
+CONTAINER_SRC_REMAP := /entity-systems
+WASM_REMAP_RUN_ENV = -e CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUSTFLAGS=--remap-path-prefix=$(CONTAINER_SRC_ROOT)=$(CONTAINER_SRC_REMAP)
 CARGO_CACHE := $(HOME)/.cache/cargo-entity-browser
 # Trunk downloads its own version-matched wasm-bindgen-cli into its tool cache
 # (`/root/.cache/trunk` in the image). Without persisting it, every `podman run
@@ -248,7 +258,7 @@ CORE_PIN_SUFFIX := -pin-$(CORE_PIN_TAG)
 # `:ro` is a real guarantee, not decoration: the pinned kernel is an artifact of
 # a commit and nothing in a build has any business writing into it. Our own
 # CARGO_TARGET_DIR is elsewhere, so cargo never wants to.
-CORE_PIN_MOUNT := -v $(CORE_PIN_DIR):/src/entity-systems/entity-core-rust:ro
+CORE_PIN_MOUNT := -v $(CORE_PIN_DIR):$(CONTAINER_SRC_ROOT)/entity-core-rust:ro
 # Carried INTO the container because `build-stamp.sh` runs in there and reads the
 # pair through `build-pair.sh`, which would otherwise `rev-parse` an export that
 # has no `.git` and stamp `unknown` — weaker provenance from the stronger build.
@@ -513,7 +523,7 @@ image-verify:
 	 fi
 
 # Run a command inside the toolchain image with the parent meta dir mounted at
-# /src/entity-systems (sibling path-deps resolve) and workdir = this repo. The
+# $(CONTAINER_SRC_ROOT) (sibling path-deps resolve) and workdir = this repo. The
 # cargo registry/cache is a persistent volume so deps aren't re-downloaded every
 # build. Resource caps (PODMAN_RUN_CAPS) bound every container.
 # THE THIRD LEG OF THE PROVENANCE. `build-pair` names our commit and the sibling
@@ -535,16 +545,17 @@ BUILD_ENV_RUN_ENV = -e ENTITY_BUILD_ENV=$(BUILD_ENV_ID)
 define RUN
 	mkdir -p $(CARGO_CACHE) $(TRUNK_CACHE)
 	podman run --rm $(PODMAN_RUN_CAPS) $(PODMAN_LABEL_OPT) $(2) \
-		-v $(PARENT):/src/entity-systems \
+		-v $(PARENT):$(CONTAINER_SRC_ROOT) \
 		$(CORE_PIN_MOUNT) \
 		$(BUILD_ENV_RUN_ENV) \
+		$(WASM_REMAP_RUN_ENV) \
 		-v $(CARGO_CACHE):/usr/local/cargo/registry \
 		-v $(TRUNK_CACHE):/root/.cache \
 		-e CARGO_TARGET_DIR=$(CARGO_TARGET) \
 		-e TRUNK_SKIP_VERSION_CHECK=true \
 		$(CORE_PIN_ENV) \
 		$(EXTRA_RUN_ENV) \
-		-w /src/entity-systems/$(notdir $(CURDIR)) \
+		-w $(CONTAINER_SRC_ROOT)/$(notdir $(CURDIR)) \
 		$(IMAGE) \
 		sh -c '$(1)'
 endef
@@ -623,9 +634,9 @@ SCHEME   := $(if $(TLS),https,http)
 define RUN_SERVE
 	$(if $(TLS),$(call RUN_SERVE_NET,sh -c 'tools/dev-cert.sh $(CERT_SAN)'),)
 	podman run --rm $(PODMAN_RUN_CAPS) $(PODMAN_LABEL_OPT) --network host $(2) \
-		-v $(PARENT):/src/entity-systems \
+		-v $(PARENT):$(CONTAINER_SRC_ROOT) \
 		$(CORE_PIN_MOUNT) \
-		-w /src/entity-systems/$(notdir $(CURDIR)) \
+		-w $(CONTAINER_SRC_ROOT)/$(notdir $(CURDIR)) \
 		$(IMAGE) \
 		python3 tools/cors-serve.py $(1) $(PORT) \
 		$(if $(TLS),--tls $(CERT_DIR)/dev.crt $(CERT_DIR)/dev.key,)
@@ -636,9 +647,9 @@ endef
 # rootless network it would mint a cert for an address no test device can reach.
 define RUN_SERVE_NET
 	podman run --rm $(PODMAN_RUN_CAPS) $(PODMAN_LABEL_OPT) --network host \
-		-v $(PARENT):/src/entity-systems \
+		-v $(PARENT):$(CONTAINER_SRC_ROOT) \
 		$(CORE_PIN_MOUNT) \
-		-w /src/entity-systems/$(notdir $(CURDIR)) \
+		-w $(CONTAINER_SRC_ROOT)/$(notdir $(CURDIR)) \
 		$(IMAGE) \
 		$(1)
 endef
@@ -731,9 +742,9 @@ define RUN_GUI
 	  $(if $(HOST_HOME),\
 	    -e HOME=$(HOME) -e XDG_CACHE_HOME=$(HOME)/.cache -v $(HOME):$(HOME),\
 	    -e HOME=/tmp/tauri-home -e XDG_CACHE_HOME=/tmp/tauri-home/.cache -v $(CURDIR)/$(TAURI_HOME):/tmp/tauri-home $(if $(SHARE_DIR),-v $(abspath $(SHARE_DIR)):/tmp/tauri-home/.entity/tori-share,)) \
-	  -v $(PARENT):/src/entity-systems \
+	  -v $(PARENT):$(CONTAINER_SRC_ROOT) \
 	  $(CORE_PIN_MOUNT) \
-	  -w /src/entity-systems/$(notdir $(CURDIR)) \
+	  -w $(CONTAINER_SRC_ROOT)/$(notdir $(CURDIR)) \
 	  $(IMAGE) \
 	  $(1)
 endef
@@ -901,7 +912,7 @@ ifeq ($(CORE_RUST_REF),)
 endif
 	@rm -rf $(CORE_PIN_RW) && mkdir -p $(CORE_PIN_RW) && cp -a $(CORE_PIN_DIR)/. $(CORE_PIN_RW)/
 	@echo "==> type-checking $(CRATE) --all-targets for wasm32, in a writable copy of $(CORE_PIN_TAG)"
-	$(call RUN,cd $(CORE_PIN_RW) && CARGO_TARGET_DIR=/src/entity-systems/$(notdir $(CURDIR))/$(CORE_PIN_RW)/target cargo clippy --target wasm32-unknown-unknown -p $(CRATE) --all-targets)
+	$(call RUN,cd $(CORE_PIN_RW) && CARGO_TARGET_DIR=$(CONTAINER_SRC_ROOT)/$(notdir $(CURDIR))/$(CORE_PIN_RW)/target cargo clippy --target wasm32-unknown-unknown -p $(CRATE) --all-targets)
 
 # Stand up the whole naming chain locally — N published domains plus one
 # registry that names them, as static files, no live peer. Prints the
@@ -1203,7 +1214,7 @@ LINT_CHECKS := ./tools/ui-lint.sh ./tools/net-lint.sh ./tools/foreign-cache-lint
   "python3 tools/memory-index-check.py" "python3 tools/ref-lint.py" "python3 tools/rustlex.py" "python3 tools/new-window.py --check" \
   "python3 tools/lint-canaries.py" "python3 tools/package-export-lint.py" "python3 tools/substrate-claim-lint.py" \
   "python3 tools/derive-substrate-ops.py --check" "python3 tools/backlog-status.py --check" \
-  "python3 tools/build-knob-lint.py --check" "python3 tools/state-ledger-lint.py" "python3 tools/focus-read-lint.py" "python3 tools/window-logic-lint.py" "python3 tools/convention-ns-lint.py"
+  "python3 tools/build-knob-lint.py --check" "python3 tools/state-ledger-lint.py" "python3 tools/focus-read-lint.py" "python3 tools/window-logic-lint.py" "python3 tools/convention-ns-lint.py" "python3 tools/peers-port-ratchet.py"
 lint: image
 	$(call RUN,cargo clippy -- -D warnings && cargo clippy --tests -- -D warnings && cargo clippy --features e2e --tests -- -D warnings && $(foreach p,$(MEMBER_PKGS),cargo clippy -p $(p) --all-targets -- -D warnings &&) ./tools/run-parallel.sh $(LINT_CHECKS))
 
@@ -1285,7 +1296,7 @@ build: wasm
 # trunk re-optimizes on every release build, 208 s of a 211 s no-op (B-132). A hit is
 # the output for those exact bytes; WASM_OPT_CACHE=0 bypasses it.
 # WASM_PROFILE=<cargo profile> overrides `release` (tauri-apps uses `desktop`, Cargo.toml).
-WASM_RELEASE_CMD := PATH=/src/entity-systems/$(notdir $(CURDIR))/tools/$(if $(filter 0,$(WASM_OPT)),wasm-opt-off,wasm-opt-cache):$$PATH $(if $(filter 0,$(WASM_OPT_CACHE)),WASM_OPT_CACHE=0 ,)trunk build --release $(if $(WASM_PROFILE),--cargo-profile $(WASM_PROFILE),) --dist $(DIST) && ./tools/check-dist.sh $(DIST) && ./tools/build-stamp.sh $(DIST)
+WASM_RELEASE_CMD := PATH=$(CONTAINER_SRC_ROOT)/$(notdir $(CURDIR))/tools/$(if $(filter 0,$(WASM_OPT)),wasm-opt-off,wasm-opt-cache):$$PATH $(if $(filter 0,$(WASM_OPT_CACHE)),WASM_OPT_CACHE=0 ,)trunk build --release $(if $(WASM_PROFILE),--cargo-profile $(WASM_PROFILE),) --dist $(DIST) && ./tools/check-dist.sh $(DIST) && ./tools/build-stamp.sh $(DIST)
 wasm-release:
 	@DIST='$(DIST)' TARGET_DIR='$(TARGET_DIR)' EXTRA_RUN_ENV='$(EXTRA_RUN_ENV)' ./tools/build-lock.sh $(MAKE) --no-print-directory _wasm-release
 
@@ -1448,7 +1459,7 @@ E2E_PREFLIGHT = python3 tools/e2e/wait-grid.py $(strip $(WEBDRIVER)) --preflight
 # GRID_PORT moves ALL THREE ports — HTTP plus the two ZeroMQ event-bus ports.
 # Moving only the HTTP one collides on the bus and the container dies with
 # `ZMQException: Address already in use`, which reads as "the image is broken".
-SELENIUM_IMAGE ?= docker.io/selenium/standalone-firefox:149.0.2-geckodriver-0.36.0-20260404
+SELENIUM_IMAGE ?= docker.io/selenium/standalone-firefox:149.0.2-geckodriver-0.36.0-20260404@sha256:12b6b31f82b56b3d38574a6b33fd533f5020f26a13c1887e5320246eca776c54
 GRID_PORT      ?= 4444
 GRID_NAME      ?= e2e-firefox$(if $(filter-out 4444,$(GRID_PORT)),-$(GRID_PORT),)
 GRID_SHM       ?= 2g
@@ -1749,7 +1760,7 @@ ifneq ($(strip $(BUILD)),)
 	@$(MAKE) wasm
 endif
 	@echo ">>> crossimpl-wb-feed-live: a browser dials an entity-workbench-go peer and reads its feed LIVE"
-	@rc=0; bash tools/e2e/crossimpl-live/rig.sh || rc=$$?; \
+	@rc=0; CONTAINER_SRC_ROOT=$(CONTAINER_SRC_ROOT) bash tools/e2e/crossimpl-live/rig.sh || rc=$$?; \
 	 bash tools/e2e/crossimpl-live/rig.sh teardown >/dev/null 2>&1 || true; \
 	 echo; if [ $$rc -eq 0 ]; then \
 	   echo ">>> crossimpl-wb-feed-live: PASS — their entries crossed a live connection, and the LIVE leg served them"; \
@@ -1788,7 +1799,7 @@ crossimpl-wb-folder: image
 	@mkdir -p $(dir $(XI_WB_BIN))
 	@echo ">>> building entity-workbench-go's entity-shell @ $$(git -C $(XI_WB_REPO) describe --always --dirty)"
 	cd $(XI_WB_REPO) && CGO_ENABLED=0 go build -o $(abspath $(XI_WB_BIN)) ./shell/cmd/entity-shell
-	$(call RUN,cargo test -p entity-browser-backend --test crossimpl_workbench_folder -- --ignored --nocapture $(or $(XI_WB_TEST),crossimpl_one_folder_between),$(if $(RUST_LOG),-e RUST_LOG=$(RUST_LOG),) -e XI_WB_SHELL=/src/entity-systems/$(notdir $(CURDIR))/$(XI_WB_BIN) -e XI_PAIR="ours $$(git describe --always --dirty) / workbench-go $$(git -C $(XI_WB_REPO) describe --always --dirty)")
+	$(call RUN,cargo test -p entity-browser-backend --test crossimpl_workbench_folder -- --ignored --nocapture $(or $(XI_WB_TEST),crossimpl_one_folder_between),$(if $(RUST_LOG),-e RUST_LOG=$(RUST_LOG),) -e XI_WB_SHELL=$(CONTAINER_SRC_ROOT)/$(notdir $(CURDIR))/$(XI_WB_BIN) -e XI_PAIR="ours $$(git describe --always --dirty) / workbench-go $$(git -C $(XI_WB_REPO) describe --always --dirty)")
 
 # Increment 1's shape, natively: our peer only DIALS IN (a browser cannot
 # listen), and their shell must share a folder with it. RED at workbench-go
@@ -2415,7 +2426,7 @@ E2E_NODE_BIN := target/e2e-node/debug/entity-signaling-node
 # commits no Cargo.lock, so cargo must write one: the build runs from a writable
 # copy inside the container (B-132 — a pinned node build had never worked).
 e2e-signaling-node: image
-	$(call RUN,$(if $(CORE_RUST_REF),cp -a ../entity-core-rust /tmp/core && cd /tmp/core,cd ../entity-core-rust) && CARGO_TARGET_DIR=/src/entity-systems/$(notdir $(CURDIR))/target/e2e-node cargo build -p entity-signaling-node 2>&1 | tail -3)
+	$(call RUN,$(if $(CORE_RUST_REF),cp -a ../entity-core-rust /tmp/core && cd /tmp/core,cd ../entity-core-rust) && CARGO_TARGET_DIR=$(CONTAINER_SRC_ROOT)/$(notdir $(CURDIR))/target/e2e-node cargo build -p entity-signaling-node 2>&1 | tail -3)
 	@test -x $(E2E_NODE_BIN) && echo ">>> signaling node: $(E2E_NODE_BIN)"
 
 .PHONY: e2e-webrtc-find-peers
@@ -3124,7 +3135,7 @@ PUBLISH_FLAGS = $(if $(PLAN),--plan,) $(if $(VERIFY),--verify,) $(SITE_ARM_FLAG)
 # SUPERSEDE="OLD=NEW OLD2=NEW2" → --supersede=… each (it had no make knob at all).
 SUPERSEDE_FLAGS = $(foreach x,$(SUPERSEDE),--supersede=$(x))
 _tauri-bundle: DEPLOY_CONFIG := 1
-_tauri-bundle: EXTRA_RUN_ENV := -e ENTITY_DATA_DIR=/src/entity-systems/$(notdir $(CURDIR))/$(PUBLISH_DATA_DIR)
+_tauri-bundle: EXTRA_RUN_ENV := -e ENTITY_DATA_DIR=$(CONTAINER_SRC_ROOT)/$(notdir $(CURDIR))/$(PUBLISH_DATA_DIR)
 tauri-bundle:
 	@DIST='$(DIST)' TARGET_DIR='$(TARGET_DIR)' EXTRA_RUN_ENV='$(EXTRA_RUN_ENV)' ./tools/build-lock.sh $(MAKE) --no-print-directory _tauri-bundle
 
@@ -3195,10 +3206,10 @@ tauri-apps-run: tauri-port-preflight tauri-apps
 program-fixtures:
 	mkdir -p assets/programs
 	podman run --rm $(PODMAN_LABEL_OPT) \
-		-v $(PARENT):/src \
+		-v $(PARENT):$(CONTAINER_SRC_ROOT) \
 		-v program-dump-gocache:/go/pkg/mod \
-		-w /src/$(notdir $(CURDIR))/tools/program-dump \
-		golang:1.25-bookworm \
+		-w $(CONTAINER_SRC_ROOT)/$(notdir $(CURDIR))/tools/program-dump \
+		docker.io/library/golang:1.25-bookworm@sha256:c268a04d59aea0b180ed9946a658cfab9e7b3391dc90eed6e4969ccff98c851f \
 		sh -c "go mod tidy && go run . -out ../../assets/programs"
 
 # Serve whatever is currently in $(DIST) (no rebuild). Fast, but does NOT
@@ -3516,7 +3527,7 @@ STRICT_LINKS ?=
 VERIFY ?=
 # Persist the publisher identity across `--rm` runs: point ENTITY_DATA_DIR at the
 # repo-local dir, which is visible in-container via the existing parent mount.
-site: EXTRA_RUN_ENV := -e ENTITY_DATA_DIR=/src/entity-systems/$(notdir $(CURDIR))/$(PUBLISH_DATA_DIR)
+site: EXTRA_RUN_ENV := -e ENTITY_DATA_DIR=$(CONTAINER_SRC_ROOT)/$(notdir $(CURDIR))/$(PUBLISH_DATA_DIR)
 site: image
 	$(check_build_pair)
 	$(call CHECK_IN_TREE,site,$(OUT),OUT)
@@ -3677,7 +3688,7 @@ site-bare: image
 # $(PUBLISH_DATA_DIR) unless you pass --identity-seed= inside SEED.
 # `make federation` is the batteries-included version of this for local testing.
 REGISTRY_OUT ?= dist-registry
-registry: EXTRA_RUN_ENV := -e ENTITY_DATA_DIR=/src/entity-systems/$(notdir $(CURDIR))/$(PUBLISH_DATA_DIR)
+registry: EXTRA_RUN_ENV := -e ENTITY_DATA_DIR=$(CONTAINER_SRC_ROOT)/$(notdir $(CURDIR))/$(PUBLISH_DATA_DIR)
 registry: image
 	@[ -n "$(BIND)" ] || { echo "make registry: BIND is required, e.g."; \
 	  echo "  make registry BIND='--bind=NAME=PEER_ID@ORIGIN'"; \
@@ -3748,7 +3759,7 @@ site-serve: TARGET_DIR := target-publish
 # Durable publisher identity, translated to its in-container path (SERVE_DIR is
 # mounted below; PUBLISH_DATA_DIR rides the existing parent mount). Mirrors the
 # `site` / `tauri-bundle` targets so all three publish under ONE identity.
-site-serve: EXTRA_RUN_ENV := -e ENTITY_DATA_DIR=/src/entity-systems/$(notdir $(CURDIR))/$(PUBLISH_DATA_DIR)
+site-serve: EXTRA_RUN_ENV := -e ENTITY_DATA_DIR=$(CONTAINER_SRC_ROOT)/$(notdir $(CURDIR))/$(PUBLISH_DATA_DIR)
 # site-serve emits the deployment-config by DEFAULT, so the served SPA
 # cold-boots into the published content (registers the publish peer's origin +
 # lands on its home site) — otherwise the SPA shows only its own boot seed and

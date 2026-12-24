@@ -7,7 +7,9 @@ overwrites whatever landed between them: a second window, a sync. That is
 F-5, and it was in 9 places before anything counted them.
 
 What this lists: every production call of `read_for_write(` outside the
-adapter that defines it (`src/adapters/entity/peers.rs`), keyed `<file> <innermost fn>`. Each
+adapters that define it (`src/adapters/entity/peers.rs`, and since `B-345` phase 2 the port's write
+side, `entity_sdk_port::write` (the app's `port_write.rs` until step 1 S4), which `Peers::rewrite*` delegates to, and the page's port impl
+`src/adapters/entity/folder_peer.rs`, which answers it, and the port that declares it), keyed `<file> <innermost fn>`. Each
 key must be a row in `tools/rewrite-ledger-baseline.txt` with a one-word
 reason, and every row must still be live. The set must match EXACTLY, both
 ways, as `fidelity-lint` does: a row that outlives its call re-admits one
@@ -23,7 +25,7 @@ not visible yet* into *absent* — and nothing says `NotYet`. `B-182` was that
 read deciding an answer, through two same-file helpers, in a file no step-5
 inventory reached. So this also lists every production function that WRITES
 and reads synchronously (`get_entity` / `has_entity` / `entity_read` /
-`entity_hash` / `entity_header`, `.store().get|has|list`, `location_index`,
+`entity_hash` / `entity_header`, the port's `.read(…).entity()` / `.hash_at(`, `.store().get|has|list`, `location_index`,
 `WorkStore::get|has|list`, `store.get|has|list`), directly or through a
 helper defined in the SAME file (transitively), or in the same UNIT where one type's impl is split
 across child modules (`UNIT_DIRS`: `src/shell/app/`). Same key, same baseline.
@@ -41,17 +43,27 @@ import sys
 
 ROOT = os.path.normpath(os.path.join(os.path.dirname(__file__), ".."))
 BASELINE = os.path.join(ROOT, "tools", "rewrite-ledger-baseline.txt")
-ADAPTERS = {"src/adapters/entity/peers.rs"}
+ADAPTERS = {
+    "src/adapters/entity/peers.rs",
+    # The one write engine, `PortWrite` with it (core-rust `-09-h` step 1; the app's `port_write.rs`
+    # until `B-345` step 1 S4).
+    "../entity-core-rust/bindings/sdk-conventions/port/src/write.rs",
+    "src/adapters/entity/folder_peer.rs",
+    # The port itself: `HostPeer::read_for_write`'s declaration and B's answer (`DirectPeer`).
+    "../entity-core-rust/bindings/sdk-conventions/port/src/port.rs",
+}
 CALL = re.compile(r"\bread_for_write\(")
 FN = re.compile(r"\bfn\s+(\w+)\s*(<[^>{]*>)?\s*\(")
 SYNC_READ = re.compile(
     r"\b(get_entity|entity_read|has_entity|entity_hash|entity_header)\("
     r"|\.store\(\)\.(get|has|list)\w*\(|location_index\s*\.\s*(get|has|list)\w*\("
     r"|\bWorkStore::(get|has|list)\(|\bstore\.(get|has|list)\("
+    # The port's spellings (`B-345` phase 3): a file moved onto `HostPeer` reads this way.
+    r"|\.read\([^;{}]*?\)\s*\.entity\(\)|\.hash_at\("
 )
 WRITE = re.compile(
     r"\b(dispatch_write|seed_write|put_entity|put_over|put_if_absent|seed_remove|dispatch_remove|content_put)\("
-    r"|\.put\(|\.remove\(|\.rewrite\w*\("
+    r"|\.put\(|\.remove\(|\.put_detached\(|\.remove_detached\(|\.rewrite\w*\("
 )
 CALLS = re.compile(r"\b([a-z_][a-z0-9_]*)\s*\(")
 # Names too common to be a helper: a same-file fn by one of these is not followed.

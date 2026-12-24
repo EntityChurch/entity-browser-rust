@@ -90,6 +90,7 @@ use entity_hash::Hash;
 use crate::domain::feed::{
     collection_key, entry_key, signature_key, CollectionId, FeedCollection, FeedEntry,
 };
+use crate::adapters::entity::writer_handle::WriterExt;
 
 // ---------------------------------------------------------------------------
 // The plan
@@ -416,17 +417,17 @@ pub fn plan_remove_from_collection(
 /// have a window where neither the old nor the new binding exists.
 ///
 /// Fire-and-forget, like every other app-tier write —
-/// [`WriterHandle::put`](crate::adapters::entity::writer_handle::WriterHandle::put) logs its own
+/// [`WriterHandle::put_detached`](crate::adapters::entity::writer_handle::WriterHandle::put_detached) logs its own
 /// failures. ⚠ **So this returns nothing and a caller must not read success into
 /// it**: on the Direct/IDB arm a `put` is write-behind on a 250 ms debounce, so
 /// *the call returned* is not *the bytes are durable*. A surface that needs to
 /// know waits on the store; see AGENTS.md's `durable_state_hash` entry.
 pub fn apply(writer: &crate::adapters::entity::writer_handle::WriterHandle, peer: &str, plan: &ComposePlan) {
     for (key, entity) in &plan.writes {
-        writer.put(format!("/{peer}/{key}"), entity.clone());
+        writer.put_detached(format!("/{peer}/{key}"), entity.clone());
     }
     for key in &plan.removals {
-        writer.remove(format!("/{peer}/{key}"));
+        writer.remove_detached(format!("/{peer}/{key}"));
     }
 }
 
@@ -465,10 +466,11 @@ pub struct OwnPost {
 ///
 /// Ordering is the caller's — this returns tree order, which is by hash and
 /// therefore arbitrary.
-pub fn own_posts(peers: &crate::adapters::entity::peers::Peers, peer: &str) -> Vec<OwnPost> {
+pub fn own_posts(port: &dyn entity_sdk_port::port::HostPeer) -> Vec<OwnPost> {
+    let peer = &port.peer_id();
     let prefix = format!("/{peer}/{}", crate::domain::feed::entry_prefix());
     let mut out = Vec::new();
-    for listed in peers.tree_listing(peer, &prefix) {
+    for listed in port.list(&prefix) {
         let Some(hex) = listed.path.strip_prefix(&prefix).filter(|r| !r.is_empty()) else {
             continue;
         };
@@ -480,7 +482,7 @@ pub fn own_posts(peers: &crate::adapters::entity::peers::Peers, peer: &str) -> V
             tracing::warn!(key = %listed.path, "feed compose: entry key is not a content hash");
             continue;
         };
-        let Some(entity) = peers.get_entity(peer, &listed.path) else { continue };
+        let Some(entity) = port.read(&listed.path).entity() else { continue };
         match FeedEntry::from_entity(&entity, peer) {
             Ok(entry) => out.push(OwnPost { hash, entry }),
             Err(why) => tracing::warn!(

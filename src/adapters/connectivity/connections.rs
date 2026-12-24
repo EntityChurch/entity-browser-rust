@@ -42,6 +42,7 @@ use crate::adapters::entity::peers::Peers;
 use crate::adapters::entity::writer_handle::WriterHandle;
 
 use crate::app_paths;
+use crate::adapters::entity::writer_handle::WriterExt;
 
 /// Entity type name for connection-presence entries.
 pub const CONNECTION_TYPE: &str = "app/entity-browser/connection";
@@ -112,14 +113,14 @@ impl ConnectionsWriter {
     pub fn add(&self, remote_pid: &str) {
         let Some(handle) = &self.handle else { return };
         let path = app_paths::connection_entry_path(app_paths::APP_ID, &self.system_peer_id, remote_pid);
-        handle.put(path, make_connection_entity(now_epoch_ms()));
+        handle.put_detached(path, make_connection_entity(now_epoch_ms()));
     }
 
     /// Remove a connection record. No-op if not present.
     pub fn remove(&self, remote_pid: &str) {
         let Some(handle) = &self.handle else { return };
         let path = app_paths::connection_entry_path(app_paths::APP_ID, &self.system_peer_id, remote_pid);
-        handle.remove(path);
+        handle.remove_detached(path);
     }
 
     /// Record that `remote_pid` is authorized under the given grant `profile`
@@ -132,7 +133,7 @@ impl ConnectionsWriter {
     pub fn set_authorized(&self, remote_pid: &str, profile: &str) {
         let Some(handle) = &self.handle else { return };
         let path = app_paths::authz_entry_path(app_paths::APP_ID, &self.system_peer_id, remote_pid);
-        handle.put(path, make_authz_entity(profile));
+        handle.put_detached(path, make_authz_entity(profile));
     }
 
     /// ⭐ **Name a peer** (`B-232` item 7): what the person calls them, trimmed.
@@ -142,8 +143,8 @@ impl ConnectionsWriter {
         let Some(handle) = &self.handle else { return };
         let path = app_paths::peer_name_path(app_paths::APP_ID, &self.system_peer_id, remote_pid);
         match name.trim() {
-            "" => handle.remove(path),
-            name => handle.put(path, make_name_entity(name)),
+            "" => handle.remove_detached(path),
+            name => handle.put_detached(path, make_name_entity(name)),
         }
     }
 
@@ -154,7 +155,7 @@ impl ConnectionsWriter {
         let Some(handle) = &self.handle else { return };
         let path = app_paths::ignored_peer_path(app_paths::APP_ID, &self.system_peer_id, key);
         let data = to_ecf(&cbor_map! { "at" => integer(now_epoch_ms() as i64) });
-        handle.put(path, Entity::new(PEER_IGNORED_TYPE, data).expect("peer-ignored entity construction is infallible"));
+        handle.put_detached(path, Entity::new(PEER_IGNORED_TYPE, data).expect("peer-ignored entity construction is infallible"));
     }
 
     /// Clear a peer's authorization mirror (revoke). No-op if not present.
@@ -162,7 +163,7 @@ impl ConnectionsWriter {
     pub fn clear_authorized(&self, remote_pid: &str) {
         let Some(handle) = &self.handle else { return };
         let path = app_paths::authz_entry_path(app_paths::APP_ID, &self.system_peer_id, remote_pid);
-        handle.remove(path);
+        handle.remove_detached(path);
     }
 }
 
@@ -504,7 +505,7 @@ mod tests {
             "addr" => text("ws://legacy:4041"),
             "last_seen" => integer(1_700_000_000_000i64)
         });
-        handle.put(
+        handle.put_detached(
             app_paths::connection_entry_path(app_paths::APP_ID, &sys, &remote),
             Entity::new(CONNECTION_TYPE, legacy).expect("legacy entity"),
         );

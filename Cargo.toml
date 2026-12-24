@@ -213,6 +213,11 @@ entity-sdk-duties = { path = "../entity-core-rust/bindings/sdk-conventions/dutie
 entity-sdk-feed = { path = "../entity-core-rust/bindings/sdk-conventions/feed" }
 # A kept conversation: the kind and its pass (`B-341` 2c).
 entity-sdk-chat = { path = "../entity-core-rust/bindings/sdk-conventions/chat" }
+# The content-site records and the compute-program convention's host half (`B-345` slice 3),
+# re-exported at their old paths (`base::site_format`, `content_site::{location,name_dispatch}`,
+# `apps::program_host::{bundle,controls,descriptor,input,sexpr,shapes}`).
+entity-sdk-site = { path = "../entity-core-rust/bindings/sdk-conventions/site" }
+entity-sdk-program = { path = "../entity-core-rust/bindings/sdk-conventions/program" }
 
 # async-trait for the SDK's L1 delivery Handler impl (same crate as entity-core)
 async-trait = "0.1"
@@ -297,6 +302,7 @@ audit-worker-reads = []
 [dev-dependencies]
 entity-sdk-records = { path = "../entity-core-rust/bindings/sdk-conventions/records", features = ["test-support"] }
 entity-sdk-feed = { path = "../entity-core-rust/bindings/sdk-conventions/feed", features = ["test-support"] }
+entity-sdk-site = { path = "../entity-core-rust/bindings/sdk-conventions/site", features = ["test-support"] }
 # ⛔ **The dispatch floor's test rigs, which `#[cfg(test)]` cannot carry across a
 # crate boundary.** `DispatchHandle::keep`'s forced failure is asserted by a test
 # in THIS crate (an upload that cannot save, `views/files/upload.rs`), so the rig
@@ -304,6 +310,9 @@ entity-sdk-feed = { path = "../entity-core-rust/bindings/sdk-conventions/feed", 
 # never enables it.
 entity-sdk-dispatch = { path = "../entity-core-rust/bindings/sdk-conventions/dispatch", features = ["test-rig"] }
 entity-sdk-files = { path = "../entity-core-rust/bindings/sdk-conventions/files", features = ["test-rig"] }
+# The write engine's race seam (`entity_sdk_port::write::race`), which every `B-178` row drives its
+# production rewrite through. Dev-only, as above.
+entity-sdk-port = { path = "../entity-core-rust/bindings/sdk-conventions/port", features = ["test-rig"] }
 # Test-only: the SDK's kernel road (`PeerContext::{peer, peer_shared}`), which
 # unit tests and the e2e harness inspect directly. Shipped code uses the named
 # verbs (`start_engines`, `connect_to`, `renew`, `disconnect`, …).

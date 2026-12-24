@@ -684,7 +684,7 @@ answered by accident:
 | consuming a signed root (the pump) | `src/domain/content_site/signed_fetch.rs` |
 | one session per publisher (the `seq` floor) | `src/domain/content_site/session_cache.rs` |
 | the two-hop resolve + evidence | `src/domain/content_site/named_site.rs` |
-| glob dispatch / disclosure classification | `src/domain/content_site/name_dispatch.rs` |
+| glob dispatch / disclosure classification | `entity_sdk_site::name_dispatch` (the `entity-sdk-site` crate) |
 | the `name` shell verb | `src/shell/views/shell/model.rs` |
 | the local federation rig | `tools/local-federation.sh`, `tools/cors-serve.py` |
 

@@ -21,6 +21,7 @@ use entity_handler::HandlerResult;
 use crate::adapters::entity::peers::Peers;
 
 use super::descriptor::ProgramDescriptor;
+use crate::adapters::entity::writer_handle::WriterExt;
 
 /// Non-Send owning future — awaited on the main thread (wasm) or a
 /// current-thread test runtime (native).
@@ -169,7 +170,7 @@ pub fn materialize_future(
                 .by_ref()
                 .take(CHUNK)
                 .map(|(path, entity)| {
-                    let fut = writer.put_wait(qualify(&ns, &path), entity);
+                    let fut: HostFuture<()> = writer.put_wait(qualify(&ns, &path), entity);
                     (path, fut)
                 })
                 .collect();

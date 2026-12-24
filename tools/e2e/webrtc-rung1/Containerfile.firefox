@@ -6,7 +6,7 @@
 # iproute2 the base image does not carry. Nothing else differs: same browser,
 # same geckodriver, same version pin as the other topologies, so a result here
 # is comparable with the shared-bridge gates.
-ARG BASE=docker.io/selenium/standalone-firefox:149.0.2-geckodriver-0.36.0-20260404
+ARG BASE=docker.io/selenium/standalone-firefox:149.0.2-geckodriver-0.36.0-20260404@sha256:12b6b31f82b56b3d38574a6b33fd533f5020f26a13c1887e5320246eca776c54
 FROM ${BASE}
 USER root
 RUN apt-get update \

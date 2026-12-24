@@ -33,6 +33,7 @@ use crate::adapters::entity::writer_handle::WriterHandle;
 use crate::domain::apps::datasets::DatasetIndex;
 use crate::domain::apps::install::{census, plan, Census, PayloadWeight, Plan, Progress};
 use crate::domain::apps::release::AppRelease;
+use crate::adapters::entity::writer_handle::WriterExt;
 
 thread_local! {
     /// The last census of each release, by release hash.

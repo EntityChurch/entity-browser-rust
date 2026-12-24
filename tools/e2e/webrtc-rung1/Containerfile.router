@@ -10,7 +10,7 @@
 #
 # It also carries python3 so the same image serves the STUN responder and the
 # in-network dist server; one image, three roles, no extra pulls.
-FROM debian:12-slim
+FROM docker.io/library/debian:12-slim@sha256:a4672c0cb26fbdde88e38fa2dfb6c681942306680e41e4378b28770b6e79ee91
 RUN apt-get update \
  && apt-get install -y --no-install-recommends iptables iproute2 python3 procps iputils-ping curl \
  && rm -rf /var/lib/apt/lists/*

@@ -101,4 +101,10 @@ impl HostPeer for PeersPort<'_> {
     fn hash_at(&self, path: &str) -> Option<entity_hash::Hash> {
         self.peers.entity_hash(self.peer_id, path)
     }
+
+    /// ⛔ Not [`read`](Self::read): on the Worker arm a path no subscription covers reads *not held*,
+    /// and a write must not take that for *absent* (`write_base_of_mirror`).
+    fn read_for_write(&self, path: &str) -> entity_sdk_port::port::WriteBase {
+        self.peers.read_for_write(self.peer_id, path)
+    }
 }

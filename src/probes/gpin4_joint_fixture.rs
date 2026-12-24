@@ -606,6 +606,7 @@ mod source_ingest {
         // against the spec's recipe instead of against itself.
         let raw = std::fs::read(source_dir().join("assets").join(name)).expect("readable");
         let recipe: Arc<dyn ContentStore> = Arc::new(MemoryContentStore::new());
+        #[allow(clippy::disallowed_methods)] // the spec's recipe, spelled out: a reader chunking again to compare
         let recipe_blob = entity_content::create_blob_fastcdc(
             &recipe,
             &raw,

@@ -37,6 +37,7 @@ use crate::domain::apps::datasets::{DatasetIndex, IndexBinding};
 use crate::domain::content_site::foreign_cache::{self, Currency, ForeignArtifact};
 use crate::adapters::entity::peers::Peers;
 use crate::adapters::entity::writer_handle::WriterHandle;
+use crate::adapters::entity::writer_handle::WriterExt;
 
 enum BundleState {
     /// The currency check is in flight. Requests wait here.
@@ -128,7 +129,7 @@ impl AssetHost {
                     });
                 }
                 Some(origin) => {
-                    let held = foreign_cache::held_hash(peers, me, &what);
+                    let held = foreign_cache::held_hash_at(&peers.folder_peer(me), &what);
                     let host = host.clone();
                     let origin = origin.clone();
                     let bundle = bundle.clone();

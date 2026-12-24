@@ -42,7 +42,8 @@
 use entity_entity::Entity;
 use entity_hash::Hash;
 
-use crate::adapters::entity::peers::Peers;
+use entity_sdk_port::port::HostPeer;
+use crate::adapters::entity::port_write::PortWrite;
 
 /// Entity type for a provenance record (substrate-tier bookkeeping; the
 /// `system/cache/` *path* is what makes it SDK-tier, not the type label).
@@ -146,14 +147,13 @@ pub fn manifest_hash_hex(manifest: &Entity) -> String {
 /// write via [`Peers::seed_write`] (Direct → sync L0; Worker → `dispatch_write`).
 /// Idempotent in the steady state (the store dedups an unchanged record).
 pub fn write_provenance(
-    peers: &Peers,
-    my_peer_id: &str,
+    port: &dyn HostPeer,
     foreign_peer_id: &str,
     site_id: &str,
     prov: &CacheProvenance,
 ) {
-    peers.seed_write(
-        my_peer_id,
+    let my_peer_id = &port.peer_id();
+    port.seed_write(
         provenance_path(my_peer_id, foreign_peer_id, site_id),
         prov.to_entity(),
     );
@@ -162,19 +162,19 @@ pub fn write_provenance(
 /// Read the provenance for a cached foreign site, or `None` if never cached.
 /// Reads MY store (selector = my peer; the ledger lives under my namespace).
 pub fn read_provenance(
-    peers: &Peers,
-    my_peer_id: &str,
+    port: &dyn HostPeer,
     foreign_peer_id: &str,
     site_id: &str,
 ) -> Option<CacheProvenance> {
-    peers
-        .get_entity(my_peer_id, &provenance_path(my_peer_id, foreign_peer_id, site_id))
+    let my_peer_id = &port.peer_id();
+    port.read(&provenance_path(my_peer_id, foreign_peer_id, site_id)).entity()
         .map(|e| CacheProvenance::from_entity(&e))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::adapters::entity::peers::Peers;
 
     #[test]
     fn provenance_round_trips_through_entity() {
@@ -218,14 +218,14 @@ mod tests {
     fn write_then_read_provenance_round_trips_through_my_store() {
         let peers = Peers::new_direct();
         let me = peers.primary_peer_id().to_string();
-        assert!(read_provenance(&peers, &me, "BOB", "blog").is_none(), "absent → None");
+        assert!(read_provenance(&peers.folder_peer(&me), "BOB", "blog").is_none(), "absent → None");
 
         let p = CacheProvenance {
             last_reconciled: 42,
             pinned_root_hash: "deadbeef".into(),
             source_transport: "http://b.example".into(),
         };
-        write_provenance(&peers, &me, "BOB", "blog", &p);
-        assert_eq!(read_provenance(&peers, &me, "BOB", "blog"), Some(p));
+        write_provenance(&peers.folder_peer(&me), "BOB", "blog", &p);
+        assert_eq!(read_provenance(&peers.folder_peer(&me), "BOB", "blog"), Some(p));
     }
 }

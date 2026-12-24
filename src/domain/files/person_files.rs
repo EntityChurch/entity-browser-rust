@@ -10,6 +10,7 @@ pub use entity_sdk_files::person_files::*;
 
 use entity_ecf::{text, to_ecf, Value};
 use entity_entity::Entity;
+use crate::adapters::entity::writer_handle::WriterExt;
 #[cfg(test)] // used only by this file's tests, through `use super::*`
 use entity_hash::Hash;
 

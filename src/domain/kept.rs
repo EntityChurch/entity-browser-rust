@@ -12,6 +12,7 @@ use std::rc::Rc;
 pub use entity_sdk_exchange::declarations::*;
 pub use entity_sdk_exchange::kept_current::{KeptKind, Status};
 use entity_sdk_exchange::kept_current::HostPorts;
+use crate::adapters::entity::writer_handle::WriterExt;
 #[cfg(test)]
 pub use entity_sdk_exchange::kept_current::{declaration_prefixes, kept_set, KeptCurrent};
 pub use entity_sdk_chat::kept::conversation_shares;
@@ -56,7 +57,7 @@ impl KeptKind<HostPorts> for AppCatalogKind {
 
     fn declared(&self, port: &dyn HostPeer) -> Vec<Kept> {
         let me = port.peer_id();
-        adoption::list_in(port)
+        adoption::list(port)
             .into_iter()
             .map(|a| Kept { subject: app_catalog_subject(&a.publisher), declared_at: adoption::adoption_path(&me, &a.publisher, &a.id) })
             .collect()
@@ -283,15 +284,15 @@ mod tests {
         let count = |f: fn(&KeptSubject) -> bool| kept.iter().filter(|k| f(&k.subject)).count();
         assert_eq!(count(|s| s.kind == FEED), feed_follows::list(&peers, &me).len(), "follows");
         assert_eq!(count(|s| s.kind == FOLDER), folder_sync::members(&peers, &me).len(), "folder members");
-        assert_eq!(count(|s| s.kind == APP_CATALOG), adoption::list(&peers, &me).len(), "adoptions");
-        assert!(!conversation::taken_back(&peers, &me, "ROOM", &chat), "the conversation share stands");
+        assert_eq!(count(|s| s.kind == APP_CATALOG), adoption::list(&peers.folder_peer(&me)).len(), "adoptions");
+        assert!(!conversation::taken_back(&peers.folder_peer(&me), "ROOM", &chat), "the conversation share stands");
         assert_eq!(reach_set(&kept), [&author, &member, &chat, &publisher].into_iter().cloned().collect(), "the reach set is the kept set's peers");
         assert!(changed(&declarations).await, "writing declarations dirtied the watch");
 
         // ⛔ `B-333`, DX §20-6: a share is not a keep. Taking the share back
         // (*they may no longer read me*) leaves the conversation kept.
         share::withdraw_share(&writer, &me, &Share::conversation(&me, "ROOM", &chat, 0).id());
-        assert!(settle(|| conversation::taken_back(&peers, &me, "ROOM", &chat), true).await, "the share is gone");
+        assert!(settle(|| conversation::taken_back(&peers.folder_peer(&me), "ROOM", &chat), true).await, "the share is gone");
         assert!(
             page_kept_set(&peers, &me).iter().any(|k| k.subject == conversation_subject("ROOM", &chat)),
             "taking the share back must not stop keeping the conversation"
@@ -361,7 +362,7 @@ mod tests {
     async fn a_kept_catalog_is_reconciled_at_start_up_and_a_timer_pass_claims_nothing() {
         use crate::domain::apps::catalog::APP_APPLICATION_CATALOG_TYPE;
         use crate::domain::apps::foreign::CATALOG_KEY;
-        use crate::domain::content_site::foreign_cache::{held_hash, ForeignArtifact};
+        use crate::domain::content_site::foreign_cache::{held_hash_at, ForeignArtifact};
         use crate::domain::content_site::http_poll::fixture::{FixtureBinSource, PublishedFixture};
 
         let peers = Peers::new_direct();
@@ -380,11 +381,11 @@ mod tests {
         let mut duty = KeptCurrent::new(&port, page_extra_kinds());
         let art = ForeignArtifact::ApplicationCatalog { peer: publisher.clone() };
         let subject = app_catalog_subject(&publisher);
-        assert!(held_hash(&peers, &me, &art).hex().is_none(), "nothing is held before the start-up pass");
+        assert!(held_hash_at(&peers.folder_peer(&me), &art).hex().is_none(), "nothing is held before the start-up pass");
 
         // Start-up: the duty alone, no window.
         duty.plan(&port, 0.0).expect("the start-up pass is due").await;
-        assert_eq!(held_hash(&peers, &me, &art).hex(), Some(catalog.content_hash.to_hex()), "the catalog is held");
+        assert_eq!(held_hash_at(&peers.folder_peer(&me), &art).hex(), Some(catalog.content_hash.to_hex()), "the catalog is held");
         let s = duty.status()[&subject].clone();
         assert!(s.trigger == Trigger::Startup && s.looked && s.changed, "{s:?}");
 

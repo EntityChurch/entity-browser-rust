@@ -75,6 +75,7 @@ use entity_hash::Hash;
 use entity_store::{ContentStore, MemoryContentStore};
 
 use crate::domain::apps::assets::{self, AssetEntry};
+use crate::adapters::entity::writer_handle::WriterExt;
 
 /// The catalog key an app sets to `true` to get a workspace.
 pub const MANIFEST_KEY: &str = "x-workspace";
@@ -236,8 +237,8 @@ pub trait WorkStore {
     fn has(&self, path: &str) -> bool;
     /// Full tree paths bound under `prefix`.
     fn list(&self, prefix: &str) -> Vec<String>;
-    fn put(&self, path: &str, entity: Entity);
-    fn remove(&self, path: &str);
+    fn put_detached(&self, path: &str, entity: Entity);
+    fn remove_detached(&self, path: &str);
     /// Put bound on what was read: lands only while `path` is bound to
     /// `expected` (`None`: unbound). `Ok(false)` = it moved; nothing written (`B-184`).
     fn put_over(&self, path: &str, entity: Entity, expected: Option<Hash>) -> BoundWrite<'_>;
@@ -257,6 +258,8 @@ impl WorkStore for crate::adapters::entity::writer_handle::WriterHandle {
             crate::adapters::entity::writer_handle::WriterHandle::Worker { .. } => {
                 Err("this storage mode cannot hold working files (worker mode has no content store)".into())
             }
+            // The mark is for dispatches; the store is the inner arm's.
+            crate::adapters::entity::writer_handle::WriterHandle::OpenOnly(inner) => WorkStore::usable(&**inner),
         }
     }
     fn get(&self, path: &str) -> Option<Entity> {
@@ -265,6 +268,7 @@ impl WorkStore for crate::adapters::entity::writer_handle::WriterHandle {
             crate::adapters::entity::writer_handle::WriterHandle::Direct(ctx) => ctx.store().get(path),
             #[cfg(target_arch = "wasm32")]
             crate::adapters::entity::writer_handle::WriterHandle::Worker { .. } => None,
+            crate::adapters::entity::writer_handle::WriterHandle::OpenOnly(inner) => WorkStore::get(&**inner, path),
         }
     }
     fn has(&self, path: &str) -> bool {
@@ -275,6 +279,7 @@ impl WorkStore for crate::adapters::entity::writer_handle::WriterHandle {
             crate::adapters::entity::writer_handle::WriterHandle::Direct(ctx) => ctx.store().has(path),
             #[cfg(target_arch = "wasm32")]
             crate::adapters::entity::writer_handle::WriterHandle::Worker { .. } => false,
+            crate::adapters::entity::writer_handle::WriterHandle::OpenOnly(inner) => WorkStore::has(&**inner, path),
         }
     }
     fn list(&self, prefix: &str) -> Vec<String> {
@@ -282,13 +287,14 @@ impl WorkStore for crate::adapters::entity::writer_handle::WriterHandle {
             crate::adapters::entity::writer_handle::WriterHandle::Direct(ctx) => ctx.store().list(prefix).into_iter().map(|e| e.path).collect(),
             #[cfg(target_arch = "wasm32")]
             crate::adapters::entity::writer_handle::WriterHandle::Worker { .. } => Vec::new(),
+            crate::adapters::entity::writer_handle::WriterHandle::OpenOnly(inner) => WorkStore::list(&**inner, prefix),
         }
     }
-    fn put(&self, path: &str, entity: Entity) {
-        crate::adapters::entity::writer_handle::WriterHandle::put(self, path.to_string(), entity)
+    fn put_detached(&self, path: &str, entity: Entity) {
+        crate::adapters::entity::writer_handle::WriterExt::put_detached(self, path.to_string(), entity)
     }
-    fn remove(&self, path: &str) {
-        crate::adapters::entity::writer_handle::WriterHandle::remove(self, path.to_string())
+    fn remove_detached(&self, path: &str) {
+        crate::adapters::entity::writer_handle::WriterExt::remove_detached(self, path.to_string())
     }
     fn put_over(&self, path: &str, entity: Entity, expected: Option<Hash>) -> BoundWrite<'_> {
         let fut = crate::adapters::entity::writer_handle::WriterHandle::put_over(self, path.to_string(), entity, expected);
@@ -600,7 +606,7 @@ pub async fn save_expecting(
         if store.has(&full) {
             report.removed += 1;
         }
-        store.remove(&full);
+        store.remove_detached(&full);
     }
     Ok(report)
 }
@@ -624,7 +630,7 @@ async fn save_one(store: &dyn WorkStore, full: &str, p: &PutFile, bound: Option<
     let file = WorkFile { size: entry.size, mode: p.mode, mtime: p.mtime, blob: entry.blob };
     let version = version_of(&file);
     match bound {
-        None => store.put(full, file.to_entity()),
+        None => store.put_detached(full, file.to_entity()),
         Some(expected) => match store.put_over(full, file.to_entity(), expected).await {
             Ok(true) => {}
             Ok(false) => return Err(Refusal::Conflict),
@@ -673,10 +679,10 @@ mod tests {
         fn list(&self, prefix: &str) -> Vec<String> {
             self.tree.borrow().keys().filter(|k| k.starts_with(prefix)).cloned().collect()
         }
-        fn put(&self, path: &str, entity: Entity) {
+        fn put_detached(&self, path: &str, entity: Entity) {
             self.tree.borrow_mut().insert(path.to_string(), entity);
         }
-        fn remove(&self, path: &str) {
+        fn remove_detached(&self, path: &str) {
             self.tree.borrow_mut().remove(path);
         }
         fn put_over(&self, path: &str, entity: Entity, expected: Option<Hash>) -> BoundWrite<'_> {
@@ -814,7 +820,7 @@ mod tests {
     fn one_unreadable_file_is_reported_and_does_not_hide_the_others() {
         let s = MemStore::default();
         block_on(save(&s, P, &[file("good", 0o644, b"ok")], &[])).unwrap();
-        s.put(&format!("{P}bad"), Entity::new("app/something-else", to_ecf(&Value::Map(vec![]))).unwrap());
+        s.put_detached(&format!("{P}bad"), Entity::new("app/something-else", to_ecf(&Value::Map(vec![]))).unwrap());
         let (files, unreadable) = list(&s, P).unwrap();
         assert_eq!(files.len(), 1);
         assert_eq!(unreadable, ["bad"]);

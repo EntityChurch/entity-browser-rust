@@ -614,7 +614,7 @@ mod tests {
     fn an_app_asset_bundle_publishes_and_fetches_back_by_key() {
         use crate::domain::apps::assets::{read_bundle_dir, resolve_entry, AssetIndex, IngestedBundle};
         use crate::domain::apps::format::{AppBundle, AppCatalog, AppEntry};
-        use crate::domain::content_site::foreign_cache::{ensure_content, ensure_current, held_hash, Currency, ForeignArtifact};
+        use crate::domain::content_site::foreign_cache::{ensure_content, ensure_current, held_hash_at, Currency, ForeignArtifact};
         use crate::adapters::entity::peers::Peers;
 
         let root = std::env::temp_dir().join(format!("entity-browser-app-assets-{}", std::process::id()));
@@ -657,7 +657,7 @@ mod tests {
             bundle: "guest".into(),
         };
 
-        let fetched = block_on(ensure_current(&src, &writer, held_hash(&reader, &me, &what), origin, &what, entity_sdk::exchange::Trigger::Need));
+        let fetched = block_on(ensure_current(&src, &writer, held_hash_at(&reader.folder_peer(&me), &what), origin, &what, entity_sdk::exchange::Trigger::Need));
         let Currency::Fetched(ent) = fetched else { panic!("first read must fetch: {fetched:?}") };
         let index = AssetIndex::from_entity(&ent).unwrap();
         for key in ["kernel", "blobs/one"] {
@@ -671,13 +671,13 @@ mod tests {
 
         // Unchanged republish: the pointer does not move, nothing is fetched.
         publish(&src_dir);
-        let again = block_on(ensure_current(&src, &writer, held_hash(&reader, &me, &what), origin, &what, entity_sdk::exchange::Trigger::Need));
+        let again = block_on(ensure_current(&src, &writer, held_hash_at(&reader.folder_peer(&me), &what), origin, &what, entity_sdk::exchange::Trigger::Need));
         assert!(matches!(again, Currency::Unchanged), "an unchanged bundle must not move: {again:?}");
 
         // A changed file moves the one pointer, and the new bytes come back.
         fs::write(src_dir.join("blobs/one"), b"one, revised").unwrap();
         publish(&src_dir);
-        let moved = block_on(ensure_current(&src, &writer, held_hash(&reader, &me, &what), origin, &what, entity_sdk::exchange::Trigger::Need));
+        let moved = block_on(ensure_current(&src, &writer, held_hash_at(&reader.folder_peer(&me), &what), origin, &what, entity_sdk::exchange::Trigger::Need));
         let Currency::Fetched(ent) = moved else { panic!("a republished bundle must refetch: {moved:?}") };
         let index = AssetIndex::from_entity(&ent).unwrap();
         let entry = index.entries["blobs/one"];
@@ -700,7 +700,7 @@ mod tests {
     fn a_catalog_the_signed_root_no_longer_binds_is_unlisted_though_its_files_are_still_served() {
         use crate::adapters::entity::peers::Peers;
         use crate::domain::apps::format::{AppBundle, AppCatalog, AppEntry};
-        use crate::domain::content_site::foreign_cache::{ensure_current, held_hash, Currency, ForeignArtifact};
+        use crate::domain::content_site::foreign_cache::{ensure_current, held_hash_at, Currency, ForeignArtifact};
 
         let out = std::env::temp_dir().join(format!("entity-browser-b280-{}", std::process::id()));
         let _ = fs::remove_dir_all(&out);
@@ -722,7 +722,7 @@ mod tests {
         let me = reader.primary_peer_id().to_string();
         let writer = reader.writer_handle_for(&me).unwrap();
         let what = ForeignArtifact::AppCatalog { peer: publisher.clone(), set: "apps".into() };
-        let held = || held_hash(&reader, &me, &what);
+        let held = || held_hash_at(&reader.folder_peer(&me), &what);
 
         let got = block_on(ensure_current(&src, &writer, held(), origin, &what, entity_sdk::exchange::Trigger::Need));
         assert!(matches!(got, Currency::Fetched(_)), "the bound catalog is fetched: {got:?}");
@@ -771,7 +771,7 @@ mod tests {
     fn a_signed_root_that_answers_and_cannot_be_used_never_falls_back_to_the_pointer() {
         use crate::adapters::entity::peers::Peers;
         use crate::domain::apps::format::{AppBundle, AppCatalog, AppEntry};
-        use crate::domain::content_site::foreign_cache::{ensure_current, held_hash, Currency, ForeignArtifact};
+        use crate::domain::content_site::foreign_cache::{ensure_current, held_hash_at, Currency, ForeignArtifact};
         use crate::domain::content_site::http_poll::crack_pointer;
         use entity_sdk::exchange::{AttemptOutcome, Trigger};
 
@@ -801,7 +801,7 @@ mod tests {
         let writer = reader.writer_handle_for(&me).unwrap();
         let what = ForeignArtifact::AppCatalog { peer: publisher.clone(), set: "apps".into() };
         let ask = |src: &FsBinSource| {
-            block_on(ensure_current(src, &writer, held_hash(&reader, &me, &what), origin, &what, Trigger::Need))
+            block_on(ensure_current(src, &writer, held_hash_at(&reader.folder_peer(&me), &what), origin, &what, Trigger::Need))
         };
         let held_names = || {
             let e = reader.get_entity(&me, &what.store_path()).expect("the held catalog stands");

@@ -34,6 +34,7 @@ use crate::adapters::desktop::peer_display::{self, resolve_role};
 use crate::base::peer_mode::PeerMode;
 use crate::adapters::entity::peers::Peers;
 use crate::adapters::entity::writer_handle::WriterHandle;
+use crate::adapters::entity::writer_handle::WriterExt;
 
 /// Entity type name for hosted-peer registry records.
 pub const REGISTRY_ENTRY_TYPE: &str = "app/entity-browser/peer-registry-entry";
@@ -257,7 +258,7 @@ impl PeerRegistry {
             }
             let path =
                 app_paths::peer_registry_entry_path(app_paths::APP_ID, &self.system_peer_id, pid);
-            handle.put(path, entity);
+            handle.put_detached(path, entity);
             self.written.insert(pid.clone(), hash);
         }
 
@@ -271,7 +272,7 @@ impl PeerRegistry {
         for pid in stale {
             let path =
                 app_paths::peer_registry_entry_path(app_paths::APP_ID, &self.system_peer_id, &pid);
-            handle.remove(path);
+            handle.remove_detached(path);
             self.written.remove(&pid);
         }
     }

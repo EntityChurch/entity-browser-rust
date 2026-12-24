@@ -34,6 +34,8 @@
 use crate::app_paths::{self, APP_ID};
 use crate::domain::feed::Follow;
 use crate::adapters::entity::peers::{Peers, Rewrite};
+#[cfg(test)] // used only by this file's tests, through `use super::*`
+use crate::adapters::entity::writer_handle::WriterExt;
 
 /// Every peer this profile follows, **sorted by peer id** so a render is stable
 /// frame to frame.
@@ -320,7 +322,7 @@ mod tests {
         theirs.via = Some("theirs.example".into());
         let landed = theirs.to_entity().unwrap();
         let other = peers.writer_handle_for(&me).unwrap();
-        let raced = crate::adapters::entity::peers::race::between_read_and_write(move |path| other.put(path.to_string(), landed));
+        let raced = crate::adapters::entity::peers::race::between_read_and_write(move |path| other.put_detached(path.to_string(), landed));
 
         let outcome = follow_via(&peers, &me, &them, NOW, Some("mine.example"));
 

@@ -212,7 +212,7 @@ def main() -> int:
         print()
         print("  Re-encoding drops every field this build does not model, which moves")
         print("  the entity's address. If the value came from somebody else, that is a")
-        print("  defect: hold it in `Obtained<T>` (src/base/obtained.rs) and write")
+        print("  defect: hold it in `Obtained<T>` (entity_sdk_records::obtained, re-exported as base::obtained) and write")
         print("  `.entity()`, which answers with the author's own bytes.")
         print()
         print("  If the re-encode is DELIBERATE — we authored the value, or the write IS")

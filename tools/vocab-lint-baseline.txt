@@ -65,6 +65,10 @@
 #   any size does not FAIL §6.1's chunking MUST, it makes it UNREACHABLE, so no
 #   reproducible-publish check can see the path. That is why the G-PIN-4 asset
 #   row is incomparable and the joint fixture carries two roots.
+#   ⚠ 12-09 (h): the code that mints it moved to core-rust `bindings/sdk-conventions/site` (ours, `B-345`
+#   slice 3), so `spec vocab` lists the single-seat finding under core-rust and this lint no longer sees it;
+#   the row is gone from the bottom of this file for that reason alone. STILL OUR DEBT, as
+#   `app/feed/collection` is.
 #
 # app/feed/{entry,index-head,index-page,follow} — ✅ CLEARED 2026-09-14, BY THE
 #   OTHER SEAT, EXACTLY AS THESE FOUR ROWS PREDICTED. They read "they clear as
@@ -324,4 +328,3 @@
 #   ⚠ 12-09 (f): the code that emits it moved to core-rust `bindings/sdk-conventions/feed` (ours, `B-345`), so `spec vocab`
 #   now lists the single-seat finding under core-rust and this lint no longer sees it. STILL OUR DEBT.
 
-single-seat	app/site-asset

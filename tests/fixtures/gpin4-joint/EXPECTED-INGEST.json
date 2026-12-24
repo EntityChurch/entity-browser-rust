@@ -1,7 +1,7 @@
 {
   "_comment": "COMPUTED by entity-browser-rust's ingest from source/. Not hand-editable. This is OUR answer to G-PIN-4's first link, not the agreed one — a divergence here is routed, not corrected. See the module doc on src/probes/gpin4_joint_fixture.rs.",
   "bindings": {
-    "assets/figures/big.svg": "00e0660d3283ac6f307b7c1b0a301120e9a78eb53165f16318226c757cbfbfbf98",
+    "assets/figures/big.svg": "009beb861026c7e93976352ef73b4f789fedd7e6a83303743b25e0660680a346b1",
     "manifest": "0001924c4e9ab4a9a9cc190e924a5ff7753eadc7c6edaeb1d0ece9d453c3ee4bc0",
     "pages/glossary": "009d8f4fe08ace701b7bf66d062d066a8ad2a3b9e13a957feb245469a2db8db635",
     "pages/guide/advanced/internals": "0020069a583d4d77efea92510e1dd291a84397fa567f2bc8e0bb0cf537f276bd85",
@@ -17,14 +17,14 @@
         "media_type": "image/svg+xml",
         "name": "figures/big.svg",
         "payload": {
-          "blob": "005652fea807d0f639af9e98f83d68b901e5fcfefce1b3f90889a11286d9db6c5a",
+          "blob": "004194104a5f42c9c185240103fa8bcbc453f2e474edcfe6ecec2218b548d5d561",
           "tag": "pointer"
         }
       }
     ],
     "content": [
       {
-        "hash": "005652fea807d0f639af9e98f83d68b901e5fcfefce1b3f90889a11286d9db6c5a",
+        "hash": "004194104a5f42c9c185240103fa8bcbc453f2e474edcfe6ecec2218b548d5d561",
         "type": "system/content/blob"
       },
       {
@@ -122,6 +122,6 @@
     ]
   },
   "roots_are_split_because": "the asset row is now REPRODUCIBLE but not yet COMPARABLE, and those are different things. It was split because our asset was inline at any size, so §6.1's canonical chunking was bypassed rather than exercised and no reproducible-publish check could observe the path; that is fixed — the asset takes APP-CONVENTION-EMBED §3's pointer arm and `payload.blob` is 1 MiB-average FastCDC over the source bytes, which any conforming publisher reproduces. What remains is that entity-workbench-go does not model app/site-asset at all, so there is nothing on the other side to compare the row against. Compare site_root_pages until a second seat implements the type; compare site_root_full the day one does.",
-  "site_root_full": "00831d598e9778469b1a5eebb8722ec03ede68208ec0e82beaaee89b93de118180",
+  "site_root_full": "004c38183c090cbfd00745bab1c537539f792e53e2a4063504805bebb361771eb8",
   "site_root_pages": "00ce0a218eca26c0b7ede535e41fc262a1b0cf0603ace2dcc708a87c49c9ffb0f8"
 }

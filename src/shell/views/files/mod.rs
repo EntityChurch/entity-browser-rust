@@ -35,6 +35,8 @@
 //! round-trip and report `Superseded` forever (`entity_tree`'s trap, one window
 //! over). The last notice stays session-only too.
 
+use crate::adapters::entity::writer_handle::WriterExt;
+
 pub mod output;
 pub mod shared;
 pub mod upload;
@@ -1220,7 +1222,7 @@ impl FilesWindow {
                 description: None,
                 tags: Vec::new(),
             };
-            match crate::domain::apps::view::read_app(peers, &self.peer_id, &app.publisher, &entry) {
+            match crate::domain::apps::view::read_app(&peers.folder_peer(&self.peer_id), &app.publisher, &entry) {
                 Ok(v) => known.push((app, v.release.requests.opens.clone(), v.release.requests.folder_pick.is_some())),
                 Err(crate::domain::apps::view::ViewError::ReleaseMissing(_))
                     if app.origin.is_some() && !self.releases_failed.borrow().contains(&release_key(app, &hash)) =>
@@ -1313,7 +1315,7 @@ impl FilesWindow {
         if !crate::domain::apps::app_fs::grants_at(&grants, folder, at).any(|(k, g)| k == app_key && g.handle == handle) {
             return;
         }
-        crate::domain::apps::app_fs::FsTree::remove(&fs, crate::domain::apps::app_fs::grant_path(&self.peer_id, app_key, handle));
+        crate::domain::apps::app_fs::FsTree::remove_detached(&fs, crate::domain::apps::app_fs::grant_path(&self.peer_id, app_key, handle));
         tracing::info!(app = %app_key, "files: an app's permission taken back");
         self.say(FilesNotice::Info(crate::i18n::t("files.access_removed", &[("name", &name)])));
         self.watch.mark_dirty();
@@ -1344,8 +1346,8 @@ impl FilesWindow {
             .collect();
         let mode = if choice.edit { crate::domain::apps::app_fs::Mode::Write } else { crate::domain::apps::app_fs::Mode::Read };
         let grant = crate::domain::apps::app_fs::grant_for(&grants, folder, rel, crate::domain::apps::app_fs::Kind::File, mode, crate::domain::share::now_epoch_ms());
-        writer.put(crate::domain::apps::app_fs::grant_path(me, &app_key, &grant.handle), grant.to_entity()?);
-        writer.put(crate::domain::apps::app_fs::open_request_path(me, &app_key), crate::domain::apps::app_fs::open_request_entity(&grant.handle)?);
+        writer.put_detached(crate::domain::apps::app_fs::grant_path(me, &app_key, &grant.handle), grant.to_entity()?);
+        writer.put_detached(crate::domain::apps::app_fs::open_request_path(me, &app_key), crate::domain::apps::app_fs::open_request_entity(&grant.handle)?);
         // Remembered only from the declared list: a press under *Other apps* is
         // one try, not "the app for this ending" — it would put an app that never
         // said it reads `.ext` first in every later list.
@@ -1499,7 +1501,7 @@ impl FilesWindow {
                 // that landed in it a moment ago.
                 use crate::domain::apps::app_fs::FsTree;
                 for p in fs.list(&crate::domain::files::person_files::folder_prefix(&self.peer_id, id)) {
-                    fs.remove(p);
+                    fs.remove_detached(p);
                 }
                 if let Some(share) = self.folder_share(peers, id) {
                     crate::domain::share::withdraw_share(&fs.writer, &self.peer_id, &share.id());
@@ -1507,7 +1509,7 @@ impl FilesWindow {
                 // A deleted folder is pulled from nobody: its member records go
                 // with it (the share above was its other half).
                 for remote in crate::domain::files::folder_sync::members_of(peers, &self.peer_id, id) {
-                    fs.writer.remove(entity_sdk_files::members::member_path(&self.peer_id, id, &remote));
+                    WriterExt::remove_detached(&fs.writer, entity_sdk_files::members::member_path(&self.peer_id, id, &remote));
                 }
                 self.cwd.borrow_mut().clear();
                 self.say_saved(peers, crate::i18n::t("files.deleted", &[("name", &label)]));
@@ -1605,11 +1607,11 @@ impl FilesWindow {
             // unlisted, until storage reclaim exists (buildout item 21) — the
             // notice says so rather than promising a delete.
             FileRef::Kept { set, app, blob_hex } => {
-                writer.remove(app_paths_kept(&self.peer_id, set, app, blob_hex));
+                writer.remove_detached(app_paths_kept(&self.peer_id, set, app, blob_hex));
                 self.say_saved(peers, crate::i18n::t("files.removed_kept", &[]));
             }
             FileRef::Mine { blob_hex } => {
-                writer.remove(crate::app_paths::user_file_path(crate::app_paths::APP_ID, &self.peer_id, blob_hex));
+                writer.remove_detached(crate::app_paths::user_file_path(crate::app_paths::APP_ID, &self.peer_id, blob_hex));
                 self.say_saved(peers, crate::i18n::t("files.removed_kept", &[]));
             }
             // ⚠ **Unbind, not delete** — the same promise the arms above make,
@@ -1617,7 +1619,7 @@ impl FilesWindow {
             // store, unlisted, until storage reclaim exists. The convention is
             // explicit that *delete*, for a person's data, means unbind.
             FileRef::InFolder { folder, rel } => {
-                writer.remove(crate::domain::files::person_files::file_path(&self.peer_id, folder, rel));
+                writer.remove_detached(crate::domain::files::person_files::file_path(&self.peer_id, folder, rel));
                 self.say_saved(peers, crate::i18n::t("files.removed_kept", &[]));
             }
             FileRef::Backup { key, stamp } => {
@@ -2636,11 +2638,11 @@ impl crate::domain::apps::app_fs::FsTree for PeersFs<'_> {
     fn list(&self, prefix: &str) -> Vec<String> {
         self.peers.tree_listing(self.peer_id, prefix).into_iter().map(|e| e.path).collect()
     }
-    fn put(&self, path: String, entity: Entity) {
-        self.writer.put(path, entity)
+    fn put_detached(&self, path: String, entity: Entity) {
+        WriterExt::put_detached(&self.writer, path, entity)
     }
-    fn remove(&self, path: String) {
-        self.writer.remove(path)
+    fn remove_detached(&self, path: String) {
+        WriterExt::remove_detached(&self.writer, path)
     }
     fn remove_over(&self, path: String, expected: entity_hash::Hash) -> crate::domain::apps::app_fs::CreateFuture {
         crate::domain::apps::app_fs::FsTree::remove_over(&self.writer, path, expected)
@@ -2833,16 +2835,16 @@ pub(crate) async fn apply_folder_share(
         Ok(FolderShare::Publish(share)) => {
             for remote in share.grantees() {
                 if share.versions_for(remote) {
-                    writer.put(member(remote), entity_sdk_files::members::member_entity());
+                    writer.put_detached(member(remote), entity_sdk_files::members::member_entity());
                 } else {
-                    writer.remove(member(remote));
+                    writer.remove_detached(member(remote));
                 }
             }
             if verb == "drop" {
-                writer.remove(member(grantee));
+                writer.remove_detached(member(grantee));
             }
         }
-        Ok(FolderShare::Withdraw) => writer.remove(member(grantee)),
+        Ok(FolderShare::Withdraw) => writer.remove_detached(member(grantee)),
         Err(_) => {}
     }
     said
@@ -3617,7 +3619,7 @@ mod tests {
         let trip = seed_person_folder(&peers, &pid, "Trip", &[("a.txt", b"a"), ("b.txt", b"b")]);
         let writer = peers.writer_handle_for(&pid).unwrap();
         let grant = Grant { handle: "h1".into(), folder: trip.clone(), root: "a.txt".into(), kind: Kind::File, mode: Mode::Write, granted_at: 1 };
-        writer.put(grant_path(&pid, "pub-gone", "h1"), grant.to_entity().unwrap());
+        writer.put_detached(grant_path(&pid, "pub-gone", "h1"), grant.to_entity().unwrap());
         let mut w = FilesWindow::new(1, pid.clone());
         w.handle_action(&event(PLACE_EVENT, Place::MyFiles.key()), &peers);
         w.handle_action(&event(FOLDER_EVENT, &trip), &peers);
@@ -4102,7 +4104,7 @@ mod tests {
         let raced = crate::adapters::entity::peers::race::between_read_and_write(move |at| {
             let with_c = crate::domain::share::decode_share(&theirs, &p).unwrap().with_member("2KPeerC", 11).unwrap();
             let _ = &q;
-            other.put(at.to_string(), crate::domain::share::share_entity(&with_c).unwrap());
+            other.put_detached(at.to_string(), crate::domain::share::share_entity(&with_c).unwrap());
         });
         let said = apply_folder_share(&writer, &pid, &id, "Holiday", "add", "2KPeerB", Ok(read), 12).await;
         assert!(raced.fired(), "the write was never raced");

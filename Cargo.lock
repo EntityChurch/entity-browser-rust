@@ -775,8 +775,10 @@ dependencies = [
  "entity-sdk-files",
  "entity-sdk-files-handler",
  "entity-sdk-port",
+ "entity-sdk-program",
  "entity-sdk-published",
  "entity-sdk-records",
+ "entity-sdk-site",
  "entity-shell",
  "entity-signaling",
  "entity-store",
@@ -1446,7 +1448,9 @@ dependencies = [
  "entity-ecf",
  "entity-entity",
  "entity-handler",
+ "entity-hash",
  "entity-sdk",
+ "entity-store",
  "entity-wasm-worker-protocol",
  "entity-wasm-worker-proxy",
  "js-sys",
@@ -1564,6 +1568,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "entity-sdk-program"
+version = "0.11.0"
+dependencies = [
+ "ciborium",
+ "entity-ecf",
+ "entity-entity",
+ "serde_json",
+ "tracing",
+]
+
+[[package]]
 name = "entity-sdk-published"
 version = "0.11.0"
 dependencies = [
@@ -1590,6 +1605,19 @@ dependencies = [
  "entity-ecf",
  "entity-entity",
  "entity-hash",
+]
+
+[[package]]
+name = "entity-sdk-site"
+version = "0.11.0"
+dependencies = [
+ "ciborium",
+ "entity-crypto",
+ "entity-ecf",
+ "entity-entity",
+ "entity-hash",
+ "entity-sdk-files",
+ "entity-sdk-records",
 ]
 
 [[package]]

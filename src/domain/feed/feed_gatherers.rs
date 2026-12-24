@@ -43,11 +43,16 @@
 //! question — so it gets our own `app/state/*` type rather than a field
 //! smuggled into somebody else's schema.
 
+#[cfg(test)] // used only by this file's tests, through `use super::*`
+use crate::adapters::entity::writer_handle::WriterExt;
+
 #[cfg(test)] // the record's encoding moved with it; the tests here still build one by hand
 use entity_ecf::{text, to_ecf, uinteger, Value};
 
 use crate::app_paths::{self, APP_ID};
-use crate::adapters::entity::peers::{Peers, Rewrite};
+use crate::adapters::entity::peers::Rewrite;
+use entity_sdk_port::port::HostPeer;
+use crate::adapters::entity::port_write::PortWrite;
 
 // The record and its one reader live in `feed-host::gatherers` (B-324 4f).
 pub use entity_sdk_feed::gatherers::GathererRow;
@@ -58,8 +63,9 @@ use entity_sdk_feed::gatherers::GATHERER_TYPE;
 ///
 /// ⚠ **Read per call.** `tree_listing` is synchronous and answers from the
 /// per-prefix cache mirror; retaining the result in a model is AP41.
-pub fn list(peers: &Peers, our_peer_id: &str) -> Vec<GathererRow> {
-    entity_sdk_feed::gatherers::list(&peers.folder_peer(our_peer_id), our_peer_id)
+pub fn list(port: &dyn HostPeer) -> Vec<GathererRow> {
+    let our_peer_id = &port.peer_id();
+    entity_sdk_feed::gatherers::list(port, our_peer_id)
 }
 
 /// What happened when somebody added a gatherer.
@@ -89,7 +95,8 @@ pub enum AddOutcome {
 }
 
 /// Read other authors through `gatherer` from now on.
-pub fn add(peers: &Peers, our_peer_id: &str, gatherer: &str, since: u64) -> AddOutcome {
+pub fn add(port: &dyn HostPeer, gatherer: &str, since: u64) -> AddOutcome {
+    let our_peer_id = &port.peer_id();
     let gatherer = gatherer.trim();
     if gatherer.is_empty()
         || entity_crypto::PeerId::from(gatherer.to_string()).derive_public_key().is_none()
@@ -106,7 +113,7 @@ pub fn add(peers: &Peers, our_peer_id: &str, gatherer: &str, since: u64) -> AddO
     // ⛔ A create, never a presence check then a write (`B-184` item 4). ⚠ Bound:
     // a remove still being kept reads as *already a gatherer*, and then lands.
     let path = app_paths::feed_gatherer_path(APP_ID, our_peer_id, gatherer);
-    match peers.rewrite(our_peer_id, path, move |now| now.is_none().then(|| entity.clone())) {
+    match port.rewrite(path, move |now| now.is_none().then(|| entity.clone())) {
         Rewrite::Wrote | Rewrite::Sent => AddOutcome::Added,
         Rewrite::Left => AddOutcome::AlreadyAGatherer,
         Rewrite::NotYet => AddOutcome::NotYet,
@@ -117,14 +124,15 @@ pub fn add(peers: &Peers, our_peer_id: &str, gatherer: &str, since: u64) -> AddO
 /// Whether this profile reads through `gatherer`.
 /// `has_entity`, not a body read (B-161): a row still on disk is a gatherer.
 #[cfg(test)]
-pub fn is_gatherer(peers: &Peers, our_peer_id: &str, gatherer: &str) -> bool {
-    peers.has_entity(our_peer_id, &app_paths::feed_gatherer_path(APP_ID, our_peer_id, gatherer))
+pub fn is_gatherer(port: &dyn HostPeer, gatherer: &str) -> bool {
+    let our_peer_id = &port.peer_id();
+    port.hash_at(&app_paths::feed_gatherer_path(APP_ID, our_peer_id, gatherer)).is_some()
 }
 
 /// Stop reading through `gatherer`. Removing what is not there is not an error.
-pub fn remove(peers: &Peers, our_peer_id: &str, gatherer: &str) {
-    peers.seed_remove(
-        our_peer_id,
+pub fn remove(port: &dyn HostPeer, gatherer: &str) {
+    let our_peer_id = &port.peer_id();
+    port.seed_remove(
         app_paths::feed_gatherer_path(APP_ID, our_peer_id, gatherer),
     );
 }
@@ -141,15 +149,15 @@ pub fn remove(peers: &Peers, our_peer_id: &str, gatherer: &str) {
 /// empty-origin defect, which produced a 404 that read as *"this publisher has
 /// no feed"*. A dropped leg is honest; an invented one is a wrong answer.
 pub fn legs(
-    peers: &Peers,
-    our_peer_id: &str,
+    port: &dyn HostPeer,
 ) -> Vec<crate::domain::feed::feed_route::Gatherer> {
-    entity_sdk_feed::gatherers::routed(&peers.folder_peer(our_peer_id))
+    entity_sdk_feed::gatherers::routed(port)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::adapters::entity::peers::Peers;
 
     const NOW: u64 = 1_757_000_000_000;
 
@@ -167,9 +175,9 @@ mod tests {
         let theirs = (GathererRow { peer_id: g.clone(), since: 1 }).to_entity().unwrap();
         let other = peers.writer_handle_for(&me).unwrap();
         let landed = theirs.clone();
-        let raced = crate::adapters::entity::peers::race::between_read_and_write(move |path| other.put(path.to_string(), landed));
+        let raced = crate::adapters::entity::peers::race::between_read_and_write(move |path| other.put_detached(path.to_string(), landed));
 
-        let outcome = add(&peers, &me, &g, NOW);
+        let outcome = add(&peers.folder_peer(&me), &g, NOW);
 
         assert!(raced.fired(), "adding a gatherer is not bound to what it read (a presence check, then a blind write)");
         assert_eq!(outcome, AddOutcome::AlreadyAGatherer, "the row that landed meanwhile is the add");
@@ -187,18 +195,18 @@ mod tests {
     fn adding_a_gatherer_puts_them_in_the_list_and_removing_takes_them_out() {
         let (p, me) = peers();
         let g = peer_id(51);
-        assert_eq!(list(&p, &me).len(), 0, "a fresh profile reads through nobody");
+        assert_eq!(list(&p.folder_peer(&me)).len(), 0, "a fresh profile reads through nobody");
 
-        assert_eq!(add(&p, &me, &g, NOW), AddOutcome::Added);
-        let rows = list(&p, &me);
+        assert_eq!(add(&p.folder_peer(&me), &g, NOW), AddOutcome::Added);
+        let rows = list(&p.folder_peer(&me));
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].peer_id, g);
         assert_eq!(rows[0].since, NOW);
-        assert!(is_gatherer(&p, &me, &g));
+        assert!(is_gatherer(&p.folder_peer(&me), &g));
 
-        remove(&p, &me, &g);
-        assert_eq!(list(&p, &me).len(), 0);
-        assert!(!is_gatherer(&p, &me, &g));
+        remove(&p.folder_peer(&me), &g);
+        assert_eq!(list(&p.folder_peer(&me)).len(), 0);
+        assert!(!is_gatherer(&p.folder_peer(&me), &g));
     }
 
     /// Each refusal has its own word, and two of the four are not failures.
@@ -207,16 +215,16 @@ mod tests {
         let (p, me) = peers();
         let g = peer_id(52);
 
-        assert_eq!(add(&p, &me, "", NOW), AddOutcome::NotAPeerId);
+        assert_eq!(add(&p.folder_peer(&me), "", NOW), AddOutcome::NotAPeerId);
         assert_eq!(
-            add(&p, &me, "not-a-peer-id", NOW),
+            add(&p.folder_peer(&me), "not-a-peer-id", NOW),
             AddOutcome::NotAPeerId,
             "a gatherer whose tree cannot be pinned can never be verified"
         );
-        assert_eq!(add(&p, &me, &me, NOW), AddOutcome::ThatIsYou);
-        assert_eq!(add(&p, &me, &g, NOW), AddOutcome::Added);
-        assert_eq!(add(&p, &me, &g, NOW + 1), AddOutcome::AlreadyAGatherer);
-        assert_eq!(list(&p, &me)[0].since, NOW, "a second press is not an edit");
+        assert_eq!(add(&p.folder_peer(&me), &me, NOW), AddOutcome::ThatIsYou);
+        assert_eq!(add(&p.folder_peer(&me), &g, NOW), AddOutcome::Added);
+        assert_eq!(add(&p.folder_peer(&me), &g, NOW + 1), AddOutcome::AlreadyAGatherer);
+        assert_eq!(list(&p.folder_peer(&me))[0].since, NOW, "a second press is not an edit");
     }
 
     /// ⛔ **A gatherer with no registered origin contributes no leg.**
@@ -230,11 +238,11 @@ mod tests {
         let (p, me) = peers();
         let routed = peer_id(53);
         let unrouted = peer_id(54);
-        assert_eq!(add(&p, &me, &routed, NOW), AddOutcome::Added);
-        assert_eq!(add(&p, &me, &unrouted, NOW), AddOutcome::Added);
+        assert_eq!(add(&p.folder_peer(&me), &routed, NOW), AddOutcome::Added);
+        assert_eq!(add(&p.folder_peer(&me), &unrouted, NOW), AddOutcome::Added);
 
-        assert_eq!(list(&p, &me).len(), 2, "both are in the durable list");
-        assert!(legs(&p, &me).is_empty(), "neither has an origin yet");
+        assert_eq!(list(&p.folder_peer(&me)).len(), 2, "both are in the durable list");
+        assert!(legs(&p.folder_peer(&me)).is_empty(), "neither has an origin yet");
 
         crate::domain::content_site::origins::set_origin(
             &p,
@@ -242,7 +250,7 @@ mod tests {
             &routed,
             "http://gatherer.example",
         );
-        let legs = legs(&p, &me);
+        let legs = legs(&p.folder_peer(&me));
         assert_eq!(legs.len(), 1, "only the one we can reach");
         assert_eq!(legs[0].peer_id, routed);
         assert_eq!(legs[0].origin, "http://gatherer.example");
@@ -255,7 +263,7 @@ mod tests {
     fn an_undecodable_row_is_skipped_and_the_rest_of_the_list_survives() {
         let (p, me) = peers();
         let good = peer_id(55);
-        assert_eq!(add(&p, &me, &good, NOW), AddOutcome::Added);
+        assert_eq!(add(&p.folder_peer(&me), &good, NOW), AddOutcome::Added);
 
         // A *follow* record, parked at a gatherer-shaped key. Deliberately a
         // real neighbouring type rather than junk: the two registries are one
@@ -268,7 +276,7 @@ mod tests {
             follow,
         );
 
-        let rows = list(&p, &me);
+        let rows = list(&p.folder_peer(&me));
         assert_eq!(rows.len(), 1, "the follow record is skipped, not adopted");
         assert_eq!(rows[0].peer_id, good);
     }

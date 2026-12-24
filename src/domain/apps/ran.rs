@@ -22,7 +22,9 @@
 //! function of `{publisher, id}` only, so two publishers' apps with one id are
 //! two records (R1), and no key changes while the app stays the same app (R12).
 
-use crate::adapters::entity::peers::{Peers, Rewrite};
+use entity_sdk_port::port::HostPeer;
+use crate::adapters::entity::port_write::PortWrite;
+use crate::adapters::entity::peers::Rewrite;
 use crate::app_paths::{self, APP_ID};
 use entity_entity::Entity;
 
@@ -73,15 +75,16 @@ impl Ran {
 ///
 /// ⚠ A row whose body does not hash to its own key is skipped — the key is
 /// what [`remove`] deletes, so the two must agree.
-pub fn list(peers: &Peers, me: &str) -> Vec<Ran> {
+pub fn list(port: &dyn HostPeer) -> Vec<Ran> {
+    let me = &port.peer_id();
     let prefix = app_paths::app_ran_prefix(APP_ID, me);
     let mut out: std::collections::BTreeMap<String, Ran> = std::collections::BTreeMap::new();
-    for entry in peers.tree_listing(me, &prefix) {
+    for entry in port.list(&prefix) {
         let Some(key) = entry.path.strip_prefix(&prefix).map(|r| r.trim_start_matches('/')) else { continue };
         if key.is_empty() || key.contains('/') {
             continue;
         }
-        let Some(ran) = peers.get_entity(me, &entry.path).and_then(|e| Ran::from_entity(&e)) else { continue };
+        let Some(ran) = port.read(&entry.path).entity().and_then(|e| Ran::from_entity(&e)) else { continue };
         if ran.state_key() == key {
             out.insert(key.to_string(), ran);
         }
@@ -96,40 +99,43 @@ pub fn has(ran: &[Ran], publisher: &str, id: &str) -> bool {
 
 /// Record that the person ran `{publisher, id}`. A create, never a write over
 /// a row that is there (`B-184` item 4): the first run's time stands.
-pub fn record(peers: &Peers, me: &str, publisher: &str, id: &str, now: u64) -> Rewrite {
+pub fn record(port: &dyn HostPeer, publisher: &str, id: &str, now: u64) -> Rewrite {
+    let me = &port.peer_id();
     let ran = Ran { publisher: publisher.to_string(), id: id.to_string(), first: now };
     let path = app_paths::app_ran_path(APP_ID, me, &ran.state_key());
     let Ok(entity) = ran.to_entity() else { return Rewrite::Refused };
-    peers.rewrite(me, path, move |now| now.is_none().then(|| entity.clone()))
+    port.rewrite(path, move |now| now.is_none().then(|| entity.clone()))
 }
 
 /// *Remove from My apps*: the record only. The publisher's bytes are a cache
 /// and stay; the person's saves and files are never touched (§2.5's removal
 /// table).
-pub fn remove(peers: &Peers, me: &str, publisher: &str, id: &str) {
+pub fn remove(port: &dyn HostPeer, publisher: &str, id: &str) {
+    let me = &port.peer_id();
     let key = crate::domain::apps::identity::state_key_segment(publisher, id);
-    peers.seed_remove(me, app_paths::app_ran_path(APP_ID, me, &key));
+    port.seed_remove(app_paths::app_ran_path(APP_ID, me, &key));
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::adapters::entity::peers::Peers;
 
     #[tokio::test]
     async fn record_list_remove_round_trip_and_the_first_run_stands() {
         let peers = Peers::new_direct();
         let me = peers.primary_peer_id().to_string();
-        assert!(list(&peers, &me).is_empty());
-        assert!(matches!(record(&peers, &me, "2KPubA", "chess", 7), Rewrite::Wrote | Rewrite::Sent));
-        assert_eq!(record(&peers, &me, "2KPubA", "chess", 9), Rewrite::Left, "a second run writes nothing");
+        assert!(list(&peers.folder_peer(&me)).is_empty());
+        assert!(matches!(record(&peers.folder_peer(&me), "2KPubA", "chess", 7), Rewrite::Wrote | Rewrite::Sent));
+        assert_eq!(record(&peers.folder_peer(&me), "2KPubA", "chess", 9), Rewrite::Left, "a second run writes nothing");
         // R1: the same id from another publisher is another app.
-        record(&peers, &me, "2KPubB", "chess", 11);
-        let ran = list(&peers, &me);
+        record(&peers.folder_peer(&me), "2KPubB", "chess", 11);
+        let ran = list(&peers.folder_peer(&me));
         assert_eq!(ran.len(), 2, "{ran:?}");
         assert!(has(&ran, "2KPubA", "chess") && has(&ran, "2KPubB", "chess"));
         assert_eq!(ran.iter().find(|r| r.publisher == "2KPubA").map(|r| r.first), Some(7), "the first run's time stands");
-        remove(&peers, &me, "2KPubA", "chess");
-        let ran = list(&peers, &me);
+        remove(&peers.folder_peer(&me), "2KPubA", "chess");
+        let ran = list(&peers.folder_peer(&me));
         assert!(!has(&ran, "2KPubA", "chess") && has(&ran, "2KPubB", "chess"), "remove takes one app: {ran:?}");
     }
 
@@ -143,7 +149,7 @@ mod tests {
         peers.seed_write(&me, app_paths::app_ran_path(APP_ID, &me, "war-0000000000000000"), liar);
         let honest = Ran { publisher: "2KPubA".into(), id: "go".into(), first: 1 };
         peers.seed_write(&me, app_paths::app_ran_path(APP_ID, &me, &honest.state_key()), honest.to_entity().unwrap());
-        assert_eq!(list(&peers, &me), vec![honest]);
+        assert_eq!(list(&peers.folder_peer(&me)), vec![honest]);
     }
 
     #[test]

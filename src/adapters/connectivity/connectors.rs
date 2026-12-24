@@ -83,6 +83,8 @@ use entity_entity::Entity;
 use crate::app_paths;
 use crate::adapters::entity::peers::{Peers, Rewrite};
 use crate::base::webrtc::{resolve_webrtc_provisioning, WebRtcProvisioning};
+#[cfg(test)] // used only by this file's tests, through `use super::*`
+use crate::adapters::entity::writer_handle::WriterExt;
 
 /// Entity type for a persisted connector.
 pub const CONNECTOR_TYPE: &str = "app/state/connector";
@@ -2441,7 +2443,7 @@ pub(crate) mod tests {
         let other = peers.writer_handle_for(&me).unwrap();
         let raced = crate::adapters::entity::peers::race::between_read_and_write(move |path| {
             let theirs = Connector { ice_advertised: "stun:node.example:3478".into(), ..conn("2KNode", "ws://node:1") };
-            other.put(path.to_string(), connector_to_entity(&theirs));
+            other.put_detached(path.to_string(), connector_to_entity(&theirs));
         });
         add_connector(&peers, &me, &Connector { label: "home".into(), ..conn("2KNode", "ws://node:1") }).unwrap();
         assert!(raced.fired(), "the add's write is not bound to what it read");
@@ -2459,7 +2461,7 @@ pub(crate) mod tests {
         let me = peers.primary_peer_id().to_string();
         let other = peers.writer_handle_for(&me).unwrap();
         let sel = app_paths::connector_selection_path(app_paths::APP_ID, &me);
-        let raced = crate::adapters::entity::peers::race::between_read_and_write(move |_| other.put(sel, selection_to_entity("2KTheirs")));
+        let raced = crate::adapters::entity::peers::race::between_read_and_write(move |_| other.put_detached(sel, selection_to_entity("2KTheirs")));
         add_connector(&peers, &me, &conn("2KMine", "ws://mine:1")).unwrap();
         assert!(raced.fired(), "the add's writes are not bound to what it read");
         assert_eq!(selection_marker(&peers, &me).as_deref(), Some("2KTheirs"), "a first add took over a selection made meanwhile");
@@ -2512,7 +2514,7 @@ pub(crate) mod tests {
         assert_eq!(selection_marker(&peers, &me).as_deref(), Some("2KFirst"));
         let other = peers.writer_handle_for(&me).unwrap();
         let sel = app_paths::connector_selection_path(app_paths::APP_ID, &me);
-        let raced = crate::adapters::entity::peers::race::between_read_and_write(move |_| other.put(sel, selection_to_entity("2KSecond")));
+        let raced = crate::adapters::entity::peers::race::between_read_and_write(move |_| other.put_detached(sel, selection_to_entity("2KSecond")));
         remove_connector(&peers, &me, "2KFirst");
         assert!(raced.fired(), "the selection's remove is not bound to what it read");
         settle(|| read_connectors(&peers, &me).len() == 1).await;

@@ -18,10 +18,12 @@
 //! post-sync affordance, deliberately not on this path** (it would force
 //! "sync the whole site to query").
 
+use entity_sdk_port::port::HostPeer;
 use std::collections::BTreeMap;
 
 use super::paths;
 use crate::adapters::entity::peers::Peers;
+use crate::adapters::entity::writer_handle::WriterExt;
 
 /// One immediate child under a pages prefix — what a sidebar / tree-nav /
 /// the offline-sync walk consumes. Body-free: we know the name and
@@ -131,9 +133,9 @@ pub fn children_from_slugs(slugs: &[String], under: &str) -> Vec<ChildEntry> {
 /// **subscribed** prefixes, so a consumer must observe
 /// [`paths::sites_prefix`] for this to be non-empty
 /// (`feedback_worker_cache_get_needs_subscription`). Returns sorted, deduped.
-pub fn list_sites(peers: &Peers, peer_id: &str) -> Vec<String> {
-    // Owned sites: scan `peer_id`'s OWN store under its own `sites/` prefix.
-    sites_under(peers, peer_id, peer_id)
+pub fn list_sites(port: &dyn HostPeer) -> Vec<String> {
+    // Owned sites: scan the port's OWN store under its own `sites/` prefix.
+    sites_under(port, &port.peer_id())
 }
 
 /// Scan `selector`'s store for the site ids under `site_peer`'s `sites/`
@@ -142,10 +144,10 @@ pub fn list_sites(peers: &Peers, peer_id: &str) -> Vec<String> {
 /// store, so `selector = me`, `site_peer = foreign` (the §2 selector/path
 /// split). Body-free index scan; arm-aware via [`Peers::tree_listing`] (Worker
 /// arm: the reader must observe the prefix). Sorted, deduped.
-fn sites_under(peers: &Peers, selector: &str, site_peer: &str) -> Vec<String> {
+fn sites_under(port: &dyn HostPeer, site_peer: &str) -> Vec<String> {
     let prefix = paths::sites_prefix(site_peer);
     let mut ids: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
-    for entry in peers.tree_listing(selector, &prefix) {
+    for entry in port.list(&prefix) {
         let Some(rest) = entry.path.strip_prefix(&prefix) else {
             continue;
         };
@@ -175,11 +177,11 @@ fn sites_under(peers: &Peers, selector: &str, site_peer: &str) -> Vec<String> {
 /// + each foreign `sites/` prefix (the overlay/window factories do).
 pub fn scan_local_sites(peers: &Peers, me: &str) -> Vec<SiteRef> {
     let mut out: std::collections::BTreeSet<SiteRef> = std::collections::BTreeSet::new();
-    for site in sites_under(peers, me, me) {
+    for site in sites_under(&peers.folder_peer(me), me) {
         out.insert(SiteRef { peer: me.to_string(), site, owned: true });
     }
     for (foreign, _origin) in crate::domain::content_site::origins::list_origins(peers, me) {
-        for site in sites_under(peers, me, &foreign) {
+        for site in sites_under(&peers.folder_peer(me), &foreign) {
             out.insert(SiteRef { peer: foreign.clone(), site, owned: false });
         }
     }
@@ -363,7 +365,7 @@ pub fn refresh_site_index(peers: &Peers, me: &str) {
                     me = %me, sites = refs.len(), matches = results.matches.len(),
                     "refresh_site_index: writing site index"
                 );
-                writer.put(path, site_index_entity(&refs));
+                writer.put_detached(path, site_index_entity(&refs));
             }
             Err(e) => tracing::warn!(
                 me = %me, error = %e,
@@ -385,7 +387,7 @@ pub fn refresh_site_index(peers: &Peers, me: &str) {
     let task = async move {
         if let Ok(results) = query_fut.await {
             let path = crate::app_paths::site_index_path(crate::app_paths::APP_ID, &me);
-            writer.put(path, site_index_entity(&site_refs_from_query(&results, &me)));
+            writer.put_detached(path, site_index_entity(&site_refs_from_query(&results, &me)));
         }
     };
     // The frontend runs natively only under test (the native binary is a stub),
@@ -505,7 +507,7 @@ pub fn warm_peer_sites(peers: &Peers, me: &str, targets: Vec<(String, String)>, 
         .filter(|r| !r.owned)
         .map(|r| ForeignArtifact::Manifest { peer: r.peer, site: r.site })
         .collect();
-    let held = foreign_cache::held_set(peers, me, &held_artifacts);
+    let held = foreign_cache::held_set(&peers.folder_peer(me), &held_artifacts);
     let me = me.to_string();
     wasm_bindgen_futures::spawn_local(async move {
         for (peer, origin) in targets {
@@ -544,7 +546,7 @@ pub fn warm_peer_sites(peers: &Peers, me: &str, targets: Vec<(String, String)>, 
                             &manifest,
                             js_sys::Date::now() as u64,
                         ) {
-                            writer.put(path, entity);
+                            writer.put_detached(path, entity);
                         }
                         fetched += 1;
                     }
@@ -577,7 +579,7 @@ pub fn warm_peer_sites(peers: &Peers, me: &str, targets: Vec<(String, String)>, 
                             pinned_root_hash: pin.hex().unwrap_or_default(),
                             source_transport: origin.clone(),
                         };
-                        writer.put(
+                        writer.put_detached(
                             crate::domain::content_site::cache::provenance_path(&me, &peer, site),
                             prov.to_entity(),
                         );
@@ -635,7 +637,7 @@ mod tests {
     fn lazy_discovery_lists_one_level_at_a_time() {
         let peers = Peers::new_direct();
         let pid = peers.primary_peer_id().to_string();
-        ensure_demo_site(&peers, &pid);
+        ensure_demo_site(&peers.folder_peer(&pid));
 
         // Top level of the site's pages — Home/About/Theory + the Guide section.
         let top = list_child_pages(&peers, &pid, DEMO_SITE_ID, "");
@@ -692,7 +694,7 @@ mod tests {
         // identical to a local one. Drive both off the demo site.
         let peers = Peers::new_direct();
         let pid = peers.primary_peer_id().to_string();
-        ensure_demo_site(&peers, &pid);
+        ensure_demo_site(&peers.folder_peer(&pid));
 
         // The flat slug set is what a static `pages.list` carries.
         let slugs: Vec<String> = read_demo_slugs(&peers, &pid);
@@ -715,7 +717,7 @@ mod tests {
     /// Read every page slug of the demo site (the data a static `pages.list`
     /// would carry) via the recursive reader.
     fn read_demo_slugs(peers: &Peers, pid: &str) -> Vec<String> {
-        crate::domain::content_site::read::read_site(peers, pid, DEMO_SITE_ID)
+        crate::domain::content_site::read::read_site(&peers.folder_peer(pid), DEMO_SITE_ID)
             .expect("demo reads")
             .pages
             .into_iter()
@@ -731,7 +733,7 @@ mod tests {
         let me = peers.primary_peer_id().to_string();
 
         // Owned site: /{me}/sites/{DEMO}/manifest (+ pages).
-        ensure_demo_site(&peers, &me);
+        ensure_demo_site(&peers.folder_peer(&me));
 
         // Cached foreign site: a foreign manifest written at its NATURAL path in
         // MY store (what the P1 write-through does), under a real foreign id.
@@ -782,7 +784,7 @@ mod tests {
     async fn refresh_site_index_materializes_owned_and_cached_for_sync_readers() {
         let peers = Peers::new_direct();
         let me = peers.primary_peer_id().to_string();
-        ensure_demo_site(&peers, &me);
+        ensure_demo_site(&peers.folder_peer(&me));
         let foreign = Peers::new_direct().primary_peer_id().to_string();
         peers.seed_write(
             &me,
@@ -816,7 +818,7 @@ mod tests {
         // rail's other source, unioned with the (here-empty) index.
         let peers = Peers::new_direct();
         let me = peers.primary_peer_id().to_string();
-        ensure_demo_site(&peers, &me);
+        ensure_demo_site(&peers.folder_peer(&me));
         let foreign = Peers::new_direct().primary_peer_id().to_string();
         // Cached foreign manifest in MY store + its registered origin (the
         // write-through always records one; the scan keys off the origins
@@ -853,7 +855,7 @@ mod tests {
         // the (here-empty) index with the direct scan.
         let peers = Peers::new_direct();
         let me = peers.primary_peer_id().to_string();
-        ensure_demo_site(&peers, &me);
+        ensure_demo_site(&peers.folder_peer(&me));
         let foreign = Peers::new_direct().primary_peer_id().to_string();
         peers.seed_write(
             &me,
@@ -941,9 +943,9 @@ mod tests {
         let peers = Peers::new_direct();
         let pid = peers.primary_peer_id().to_string();
         // Empty before any site is seeded.
-        assert!(list_sites(&peers, &pid).is_empty());
-        ensure_demo_site(&peers, &pid);
-        let sites = list_sites(&peers, &pid);
+        assert!(list_sites(&peers.folder_peer(&pid)).is_empty());
+        ensure_demo_site(&peers.folder_peer(&pid));
+        let sites = list_sites(&peers.folder_peer(&pid));
         assert!(sites.contains(&DEMO_SITE_ID.to_string()), "sites: {sites:?}");
         // No page-level segments leak in — only the site id.
         assert!(!sites.iter().any(|s| s.contains('/')), "site ids only: {sites:?}");

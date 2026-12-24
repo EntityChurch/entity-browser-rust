@@ -37,6 +37,7 @@ use crate::adapters::entity::dispatch_handle::DispatchHandle;
 use crate::domain::files::file_offer::{self, FileOffer, OfferSource};
 use crate::base::bytes::MAX_OFFER_BYTES;
 use entity_hash::Hash;
+use crate::adapters::entity::writer_handle::WriterExt;
 
 /// Entity type of a kept file's manifest — our namespace, not an offer's type.
 pub const KEPT_TYPE: &str = "app/entity-browser/app-file";
@@ -135,7 +136,7 @@ pub async fn take_back_app_offers(
         if read_bytes(dispatch, &kept.blob).await? != raw {
             return Err(format!("the private copy of {} did not read back identically; left it offered", offer.name));
         }
-        writer.remove(offer_path(APP_ID, &pid, &offer.id()));
+        writer.remove_detached(offer_path(APP_ID, &pid, &offer.id()));
         moved += 1;
     }
     Ok(moved)
@@ -191,7 +192,7 @@ pub async fn move_to_app_output(
             placed.rel
         }
     };
-    writer.remove(app_file_path(APP_ID, &file.from, &src.set, &src.app, &file.id()));
+    writer.remove_detached(app_file_path(APP_ID, &file.from, &src.set, &src.app, &file.id()));
     Ok(rel)
 }
 

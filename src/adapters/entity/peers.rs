@@ -226,11 +226,16 @@ impl Sdk {
         }
     }
 
-    /// [`Peers::read_for_write`]'s per-arm answer. Direct: the store's four
-    /// answers. Worker: the mirror's five, through [`write_base_of_mirror`].
+    /// [`Peers::read_for_write`]'s per-arm answer. Direct: **B's own body**,
+    /// [`entity_sdk_port::port::DirectPeer`]'s, which tells *nothing bound* from
+    /// *bound, body not held* (`B-349`); a peer this SDK does not hold is
+    /// *could not look*. Worker: the mirror's five, through [`write_base_of_mirror`].
     pub fn write_base(&self, peer_id: &str, path: &str) -> WriteBase {
+        use entity_sdk_port::port::HostPeer;
         match self {
-            Sdk::Direct(_) => write_base_of_held(self.entity_read(peer_id, path), path),
+            Sdk::Direct(pm) => pm
+                .peer_context_arc(peer_id)
+                .map_or(WriteBase::NotYet, |ctx| entity_sdk_port::port::DirectPeer::new(ctx).read_for_write(path)),
             #[cfg(target_arch = "wasm32")]
             Sdk::Worker(w) => write_base_of_mirror(w.cache_read(path), path),
         }
@@ -474,7 +479,7 @@ impl Sdk {
     }
 
     /// Fire-and-forget remove. Direct arm: the dispatched remove, through
-    /// [`crate::adapters::entity::writer_handle::WriterHandle::remove`].
+    /// [`crate::adapters::entity::writer_handle::WriterHandle::remove_detached`].
     /// Worker arm spawns an async `proxy.remove(...)`. Like
     /// `dispatch_write`, the consumer learns the outcome via the next
     /// subscription event / cache read, not from a return value.
@@ -483,7 +488,7 @@ impl Sdk {
         match self {
             Sdk::Direct(pm) => {
                 if let Some(ctx) = pm.sdk().peer_arc(peer_id) {
-                    crate::adapters::entity::writer_handle::WriterHandle::Direct(ctx).remove(path);
+                    crate::adapters::entity::writer_handle::WriterHandle::Direct(ctx).remove_detached(path);
                 }
             }
             #[cfg(target_arch = "wasm32")]
@@ -1321,261 +1326,18 @@ impl std::fmt::Display for UnknownPeer {
     }
 }
 
-/// [`Peers::read_for_write`]'s answer: what a write derived from a read may
-/// build on.
-#[derive(Debug)]
-pub enum WriteBase {
-    /// It is here, read.
-    Here(Entity),
-    /// Nothing is bound there: a default or a create is the right write.
-    Absent,
-    /// ⛔ Held, and not read yet (or unreadable). **Write nothing.**
-    NotYet,
-}
+/// [`Peers::read_for_write`]'s answer: the port's, since `B-345` phase 2 put
+/// the question on [`entity_sdk_port::port::HostPeer::read_for_write`].
+pub use entity_sdk_port::port::WriteBase;
 
-/// How many times [`Peers::rewrite`] writes before it refuses. Each retry
-/// follows a write that landed between its read and its put. Three in a row
-/// is a writer that keeps moving the path, and it is said, not out-raced.
-pub const REWRITE_ATTEMPTS: usize = 3;
-
-/// [`Peers::rewrite`]'s answer.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Rewrite {
-    /// Written over what was read and kept: the store answered in the pass
-    /// (a native store). Readable now.
-    Wrote,
-    /// `derive` saw what is there and asked for nothing.
-    Left,
-    /// ⛔ Held and not read yet: nothing derived, nothing written.
-    NotYet,
-    /// Sent bound to what was read: Worker, and Direct on IndexedDB, where a
-    /// write is kept before it is seen (`B-178` step 5). Its answer, and any
-    /// re-apply, is in flight, and a refusal is logged there.
-    Sent,
-    /// ⛔ Refused (logged): the path kept moving, could not be re-read, or the
-    /// store refused the write. Nothing was written over anything.
-    Refused,
-}
-
-/// ⭐ **A second writer between a read and its write, on demand** — the seam
-/// every `B-178` site's red-first row races its PRODUCTION code through.
+/// ⭐ **The one write engine is the SDK's** (`entity_sdk_port::write`, core-rust `-09-h` step 1):
+/// the bound-write loop, its answers, and the race seam a `B-178` row drives it through.
+pub use entity_sdk_port::write::{change_from, rewrite_awaited, Change, Rewrite};
 #[cfg(test)]
-pub(crate) mod race {
-    use std::cell::RefCell;
-
-    type Between = Option<Box<dyn FnOnce(&str)>>;
-
-    thread_local! {
-        static BETWEEN: RefCell<Between> = RefCell::new(None);
-    }
-
-    /// Run `f` once, after the next [`super::Peers::rewrite`] on this thread
-    /// has read and derived and before it writes. `f` gets the path.
-    ///
-    /// ⛔ **Assert [`Raced::fired`].** A site that writes blind never reaches
-    /// the seam, and its row would pass without having raced anything.
-    pub fn between_read_and_write(f: impl FnOnce(&str) + 'static) -> Raced {
-        let fired = std::rc::Rc::new(std::cell::Cell::new(false));
-        let mark = fired.clone();
-        BETWEEN.with(|b| {
-            *b.borrow_mut() = Some(Box::new(move |path: &str| {
-                mark.set(true);
-                f(path)
-            }))
-        });
-        Raced(fired)
-    }
-
-    /// Whether the race ran. See [`between_read_and_write`].
-    pub struct Raced(std::rc::Rc<std::cell::Cell<bool>>);
-
-    impl Raced {
-        pub fn fired(&self) -> bool {
-            self.0.get()
-        }
-    }
-
-    pub(crate) fn fire(path: &str) {
-        if let Some(f) = BETWEEN.with(|b| b.borrow_mut().take()) {
-            f(path);
-        }
-    }
-}
-
-/// A bound write's future, polled once in the pass: a native store answers
-/// there. Otherwise it is spawned and answered [`Rewrite::Sent`], numbered
-/// before this returns so a save mark taken after the call waits for it
-/// (`writer_handle::fence`). `then` runs only on [`Rewrite::Wrote`].
-fn poll_or_spawn(
-    fut: std::pin::Pin<Box<dyn std::future::Future<Output = Rewrite>>>,
-    then: impl FnOnce() + 'static,
-) -> Rewrite {
-    let mut fut = Box::pin(async move {
-        let done = fut.await;
-        if done == Rewrite::Wrote {
-            then();
-        }
-        done
-    });
-    let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
-    match std::future::Future::poll(fut.as_mut(), &mut cx) {
-        std::task::Poll::Ready(done) => done,
-        std::task::Poll::Pending => {
-            use crate::adapters::entity::writer_handle::fence;
-            let id = fence::begin();
-            let spawned = entity_sdk_port::spawn::spawn_pending(Box::pin(async move {
-                let done = fut.await;
-                fence::end(id, done != Rewrite::Refused);
-            }));
-            if !spawned {
-                // Native, and no spawner on this thread: the write was dropped.
-                // Answered as REFUSED, so a save mark taken after this cannot
-                // report it kept (it used to be left un-numbered).
-                fence::end(id, false);
-                tracing::error!("rewrite: a native store pended on a write and no spawner is installed; it was not completed");
-            }
-            Rewrite::Sent
-        }
-    }
-}
-
-/// ⭐ [`Peers::rewrite`] for a spawned flow that holds a writer and no
-/// `&Peers`. The first read is awaited (`load_at`), so there is no `NotYet`:
-/// a read that fails is `Refused`. Everything after is the same loop.
-pub async fn rewrite_awaited<F>(writer: crate::adapters::entity::writer_handle::WriterHandle, path: String, derive: F) -> Rewrite
-where
-    F: Fn(Option<&Entity>) -> Option<Entity>,
-{
-    let read = match writer.load_at(&path).await {
-        Ok(read) => read,
-        Err(e) => {
-            tracing::warn!(path = %path, error = %e, "rewrite: could not be read; nothing is written");
-            return Rewrite::Refused;
-        }
-    };
-    let Some(entity) = derive(read.as_ref()) else { return Rewrite::Left };
-    #[cfg(test)]
-    race::fire(&path);
-    rewrite_over(writer, path, derive, entity, read.map(|e| e.content_hash)).await
-}
-
-/// [`Peers::rewrite`]'s write, and its re-reads on a conflict.
-async fn rewrite_over<F>(
-    writer: crate::adapters::entity::writer_handle::WriterHandle,
-    path: String,
-    derive: F,
-    entity: Entity,
-    expected: Option<entity_hash::Hash>,
-) -> Rewrite
-where
-    F: Fn(Option<&Entity>) -> Option<Entity>,
-{
-    let derive = move |now: Option<&Entity>| derive(now).map(Change::Put);
-    change_over(writer, path, derive, Change::Put(entity), expected).await
-}
-
-/// What a derive asks of the path it read: write over it, or remove it.
-/// What a bound write writes ([`change_from`]'s derive answers one).
-pub enum Change {
-    Put(Entity),
-    /// Remove what was read. Only ever derived from a read that found
-    /// something, so it always carries a hash to bind on.
-    Remove,
-}
-
-/// ⭐ [`rewrite_awaited`] for a flow that has ALREADY read the path, awaited —
-/// and refused an errored read itself — and whose derive may put OR remove
-/// (`B-193` R3: the last member dropped from a share withdraws it). Bound on
-/// `read`'s hash: a write that landed since is re-read and derived again.
-pub async fn change_from<F>(
-    writer: crate::adapters::entity::writer_handle::WriterHandle,
-    path: String,
-    read: Option<&Entity>,
-    derive: F,
-) -> Rewrite
-where
-    F: Fn(Option<&Entity>) -> Option<Change>,
-{
-    let Some(change) = derive(read) else { return Rewrite::Left };
-    #[cfg(test)]
-    race::fire(&path);
-    change_over(writer, path, derive, change, read.map(|e| e.content_hash)).await
-}
-
-/// ⭐ The one bound-write loop, for a put and a remove alike (`B-178`,
-/// `B-184`): write bound on `expected`; on [`Over::Moved`](crate::adapters::entity::writer_handle::Over::Moved)
-/// re-read awaited, derive again, retry, at most [`REWRITE_ATTEMPTS`].
-async fn change_over<F>(
-    writer: crate::adapters::entity::writer_handle::WriterHandle,
-    path: String,
-    derive: F,
-    mut change: Change,
-    mut expected: Option<entity_hash::Hash>,
-) -> Rewrite
-where
-    F: Fn(Option<&Entity>) -> Option<Change>,
-{
-    use crate::adapters::entity::writer_handle::Over;
-    for attempt in 1..=REWRITE_ATTEMPTS {
-        let over = match (change, expected) {
-            (Change::Put(entity), expected) => writer.put_over(path.clone(), entity, expected).await,
-            (Change::Remove, Some(read)) => writer.remove_over(path.clone(), read).await,
-            // Nothing was read, so there is nothing to remove.
-            (Change::Remove, None) => return Rewrite::Left,
-        };
-        match over {
-            Ok(Over::Bound) => return Rewrite::Wrote,
-            Ok(Over::Moved) => {}
-            Err(e) => {
-                tracing::warn!(path = %path, error = %e, "rewrite: the write was refused");
-                return Rewrite::Refused;
-            }
-        }
-        if attempt == REWRITE_ATTEMPTS {
-            break;
-        }
-        // Awaited, never the Worker mirror: it lags the write that beat us.
-        let now = match writer.load_at(&path).await {
-            Ok(now) => now,
-            Err(e) => {
-                tracing::warn!(path = %path, error = %e, "rewrite: moved, and could not be re-read; nothing is written");
-                return Rewrite::Refused;
-            }
-        };
-        expected = now.as_ref().map(|e| e.content_hash);
-        change = match derive(now.as_ref()) {
-            Some(c) => c,
-            None => return Rewrite::Left,
-        };
-    }
-    tracing::warn!(path = %path, attempts = REWRITE_ATTEMPTS, "rewrite: the path kept moving; nothing is written");
-    Rewrite::Refused
-}
-
-/// A removal's derive: remove what is there while `remove` says so of it.
-fn remove_when<P>(remove: P) -> impl Fn(Option<&Entity>) -> Option<Change>
-where
-    P: Fn(&Entity) -> bool,
-{
-    move |now| now.filter(|e| remove(e)).map(|_| Change::Remove)
-}
-
-/// A store's four answers as a write reads them (the Direct arm).
-fn write_base_of_held(read: entity_sdk::body_copy::HeldRead, path: &str) -> WriteBase {
-    use entity_sdk::body_copy::HeldRead;
-    match read {
-        HeldRead::Ready(e) => WriteBase::Here(e),
-        HeldRead::NotHeld => WriteBase::Absent,
-        held @ (HeldRead::Loading | HeldRead::Unreadable) => {
-            tracing::debug!(
-                path,
-                unreadable = matches!(held, HeldRead::Unreadable),
-                "read for write: held and not read yet; nothing is written over it"
-            );
-            WriteBase::NotYet
-        }
-    }
-}
+use entity_sdk_port::write::REWRITE_ATTEMPTS;
+use crate::adapters::entity::writer_handle::WriterExt;
+#[cfg(test)]
+pub(crate) use entity_sdk_port::write::race;
 
 /// ⛔ **What the Worker arm's cache mirror can say about one path** (`B-177`).
 /// Five answers, because the mirror holds only subscribed prefixes and fills
@@ -2342,7 +2104,7 @@ impl Peers {
     /// The write binds on the hash read, so a write that landed in between
     /// (another window, a sync) is never overwritten. The path is re-read
     /// **awaited**, `derive` runs again on what is there now, and the write is
-    /// retried, at most [`REWRITE_ATTEMPTS`] times. `derive` must therefore
+    /// retried, at most [`REWRITE_ATTEMPTS`](entity_sdk_port::write::REWRITE_ATTEMPTS) times. `derive` must therefore
     /// apply a change, never replay a snapshot.
     ///
     /// Held and not read is [`Rewrite::NotYet`], and nothing is derived
@@ -2377,19 +2139,8 @@ impl Peers {
     where
         F: Fn(Option<&Entity>) -> Option<Entity> + 'static,
     {
-        let path = path.into();
-        if !matches!(self.read_for_write(peer_id, &path), WriteBase::NotYet) {
-            return self.rewrite(peer_id, path, derive);
-        }
-        let Some(writer) = self.writer_handle_for(peer_id) else {
-            tracing::warn!(peer_id, path, "rewrite act: no writer routes this peer; nothing is written");
-            return Rewrite::Refused;
-        };
-        tracing::debug!(path = %path, "rewrite act: held and not read yet; applied once it is read");
-        crate::adapters::entity::writer_handle::fence::spawn_tracked(async move {
-            !matches!(rewrite_awaited(writer, path, derive).await, Rewrite::Refused)
-        });
-        Rewrite::Sent
+        use crate::adapters::entity::port_write::PortWrite;
+        self.folder_peer(peer_id).rewrite_act(path, derive)
     }
 
     /// [`Self::rewrite`], and `then` once the write is BOUND and kept: when the
@@ -2400,28 +2151,15 @@ impl Peers {
     where
         F: Fn(Option<&Entity>) -> Option<Entity> + 'static,
     {
-        let path = path.into();
-        let read = match self.read_for_write(peer_id, &path) {
-            WriteBase::Here(e) => Some(e),
-            WriteBase::Absent => None,
-            WriteBase::NotYet => return Rewrite::NotYet,
-        };
-        let Some(entity) = derive(read.as_ref()) else { return Rewrite::Left };
-        #[cfg(test)]
-        race::fire(&path);
-        let Some(writer) = self.writer_handle_for(peer_id) else {
-            tracing::warn!(peer_id, path, "rewrite: no writer routes this peer; nothing is written");
-            return Rewrite::Refused;
-        };
-        let expected = read.map(|e| e.content_hash);
-        poll_or_spawn(Box::pin(rewrite_over(writer, path, derive, entity, expected)), then)
+        use crate::adapters::entity::port_write::PortWrite;
+        self.folder_peer(peer_id).rewrite_then(path, derive, then)
     }
 
     /// ⭐ **Remove what was read, while `remove` says so of it** (`B-184`) —
     /// [`Self::rewrite`]'s twin for a removal. The remove binds on the hash
     /// read (`remove_cas`), so a write that landed in between (another window's
     /// choice, a sync) is never removed: the path is re-read awaited, `remove`
-    /// asked again of what is there now, at most [`REWRITE_ATTEMPTS`] times.
+    /// asked again of what is there now, at most [`REWRITE_ATTEMPTS`](entity_sdk_port::write::REWRITE_ATTEMPTS) times.
     ///
     /// [`Rewrite::Wrote`] = removed; [`Rewrite::Left`] = nothing there, or
     /// `remove` said no. Held and not read is [`Rewrite::NotYet`]. On
@@ -2431,23 +2169,8 @@ impl Peers {
     where
         P: Fn(&Entity) -> bool + 'static,
     {
-        let path = path.into();
-        let read = match self.read_for_write(peer_id, &path) {
-            WriteBase::Here(e) => e,
-            WriteBase::Absent => return Rewrite::Left,
-            WriteBase::NotYet => return Rewrite::NotYet,
-        };
-        if !remove(&read) {
-            return Rewrite::Left;
-        }
-        #[cfg(test)]
-        race::fire(&path);
-        let Some(writer) = self.writer_handle_for(peer_id) else {
-            tracing::warn!(peer_id, path, "remove_if: no writer routes this peer; nothing is removed");
-            return Rewrite::Refused;
-        };
-        let fut = change_over(writer, path, remove_when(remove), Change::Remove, Some(read.content_hash));
-        poll_or_spawn(Box::pin(fut), || {})
+        use crate::adapters::entity::port_write::PortWrite;
+        self.folder_peer(peer_id).remove_if(path, remove)
     }
 
     /// *Is anything at this path* — ask this, never `get_entity(..).is_some()`,
@@ -2516,7 +2239,7 @@ impl Peers {
     /// write, on the **target** peer's owning SDK, never the primary's.
     ///
     /// ⛔ **Kept before it is seen, on both arms** (`B-178` step 5). Direct
-    /// writes through the dispatched put ([`crate::adapters::entity::writer_handle::WriterHandle::put`]),
+    /// writes through the dispatched put ([`crate::adapters::entity::writer_handle::WriterHandle::put_detached`]),
     /// so on IndexedDB the binding is readable once IndexedDB has kept it and
     /// never in the pass that wrote it (`same_pass_probe`). It used to be the
     /// unscoped L0 write, readable at the call. A caller that reads its seed
@@ -2524,10 +2247,8 @@ impl Peers {
     /// first poll, so a native row reads it back at once: **that is not
     /// evidence for the browser.**
     pub fn seed_write(&self, peer_id: &str, path: impl Into<String>, entity: Entity) {
-        match self.writer_handle_for(peer_id) {
-            Some(writer) => writer.put(path.into(), entity),
-            None => self.dispatch_write(peer_id, path, entity),
-        }
+        use crate::adapters::entity::port_write::PortWrite;
+        self.folder_peer(peer_id).seed_write(path, entity)
     }
 
     /// [`seed_write`](Self::seed_write)'s twin for a **removal**, on exactly the
@@ -2535,10 +2256,8 @@ impl Peers {
     /// not consulted: removing what is absent reaches the state the caller
     /// asked for.
     pub fn seed_remove(&self, peer_id: &str, path: impl Into<String>) {
-        match self.writer_handle_for(peer_id) {
-            Some(writer) => writer.remove(path.into()),
-            None => self.dispatch_remove(peer_id, path),
-        }
+        use crate::adapters::entity::port_write::PortWrite;
+        self.folder_peer(peer_id).seed_remove(path)
     }
 
     /// Seed a **content-addressed entity with no tree binding** into `peer_id`'s content store — a site
@@ -2566,16 +2285,17 @@ impl Peers {
     /// *"not held on this arm"*, never *"the asset is empty"* — the caller
     /// keeps those apart through `asset_store::ResolveError`.
     pub fn content_by_hash(&self, peer_id: &str, hash: &entity_hash::Hash) -> Option<Entity> {
-        self.writer_handle_for(peer_id).and_then(|w| w.content_get(hash))
+        use crate::adapters::entity::port_write::PortWrite;
+        self.folder_peer(peer_id).content_by_hash(hash)
     }
 
-    /// **Can this peer's arm hold content-addressed bytes at all?**
-    /// [`crate::adapters::entity::writer_handle::WriterHandle::holds_content`] — the predicate
-    /// that separates *not fetched yet* from *never will be* for a caller
-    /// holding only a `None` from [`Self::content_by_hash`]. `false` for an
-    /// unrouted peer, which also cannot.
+    /// **Can this peer's arm hold content-addressed bytes at all?** Both arms can since `B-72`, so
+    /// this is whether a handle routes the peer: `false` for an unrouted peer, which cannot. The
+    /// predicate that separates *not fetched yet* from *never will be* for a caller holding only a
+    /// `None` from [`Self::content_by_hash`].
     pub fn holds_content(&self, peer_id: &str) -> bool {
-        self.writer_handle_for(peer_id).map(|w| w.holds_content()).unwrap_or(false)
+        use entity_sdk_port::port::HostPeer;
+        self.folder_peer(peer_id).dispatch().is_some()
     }
 
     pub fn dispatch_remove(&self, peer_id: &str, path: impl Into<String>) {
@@ -4332,7 +4052,7 @@ pub(crate) mod memory_transport_tests {
         }
         // Constructed AFTER the writes: the watch starts dirty, so the first
         // pass is the boot pass and reads everything just published. (Direct
-        // arm: `WriterHandle::put` is a synchronous in-process `tree.put`.)
+        // arm: `WriterHandle::put_detached` is a synchronous in-process `tree.put`.)
         let mut sync = crate::domain::share::ShareSync::new(owner, owner_pid);
         let wrote = sync.sync_awaited(owner).await.wrote;
         assert!(
@@ -6215,16 +5935,16 @@ pub(crate) mod memory_transport_tests {
         assert!(file_offer::list_offers(&dispatch_b, &pid_a).await.expect("B can ask").is_empty(),
             "a file added to My files must NOT be discoverable by a connected peer");
         assert!(crate::domain::files::kept_files::read_kept(&peers_a, &pid_a).is_empty(), "and it is not an app's file");
-        assert_eq!(user_files::read_mine(&peers_a, &pid_a), vec![mine.clone()]);
+        assert_eq!(user_files::read_mine(&peers_a.folder_peer(&pid_a),), vec![mine.clone()]);
         assert_eq!(user_files::read_bytes(&dispatch_a, &mine.blob).await.expect("read"), raw);
 
         let too_big = vec![0u8; (crate::base::bytes::MAX_OFFER_BYTES + 1) as usize];
         assert!(user_files::keep(&dispatch_a, "huge.bin", &too_big).await.is_err(), "the ceiling applies");
 
         let writer = peers_a.writer_handle_for(&pid_a).expect("writer");
-        writer.remove(crate::app_paths::user_file_path(crate::app_paths::APP_ID, &pid_a, &mine.id()));
+        writer.remove_detached(crate::app_paths::user_file_path(crate::app_paths::APP_ID, &pid_a, &mine.id()));
         tokio::time::sleep(Duration::from_millis(50)).await;
-        assert!(user_files::read_mine(&peers_a, &pid_a).is_empty(), "removed from the list");
+        assert!(user_files::read_mine(&peers_a.folder_peer(&pid_a),).is_empty(), "removed from the list");
 
         handle_a.abort();
         handle_b.abort();
@@ -7776,6 +7496,35 @@ mod mirror_read_tests {
         );
     }
 
+    /// ⛔ **`B-349`, red first** (core-rust `-09-g` §1, on B's port): on the
+    /// page's Direct arm, *absent* means nothing is bound at the path, never
+    /// *bound to a body this store does not hold*. The store's own read answers
+    /// `NotHeld` to both, and a read-modify-write that took the second for the
+    /// first wrote a default over a record it never read (`B-161`'s class).
+    #[tokio::test]
+    async fn a_bound_path_whose_body_is_not_held_is_not_yet_on_the_page_too() {
+        use entity_store::ContentStore;
+        let store = std::sync::Arc::new(entity_store::MemoryContentStore::new());
+        let (peers, pid) = Peers::new_direct_over_store(store.clone());
+        let dispatch = peers.dispatch_handle(&pid).expect("routed");
+        let (held, gone) = (format!("/{pid}/app/test/held"), format!("/{pid}/app/test/gone"));
+        dispatch.put(held.clone(), seed(1)).await.expect("put held");
+        let body = seed(2);
+        dispatch.put(gone.clone(), body.clone()).await.expect("put gone");
+        assert!(store.remove(&body.content_hash), "fixture: the body under `gone` was held and is now removed");
+
+        assert!(matches!(peers.read_for_write(&pid, &held), WriteBase::Here(_)), "a held record is here");
+        assert!(
+            matches!(peers.read_for_write(&pid, &format!("/{pid}/app/test/unbound")), WriteBase::Absent),
+            "nothing bound is absent"
+        );
+        assert!(
+            matches!(peers.read_for_write(&pid, &gone), WriteBase::NotYet),
+            "a binding whose body is not held is not yet, never absent: {:?}",
+            peers.read_for_write(&pid, &gone)
+        );
+    }
+
     fn seed(n: u8) -> Entity {
         let data = entity_ecf::to_ecf(&ciborium::Value::Map(vec![(
             ciborium::Value::Text("n".into()),
@@ -7846,7 +7595,7 @@ mod mirror_read_tests {
             let out = peers.rewrite(&pid, path.clone(), move |now| {
                 seen.set(seen.get() + 1);
                 if !raced.replace(true) {
-                    other.put(theirs.clone(), n(n_of(now) + 100)); // the other window
+                    other.put_detached(theirs.clone(), n(n_of(now) + 100)); // the other window
                 }
                 Some(n(n_of(now) + 1))
             });
@@ -7858,7 +7607,7 @@ mod mirror_read_tests {
     }
 
     /// A path that moves on every attempt is refused after
-    /// [`REWRITE_ATTEMPTS`], and what the other writer put stays.
+    /// [`REWRITE_ATTEMPTS`](entity_sdk_port::write::REWRITE_ATTEMPTS), and what the other writer put stays.
     #[test]
     fn a_path_that_keeps_moving_is_refused_not_out_raced() {
         let peers = Peers::new_direct();
@@ -7868,7 +7617,7 @@ mod mirror_read_tests {
         let other = peers.writer_handle_for(&pid).unwrap();
         let theirs = path.clone();
         let out = peers.rewrite(&pid, path.clone(), move |now| {
-            other.put(theirs.clone(), n(n_of(now) + 100));
+            other.put_detached(theirs.clone(), n(n_of(now) + 100));
             Some(n(7))
         });
         assert_eq!(out, Rewrite::Refused);

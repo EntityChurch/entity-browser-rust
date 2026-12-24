@@ -33,6 +33,7 @@ use crate::domain::files::person_files;
 use crate::adapters::entity::writer_handle::WriterHandle;
 
 pub use crate::domain::apps::app_fs::FsSource;
+use crate::adapters::entity::writer_handle::WriterExt;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum PickKind {
@@ -114,11 +115,6 @@ pub struct FsHost {
     /// (`B-184` item 2). Until it is, the request is still visible to the
     /// synchronous read, and [`Self::poll`] would hand it over again.
     taking: Cell<bool>,
-    /// Chunk lengths learned by ranged reads, per file content: an app reading a
-    /// file a range at a time pays for the chunks each range covers, not a walk
-    /// from the start every time (`B-153` H8). Content-addressed, so never
-    /// stale; bounded by [`MAX_RANGED_FILES`].
-    ranges: RefCell<BTreeMap<entity_hash::Hash, crate::domain::files::file_offer::ChunkLengths>>,
     /// *This device* handles (§5): each good for ONE `x-fs-write`, which is a
     /// download under the name it holds. This session only — no grant, nothing
     /// remembered.
@@ -127,9 +123,6 @@ pub struct FsHost {
     /// device…* — the person's tap on it is the gesture a chooser needs.
     handoff_input: RefCell<Option<web_sys::Element>>,
 }
-
-/// Files whose chunk lengths a host remembers at once (a few bytes per chunk).
-const MAX_RANGED_FILES: usize = 64;
 
 thread_local! {
     /// How many mounted hosts each app (by R12's key) has right now. DOM-layer
@@ -214,7 +207,6 @@ impl FsHost {
             moves: RefCell::new(Vec::new()),
             offered: Cell::new(false),
             taking: Cell::new(false),
-            ranges: RefCell::new(BTreeMap::new()),
             device_saves: RefCell::new(BTreeMap::new()),
             handoff_input: RefCell::new(None),
         });
@@ -482,16 +474,7 @@ impl FsHost {
         let end = length.map(|l| (start as f64 + l.max(0.0)).min(size) as u64).unwrap_or(record.size).max(start);
         let host = self.clone();
         wasm_bindgen_futures::spawn_local(async move {
-            let key = record.content;
-            let mut known = host.ranges.borrow_mut().remove(&key).unwrap_or_default();
-            let read = person_files::read_range(&host.dispatch, &folder_id, &record, start, end, &mut known).await;
-            {
-                let mut ranges = host.ranges.borrow_mut();
-                if ranges.len() >= MAX_RANGED_FILES {
-                    ranges.clear();
-                }
-                ranges.insert(key, known);
-            }
+            let read = person_files::read_range(&host.dispatch, &folder_id, &record, start, end).await;
             match read {
                 Ok((bytes, size)) => {
                     let buf = js_sys::Uint8Array::from(&bytes[..]).buffer();

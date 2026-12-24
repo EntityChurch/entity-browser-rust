@@ -156,7 +156,7 @@ verbatim and the dates are unchanged.
 
 | open this (`docs/agents/memory/<name>.md`) | when you are about to… |
 |---|---|
-| `substrate-ops-and-the-sdk` | **design a mechanism, or claim the substrate lacks one** |
+| `substrate-ops-and-the-sdk` | **design a mechanism, or claim the substrate lacks one** · move code into core-rust |
 | `method-how-we-measure` | write a gate, falsify one, run a scripted edit, or make a claim about code |
 | `boot-and-availability` | touch the boot path, `sw.js`, the build-update prompt, or a rollback slot |
 | `recovery-and-diagnostics` | touch System Recovery (`index.html`'s L1 screen or what it probes), the kill switch, the Problems card, or a failure detector |

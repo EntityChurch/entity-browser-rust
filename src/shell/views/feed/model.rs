@@ -144,7 +144,7 @@ impl FeedModel {
     /// run through `act`. What it holds lands in the tree, where this window's watch sees it; the
     /// window itself fetches nothing.
     fn ask(&mut self, peers: &Peers, our_peer_id: &str, author: &str, trigger: Trigger, now: f64) {
-        if let Some(pass) = crate::domain::feed::feed_keep::window_pass(peers, our_peer_id, author, trigger, now) {
+        if let Some(pass) = crate::domain::feed::feed_keep::window_pass(&peers.folder_peer(our_peer_id), author, trigger, now) {
             self.asked.insert(author.to_string());
             crate::shell::windowing::act::act(pass, |report| tracing::debug!(?report, "feed: the window's pass"));
         }
@@ -284,7 +284,7 @@ impl FeedModel {
     pub fn unfollow(&mut self, peers: &Peers, our_peer_id: &str, subject: &str) {
         feed_follows::unfollow(peers, our_peer_id, subject);
         self.asked.remove(subject);
-        if let Some(dispatch) = crate::domain::feed::feed_keep::forget_held(peers, our_peer_id, subject) {
+        if let Some(dispatch) = crate::domain::feed::feed_keep::forget_held(&peers.folder_peer(our_peer_id), subject) {
             crate::shell::windowing::act::act(dispatch, |()| {});
         }
         if self.selected.as_deref() == Some(subject) {
@@ -305,7 +305,7 @@ impl FeedModel {
     /// a source is not asking to read them.
     pub fn add_gatherer(&mut self, peers: &Peers, our_peer_id: &str, typed: &str, now: u64) {
         let mark = peers.written_so_far(our_peer_id);
-        let outcome = feed_gatherers::add(peers, our_peer_id, typed.trim(), now);
+        let outcome = feed_gatherers::add(&peers.folder_peer(our_peer_id), typed.trim(), now);
         self.notice = Some(gatherer_notice(outcome));
         if matches!(outcome, AddOutcome::Added) {
             self.notice_saved = Some((gatherer_notice(outcome), self.saved(mark)));
@@ -318,7 +318,7 @@ impl FeedModel {
     /// **Also asks again**, for the mirror image of the reason above: the legs
     /// changed, so the held answer is to a question that no longer applies.
     pub fn remove_gatherer(&mut self, peers: &Peers, our_peer_id: &str, gatherer: &str) {
-        feed_gatherers::remove(peers, our_peer_id, gatherer);
+        feed_gatherers::remove(&peers.folder_peer(our_peer_id), gatherer);
         self.asked.clear();
         self.notice = None;
     }
@@ -601,7 +601,7 @@ impl FeedModel {
                 // than after a pass that had nobody to ask.
                 let held = read_held(&peers.folder_peer(our_peer_id), author);
                 let reachable = crate::domain::feed::feed_keep::has_route(peers, our_peer_id, author);
-                panel_for_held(&held, reachable, &feed_gatherers::legs(peers, our_peer_id))
+                panel_for_held(&held, reachable, &feed_gatherers::legs(&peers.folder_peer(our_peer_id)))
             }
         };
 
@@ -610,7 +610,7 @@ impl FeedModel {
         // origin registration changes under us, and a row that remembered
         // *"unrouted"* from when it was added would keep saying so after the
         // deployment learned where that gatherer is.
-        let gatherers: Vec<GathererRow> = feed_gatherers::list(peers, our_peer_id)
+        let gatherers: Vec<GathererRow> = feed_gatherers::list(&peers.folder_peer(our_peer_id))
             .into_iter()
             .map(|g| GathererRow {
                 routed: crate::domain::content_site::origins::get_origin(peers, our_peer_id, &g.peer_id)
@@ -630,7 +630,7 @@ impl FeedModel {
         // listing: `read_owned_feed` collects into a hash-keyed `BTreeSet`, so
         // its order is by content hash — arbitrary, and stable enough to look
         // deliberate.
-        let mut own_posts: Vec<OwnPostRow> = crate::domain::feed::feed_compose::own_posts(peers, our_peer_id)
+        let mut own_posts: Vec<OwnPostRow> = crate::domain::feed::feed_compose::own_posts(&peers.folder_peer(our_peer_id),)
             .into_iter()
             .map(|post| {
                 let hex = post.hash.to_hex();

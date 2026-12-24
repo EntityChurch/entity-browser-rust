@@ -226,8 +226,11 @@ Back to [Home](./index).
 
 use crate::base::site_format::{SiteAsset, SITE_MANIFEST_TYPE};
 use crate::domain::content_site::{paths, NavItem, SiteManifest, SitePage};
-use crate::adapters::entity::peers::Peers;
+use entity_sdk_port::port::HostPeer;
+use crate::adapters::entity::port_write::PortWrite;
 use crate::base::deployment::DEMO_SITE_ID;
+use crate::adapters::entity::port_write::PortWriter;
+use crate::adapters::entity::writer_handle::WriterExt;
 
 /// The companion demo site — a second owned site on the SAME peer that the
 /// primary demo cross-site-links to, so the bundled demo exercises `site:`
@@ -241,7 +244,8 @@ pub const DEMO_NOTES_SITE_ID: &str = "demo-notes";
 /// round-trip — the Direct-arm path the Content Site window opens on.
 /// (Worker-arm-bound sites are a later concern, like the rest of
 /// cross-peer/transport work.)
-pub fn ensure_demo_site(peers: &Peers, peer_id: &str) {
+pub fn ensure_demo_site(port: &dyn HostPeer) {
+    let peer_id = &port.peer_id();
     // Seed a demo site when its manifest is absent OR carries the OLD type tag.
     // Worker mode is durable: pre-migration demo entities persist in OPFS
     // under the old `content/site/*` tags at this same path, so gating on
@@ -344,7 +348,7 @@ pub fn ensure_demo_site(peers: &Peers, peer_id: &str) {
         SiteAsset::inline("image/svg+xml", DEMO_FIGURE_SVG.as_bytes().to_vec()).to_entity(),
     )];
     rest.extend(pages.into_iter().map(|(slug, page)| (paths::page_path(peer_id, DEMO_SITE_ID, slug), page.to_entity())));
-    seed_site(peers, peer_id, DEMO_SITE_ID, manifest.to_entity(), rest);
+    seed_site(port, DEMO_SITE_ID, manifest.to_entity(), rest);
 
     // --- Companion site (cross-site nav) -------------------------------------
     // A SECOND owned site on this same peer, reached from the primary demo via
@@ -386,7 +390,7 @@ pub fn ensure_demo_site(peers: &Peers, peer_id: &str) {
         .into_iter()
         .map(|(slug, page)| (paths::page_path(peer_id, DEMO_NOTES_SITE_ID, slug), page.to_entity()))
         .collect();
-    seed_site(peers, peer_id, DEMO_NOTES_SITE_ID, notes_manifest.to_entity(), rest);
+    seed_site(port, DEMO_NOTES_SITE_ID, notes_manifest.to_entity(), rest);
 }
 
 /// ⭐ **Seed one demo site, claimed by its manifest** (`B-178`). The manifest is
@@ -394,18 +398,18 @@ pub fn ensure_demo_site(peers: &Peers, peer_id: &str) {
 /// `rest` (pages, assets) is written only when that claim wins. Direct: all of
 /// it is readable in the same pass (the sync tests and the first render depend
 /// on it). Worker: the rest follows the worker's answer.
-fn seed_site(peers: &Peers, peer_id: &str, site: &str, manifest: entity_entity::Entity, rest: Vec<(String, entity_entity::Entity)>) {
-    let Some(writer) = peers.writer_handle_for(peer_id) else {
+fn seed_site(port: &dyn HostPeer, site: &str, manifest: entity_entity::Entity, rest: Vec<(String, entity_entity::Entity)>) {
+    let peer_id = &port.peer_id();
+    let Some(writer) = port.writer() else {
         tracing::warn!(site, "demo content: no writer for this peer; nothing seeded");
         return;
     };
-    peers.rewrite_then(
-        peer_id,
+    port.rewrite_then(
         paths::manifest_path(peer_id, site),
         move |now| now.is_none_or(|e| e.entity_type != SITE_MANIFEST_TYPE).then(|| manifest.clone()),
         move || {
             for (path, entity) in rest {
-                writer.put(path, entity);
+                writer.put_detached(path, entity);
             }
         },
     );
@@ -414,6 +418,7 @@ fn seed_site(peers: &Peers, peer_id: &str, site: &str, manifest: entity_entity::
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::adapters::entity::peers::Peers;
 
     fn edited() -> entity_entity::Entity {
         SitePage::markdown("Mine", "# My own words").to_entity()
@@ -426,11 +431,11 @@ mod tests {
     fn a_missing_companion_is_seeded_without_reseeding_an_edited_demo() {
         let peers = Peers::new_direct();
         let pid = peers.primary_peer_id().to_string();
-        ensure_demo_site(&peers, &pid);
+        ensure_demo_site(&peers.folder_peer(&pid));
         let index = paths::page_path(&pid, DEMO_SITE_ID, "index");
         peers.seed_write(&pid, index.clone(), edited());
         peers.seed_remove(&pid, paths::manifest_path(&pid, DEMO_NOTES_SITE_ID));
-        ensure_demo_site(&peers, &pid);
+        ensure_demo_site(&peers.folder_peer(&pid));
         assert!(peers.get_entity(&pid, &paths::manifest_path(&pid, DEMO_NOTES_SITE_ID)).is_some(), "the companion was seeded");
         assert_eq!(peers.get_entity(&pid, &index), Some(edited()), "the demo was re-seeded over the person's edit");
     }
@@ -444,8 +449,8 @@ mod tests {
         let pid = peers.primary_peer_id().to_string();
         let theirs = SiteManifest::new(DEMO_SITE_ID, "My site", "index", vec![]).to_entity();
         let (other, mine) = (peers.writer_handle_for(&pid).unwrap(), theirs.clone());
-        let raced = crate::adapters::entity::peers::race::between_read_and_write(move |path| other.put(path.to_string(), mine));
-        ensure_demo_site(&peers, &pid);
+        let raced = crate::adapters::entity::peers::race::between_read_and_write(move |path| other.put_detached(path.to_string(), mine));
+        ensure_demo_site(&peers.folder_peer(&pid));
         assert!(raced.fired(), "the seed is not bound to what it read");
         assert_eq!(peers.get_entity(&pid, &paths::manifest_path(&pid, DEMO_SITE_ID)), Some(theirs), "the seed wrote over the person's manifest");
         assert!(peers.get_entity(&pid, &paths::page_path(&pid, DEMO_SITE_ID, "index")).is_none(), "bundled pages were written into the person's site");

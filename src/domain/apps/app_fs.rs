@@ -858,8 +858,8 @@ pub trait FsTree {
     fn get(&self, path: &str) -> Option<Entity>;
     /// Full tree paths bound under `prefix`.
     fn list(&self, prefix: &str) -> Vec<String>;
-    fn put(&self, path: String, entity: Entity);
-    fn remove(&self, path: String);
+    fn put_detached(&self, path: String, entity: Entity);
+    fn remove_detached(&self, path: String);
     /// ⛔ **A bound remove** (`B-198`): `path` is unbound only while `expected`
     /// is what is bound there. `Ok(false)` = something else is there now (a
     /// newer version folder sync or another window landed), and nothing was
@@ -880,11 +880,11 @@ impl FsTree for crate::adapters::entity::writer_handle::WriterHandle {
     fn list(&self, prefix: &str) -> Vec<String> {
         crate::domain::apps::workspace::WorkStore::list(self, prefix)
     }
-    fn put(&self, path: String, entity: Entity) {
-        crate::adapters::entity::writer_handle::WriterHandle::put(self, path, entity)
+    fn put_detached(&self, path: String, entity: Entity) {
+        crate::adapters::entity::writer_handle::WriterExt::put_detached(self, path, entity)
     }
-    fn remove(&self, path: String) {
-        crate::adapters::entity::writer_handle::WriterHandle::remove(self, path)
+    fn remove_detached(&self, path: String) {
+        crate::adapters::entity::writer_handle::WriterExt::remove_detached(self, path)
     }
     fn remove_over(&self, path: String, expected: entity_hash::Hash) -> CreateFuture {
         use crate::adapters::entity::writer_handle::Over;
@@ -958,7 +958,7 @@ fn version_at<T: FsTree + ?Sized>(t: &T, path: &str) -> Option<String> {
 pub async fn apply<T: FsTree + ?Sized>(t: &T, change: Change) -> Result<(), Reason> {
     let Change { creates, removes, grants, delivered, keep } = change;
     for (path, entity) in delivered {
-        t.put(path, entity);
+        t.put_detached(path, entity);
     }
     let mut landed = Vec::new();
     for (path, entity) in creates {
@@ -1009,7 +1009,7 @@ pub async fn apply<T: FsTree + ?Sized>(t: &T, change: Change) -> Result<(), Reas
         }
     }
     for (path, entity) in grants {
-        t.put(path, entity);
+        t.put_detached(path, entity);
     }
     refusal.map_or(Ok(()), Err)
 }
@@ -1269,7 +1269,7 @@ mod tests {
         let other = peers.writer_handle_for(&me).unwrap();
         let raced = crate::adapters::entity::peers::race::between_read_and_write(move |path| {
             let theirs = BTreeMap::from([("md".to_string(), "pub/notes".to_string())]);
-            other.put(path.to_string(), remembered_entity(&theirs).unwrap());
+            other.put_detached(path.to_string(), remembered_entity(&theirs).unwrap());
         });
         remember_opener(&peers, &me, "txt", "pub/editor");
         assert!(raced.fired(), "the choice's write is not bound to what it read");
@@ -1580,10 +1580,10 @@ mod tests {
         fn list(&self, prefix: &str) -> Vec<String> {
             self.0.borrow().keys().filter(|k| k.starts_with(prefix)).cloned().collect()
         }
-        fn put(&self, path: String, entity: Entity) {
+        fn put_detached(&self, path: String, entity: Entity) {
             self.0.borrow_mut().insert(path, entity);
         }
-        fn remove(&self, path: String) {
+        fn remove_detached(&self, path: String) {
             self.0.borrow_mut().remove(&path);
         }
         fn remove_over(&self, path: String, expected: Hash) -> CreateFuture {
@@ -1617,7 +1617,7 @@ mod tests {
     fn mem(files: &[(&str, &str)]) -> Mem {
         let m = Mem::default();
         for (folder, rel) in files {
-            m.put(crate::domain::files::person_files::file_path(ME, folder, rel), rec(rel.as_bytes()).to_entity().unwrap());
+            m.put_detached(crate::domain::files::person_files::file_path(ME, folder, rel), rec(rel.as_bytes()).to_entity().unwrap());
         }
         m
     }
@@ -1633,7 +1633,7 @@ mod tests {
         let before = m.get(&crate::domain::files::person_files::file_path(ME, "f1", "trip/a.txt")).unwrap();
         let g = Grant { handle: "h9".into(), folder: "f1".into(), root: "trip".into(), kind: Kind::Folder, mode: Mode::Write, granted_at: 1 };
         let gpath = grant_path(ME, "wordsmith-0123", "h9");
-        m.put(gpath.clone(), g.to_entity().unwrap());
+        m.put_detached(gpath.clone(), g.to_entity().unwrap());
 
         mv(&m, "f1", "trip", "f1", "holiday").await.unwrap();
 
@@ -1661,7 +1661,7 @@ mod tests {
         use crate::domain::files::person_files::{delivered_entity, delivered_path};
         let m = mem(&[("f1", "a.txt"), ("f1", "b.txt"), ("f2", "keep.txt")]);
         let (a, b) = (rec(b"a.txt"), rec(b"b.txt"));
-        m.put(delivered_path(ME, "f1", &a.content), delivered_entity().unwrap());
+        m.put_detached(delivered_path(ME, "f1", &a.content), delivered_entity().unwrap());
         mv(&m, "f1", "a.txt", "f2", "a.txt").await.unwrap();
         mv(&m, "f1", "b.txt", "f2", "b.txt").await.unwrap();
         assert!(m.get(&delivered_path(ME, "f2", &a.content)).is_some(), "a delivered file lost its bytes by moving");
@@ -1683,7 +1683,7 @@ mod tests {
         assert_eq!(mkdir(&m, "f1", "a.txt").await, Err(Reason::NotFolder));
         assert_eq!(mkdir(&m, "f1", "a.txt/x").await, Err(Reason::NotFolder));
         assert_eq!(paths(&m, "f1"), vec!["a.txt", "new"]);
-        m.put(crate::domain::files::person_files::file_path(ME, "f1", "new/b.txt"), rec(b"b").to_entity().unwrap());
+        m.put_detached(crate::domain::files::person_files::file_path(ME, "f1", "new/b.txt"), rec(b"b").to_entity().unwrap());
         apply(&m, remove_entry(&m, ME, "f1", "new").unwrap()).await.unwrap();
         assert_eq!(paths(&m, "f1"), vec!["a.txt"]);
         assert_eq!(remove_entry(&m, ME, "f1", "gone").err(), Some(Reason::NotFound));
@@ -1698,14 +1698,14 @@ mod tests {
 
         let m = mem(&[("f1", "draft.md")]);
         let (_, change) = move_entry(&m, ME, "f1", "draft.md", "f1", "notes.md").unwrap();
-        m.put(notes.clone(), theirs.clone());
+        m.put_detached(notes.clone(), theirs.clone());
         assert_eq!(apply(&m, change).await, Err(Reason::Exists));
         assert_eq!(m.get(&notes), Some(theirs.clone()), "the other tab's file is still bound");
         assert_eq!(paths(&m, "f1"), vec!["draft.md", "notes.md"], "and nothing moved");
 
         let m = mem(&[("f1", "a.txt")]);
         let change = make_directory(&m, ME, "f1", "notes.md").unwrap();
-        m.put(notes.clone(), theirs.clone());
+        m.put_detached(notes.clone(), theirs.clone());
         assert_eq!(apply(&m, change).await, Err(Reason::Exists));
         assert_eq!(m.get(&notes), Some(theirs), "a directory record never goes over a file");
     }
@@ -1719,11 +1719,11 @@ mod tests {
     async fn a_directory_at_the_top_becomes_a_folder_of_its_own_and_leaves_nothing_behind() {
         let m = mem(&[("hub", "Pictures/a.jpg"), ("hub", "Pictures/2024/b.jpg"), ("hub", "notes.md"), ("pics", ".folder")]);
         let dir_record = crate::domain::files::person_files::file_path(ME, "hub", "Pictures");
-        m.put(dir_record.clone(), crate::domain::files::person_files::directory_entity().unwrap());
+        m.put_detached(dir_record.clone(), crate::domain::files::person_files::directory_entity().unwrap());
         let a = m.get(&crate::domain::files::person_files::file_path(ME, "hub", "Pictures/a.jpg")).unwrap();
         let g = Grant { handle: "h9".into(), folder: "hub".into(), root: "Pictures".into(), kind: Kind::Folder, mode: Mode::Write, granted_at: 1 };
         let gpath = grant_path(ME, "viewer-0123", "h9");
-        m.put(gpath.clone(), g.to_entity().unwrap());
+        m.put_detached(gpath.clone(), g.to_entity().unwrap());
 
         apply(&m, lift_directory(&m, ME, "hub", "Pictures", "pics").unwrap()).await.unwrap();
 
@@ -1745,7 +1745,7 @@ mod tests {
     async fn a_move_that_meets_a_taken_path_part_way_moves_nothing() {
         let m = mem(&[("f1", "trip/a.txt"), ("f1", "trip/b.txt")]);
         let (_, change) = move_entry(&m, ME, "f1", "trip", "f1", "holiday").unwrap();
-        m.put(crate::domain::files::person_files::file_path(ME, "f1", "holiday/b.txt"), rec(b"theirs").to_entity().unwrap());
+        m.put_detached(crate::domain::files::person_files::file_path(ME, "f1", "holiday/b.txt"), rec(b"theirs").to_entity().unwrap());
         assert_eq!(apply(&m, change).await, Err(Reason::Exists));
         assert_eq!(paths(&m, "f1"), vec!["holiday/b.txt", "trip/a.txt", "trip/b.txt"]);
     }
@@ -1759,7 +1759,7 @@ mod tests {
         let m = mem(&[("f1", "draft.md")]);
         let (_, change) = move_entry(&m, ME, "f1", "draft.md", "f1", "notes.md").unwrap();
         let newer = rec(b"newer, from the other end");
-        m.put(draft.clone(), newer.to_entity().unwrap());
+        m.put_detached(draft.clone(), newer.to_entity().unwrap());
         assert_eq!(apply(&m, change).await, Err(Reason::Conflict(Some(version_of(&newer)))));
         assert_eq!(m.get(&draft), Some(newer.to_entity().unwrap()), "the newer version is still bound");
         assert_eq!(paths(&m, "f1"), vec!["draft.md"], "and the older copy was taken back");
@@ -1773,7 +1773,7 @@ mod tests {
         let m = mem(&[("f1", "trip/a.txt"), ("f1", "trip/b.txt")]);
         let (_, change) = move_entry(&m, ME, "f1", "trip", "f1", "holiday").unwrap();
         let newer = rec(b"b, edited at the other end");
-        m.put(b.clone(), newer.to_entity().unwrap());
+        m.put_detached(b.clone(), newer.to_entity().unwrap());
         assert_eq!(apply(&m, change).await, Err(Reason::Conflict(Some(version_of(&newer)))));
         assert_eq!(paths(&m, "f1"), vec!["holiday/a.txt", "trip/b.txt"]);
         assert_eq!(m.get(&b), Some(newer.to_entity().unwrap()));
@@ -1787,14 +1787,14 @@ mod tests {
         let m = mem(&[("f1", "a.txt"), ("f1", "keep.txt")]);
         let change = remove_entry(&m, ME, "f1", "a.txt").unwrap();
         let newer = rec(b"a, newer");
-        m.put(a.clone(), newer.to_entity().unwrap());
+        m.put_detached(a.clone(), newer.to_entity().unwrap());
         assert_eq!(apply(&m, change).await, Err(Reason::Conflict(Some(version_of(&newer)))));
         assert_eq!(m.get(&a), Some(newer.to_entity().unwrap()), "the newer version is still bound");
 
         let b = crate::domain::files::person_files::file_path(ME, "f1", "dir/b.txt");
         let m = mem(&[("f1", "dir/a.txt"), ("f1", "dir/b.txt"), ("f1", "keep.txt")]);
         let change = remove_entry(&m, ME, "f1", "dir").unwrap();
-        m.put(b.clone(), rec(b"b, newer").to_entity().unwrap());
+        m.put_detached(b.clone(), rec(b"b, newer").to_entity().unwrap());
         assert!(matches!(apply(&m, change).await, Err(Reason::Conflict(Some(_)))));
         assert_eq!(paths(&m, "f1"), vec!["dir/b.txt", "keep.txt"], "the rest went, the newer file stayed");
     }

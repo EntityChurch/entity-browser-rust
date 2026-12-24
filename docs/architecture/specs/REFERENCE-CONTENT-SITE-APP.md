@@ -77,7 +77,7 @@ is the operator escape hatch (§11).
 
 ## 2. The data model (entity types + tree layout)
 
-### 2.1 Entity types (`src/base/site_format.rs`)
+### 2.1 Entity types (`entity_sdk_site::site_format`)
 
 | Type tag | Struct | Fields |
 |---|---|---|
@@ -125,7 +125,7 @@ universal `system/query` filtered by `SITE_MANIFEST_TYPE`).
 
 ## 3. The link model (one resolver, three surfaces)
 
-All link logic lives in `src/domain/content_site/location.rs` + `resolver.rs` and is
+All link logic lives in `entity_sdk_site::location` + `src/domain/content_site/resolver.rs` and is
 shared by **all three surfaces** (live window, live overlay, static export) so a
 link resolves identically everywhere.
 
@@ -541,9 +541,9 @@ are set alongside it:
 
 | Path | Role |
 |---|---|
-| `src/base/site_format.rs` | entity types (`SiteManifest`/`SitePage`/`SiteAsset`/`NavItem`) + media-type inference |
+| `entity_sdk_site::site_format` (re-exported as `base::site_format`) | entity types (`SiteManifest`/`SitePage`/`SiteAsset`/`NavItem`) + media-type inference |
 | `src/domain/content_site/paths.rs` | tree paths, URL projection, deep-link forms, `asset_name_from_ref` (security gate), prefix normalization |
-| `src/domain/content_site/location.rs` | `Location`, `classify_link`, `LinkTarget`, `resolve_in_site` (the one in-site rule) |
+| `entity_sdk_site::location` (re-exported as `content_site::location`) | `Location`, `classify_link`, `LinkTarget`, `resolve_in_site` (the one in-site rule) |
 | `src/domain/content_site/resolver.rs` | `ContentResolver` trait, `LocalTreeResolver`/`HttpPollResolver`/`MultiResolver`, cache-read-first + write-through, grace |
 | `src/domain/content_site/http_poll.rs` | Amendment-6 two-hop fetch, `crack_pointer`/`verify_and_decode`, `*_bin_url`, `pages.list`/`sites.list` |
 | `src/domain/content_site/discovery.rs` | `list_child_pages`, `children_from_slugs`, `list_sites`, `scan_local_sites`, async `list_all_sites`, `refresh_site_index` |

@@ -23,6 +23,7 @@ use crate::domain::content_site::{classify_link, paths, LinkTarget, Location, Pa
 use crate::shell::dom::{morph, util, DomCtx};
 use crate::shell::views::content_site::output::{NavLink, SectionLink, SiteRenderOutput};
 use crate::shell::windowing::window::WindowId;
+use crate::adapters::entity::writer_handle::WriterExt;
 
 /// Which surface hosts this render — decides the nav action a link
 /// click dispatches. The renderer is otherwise identical for both.

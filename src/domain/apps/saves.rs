@@ -32,6 +32,7 @@ use entity_hash::Hash;
 use super::format::{AppSave, APP_SAVE_TYPE};
 use crate::app_paths::{self, APP_ID};
 use crate::adapters::entity::peers::Peers;
+use crate::adapters::entity::writer_handle::WriterExt;
 
 /// Entity type for a save packaged for another peer. Distinct from
 /// [`APP_SAVE_TYPE`] on purpose: a bundle is a *transfer* envelope, and a
@@ -334,9 +335,9 @@ pub fn drop_backup(
 ) {
     let path = app_paths::app_backup_path(APP_ID, peer_id, key, stamp);
     let hash = peers.entity_hash(peer_id, &path);
-    writer.remove(path);
+    writer.remove_detached(path);
     if let Some(h) = hash {
-        writer.content_remove(h);
+        writer.content_remove_detached(h);
     }
 }
 
@@ -723,7 +724,7 @@ mod tests {
         let live = app_paths::app_save_path(APP_ID, &pid, &k("chess"));
         let theirs = AppSave::new("{\"board\":\"d4\"}").to_entity();
         let (other, landed) = (writer.clone(), theirs.clone());
-        let raced = crate::adapters::entity::peers::race::between_read_and_write(move |p| other.put(p.to_string(), landed));
+        let raced = crate::adapters::entity::peers::race::between_read_and_write(move |p| other.put_detached(p.to_string(), landed));
         let bundle = SaveBundle {
             set: String::new(),
             id: "chess".into(),

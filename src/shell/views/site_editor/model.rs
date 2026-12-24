@@ -25,6 +25,7 @@ use crate::shell::views::entity_tree::tree::{
 
 use super::output::{Notice, SelectedSite, SiteEditorOutput};
 use super::validate::{self, site_health};
+use crate::adapters::entity::writer_handle::WriterExt;
 
 /// The landing page slug a new site is seeded with (the browser's default root).
 const INDEX_PAGE: &str = "index";
@@ -536,7 +537,7 @@ impl SiteEditorModel {
             let mut all = true;
             for (path, hash) in bound {
                 match dispatch.remove(path.clone()).await {
-                    Ok(()) => writer.content_remove(hash),
+                    Ok(()) => writer.content_remove_detached(hash),
                     Err(e) => {
                         tracing::warn!(path = %path, error = %e, "site editor: a path of the deleted site was not removed");
                         all = false;
@@ -653,7 +654,7 @@ impl SiteEditorModel {
                         return false;
                     }
                     if let Some(h) = old_hash {
-                        writer.content_remove(h);
+                        writer.content_remove_detached(h);
                     }
                     true
                 });
@@ -709,7 +710,7 @@ impl SiteEditorModel {
         // until the window closes — and a failed read, once off screen, is
         // read again when it comes back.
         self.warm.sweep();
-        let site_ids = discovery::list_sites(peers, peer_id);
+        let site_ids = discovery::list_sites(&peers.folder_peer(peer_id));
         let inner = self.inner.lock().unwrap();
 
         // Each owned site carries its render health as a per-row indicator.
@@ -960,7 +961,7 @@ fn spawn_nav(peers: &Peers, peer_id: &str, site_id: &str, pending: &[Pending], r
         match crate::adapters::entity::peers::rewrite_awaited(writer.clone(), manifest, derive).await {
             Rewrite::Wrote => {
                 if let Some(h) = old.take() {
-                    writer.content_remove(h);
+                    writer.content_remove_detached(h);
                 }
                 true
             }
@@ -984,7 +985,7 @@ fn title_or_slug(e: &Entity, slug: &str) -> String {
 /// reclaims there); our target arm is Direct, so this is where the saving lands.
 fn reclaim_blob(peers: &Peers, peer_id: &str, hash: Option<Hash>) {
     if let (Some(h), Some(handle)) = (hash, peers.writer_handle_for(peer_id)) {
-        handle.content_remove(h);
+        handle.content_remove_detached(h);
     }
 }
 
@@ -1104,7 +1105,7 @@ mod tests {
         theirs.params.insert("root".to_string(), "home".to_string());
         let other = peers.writer_handle_for(&me).unwrap();
         let theirs = theirs.to_entity();
-        let raced = crate::adapters::entity::peers::race::between_read_and_write(move |path| other.put(path.to_string(), theirs));
+        let raced = crate::adapters::entity::peers::race::between_read_and_write(move |path| other.put_detached(path.to_string(), theirs));
 
         let about = SitePage::markdown("About", "hi").to_entity();
         m.rebuild_nav(&peers, &me, "s", &[Pending { slug: "about", page: Some(&about) }]);
@@ -1128,7 +1129,7 @@ mod tests {
         let theirs = SitePage::markdown("Theirs", "their words").to_entity();
         let other = peers.writer_handle_for(&me).unwrap();
         let landed = theirs.clone();
-        let raced = crate::adapters::entity::peers::race::between_read_and_write(move |path| other.put(path.to_string(), landed));
+        let raced = crate::adapters::entity::peers::race::between_read_and_write(move |path| other.put_detached(path.to_string(), landed));
 
         m.add_page(&peers, &me, "about");
 
@@ -1151,7 +1152,7 @@ mod tests {
         let theirs = SitePage::markdown("Theirs", "their words").to_entity();
         let other = peers.writer_handle_for(&me).unwrap();
         let landed = theirs.clone();
-        let raced = crate::adapters::entity::peers::race::between_read_and_write(move |path| other.put(path.to_string(), landed));
+        let raced = crate::adapters::entity::peers::race::between_read_and_write(move |path| other.put_detached(path.to_string(), landed));
 
         m.rename_page(&peers, &me, "draft", "final");
 

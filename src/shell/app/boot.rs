@@ -1462,7 +1462,7 @@ impl EntityApp {
             let home_loc = cfg.home_site.loc.clone();
             let home_is_local = home_peer.is_empty() || home_peer == system_pid;
             if home_is_local && home_id == crate::shell::views::content_site::DEMO_SITE_ID {
-                crate::shell::views::content_site::ensure_demo_site(&self.peer_manager, &system_pid);
+                crate::shell::views::content_site::ensure_demo_site(&self.peer_manager.folder_peer(&system_pid));
                 tracing::info!(
                     home_site = %home_id,
                     "boot_load: provisioned bundled demo home site (local offline floor)"

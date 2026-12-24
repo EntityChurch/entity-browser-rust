@@ -36,6 +36,7 @@ use super::paths;
 use crate::base::obtained::Obtained;
 use crate::adapters::entity::peers::Peers;
 use crate::base::ids::RepaintFn;
+use crate::adapters::entity::writer_handle::WriterExt;
 
 /// A fully-resolved page ready to render: the page itself plus the
 /// site manifest (for nav/chrome) and the concrete location reached.
@@ -481,7 +482,7 @@ impl MultiResolver {
                 pinned_root_hash: super::cache::manifest_hash_hex(&manifest_entity),
                 source_transport: origin.to_string(),
             };
-            super::cache::write_provenance(peers, me, foreign, site, &prov);
+            super::cache::write_provenance(&peers.folder_peer(me), foreign, site, &prov);
             // NOTE: we deliberately do NOT seed the origin registry here. The
             // handoff suggested it, but `persist_to_cache` is only reached from
             // the HTTP-fetch success path, which already required a registered
@@ -543,7 +544,7 @@ impl MultiResolver {
         // Page body: only when this site is "kept offline" (full caching, O3).
         // The pref is read once per page-Location then guarded; a later keep
         // toggle takes effect on the next session/reload or unvisited pages.
-        if super::prefs::read_prefs(peers, me, foreign, site).keep_offline {
+        if super::prefs::read_prefs(&peers.folder_peer(me), foreign, site).keep_offline {
             bindings.push((paths::page_path(foreign, site, &rp.location.page), rp.page.entity()));
         }
         match peers.writer_handle_for(me) {
@@ -559,7 +560,7 @@ impl MultiResolver {
                         }
                     }
                     for (path, entity) in bindings {
-                        writer.put(path, entity);
+                        writer.put_detached(path, entity);
                     }
                 });
             }
@@ -1412,7 +1413,7 @@ mod tests {
             peers.get_entity(&me, &paths::page_path(&foreign, "labs", "index")).is_none(),
             "page body NOT written by default — ephemeral, re-fetched on demand"
         );
-        let prov = crate::domain::content_site::cache::read_provenance(&peers, &me, &foreign, "labs")
+        let prov = crate::domain::content_site::cache::read_provenance(&peers.folder_peer(&me), &foreign, "labs")
             .expect("provenance recorded with the always-on manifest write");
         assert_eq!(prov.source_transport, "http://labs.example");
         assert!(!prov.pinned_root_hash.is_empty(), "manifest hash pinned");
@@ -1606,7 +1607,7 @@ mod tests {
     /// neither module's own tests could see the disagreement.
     #[test]
     fn a_browsed_site_is_current_when_the_sweep_asks_about_it() {
-        use crate::domain::content_site::foreign_cache::{ensure_current, held_hash, Currency, ForeignArtifact};
+        use crate::domain::content_site::foreign_cache::{ensure_current, held_hash_at, Currency, ForeignArtifact};
         use crate::domain::content_site::http_poll::fixture::{FixtureBinSource, PublishedFixture};
 
         let peers = Peers::new_direct();
@@ -1662,7 +1663,7 @@ mod tests {
              reads, or `ensure_current` is answering about an empty store and \
              `Fetched` would be the correct answer to a different question"
         );
-        let held = held_hash(&peers, &me, &what);
+        let held = held_hash_at(&peers.folder_peer(&me), &what);
 
         let verdict = crate::domain::feed::feed_read::block_on(ensure_current(
             &src,
@@ -1690,7 +1691,7 @@ mod tests {
         let foreign = Peers::new_direct().primary_peer_id().to_string();
         crate::domain::content_site::origins::set_origin(&peers, &me, &foreign, "http://labs.example");
         // Keep BEFORE browsing → the page body is written on fetch.
-        crate::domain::content_site::prefs::update_prefs(&peers, &me, &foreign, "labs", |p| {
+        crate::domain::content_site::prefs::update_prefs(&peers.folder_peer(&me), &foreign, "labs", |p| {
             p.keep_offline = true
         });
 
@@ -1820,7 +1821,7 @@ mod tests {
         // Provenance (within MY valid namespace) is skipped too — the persist
         // short-circuited before any write.
         assert!(
-            crate::domain::content_site::cache::read_provenance(&peers, &me, &foreign, "labs").is_none(),
+            crate::domain::content_site::cache::read_provenance(&peers.folder_peer(&me), &foreign, "labs").is_none(),
             "provenance skipped along with the content write"
         );
         // Guarded: marked persisted so the skip doesn't re-fire each frame.

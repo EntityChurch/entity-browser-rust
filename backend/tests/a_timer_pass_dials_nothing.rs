@@ -118,6 +118,9 @@ impl HostPeer for StaleCheck {
     fn hash_at(&self, path: &str) -> Option<entity_hash::Hash> {
         self.0.hash_at(path)
     }
+    fn read_for_write(&self, path: &str) -> entity_sdk_port::port::WriteBase {
+        self.0.read_for_write(path)
+    }
 }
 
 /// Run `body` as B's duty thread runs the loops: on a `LocalSet`, with the host's spawner installed.

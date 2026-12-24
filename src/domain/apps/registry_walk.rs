@@ -42,9 +42,10 @@
 //! unread, how many ([`Status`]). Every count is derived from the records under
 //! the CURRENT listing, so a name the registry dropped stops counting (AP77).
 
-use crate::adapters::entity::peers::Peers;
+use entity_sdk_port::port::HostPeer;
 use crate::app_paths::{self, APP_ID};
 use entity_entity::Entity;
+use crate::adapters::entity::writer_handle::WriterExt;
 
 /// Entity type of a registry's name listing — host-private, cache class.
 pub const WALK_NAMES_TYPE: &str = "app/entity-browser/registry-walk-names"; // i18n-ignore — a type tag
@@ -201,24 +202,25 @@ pub fn usable_name(name: &str) -> bool {
 }
 
 /// The registry's listing, as last enumerated — `None` before the first walk.
-pub fn names(peers: &Peers, me: &str, registry: &str) -> Option<Names> {
-    peers
-        .get_entity(me, &app_paths::registry_walk_names_path(APP_ID, me, registry))
+pub fn names(port: &dyn HostPeer, registry: &str) -> Option<Names> {
+    let me = &port.peer_id();
+    port.read(&app_paths::registry_walk_names_path(APP_ID, me, registry)).entity()
         .and_then(|e| Names::from_entity(&e))
 }
 
 /// Every read under the registry's prefix, by name. ⚠ A record whose body
 /// names another name than its key is skipped: the key is what the next read
 /// overwrites, so the two must agree.
-pub fn reads(peers: &Peers, me: &str, registry: &str) -> std::collections::BTreeMap<String, Read> {
+pub fn reads(port: &dyn HostPeer, registry: &str) -> std::collections::BTreeMap<String, Read> {
+    let me = &port.peer_id();
     let prefix = app_paths::registry_walk_reads_prefix(APP_ID, me, registry);
     let mut out = std::collections::BTreeMap::new();
-    for entry in peers.tree_listing(me, &prefix) {
+    for entry in port.list(&prefix) {
         let Some(key) = entry.path.strip_prefix(&prefix) else { continue };
         if !usable_name(key) {
             continue;
         }
-        let Some(read) = peers.get_entity(me, &entry.path).and_then(|e| Read::from_entity(&e)) else { continue };
+        let Some(read) = port.read(&entry.path).entity().and_then(|e| Read::from_entity(&e)) else { continue };
         if read.name == key {
             out.insert(key.to_string(), read);
         }
@@ -309,9 +311,9 @@ pub fn publishers(names: &Names, reads: &std::collections::BTreeMap<String, Read
 }
 
 /// The walk's publishers for the pinned registry, read off the store.
-pub fn sources(peers: &Peers, me: &str, registry: &str) -> Vec<(String, Option<String>)> {
-    match names(peers, me, registry) {
-        Some(n) => publishers(&n, &reads(peers, me, registry)),
+pub fn sources(port: &dyn HostPeer, registry: &str) -> Vec<(String, Option<String>)> {
+    match names(port, registry) {
+        Some(n) => publishers(&n, &reads(port, registry)),
         None => Vec::new(),
     }
 }
@@ -319,8 +321,8 @@ pub fn sources(peers: &Peers, me: &str, registry: &str) -> Vec<(String, Option<S
 /// Where the walk found `publisher` served, if it did — the fallback for an
 /// app the person ran from the registry scope, whose publisher they never added
 /// and whose name they never looked up.
-pub fn origin_of(peers: &Peers, me: &str, registry: &str, publisher: &str) -> Option<String> {
-    sources(peers, me, registry).into_iter().find(|(p, _)| p == publisher).and_then(|(_, o)| o)
+pub fn origin_of(port: &dyn HostPeer, registry: &str, publisher: &str) -> Option<String> {
+    sources(port, registry).into_iter().find(|(p, _)| p == publisher).and_then(|(_, o)| o)
 }
 
 /// The trie prefix a registry publishes its by-name index under. The key set
@@ -445,6 +447,7 @@ pub async fn run_pass(src: &dyn crate::domain::content_site::http_poll::BinSourc
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::adapters::entity::peers::Peers;
     use std::collections::BTreeMap;
 
     const H: u64 = 60 * 60 * 1000;
@@ -564,7 +567,7 @@ mod tests {
         peers.seed_write(&me, app_paths::registry_walk_read_path(APP_ID, &me, reg, "a.example"), liar.to_entity().unwrap());
         let honest = read("c.example", "2KC", Carries::Apps, 1);
         peers.seed_write(&me, app_paths::registry_walk_read_path(APP_ID, &me, reg, "c.example"), honest.to_entity().unwrap());
-        let got = reads(&peers, &me, reg);
+        let got = reads(&peers.folder_peer(&me), reg);
         assert_eq!(got.into_values().collect::<Vec<_>>(), vec![honest]);
     }
 
@@ -573,15 +576,15 @@ mod tests {
         let peers = Peers::new_direct();
         let me = peers.primary_peer_id().to_string();
         let reg = "2KReg";
-        assert!(sources(&peers, &me, reg).is_empty(), "no walk yet, no publishers");
+        assert!(sources(&peers.folder_peer(&me), reg).is_empty(), "no walk yet, no publishers");
         peers.seed_write(&me, app_paths::registry_walk_names_path(APP_ID, &me, reg), listing(&["a"]).to_entity().unwrap());
         peers.seed_write(
             &me,
             app_paths::registry_walk_read_path(APP_ID, &me, reg, "a"),
             read("a", "2KA", Carries::Apps, 1).to_entity().unwrap(),
         );
-        assert_eq!(sources(&peers, &me, reg), vec![("2KA".to_string(), Some("https://a".to_string()))]);
-        assert_eq!(origin_of(&peers, &me, reg, "2KA").as_deref(), Some("https://a"));
-        assert_eq!(origin_of(&peers, &me, reg, "2KZ"), None);
+        assert_eq!(sources(&peers.folder_peer(&me), reg), vec![("2KA".to_string(), Some("https://a".to_string()))]);
+        assert_eq!(origin_of(&peers.folder_peer(&me), reg, "2KA").as_deref(), Some("https://a"));
+        assert_eq!(origin_of(&peers.folder_peer(&me), reg, "2KZ"), None);
     }
 }

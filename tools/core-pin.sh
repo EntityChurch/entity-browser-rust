@@ -14,9 +14,9 @@
 # green guard in front of it. Verification cannot close a race it runs before.
 #
 # **THE PIN POINT IS THE CONTAINER MOUNT, NOT THE SOURCE TREE.** Every
-# containerized verb bind-mounts the parent meta dir at `/src/entity-systems`, so
+# containerized verb bind-mounts the parent meta dir at `$(CONTAINER_SRC_ROOT)` (default `/src/entity-systems`), so
 # the thirty-three path deps (twenty-five in `Cargo.toml`, eight in
-# `src-tauri/Cargo.toml`) resolve through `/src/entity-systems/entity-core-rust`.
+# `src-tauri/Cargo.toml`) resolve through `$(CONTAINER_SRC_ROOT)/entity-core-rust`.
 # A SECOND `-v` over that subpath overlays it — verified, not assumed:
 #
 #     podman run -v /tmp/parent:/src -v /tmp/pin:/src/sib alpine cat /src/sib/who.txt

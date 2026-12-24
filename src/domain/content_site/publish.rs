@@ -24,6 +24,8 @@
 
 #![cfg(not(target_arch = "wasm32"))]
 
+use entity_sdk_port::port::HostPeer;
+use crate::adapters::entity::port_write::PortWrite;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -4083,7 +4085,7 @@ fn resolve_publish_source(
         }
         // The bundled demo site set (the SSG / demo generator), **asked for**.
         SiteSource::Demo => {
-            seed_demo_site_set(&peers, &peer_id);
+            seed_demo_site_set(&peers.folder_peer(&peer_id));
             eprintln!("publish --demo-sites: seeded the bundled demo site set");
         }
         // The arm that did not exist. Nothing is seeded and nothing is read;
@@ -4139,14 +4141,14 @@ fn resolve_publish_source(
             eprintln!("publish --ingest-feed: dropped {note}");
         }
     }
-    let sites = read::read_all_sites(&peers, &peer_id);
+    let sites = read::read_all_sites(&peers.folder_peer(&peer_id));
     // The dist read when there was one; otherwise the tree, which on a freshly
     // minted publish peer carries no apps at all. ⚠ A tree that DOES carry
     // deployed apps reaches the mint with no declarations and the axis refuses
     // the publish by name — see `AppsAxis::project`.
     let app_sets = match dist_sets {
         Some(sets) => sets,
-        None => crate::domain::apps::read::read_all_app_sets(&peers, &peer_id),
+        None => crate::domain::apps::read::read_all_app_sets(&peers.folder_peer(&peer_id)),
     };
     let feed = crate::domain::feed::feed_tree::read_owned_feed(&peers, &peer_id);
     Ok(PublishSource { peer_id, sites, app_sets, feed })
@@ -4160,8 +4162,9 @@ fn resolve_publish_source(
 /// [`read::read_all_sites`] sees it because this runs on a native store, which
 /// answers a dispatched write in its first poll; a browser would not
 /// (`B-178` step 5: kept before seen).
-pub fn seed_demo_site_set(peers: &Peers, peer_id: &str) {
-    crate::domain::content_site::demo_content::ensure_demo_site(peers, peer_id);
+pub fn seed_demo_site_set(port: &dyn HostPeer) {
+    let peer_id = &port.peer_id();
+    crate::domain::content_site::demo_content::ensure_demo_site(port);
 
     let info = SiteManifest::new(
         INFO_SITE_ID,
@@ -4169,9 +4172,8 @@ pub fn seed_demo_site_set(peers: &Peers, peer_id: &str) {
         "index",
         vec![NavItem::new("Overview", "/index"), NavItem::new("Why", "/why")],
     );
-    peers.seed_write(peer_id, paths::manifest_path(peer_id, INFO_SITE_ID), info.to_entity());
-    peers.seed_write(
-        peer_id,
+    port.seed_write(paths::manifest_path(peer_id, INFO_SITE_ID), info.to_entity());
+    port.seed_write(
         paths::page_path(peer_id, INFO_SITE_ID, "index"),
         SitePage::markdown(
             "What is the entity system?",
@@ -4180,8 +4182,7 @@ pub fn seed_demo_site_set(peers: &Peers, peer_id: &str) {
         )
         .to_entity(),
     );
-    peers.seed_write(
-        peer_id,
+    port.seed_write(
         paths::page_path(peer_id, INFO_SITE_ID, "why"),
         SitePage::markdown(
             "Why",

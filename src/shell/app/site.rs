@@ -11,6 +11,7 @@
 use super::EntityApp;
 #[cfg(target_arch = "wasm32")]
 use crate::adapters::entity::peers::Peers;
+use crate::adapters::entity::writer_handle::WriterExt;
 
 /// The Site Mode surface's state.
 #[cfg(target_arch = "wasm32")]
@@ -160,7 +161,7 @@ impl EntityApp {
                 .filter(|r| !r.owned)
                 .map(|r| ForeignArtifact::Manifest { peer: r.peer, site: r.site })
                 .collect();
-        let held = foreign_cache::held_set(&self.peer_manager, me, &held_artifacts);
+        let held = foreign_cache::held_set(&self.peer_manager.folder_peer(me), &held_artifacts);
         let Some(writer) = self.peer_manager.writer_handle_for(me) else {
             return;
         };
@@ -207,7 +208,7 @@ impl EntityApp {
                                 pinned_root_hash: cache::manifest_hash_hex(&manifest_ent),
                                 source_transport: origin.clone(),
                             };
-                            writer.put(
+                            writer.put_detached(
                                 cache::provenance_path(&me, &foreign, site),
                                 prov.to_entity(),
                             );

@@ -26,7 +26,8 @@ use std::collections::BTreeSet;
 
 use crate::base::site_format::{SiteAsset, SiteManifest, SitePage, SITE_ASSET_TYPE, SITE_PAGE_TYPE};
 use super::paths;
-use crate::adapters::entity::peers::Peers;
+use entity_sdk_port::port::HostPeer;
+use crate::adapters::entity::port_write::PortWrite;
 
 /// A whole site read off the tree — owned (vs the borrowing
 /// [`super::static_export::ExportSite`] the emitter consumes), because the
@@ -63,9 +64,9 @@ pub struct OwnedSite {
 /// site doesn't exist (or isn't local/observed yet). A site with a manifest
 /// but no pages reads back as `Some` with an empty `pages` (a valid, if
 /// empty, site — the caller decides whether that's worth exporting).
-pub fn read_site(peers: &Peers, peer_id: &str, site_id: &str) -> Option<OwnedSite> {
-    let manifest = peers
-        .get_entity(peer_id, &paths::manifest_path(peer_id, site_id))
+pub fn read_site(port: &dyn HostPeer, site_id: &str) -> Option<OwnedSite> {
+    let peer_id = &port.peer_id();
+    let manifest = port.read(&paths::manifest_path(peer_id, site_id)).entity()
         .map(|e| SiteManifest::from_entity(&e))?;
 
     // One full scan of the pages prefix → every page slug (nested included).
@@ -73,7 +74,7 @@ pub fn read_site(peers: &Peers, peer_id: &str, site_id: &str) -> Option<OwnedSit
     // after the prefix. Dedup + sort via a BTreeSet for stable output.
     let prefix = paths::pages_prefix(peer_id, site_id);
     let mut slugs: BTreeSet<String> = BTreeSet::new();
-    for entry in peers.tree_listing(peer_id, &prefix) {
+    for entry in port.list(&prefix) {
         if let Some(rest) = entry.path.strip_prefix(&prefix) {
             let slug = rest.trim_start_matches('/');
             if !slug.is_empty() {
@@ -87,7 +88,7 @@ pub fn read_site(peers: &Peers, peer_id: &str, site_id: &str) -> Option<OwnedSit
         // Confirm the entity is actually a page (the prefix scan could in
         // principle surface a non-page entity placed under pages/); skip
         // anything that isn't, so export never emits a mis-typed body.
-        if let Some(e) = peers.get_entity(peer_id, &paths::page_path(peer_id, site_id, &slug)) {
+        if let Some(e) = port.read(&paths::page_path(peer_id, site_id, &slug)).entity() {
             if e.entity_type == SITE_PAGE_TYPE {
                 pages.push((slug, SitePage::from_entity(&e)));
             }
@@ -99,7 +100,7 @@ pub fn read_site(peers: &Peers, peer_id: &str, site_id: &str) -> Option<OwnedSit
     // prefix (`figures/x.png`). An embed `ref` resolves against this set.
     let aprefix = paths::assets_prefix(peer_id, site_id);
     let mut anames: BTreeSet<String> = BTreeSet::new();
-    for entry in peers.tree_listing(peer_id, &aprefix) {
+    for entry in port.list(&aprefix) {
         if let Some(rest) = entry.path.strip_prefix(&aprefix) {
             let name = rest.trim_start_matches('/');
             if !name.is_empty() {
@@ -109,7 +110,7 @@ pub fn read_site(peers: &Peers, peer_id: &str, site_id: &str) -> Option<OwnedSit
     }
     let mut assets = Vec::with_capacity(anames.len());
     for name in anames {
-        if let Some(e) = peers.get_entity(peer_id, &paths::asset_path(peer_id, site_id, &name)) {
+        if let Some(e) = port.read(&paths::asset_path(peer_id, site_id, &name)).entity() {
             if e.entity_type == SITE_ASSET_TYPE {
                 assets.push((name, SiteAsset::from_entity(&e)));
             }
@@ -139,7 +140,7 @@ pub fn read_site(peers: &Peers, peer_id: &str, site_id: &str) -> Option<OwnedSit
     }
     for (name, asset) in &assets {
         let Some(blob) = asset.pointer() else { continue };
-        match crate::adapters::storage::asset_store::blob_closure_via(&blob, |h| peers.content_by_hash(peer_id, h)) {
+        match crate::adapters::storage::asset_store::blob_closure_via(&blob, |h| port.content_by_hash(h)) {
             Ok(entities) => {
                 for e in entities {
                     if seen.insert(e.content_hash) {
@@ -171,16 +172,17 @@ pub fn read_site(peers: &Peers, peer_id: &str, site_id: &str) -> Option<OwnedSit
 /// site ids via the same `.list` primitive the site picker uses
 /// ([`super::discovery::list_sites`]), then reads each. Sites that fail to
 /// read (no manifest) are dropped. Order follows `list_sites` (sorted).
-pub fn read_all_sites(peers: &Peers, peer_id: &str) -> Vec<OwnedSite> {
-    super::discovery::list_sites(peers, peer_id)
+pub fn read_all_sites(port: &dyn HostPeer) -> Vec<OwnedSite> {
+    super::discovery::list_sites(port)
         .into_iter()
-        .filter_map(|site_id| read_site(peers, peer_id, &site_id))
+        .filter_map(|site_id| read_site(port, &site_id))
         .collect()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::adapters::entity::peers::Peers;
     use crate::base::site_format::NavItem;
     use crate::shell::views::content_site::{ensure_demo_site, DEMO_SITE_ID};
 
@@ -193,9 +195,9 @@ mod tests {
     fn reads_bundled_demo_site_with_nested_pages_off_the_tree() {
         let peers = Peers::new_direct();
         let pid = peers.primary_peer_id().to_string();
-        ensure_demo_site(&peers, &pid);
+        ensure_demo_site(&peers.folder_peer(&pid));
 
-        let site = read_site(&peers, &pid, DEMO_SITE_ID).expect("demo site reads");
+        let site = read_site(&peers.folder_peer(&pid), DEMO_SITE_ID).expect("demo site reads");
         assert_eq!(site.manifest.title, "Entity Demo Site");
         assert_eq!(site.site_id, DEMO_SITE_ID);
 
@@ -221,7 +223,7 @@ mod tests {
     fn missing_site_reads_none() {
         let peers = Peers::new_direct();
         let pid = peers.primary_peer_id().to_string();
-        assert!(read_site(&peers, &pid, "ghost").is_none());
+        assert!(read_site(&peers.folder_peer(&pid), "ghost").is_none());
     }
 
     #[tokio::test(flavor = "current_thread")]
@@ -231,7 +233,7 @@ mod tests {
         let ctx = peers.test_seed_ctx(&pid);
 
         // Two sites on one peer, seeded via real L0 writes.
-        ensure_demo_site(&peers, &pid);
+        ensure_demo_site(&peers.folder_peer(&pid));
         let info = SiteManifest::new(
             "entity-info",
             "Entity Info",
@@ -250,7 +252,7 @@ mod tests {
             .await
             .expect("seed the page");
 
-        let mut sites = read_all_sites(&peers, &pid);
+        let mut sites = read_all_sites(&peers.folder_peer(&pid));
         sites.sort_by(|a, b| a.site_id.cmp(&b.site_id));
         let ids: Vec<&str> = sites.iter().map(|s| s.site_id.as_str()).collect();
         assert!(ids.contains(&DEMO_SITE_ID), "swept site ids: {ids:?}");

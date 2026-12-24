@@ -21,6 +21,7 @@ use crate::adapters::entity::peers::Peers;
 use crate::adapters::entity::writer_handle::WriterHandle;
 
 use crate::app_paths;
+use crate::adapters::entity::writer_handle::WriterExt;
 
 /// Cap on the number of retained log entries. Beyond this, the oldest is
 /// trimmed on each new write.
@@ -59,12 +60,12 @@ impl EventLogWriter {
         };
         let n = self.seq.fetch_add(1, Ordering::Relaxed);
         let path = app_paths::event_log_entry_path(app_paths::APP_ID, &self.system_peer_id, n);
-        handle.put(path, make_event_entity(&message.into()));
+        handle.put_detached(path, make_event_entity(&message.into()));
 
         if n >= LOG_CAP {
             let trim = n - LOG_CAP;
             let trim_path = app_paths::event_log_entry_path(app_paths::APP_ID, &self.system_peer_id, trim);
-            handle.remove(trim_path);
+            handle.remove_detached(trim_path);
         }
     }
 
@@ -74,7 +75,7 @@ impl EventLogWriter {
     /// consumer needs it.
     pub fn clear(&self) {
         let Some(handle) = &self.handle else { return };
-        match handle {
+        match WriterHandle::from_dispatch(handle) {
             WriterHandle::Direct(ctx) => {
                 let prefix = app_paths::event_log_prefix(app_paths::APP_ID, &self.system_peer_id);
                 let ctx = ctx.clone();
@@ -101,6 +102,8 @@ impl EventLogWriter {
             WriterHandle::Worker { .. } => {
                 tracing::trace!("event_log: clear unimplemented for worker mode");
             }
+            // `from_dispatch` unwrapped the mark.
+            WriterHandle::OpenOnly(_) => {}
         }
     }
 }

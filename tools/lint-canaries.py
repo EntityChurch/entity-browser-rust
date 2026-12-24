@@ -68,6 +68,10 @@ PROSE = 'fn lint_canary(e: &web_sys::Element) { e.set_text_content(Some("The can
 WOR = ("fn lint_canary(peers: &Peers, p: &str) {\n"
        "    let v = peers.get_entity(p).unwrap_or_default();\n"
        "    peers.dispatch_write(p, v);\n}\n")
+WOR_PORT = ("fn lint_canary(port: &dyn HostPeer, p: &str) {\n"
+            "    let v = port.read(p).entity().unwrap_or_default();\n"
+            "    port.seed_write(p, v);\n}\n")
+SYNC_PORT = "fn lint_canary(port: &dyn HostPeer, p: &str) { if port.hash_at(p).is_none() { port.seed_write(p, 1); } }\n"
 SYNC_HELPER = "pub(super) fn lint_canary_read(peers: &Peers, p: &str) -> bool { peers.has_entity(p) }\n"
 SYNC_WRITER = ("fn lint_canary_write(peers: &Peers, p: &str) {\n"
                "    if !super::lint_canary_a::lint_canary_read(peers, p) { peers.dispatch_write(p, 1); }\n}\n")
@@ -118,6 +122,7 @@ CANARIES = {
         ("a defaulted read that writes, in shell/app/", [("new", "src/shell/app/" + C, WOR)], None),
         ("a defaulted read that writes, in domain/", [("new", "src/domain/" + C, WOR)], None),
         ("a defaulted read that writes, in a package", [("new", SDK + "feed/src/" + C, WOR)], None),
+        ("a defaulted PORT read that writes, in domain/", [("new", "src/domain/" + C, WOR_PORT)], None),
     ],
     "python3 tools/rewrite-ledger.py": [
         ("an unledgered read_for_write", [("new", "src/shell/views/" + C, "fn lint_canary(p: &Peers) { let _ = p.read_for_write(\"x\"); }\n")], "lint_canary"),
@@ -126,6 +131,7 @@ CANARIES = {
         ("a sync read in one app/ file deciding a write in another", [
             ("new", "src/shell/app/lint_canary_a.rs", SYNC_HELPER),
             ("new", "src/shell/app/lint_canary_b.rs", SYNC_WRITER)], "lint_canary_write"),
+        ("a sync PORT read deciding a write, in domain/", [("new", "src/domain/" + C, SYNC_PORT)], "lint_canary"),
     ],
     "./tools/ecf-lint.sh": [
         ("a non-canonical encoder", [("new", "src/adapters/" + C, "fn lint_canary() { let _ = ciborium::into_writer(&1, Vec::new()); }\n")], None),
@@ -349,6 +355,13 @@ CANARIES = {
             "pub(crate) const MEMBER_TYPE",
             "const LINT_CANARY_PATH: &str = \"/p/app/entity-browser/lint-canary/\";\npub(crate) const MEMBER_TYPE")],
             "spells `entity-browser`"),
+    ],
+    # A domain file that takes the page's façade where the port would do. Above the test module: below it,
+    # clippy's `items_after_test_module` already refuses production code.
+    "python3 tools/peers-port-ratchet.py": [
+        ("a new `Peers` use in src/domain", [("replace", "src/domain/open_target.rs", "#[cfg(test)]\nmod tests",
+            "fn lint_canary(_p: &crate::adapters::entity::peers::Peers) {}\n\n#[cfg(test)]\nmod tests")],
+            "src/domain/open_target.rs: 0 → 1"),
     ],
     # One row per PACKAGE the lint scans — its population is `PACKAGES` there, and a package added
     # without a row here is a package the gate never proves it can see (AP77).

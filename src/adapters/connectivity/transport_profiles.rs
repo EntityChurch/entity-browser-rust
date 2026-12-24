@@ -77,6 +77,7 @@ use entity_entity::Entity;
 use entity_peer::transport_profile::TcpProfileData;
 
 use crate::adapters::entity::writer_handle::WriterHandle;
+use crate::adapters::entity::writer_handle::WriterExt;
 
 /// The reserved profile-id upstream selects first (`remote::PROFILE_ID_PRIMARY`).
 /// Selection is `(effective_priority asc, profile-id lex)`, and `primary` with no
@@ -164,7 +165,7 @@ pub fn publish_dialed(
     };
     let path = profile_path(local_peer_id, &hex, PROFILE_ID_PRIMARY);
     tracing::debug!(path = %path, address = %address, "publishing transport profile");
-    writer.put(path, profile_entity(remote_peer_id, address, advertised_at));
+    writer.put_detached(path, profile_entity(remote_peer_id, address, advertised_at));
 }
 
 /// The prefix every published route for `local_peer_id` lives under.
@@ -216,7 +217,7 @@ pub fn forget(writer: &WriterHandle, local_peer_id: &str, remote_peer_id: &str) 
     };
     let path = profile_path(local_peer_id, &hex, PROFILE_ID_PRIMARY);
     tracing::debug!(path = %path, "forgetting transport profile");
-    writer.remove(path);
+    writer.remove_detached(path);
 }
 
 /// Epoch-ms for the informational `advertised_at` field.

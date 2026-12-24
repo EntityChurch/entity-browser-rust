@@ -37,9 +37,7 @@ pub mod foreign_cache;
 pub mod http_poll;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod ingest;
-pub mod location;
-/// The full path — a name resolved through a pinned registry to a verified page.
-pub mod name_dispatch;
+pub use entity_sdk_site::location;
 pub mod named_site;
 pub mod origins;
 pub mod paths;

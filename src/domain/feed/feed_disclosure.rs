@@ -40,6 +40,7 @@
 
 use crate::domain::share::{self, Audience, Share, ShareTarget};
 use crate::adapters::entity::writer_handle::WriterHandle;
+use crate::adapters::entity::writer_handle::WriterExt;
 
 /// `app/state/feed-disclosure` — the one-shot marker. Local state about this
 /// profile, never read by a counterpart.
@@ -93,7 +94,7 @@ pub fn set_public(writer: &WriterHandle, peer_id: &str, public: bool, now: u64) 
     // arms, which is the half that matters: without it, *private* would last
     // until the next post.
     match marker_entity() {
-        Ok(entity) => writer.put(marker_path(peer_id), entity),
+        Ok(entity) => writer.put_detached(marker_path(peer_id), entity),
         Err(e) => tracing::warn!(error = %e, "feed disclosure: the marker would not encode"),
     }
 }

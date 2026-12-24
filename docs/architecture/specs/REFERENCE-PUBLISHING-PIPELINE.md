@@ -571,7 +571,7 @@ be short-TTL so a redeploy is picked up.
 
 ## 8. Code surface — the pieces it touches
 
-`src/domain/content_site/` (**25 files** as of 2026-12-08; the reader's mechanism — the two-hop, the signed root, the layout — moved to the `published-host/` package that day, re-exported at the old paths) is the home of the pipeline. The table below
+`src/domain/content_site/` (**23 files** as of 2026-12-09; the reader's mechanism — the two-hop, the signed root, the layout — moved to the `published-host/` package on 12-08, and the site records `location` and `name_dispatch` to `entity-sdk-site` on 12-09, re-exported at the old paths) is the home of the pipeline. The table below
 names the load-bearing ones and is **not** an inventory:
 
 | File | Role |
