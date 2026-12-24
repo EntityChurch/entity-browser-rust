@@ -138,6 +138,7 @@ mod live_tests {
             size: None,
             from: owner.to_string(),
             unsettled: false,
+            settled_at: None,
         };
         for (key, grants) in crate::domain::share::policy_entries(&[share], owner, &[]) {
             let params = crate::domain::share::build_configure_params(&key, &grants)
@@ -784,8 +785,10 @@ mod live_tests {
     /// (`TreeSource::blob_closure`), and before `B-364` the live source answered *cannot*: the Feed
     /// window drew the authored fallback, held or not. The share and its policy are the product's
     /// (`apply_default`, `ShareSync`), as in [`a_strangers_live_read_of_a_public_feed_is_attributed`].
+    ///
+    /// **Falsify by dropping `.reading_bytes_through`** (the source answers *cannot*), or by not
+    /// installing `app/feed` on the author (the read is refused and answers *failed*).
     #[tokio::test]
-    #[ignore = "B-364: red today (SourceCannot; the reader holds no blob). Un-ignore with the fix"]
     async fn a_long_post_read_live_is_its_body_not_its_title() {
         use crate::domain::feed::feed_body::BodyBlob;
         let registry = MemoryTransportRegistry::new();
@@ -827,7 +830,7 @@ mod live_tests {
             .expect("connect_peer timed out")
             .expect("connect_peer must succeed");
         let dispatch = reader.dispatch_handle(&pid_reader).unwrap();
-        let src = PeerTreeSource::new(dispatch.clone(), &pid_author);
+        let src = PeerTreeSource::new(dispatch.clone(), &pid_author).reading_bytes_through(entity_sdk_feed_handler::PATTERN);
         let read = read_feed(&src, &pid_author, 10).await.expect("a stranger reads a public feed");
         assert_eq!(read.len(), 2);
         let row = read.iter().find(|r| r.hash == hashes[1]).expect("the long post came back");
@@ -842,6 +845,37 @@ mod live_tests {
         assert!(
             row.obtained.body.iter().any(|e| e.content_hash == pointer),
             "the closure is carried as served, so a pass can keep it (B-338)"
+        );
+        // CONTENT §4.4 step 1: asked through a post that does not name it, the same blob is not
+        // served, and the answer is the one a blob not held gets.
+        let short = format!("/{pid_author}/app/feed/entries/{}", hashes[0].to_hex());
+        let through_the_wrong_post = entity_sdk_content_handler::client::closure_through(
+            &dispatch,
+            &pid_author,
+            entity_sdk_feed_handler::PATTERN,
+            &short,
+            &pointer,
+        )
+        .await;
+        assert_eq!(
+            through_the_wrong_post,
+            Err(entity_sdk_content_handler::client::ClosureMiss::NotServed),
+            "a post served a blob it does not name"
+        );
+        // ...and with no entry at the path, `404 not_found`, as a tree `get` answers it (arch
+        // BR-12b-2, FEED P-1). The caller may read the path, so the `404` discloses nothing.
+        let nothing_there = format!("/{pid_author}/app/feed/entries/{}", "00".repeat(33));
+        let no_post = entity_sdk_content_handler::client::closure_through(
+            &dispatch,
+            &pid_author,
+            entity_sdk_feed_handler::PATTERN,
+            &nothing_there,
+            &pointer,
+        )
+        .await;
+        assert!(
+            matches!(&no_post, Err(entity_sdk_content_handler::client::ClosureMiss::Refused { status: 404, detail }) if detail.starts_with("not_found")),
+            "no post at the path: {no_post:?}"
         );
 
         for h in [h_a, h_b] {

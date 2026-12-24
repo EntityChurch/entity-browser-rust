@@ -470,6 +470,7 @@ pub(crate) mod tests {
         /// production gap is invisible.
         fn blob_closure(
             &self,
+            _relative_key: String,
             blob: entity_hash::Hash,
         ) -> std::pin::Pin<
             Box<dyn std::future::Future<Output = Result<Option<Vec<Entity>>, crate::domain::feed::feed_body::BlobMiss>>>,

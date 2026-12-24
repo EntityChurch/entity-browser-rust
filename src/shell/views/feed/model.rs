@@ -79,6 +79,11 @@ pub struct FeedModel {
     compose_saved: Option<(ComposeNotice, crate::shell::monitor::save_ack::Tracked)>,
     /// Marks the window dirty when a save reaches the disk.
     wake: Option<crate::adapters::entity::window_watch::DirtyFlag>,
+    /// A long post whose body could not be kept, so its entry was never bound (`B-364`): set by
+    /// [`feed_compose::keep_body_then_apply`]'s outcome, drawn as `Refused`.
+    ///
+    /// [`feed_compose::keep_body_then_apply`]: crate::domain::feed::feed_compose::keep_body_then_apply
+    long_post_failed: std::rc::Rc<std::cell::Cell<bool>>,
 }
 
 impl FeedModel {
@@ -94,6 +99,7 @@ impl FeedModel {
             notice_saved: None,
             compose_saved: None,
             wake: None,
+            long_post_failed: Default::default(),
         }
     }
 
@@ -127,6 +133,9 @@ impl FeedModel {
 
     fn shown_compose_notice(&self) -> Option<ComposeNotice> {
         use crate::shell::monitor::save_ack::Progress;
+        if self.long_post_failed.get() && self.compose_notice == Some(ComposeNotice::Posted) {
+            return Some(ComposeNotice::Refused);
+        }
         match (self.compose_notice, &self.compose_saved) {
             (Some(n), Some((about, t))) if n == *about => Some(match t.now() {
                 Progress::OnDisk | Progress::Failed(_) => n,
@@ -376,6 +385,23 @@ impl FeedModel {
             self.compose_notice = Some(ComposeNotice::NotOurPeer);
             return;
         };
+        let (payload, closure) =
+            match crate::domain::feed::feed_compose::stage_body(crate::domain::feed::feed_body::MARKDOWN_MEDIA_TYPE, text) {
+                Ok(staged) => staged,
+                Err(why) => {
+                    tracing::warn!(error = %why, "feed compose: the body could not be staged");
+                    self.compose_notice = Some(ComposeNotice::Refused);
+                    return;
+                }
+            };
+        // A long post's fallback is its first line, as the publisher's is (`feed_ingest`): the
+        // whole text as the fallback would carry it inside the entry anyway. Bounded, because a
+        // post pasted with no newline is one line (`FALLBACK_MAX`).
+        let fallback = if closure.is_empty() {
+            text.to_string()
+        } else {
+            crate::domain::feed::feed_compose::bounded_fallback(crate::domain::feed::feed_compose::first_line(text))
+        };
         let entry = crate::domain::feed::FeedEntry::new(
             our_peer_id,
             now,
@@ -387,19 +413,44 @@ impl FeedModel {
             // the right degradation: unrendered markdown is still readable
             // prose, which is EMBED §8's anti-graveyard rule getting the easy
             // case for free.
+            //
+            // ⭐ `B-364`: **inline up to EMBED §3's ceiling, the pointer arm above it.** A long
+            // post's text is a blob the entry points at, served to whoever may read the post
+            // (`app/feed:get-request`, CONTENT §4.1).
             crate::base::embed::EmbedNode::new(
                 crate::domain::feed::feed_body::MARKDOWN_MEDIA_TYPE,
-                crate::base::embed::EmbedData::new(
-                    crate::base::embed::EmbedPayload::Inline(text.as_bytes().to_vec()),
-                    text,
-                ),
+                crate::base::embed::EmbedData::new(payload, fallback),
             ),
         );
         match crate::domain::feed::feed_compose::plan_add_entry(signer, &entry) {
             Ok(minted) => match peers.dispatch_handle(our_peer_id) {
                 Some(writer) => {
                     let mark = peers.written_so_far(our_peer_id);
-                    crate::domain::feed::feed_compose::apply(&writer, our_peer_id, &minted.plan);
+                    if closure.is_empty() {
+                        crate::domain::feed::feed_compose::apply(&writer, our_peer_id, &minted.plan);
+                    } else {
+                        // The body's bytes first, then the entry that names them.
+                        self.long_post_failed.set(false);
+                        let failed = self.long_post_failed.clone();
+                        let wake = self.wake.clone();
+                        crate::shell::windowing::act::act(
+                            crate::domain::feed::feed_compose::keep_body_then_apply(
+                                writer.clone(),
+                                our_peer_id.to_string(),
+                                closure,
+                                minted.plan.clone(),
+                            ),
+                            move |kept| {
+                                if let Err(why) = kept {
+                                    tracing::warn!(error = %why, "feed compose: the long post's body was not kept, so it was not posted");
+                                    failed.set(true);
+                                }
+                                if let Some(w) = wake {
+                                    w.mark();
+                                }
+                            },
+                        );
+                    }
                     // ⭐⭐ `B-110`: the first post is the moment this profile
                     // has a feed, so it is where the disclosure default is
                     // applied — a public share of the feed prefix, which is
@@ -874,6 +925,61 @@ mod tests {
         let me = peers.primary_peer_id().to_string();
         assert_eq!(me, kp.peer_id().to_string(), "authoring as ourselves");
         (peers, kp, me)
+    }
+
+    /// ⭐ **`B-364`: a typed post over EMBED §3's inline ceiling takes the pointer arm**, its
+    /// body's closure is in the author's own store (what `app/feed:get-request` serves), and its
+    /// fallback is its first line. Before, the composer minted `Inline` at any length: a payload
+    /// over 16,384 bytes that no conformant decoder accepts.
+    ///
+    /// Falsify: mint `EmbedPayload::Inline(text)` again in `post_signed_by` (the arm assertion
+    /// reds), or apply the plan without `keep_body_then_apply` (the store assertion reds).
+    #[test]
+    fn a_long_post_takes_the_pointer_arm_and_its_body_is_held_by_the_author() {
+        let (peers, kp, me) = authoring_profile(9);
+        let mut m = FeedModel::new(1);
+        let mut long = String::from("The first line\n\n");
+        long.push_str(&"a long post, typed\n".repeat(1200));
+        assert!(long.len() > crate::base::embed::INLINE_PAYLOAD_MAX, "the control: over the ceiling");
+
+        m.post_signed_by(&peers, &me, Some(&kp), &long, NOW_MS);
+        assert_eq!(m.compose_notice, Some(ComposeNotice::Posted));
+        assert_eq!(m.shown_compose_notice().map(|n| n == ComposeNotice::Refused), Some(false));
+
+        let own = crate::domain::feed::feed_compose::own_posts(&peers.folder_peer(&me));
+        assert_eq!(own.len(), 1, "the entry is bound once its body is kept");
+        let data = &own[0].entry.body.data;
+        let crate::base::embed::EmbedPayload::Pointer(blob) = data.payload else {
+            let arm = match data.payload {
+                crate::base::embed::EmbedPayload::Inline(_) => "inline",
+                _ => "child",
+            };
+            panic!("a post over the ceiling was minted on the {arm} arm");
+        };
+        assert_eq!(data.fallback, "The first line");
+        assert!(peers.content_by_hash(&me, &blob).is_some(), "the author holds the body it points at");
+    }
+
+    /// ⛔ **A long post pasted as ONE line still fits the smallest frame.** Its first line is the
+    /// post, so a first-line fallback carried the whole text inside the entry, and the entry was
+    /// past what a reader at the 64 KiB frame floor can receive (arch `-12-b` §3: 61,440 bytes for
+    /// a whole entry, proposed). Falsify: drop `bounded_fallback` in `post_signed_by` (red).
+    #[test]
+    fn a_long_post_with_no_newline_keeps_its_entry_inside_the_smallest_frame() {
+        let (peers, kp, me) = authoring_profile(10);
+        let mut m = FeedModel::new(1);
+        let one_line = "one line with no end ".repeat(4000);
+        assert!(one_line.len() > 61_440, "the control: the text alone is past the bound");
+
+        m.post_signed_by(&peers, &me, Some(&kp), &one_line, NOW_MS);
+        assert_eq!(m.compose_notice, Some(ComposeNotice::Posted));
+        let own = crate::domain::feed::feed_compose::own_posts(&peers.folder_peer(&me));
+        assert_eq!(own.len(), 1);
+        let data = &own[0].entry.body.data;
+        assert!(data.fallback.len() <= crate::domain::feed::feed_compose::FALLBACK_MAX, "{}", data.fallback.len());
+        assert!(data.fallback.starts_with("one line with no end") && data.fallback.ends_with('…'));
+        let entity = peers.content_by_hash(&me, &own[0].hash).expect("the entry is held");
+        assert!(entity.data.len() <= 61_440, "the entry is {} bytes", entity.data.len());
     }
 
     /// ⭐ **A post lands in the tree and comes back on the surface.** The

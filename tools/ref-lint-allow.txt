@@ -1,6 +1,6 @@
 # ref-lint allow-list — a reference that resolves nowhere ON PURPOSE. `ref  # why`. Ratchet DOWN only.
-# Other seats' catalog numbers, cited in packets and memory (AP101+ is not ours).
-AP101  # entity-workbench-go's catalog
+# Other seats' catalog numbers, cited in packets and memory. Ours reached AP101 on 2026-12-12 (d): the two
+# older `AP101` citations (09-14-c packet, 11-25-a audit) are workbench-go's, by their context.
 AP102  # entity-workbench-go's catalog
 AP106  # entity-workbench-go's catalog
 B-473  # entity-system-architecture's backlog: the GUIDE-RESOLUTION section written from B-331's spike (-08-m A-08g-9)

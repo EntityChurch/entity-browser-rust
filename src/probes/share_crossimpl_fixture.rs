@@ -93,6 +93,7 @@ fn rows() -> Vec<(&'static str, &'static str, Share)> {
                 size: None,
                 from: PUBLISHER.into(),
                 unsettled: false,
+                settled_at: None,
             },
         ),
         (
@@ -110,6 +111,7 @@ fn rows() -> Vec<(&'static str, &'static str, Share)> {
                 size: None,
                 from: PUBLISHER.into(),
                 unsettled: false,
+                settled_at: None,
             },
         ),
         (
@@ -135,6 +137,7 @@ fn rows() -> Vec<(&'static str, &'static str, Share)> {
                 size: None,
                 from: PUBLISHER.into(),
                 unsettled: false,
+                settled_at: None,
             },
         ),
         (
@@ -156,6 +159,7 @@ fn rows() -> Vec<(&'static str, &'static str, Share)> {
                 size: None,
                 from: PUBLISHER.into(),
                 unsettled: false,
+                settled_at: None,
             },
         ),
         (
@@ -173,6 +177,7 @@ fn rows() -> Vec<(&'static str, &'static str, Share)> {
                 size: None,
                 from: PUBLISHER.into(),
                 unsettled: false,
+                settled_at: None,
             },
         ),
     ]

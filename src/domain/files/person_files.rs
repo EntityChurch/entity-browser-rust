@@ -369,7 +369,7 @@ fn written(outcome: crate::adapters::entity::peers::Rewrite) -> Result<(), Strin
 /// path at the owner's `crate::domain::files::person_files::handler`, so the grant on the path is the
 /// whole of the authority. `folder_id` and `rel` are **the owner's**; the
 /// record must still be what is bound there, or the owner answers the blob `missing`.
-/// Test-only since `ad13ec13` (`B-153` P3b-2): the product reads through `Holder::File`; the two-peer
+/// Test-only since `ad13ec13` (`B-153` P3b-2): the product reads through `Holder::file`; the two-peer
 /// `B-187` / `B-189` rows still read bytes with it.
 #[cfg(test)]
 pub async fn read_peer_file_bytes(

@@ -874,7 +874,7 @@ mod two_peer_tests {
         assert!(!writer_b.content_has(&chunk), "fixture: B does not hold the chunk yet");
 
         let path = person_files::file_path(&w.pid_a, &w.folder_a, "big.bin");
-        let source = crate::domain::files::file_offer::Holder::File { peer: &w.pid_a, path: &path, blob: big.content_hash };
+        let source = crate::domain::files::file_offer::Holder::file(&w.pid_a, &path, big.content_hash);
         let err = crate::domain::files::file_offer::hold_into(&w.dispatch_b, source, "", person_files::NAMESPACE, &big.content_hash)
             .await
             .expect_err("over the limit");
@@ -890,7 +890,7 @@ mod two_peer_tests {
         let (ghost, _) = crate::domain::files::file_offer::chunk_bytes(b"held by nobody").unwrap();
         let honest = FileRecord { content: ghost.content_hash, size: Some(crate::base::bytes::MAX_OFFER_BYTES + 1), executable: false, media_type: None, modified_at: None };
         let kept = w.pid_a.clone();
-        let err = hold(&w.dispatch_b, std::slice::from_ref(&kept), &w.folder_b, "ghost.bin", &honest).await.expect_err("over the limit");
+        let err = hold(&w.dispatch_b, std::slice::from_ref(&kept), &w.folder_b, "ghost.bin", &honest, None).await.expect_err("over the limit");
         assert!(err.text().contains("files up to 16.0 MB are supported"), "{err}");
     }
 
@@ -956,19 +956,19 @@ mod two_peer_tests {
         let kept = w.pid_a.clone();
         // The direct ask is the premise: without it this measures nothing.
         let path = person_files::file_path(&w.pid_a, &w.folder_a, "draft.md");
-        let direct = crate::domain::files::file_offer::Holder::File { peer: &w.pid_a, path: &path, blob: first.content };
+        let direct = crate::domain::files::file_offer::Holder::file(&w.pid_a, &path, first.content);
         let why = crate::domain::files::file_offer::hold_into(&w.dispatch_b, direct, "", person_files::NAMESPACE, &first.content)
             .await
             .expect_err("premise: their draft.md no longer serves v1");
         assert!(why.is_not_served(), "premise: answered as not held: {why}");
 
-        hold(&w.dispatch_b, std::slice::from_ref(&kept), &w.folder_b, "draft.md", &first).await.expect("held through renamed.md");
+        hold(&w.dispatch_b, std::slice::from_ref(&kept), &w.folder_b, "draft.md", &first, None).await.expect("held through renamed.md");
         assert!(writer_b.content_has(&first.content), "v1's bytes are held here");
 
         // Control: a version none of their paths holds.
         let (ghost, _) = crate::domain::files::file_offer::chunk_bytes(&noise(3000, 0x5a3)).unwrap();
         let nowhere = FileRecord { content: ghost.content_hash, size: Some(3000), executable: false, media_type: None, modified_at: None };
-        let err = hold(&w.dispatch_b, std::slice::from_ref(&kept), &w.folder_b, "draft.md", &nowhere).await.expect_err("held nowhere");
+        let err = hold(&w.dispatch_b, std::slice::from_ref(&kept), &w.folder_b, "draft.md", &nowhere, None).await.expect_err("held nowhere");
         assert!(err.is_not_served(), "refused as not served: {err}");
     }
 

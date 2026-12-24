@@ -58,6 +58,7 @@ fn file_share() -> Share {
         size: Some(4096),
         from: ME.to_string(),
         unsettled: false,
+        settled_at: None,
     }
 }
 
@@ -72,6 +73,7 @@ fn site_share() -> Share {
         size: None,
         from: ME.to_string(),
         unsettled: false,
+        settled_at: None,
     }
 }
 
@@ -725,6 +727,16 @@ fn every_grant_entry_is_covered_by_a_single_handler_advertisement() {
     for g in folder.grants("MEPID") {
         assert!(entity_capability::advertisement_covers(&with_files, &g, "MEPID"), "dropped: {g:?}");
     }
+    // A long post's bytes are the feed handler's (`B-364`), advertised once it is installed.
+    let with_feed = advertised_like_the_kernel(&["system/tree", entity_sdk_feed_handler::PATTERN, "system/subscription"]);
+    let feed = Share::feed("MEPID", 1);
+    assert!(
+        feed.grants("MEPID").iter().any(|g| g.handlers.include == vec![entity_sdk_feed_handler::PATTERN.to_string()]),
+        "the feed share grants its handler, or a long post reads as its title (B-364)"
+    );
+    for g in feed.grants("MEPID") {
+        assert!(entity_capability::advertisement_covers(&with_feed, &g, "MEPID"), "dropped: {g:?}");
+    }
     for share in [file_share(), site_share()] {
         let grants = share.grants("MEPID");
         assert_eq!(
@@ -771,7 +783,8 @@ fn a_grant_is_read_only_and_the_set_names_every_handler_it_needs() {
         "unsubscribe", // stop telling me
         "fetch",       // a folder's versions, when the person said so (F-12)
         "fetch-entities",
-        "get-request", // the bytes of a file at a path this share lets you get (`B-189`)
+        "get-request", // the bytes a record names, at a path this share lets you get (`B-189`, `B-364`)
+        "get-version-request", // ...as the record at that path in a past version names them, only with F-12's versions (`B-371`, FILES A18-2)
     ];
     // ⛔ F-6's gate (`crate::domain::files::person_files::handler`'s module doc): **a folder share
     // takes no write.** The files handler trusts the record bound at a path;
@@ -781,6 +794,15 @@ fn a_grant_is_read_only_and_the_set_names_every_handler_it_needs() {
     for g in folder.grants_for("MEPID", true) {
         for op in &g.operations.include {
             assert!(READS.contains(&op.as_str()), "a FOLDER share granted {op:?} on {:?}", g.handlers.include);
+        }
+    }
+    // ⛔ `B-364`, `DESIGN-2026-12-12-a` D2: **a feed share takes no write either.** The feed
+    // handler trusts the entry bound at a path because only the owner binds under the feed prefix;
+    // a share that let its reader bind one could name any blob the owner holds.
+    let feed = Share::feed("MEPID", 1);
+    for g in feed.grants_for("MEPID", true) {
+        for op in &g.operations.include {
+            assert!(READS.contains(&op.as_str()), "the FEED share granted {op:?} on {:?}", g.handlers.include);
         }
     }
     let grants = file_share().grants("MEPID");
@@ -1558,4 +1580,20 @@ fn each_member_is_granted_their_own_role() {
     };
     assert!(revision("BOB"), "Bob can edit: {entries:?}");
     assert!(!revision("ALICE"), "⛔ Alice can view and was granted the versions: {entries:?}");
+}
+
+/// ⭐ **`settled_at` travels only with a settled share, and only as a hash** (`B-371`'s leg).
+/// Raised, the flag clears the stamp; a stamp that is not a hash decodes as none, so the carry
+/// it gates does not happen.
+#[test]
+fn a_settlement_stamp_round_trips_only_beside_a_settled_flag() {
+    let head = entity_hash::Hash::sha256_over_bytes(b"the merge");
+    let settled = file_share().with_unsettled(false).with_settled_at(Some(head));
+    let back = decode_share(&share_entity(&settled).expect("encode"), ME).expect("decode");
+    assert_eq!(back.settled_at, Some(head));
+    let raised = settled.with_unsettled(true);
+    let back = decode_share(&share_entity(&raised).expect("encode"), ME).expect("decode");
+    assert_eq!((back.unsettled, back.settled_at), (true, None), "a stamp beside an open conflict");
+    let plain = decode_share(&share_entity(&file_share()).expect("encode"), ME).expect("decode");
+    assert_eq!(plain.settled_at, None);
 }

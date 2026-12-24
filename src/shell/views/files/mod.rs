@@ -2387,7 +2387,7 @@ impl FilesWindow {
                 // through the owner's folder: `get-request` on the file's path
                 // (`B-189`).
                 let path = crate::domain::files::person_files::file_path(&owner, &folder_id, &rel_owned);
-                let source = crate::domain::files::file_offer::Holder::File { peer: &owner, path: &path, blob: record.content };
+                let source = crate::domain::files::file_offer::Holder::file(&owner, &path, record.content);
                 let saved = crate::domain::files::device_save::save_to_device(&_dispatch, source, "", &record.content, &name, |_, _| {}).await;
                 let said = match saved {
                     Ok(_) => FilesNotice::Info(crate::i18n::t("files.downloaded", &[("name", &name)])),

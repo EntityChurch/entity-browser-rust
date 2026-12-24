@@ -414,6 +414,7 @@ mod tests {
             size: None,
             from: ME.into(),
             unsettled: false,
+            settled_at: None,
         }
     }
 

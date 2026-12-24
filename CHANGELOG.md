@@ -12,6 +12,72 @@ downloading the artifact.
 
 ## [Unreleased]
 
+### Added
+
+- **Desktop:** only one backend runs per data folder, and a second start is
+  refused before it opens a port. When the backend stops answering, the window
+  says since when and offers *Retry*. If the desktop app cannot start and there
+  is no terminal to say why, it shows a dialog and exits with an error instead of
+  quietly succeeding.
+- **Desktop:** followed feeds and kept conversations stay current with no
+  browser window open.
+- **Feed:** followed feeds stay current in the page with no Feed window open. A
+  long post read over a live connection shows its body, not only its title.
+- **Files:** a link is shown as *name — link → target* and is never followed
+  silently. A file whose size is not known yet says *not here yet* instead of
+  showing 0 bytes. Moving a file to another folder keeps its date and type.
+- **Shared folders:** a folder's merge rule (*keep both* or *let me choose*)
+  travels with the folder. When both sides edit the same file at once, the
+  earlier version can still be opened from the folder.
+
+### Changed
+
+- **Windows redraw in place** instead of being rebuilt on every change. What you
+  are typing, a selection, focus and a running app survive an update, *Back*
+  answers at once, and the QR scanner releases the camera when it closes.
+- **Chat** no longer polls several times a second. Messages arrive over the
+  connection's own subscription, and a reconnect picks them up again. A kept
+  conversation is now stored on its own; existing profiles are converted once,
+  on first start, with nothing to do.
+- **Shared folders** sync when a connection opens and on a timer that never
+  dials anyone by itself. A request to sync is never refused.
+- **Files are written in the new file-bundle format.** A file's type and date
+  are stored beside it in the folder. ⚠ **Not yet safe for an existing profile:**
+  the stored form of a large file changed, and files kept by 0.11.0 cannot yet
+  be opened by this build. This must be fixed before this version is released.
+- **Connections:** a remote that refuses with 403 has its grant renewed on the
+  open connection, and a refusal that persists pauses the retries for 30
+  seconds instead of retrying at once. A refused chat follow renews and tries
+  again.
+- **Messages:** the doctor names a failed load in words (a site, a set, an app)
+  instead of an internal key, and an origin serving someone else's tree reads
+  *unreadable*.
+- **Build:** base images are pinned by digest, and the build machine's paths no
+  longer end up inside the WebAssembly file.
+- **Internal:** most of the app's sharing, files, feed and chat logic now lives
+  in the shared Rust SDK, so the desktop backend and the page run the same
+  code. Nothing visible changes.
+
+### Fixed
+
+- A delete made in one browser reaches the other, and the *keep both* rule
+  travels with it.
+- When both sides of a shared folder merge at the same moment, the conflict is
+  no longer lost with nobody asked to choose.
+- A kept copy of a file keeps its extension and is still recognised.
+- A published long post keeps its body, and the window asks again when the
+  route it was fetched by moves. The fallback text shown for a long post is
+  capped at 1 KiB, and a body fetched by its hash is kept only if it matches.
+- A signed root that answers but cannot be used no longer falls back to the
+  unsigned pointer. The name-resolution rollback floor survives a reload.
+- A re-keyed author is found again. A dropped app catalog is unlisted, and a
+  publisher's old list is not shown after it changes.
+
+### Removed
+
+- The background timers that polled chat, feeds and kept folders. Each is
+  replaced by the connection's own events.
+
 ## [0.11.0] — 2026-12-04
 
 ### ⚠ Changed in ways that can break an existing profile or deployment

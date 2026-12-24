@@ -71,6 +71,8 @@ entity-sdk = { path = "../../entity-core-rust/bindings/sdk", features = [
 # The same package both browser arms install, so B serves the convention's one
 # handler and not a native twin of it (`DESIGN-2026-11-27-j` S2).
 entity-sdk-files-handler = { path = "../../entity-core-rust/bindings/sdk-conventions/files-handler" }
+# A long post's body, served on the post's own path (`B-364`), beside the files handler on every arm.
+entity-sdk-feed-handler = { path = "../../entity-core-rust/bindings/sdk-conventions/feed-handler" }
 # ⭐ The folder loop's package (`DESIGN-2026-11-27-j` S3): `spawn`, the seam
 # B's duty thread installs its spawner through, and since S4.2 the loop itself
 # (`KeptSync`, `ShareSync`) over `port::DirectPeer` (`folder_loop.rs`).

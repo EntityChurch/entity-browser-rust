@@ -100,6 +100,8 @@ struct BackendPeerRuntime {
     /// the SDK reclaims its own previous registration on the next boot
     /// (`register_handler.rs`); `tests/app_files_on_b.rs` kills one to check.
     _files_handler: entity_sdk::register_handler::RegisteredHandler,
+    /// `app/feed`: a long post's body, served on the post's own path (`B-364`).
+    _feed_handler: entity_sdk::register_handler::RegisteredHandler,
     /// `app/folder-sync`, the join call (`entity_sdk_files::join_handler`). Held as
     /// `app/files` is, for the same reason.
     _join_handler: entity_sdk::register_handler::RegisteredHandler,
@@ -668,6 +670,11 @@ async fn start_backend_peer(
     let files_handler = entity_sdk_files_handler::install_on(&ctx, &peer_id)
         .await
         .map_err(|e| format!("Failed to install app/files on the backend peer: {e}"))?;
+    // `app/feed` beside it, for the same reason: a post B holds serves its body to whoever may
+    // read the post (`B-364`).
+    let feed_handler = entity_sdk_feed_handler::install_on(&ctx, &peer_id)
+        .await
+        .map_err(|e| format!("Failed to install app/feed on the backend peer: {e}"))?;
     // `app/folder-sync`, for the same reason and in the same place: the call a
     // peer makes to ask B to join a folder (`entity_sdk_files::join_handler`).
     let join_handler = entity_sdk_files::join_handler::install_on(&ctx)
@@ -804,6 +811,7 @@ async fn start_backend_peer(
             port_map,
             duty,
             _files_handler: files_handler,
+            _feed_handler: feed_handler,
             _join_handler: join_handler,
             _data_folder_lock: data_folder_lock,
         });

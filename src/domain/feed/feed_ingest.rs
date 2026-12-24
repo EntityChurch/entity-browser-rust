@@ -198,11 +198,11 @@ pub(crate) fn read_post(
     // a post with an empty fallback; it is nothing, and there is no honest
     // entity to build from it.
     let title = front.get("title").and_then(|v| v.as_str()).unwrap_or_default().trim();
-    let fallback = if !title.is_empty() {
-        title.to_string()
+    let fallback = crate::domain::feed::feed_compose::bounded_fallback(if !title.is_empty() {
+        title
     } else {
-        first_line(body).to_string()
-    };
+        crate::domain::feed::feed_compose::first_line(body)
+    });
     if fallback.is_empty() {
         return Err(
             "a post needs a body or a `title` — an embed's fallback is mandatory and non-empty \
@@ -301,9 +301,6 @@ fn has_post_ext(p: &Path) -> bool {
     p.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case(POST_EXT))
 }
 
-fn first_line(body: &str) -> &str {
-    body.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or_default()
-}
 
 /// Split a leading `+++ … +++` TOML block. **A post without one is refused**,
 /// because `created_at` lives in it and there is no default for that field —

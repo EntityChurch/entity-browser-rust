@@ -97,6 +97,9 @@ entity-revision = { path = "../entity-core-rust/extensions/revision" }
 entity-local-files = { path = "../entity-core-rust/extensions/local-files" }
 # The person's files handler (`B-189`), its own package so the Worker binary registers the same body.
 entity-sdk-files-handler = { path = "../entity-core-rust/bindings/sdk-conventions/files-handler" }
+# A long post's body, served on the post's own path (`B-364`), beside the files handler on every arm.
+entity-sdk-feed-handler = { path = "../entity-core-rust/bindings/sdk-conventions/feed-handler" }
+entity-sdk-content-handler = { path = "../entity-core-rust/bindings/sdk-conventions/content-handler" }
 
 # Peer runtime (WASM-safe with default-features=false). Direct because
 # `Peer`/`Connection`/`MemoryConnector` etc. are referenced by app-tier

@@ -181,6 +181,8 @@ pub struct EntityApp {
     /// shares this app publishes, and held for the app's life — dropping it
     /// unregisters. `None` until the registration lands, and on the Worker arm.
     _files_handler: std::rc::Rc<std::cell::RefCell<Option<entity_sdk::register_handler::RegisteredHandler>>>,
+    /// `app/feed`, beside it: a long post's body on the post's own path (`B-364`).
+    _feed_handler: std::rc::Rc<std::cell::RefCell<Option<entity_sdk::register_handler::RegisteredHandler>>>,
     /// ⭐⭐ **Is a device waiting to be authorized** (`B-107` step 3).
     ///
     /// App-lifetime, because the question has to be asked whatever window is
@@ -1318,7 +1320,10 @@ impl EntityApp {
             additional_peers: persisted.into_iter().map(|p| to_wire(p, false)).collect(),
             // The app's one handler (`B-189`): the Worker registers it on this
             // primary before `Ready`, as the Direct arm does at boot below.
-            handlers: vec![WireHandlerSpec { pattern: crate::domain::files::person_files::handler::PATTERN.to_string() }],
+            handlers: vec![
+                WireHandlerSpec { pattern: crate::domain::files::person_files::handler::PATTERN.to_string() },
+                WireHandlerSpec { pattern: entity_sdk_feed_handler::PATTERN.to_string() },
+            ],
             opfs_root: Some(format!("workers/{}", primary_peer_id)),
             // v11: the establisher capability hoisted above (a single
             // `webrtc_init_config()` — reused here so it logs once). `None` on a
@@ -1493,14 +1498,20 @@ impl EntityApp {
             crate::domain::peer_duties::PeerDuties::new(&peer_manager, &pid)
         };
         let files_handler = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let feed_handler = std::rc::Rc::new(std::cell::RefCell::new(None));
         if let Some(crate::adapters::entity::dispatch_handle::DispatchHandle::Direct(ctx)) =
             peer_manager.dispatch_handle(peer_manager.system_peer_id())
         {
             let (slot, pid) = (files_handler.clone(), peer_manager.system_peer_id().to_string());
+            let (feed_slot, feed_ctx) = (feed_handler.clone(), ctx.clone());
             wasm_bindgen_futures::spawn_local(async move {
                 match crate::domain::files::person_files::handler::install_on(&ctx, &pid).await {
                     Ok(handle) => *slot.borrow_mut() = Some(handle),
                     Err(e) => tracing::warn!(error = %e, "files: the handler did not register — shared folders serve no bytes"),
+                }
+                match entity_sdk_feed_handler::install_on(&feed_ctx, &pid).await {
+                    Ok(handle) => *feed_slot.borrow_mut() = Some(handle),
+                    Err(e) => tracing::warn!(error = %e, "feed: the handler did not register — a long post serves no body"),
                 }
             });
         } else {
@@ -1710,6 +1721,7 @@ impl EntityApp {
             user_themes,
             duties,
             _files_handler: files_handler,
+            _feed_handler: feed_handler,
             device_auth,
             backend_silence,
             save_watch: Default::default(),

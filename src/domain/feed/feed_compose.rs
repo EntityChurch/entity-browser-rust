@@ -87,6 +87,8 @@
 use entity_entity::Entity;
 use entity_hash::Hash;
 
+use crate::base::embed::EmbedPayload;
+use crate::base::site_format::AssetPayload;
 use crate::domain::feed::{
     collection_key, entry_key, signature_key, CollectionId, FeedCollection, FeedEntry,
 };
@@ -429,6 +431,64 @@ pub fn apply(writer: &crate::adapters::entity::dispatch_handle::DispatchHandle, 
     for key in &plan.removals {
         writer.remove_detached(format!("/{peer}/{key}"));
     }
+}
+
+/// The first non-empty line: an untitled post's fallback (EMBED §6), for the composer and the
+/// publisher's ingest alike.
+pub fn first_line(body: &str) -> &str {
+    body.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or_default()
+}
+
+/// The most bytes a fallback this host writes may hold. ⛔ **An entry is one entity, never split
+/// across frames, and the smallest frame a reader may declare is 64 KiB** (core `-C` C3), so arch's
+/// proposed FEED §2.3 bounds a whole entry at 61,440 bytes (`-12-b` §3). The body is bounded (a
+/// pointer, or at most EMBED's 16 KiB inline); the fallback is the one field nothing bounds, and
+/// *a line* is no bound: a post pasted with no newline is one line, and its fallback was the post.
+pub const FALLBACK_MAX: usize = 1024;
+
+/// `line` cut to [`FALLBACK_MAX`] bytes at a character boundary, with `…` where it was cut.
+pub fn bounded_fallback(line: &str) -> String {
+    if line.len() <= FALLBACK_MAX {
+        return line.to_string();
+    }
+    let ellipsis = "…";
+    let mut end = FALLBACK_MAX - ellipsis.len();
+    while !line.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}{ellipsis}", line[..end].trim_end())
+}
+
+/// ⭐ **A typed post's body, in the arm EMBED §3 requires** (`B-364`): inline up to the ceiling,
+/// the pointer arm above it. Staged into a scratch store, synchronously, so the entry can be
+/// minted and signed where the author is; the closure comes back for [`keep_body_then_apply`].
+/// Before this, the composer minted `Inline` at any length — a payload over 16,384 bytes no
+/// conformant decoder accepts.
+pub fn stage_body(media_type: &str, text: &str) -> Result<(EmbedPayload, Vec<Entity>), String> {
+    let scratch: std::sync::Arc<dyn entity_store::ContentStore> =
+        std::sync::Arc::new(entity_store::MemoryContentStore::new());
+    let staged = crate::adapters::storage::asset_store::stage(media_type, text.as_bytes().to_vec(), &scratch)?;
+    match staged.asset.payload {
+        AssetPayload::Inline(bytes) => Ok((EmbedPayload::Inline(bytes), Vec::new())),
+        AssetPayload::Pointer(hash) => Ok((EmbedPayload::Pointer(hash), staged.content)),
+        other => Err(format!("staging a post body produced {other:?}, a payload arm authoring cannot reach")),
+    }
+}
+
+/// ⭐ **A long post: its body's closure kept in the author's own store, THEN its entry bound**
+/// (`B-364`). The order is the point: an entry bound first names bytes the feed handler cannot
+/// serve yet, and a reader in between draws the title. A closure that is not kept binds nothing.
+pub async fn keep_body_then_apply(
+    writer: crate::adapters::entity::dispatch_handle::DispatchHandle,
+    peer: String,
+    closure: Vec<Entity>,
+    plan: ComposePlan,
+) -> Result<(), String> {
+    for entity in closure {
+        writer.content_put_kept(entity).await?;
+    }
+    apply(&writer, &peer, &plan);
+    Ok(())
 }
 
 /// One of your own posts, as the authoring surface needs it: **the address it

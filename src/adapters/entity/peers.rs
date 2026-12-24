@@ -3380,6 +3380,7 @@ pub(crate) mod memory_transport_tests {
         let pid_for_files = pid.clone();
         let handle = tokio::spawn(async move {
             let _files = crate::domain::files::person_files::handler::install_on(&ctx, &pid_for_files).await.expect("the files handler registers");
+            let _feed = entity_sdk_feed_handler::install_on(&ctx, &pid_for_files).await.expect("the feed handler registers");
             let _ = entity_peer::server::run(listener, shared_for_server).await;
         });
 
@@ -3431,6 +3432,7 @@ pub(crate) mod memory_transport_tests {
         let pid_for_files = pid.clone();
         let handle = tokio::spawn(async move {
             let _files = crate::domain::files::person_files::handler::install_on(&ctx, &pid_for_files).await.expect("the files handler registers");
+            let _feed = entity_sdk_feed_handler::install_on(&ctx, &pid_for_files).await.expect("the feed handler registers");
             let _ = entity_peer::server::run(listener, shared_for_server).await;
         });
 

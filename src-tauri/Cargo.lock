@@ -1262,6 +1262,7 @@ dependencies = [
  "entity-sdk",
  "entity-sdk-convention",
  "entity-sdk-duties",
+ "entity-sdk-feed-handler",
  "entity-sdk-files",
  "entity-sdk-files-handler",
  "entity-sdk-port",
@@ -1929,6 +1930,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "entity-sdk-content-handler"
+version = "0.11.0"
+dependencies = [
+ "ciborium",
+ "entity-content",
+ "entity-ecf",
+ "entity-entity",
+ "entity-handler",
+ "entity-hash",
+ "entity-sdk",
+ "entity-sdk-dispatch",
+]
+
+[[package]]
 name = "entity-sdk-convention"
 version = "0.11.0"
 
@@ -1973,6 +1988,7 @@ dependencies = [
  "entity-entity",
  "entity-hash",
  "entity-sdk",
+ "entity-sdk-content-handler",
  "entity-sdk-dispatch",
  "entity-sdk-port",
  "futures-util",
@@ -1993,11 +2009,28 @@ dependencies = [
  "entity-sdk-convention",
  "entity-sdk-dispatch",
  "entity-sdk-exchange",
+ "entity-sdk-feed-handler",
  "entity-sdk-files",
  "entity-sdk-port",
  "entity-sdk-published",
  "entity-sdk-records",
  "entity-types",
+ "tracing",
+]
+
+[[package]]
+name = "entity-sdk-feed-handler"
+version = "0.11.0"
+dependencies = [
+ "ciborium",
+ "entity-capability",
+ "entity-ecf",
+ "entity-entity",
+ "entity-handler",
+ "entity-hash",
+ "entity-sdk",
+ "entity-sdk-content-handler",
+ "entity-sdk-records",
  "tracing",
 ]
 
@@ -2017,9 +2050,11 @@ dependencies = [
  "entity-registry",
  "entity-revision",
  "entity-sdk",
+ "entity-sdk-content-handler",
  "entity-sdk-convention",
  "entity-sdk-dispatch",
  "entity-sdk-exchange",
+ "entity-sdk-feed-handler",
  "entity-sdk-files-handler",
  "entity-sdk-port",
  "entity-signaling",
@@ -2041,7 +2076,10 @@ dependencies = [
  "entity-handler",
  "entity-hash",
  "entity-local-files",
+ "entity-revision",
  "entity-sdk",
+ "entity-sdk-content-handler",
+ "entity-tree",
  "tracing",
 ]
 

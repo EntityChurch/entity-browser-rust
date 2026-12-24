@@ -98,7 +98,7 @@ async fn b_serves_app_files_and_a_second_boot_of_the_same_store_still_does() {
 
     let backend = Backend::load();
     let b_pid = field(&backend.create_backend_peer(Some("files-test".into())).expect("create"), "peer_id");
-    let want = Some(("app/files".to_string(), vec!["get-request".to_string()]));
+    let want = Some(("app/files".to_string(), vec!["get-request".to_string(), "get-version-request".to_string()]));
 
     for boot in 1..=2u8 {
         let started = backend
@@ -207,6 +207,6 @@ async fn a_killed_b_boots_again_on_the_same_store_and_still_serves_app_files() {
         .unwrap_or_else(|e| panic!("a killed B's store refused its next boot: {e}"));
     let (status, iface) = read_app_files_interface(&field(&started, "ws_addr"), &b_pid, 70).await;
     assert_eq!(status, 200, "after a kill, a stranger cannot see B's app/files");
-    assert_eq!(iface, Some(("app/files".to_string(), vec!["get-request".to_string()])));
+    assert_eq!(iface, Some(("app/files".to_string(), vec!["get-request".to_string(), "get-version-request".to_string()])));
     backend.stop_backend_peer(b_pid).expect("stop");
 }
