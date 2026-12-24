@@ -633,7 +633,7 @@ pub fn run() {
                 log::info!(
                     "{} identit{} in the shared peer store are not managed by Tori and were \
                      not adopted (~/.entity/peers is shared with the CLI, the conformance \
-                     harness and sibling fixtures; ours carry managed_by = \"tauri\")",
+                     harness and sibling fixtures; ours carry the desktop's ownership mark)",
                     unmanaged,
                     if unmanaged == 1 { "y" } else { "ies" },
                 );

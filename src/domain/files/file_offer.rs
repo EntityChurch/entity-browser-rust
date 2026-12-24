@@ -2,11 +2,11 @@
 //!
 //! ⭐ **Its portable half is `files-host`'s** (`entity_sdk_files::file_offer`,
 //! `DESIGN-2026-11-27-a` slice 5), re-exported below, **with this module's full
-//! doc**. What stays here takes the app's `Peers` façade, a `WriterHandle`, a
+//! doc**. What stays here takes the app's `Peers` façade, a `DispatchHandle`, a
 //! window watch, or the app's words.
 
 pub use entity_sdk_files::file_offer::*;
-use crate::adapters::entity::writer_handle::WriterExt;
+use crate::adapters::entity::dispatch_ext::DispatchExt;
 
 #[cfg(test)] // used only by this file's tests, through `use super::*`
 use std::sync::Arc;
@@ -94,10 +94,10 @@ pub fn read_own_offers(peers: &crate::adapters::entity::peers::Peers, peer_id: &
 /// ingest left a §6.4.2 presence binding in our `system/content` namespace, and
 /// a peer that already pulled (or merely saw) the content id can still `get` it.
 /// Reclaiming the content itself is a separate, binding-aware operation
-/// (`WriterHandle::content_remove` refuses while a live path binds the blob, and
+/// (`DispatchHandle::content_remove` refuses while a live path binds the blob, and
 /// the presence binding is exactly such a path), so the honest surface says
 /// "stop offering", never "delete".
-pub fn withdraw_offer(writer: &crate::adapters::entity::writer_handle::WriterHandle, peer_id: &str, offer_id: &str) {
+pub fn withdraw_offer(writer: &crate::adapters::entity::dispatch_handle::DispatchHandle, peer_id: &str, offer_id: &str) {
     writer.remove_detached(offer_path(APP_ID, peer_id, offer_id));
 }
 
@@ -126,14 +126,14 @@ pub fn withdraw_offer(writer: &crate::adapters::entity::writer_handle::WriterHan
 /// fails keeps the list share: a grant over a prefix is the smaller wrong than
 /// offers nobody can list.
 ///
-/// [`write_now`]: crate::adapters::entity::writer_handle::write_now
+/// [`write_now`]: crate::adapters::entity::dispatch_ext::write_now
 ///
 /// **What none of it does is delete bytes.** Content is hash-addressed and
 /// `handle_get` serves by hash, so a peer holding the content id can still
 /// fetch it. Every surface reaching this says *stop offering*, never *delete*.
 pub fn withdraw_offer_fully(
     peers: &crate::adapters::entity::peers::Peers,
-    writer: &crate::adapters::entity::writer_handle::WriterHandle,
+    writer: &crate::adapters::entity::dispatch_handle::DispatchHandle,
     peer_id: &str,
     offer_id: &str,
 ) {
@@ -141,7 +141,7 @@ pub fn withdraw_offer_fully(
     crate::domain::share::withdraw_share(writer, peer_id, offer_id);
     let listing = peers.tree_children_async(peer_id, &offers_prefix(APP_ID, peer_id));
     let (writer, peer_id, offer_id) = (writer.clone(), peer_id.to_string(), offer_id.to_string());
-    crate::adapters::entity::writer_handle::write_now(async move {
+    crate::adapters::entity::dispatch_ext::write_now(async move {
         let remaining = match listing.await {
             Ok(listing) => listing.bound().filter(|e| e.name() != offer_id).count(),
             Err(e) => {
@@ -168,7 +168,7 @@ pub fn withdraw_offer_fully(
 /// close until this. Every offer path calls this. Returns the failures, each
 /// already a sentence; an empty vec is success.
 pub fn publish_offer_shares(
-    writer: &crate::adapters::entity::writer_handle::WriterHandle,
+    writer: &crate::adapters::entity::dispatch_handle::DispatchHandle,
     peer_id: &str,
     offer: &FileOffer,
     now: u64,
@@ -268,7 +268,7 @@ mod tests {
         assert!(read_own_offer(&dispatch, &lie.content_hash).await.is_err());
         // Keeping it stops at the same byte (everything is here, so no peer is asked).
         let err = hold_from(&dispatch, "nobody", NAMESPACE, &lie.content_hash).await.expect_err("more than it declared");
-        assert!(err.contains("the blob's sizes[0] is 8"), "{err}");
+        assert!(err.text().contains("the blob's sizes[0] is 8"), "{err}");
     }
 
     /// ⛔ **`B-349`, red first — CONTENT v3.9 R1 on every walk**: a manifest
@@ -303,7 +303,7 @@ mod tests {
         let err = read_own_offer(&dispatch, &lie.content_hash).await.expect_err("the whole read");
         assert!(err.contains("sizes[0]"), "{err}");
         let err = hold_from(&dispatch, "nobody", NAMESPACE, &lie.content_hash).await.expect_err("a keep");
-        assert!(err.contains("sizes[0]"), "{err}");
+        assert!(err.text().contains("sizes[0]"), "{err}");
         let err = read_range_in(&dispatch, NAMESPACE, &lie.content_hash, 0, 10).await.expect_err("a range read");
         assert!(err.contains("sizes[0]"), "{err}");
     }
@@ -352,7 +352,7 @@ mod tests {
         let peers = crate::adapters::entity::peers::Peers::new_direct();
         let pid = peers.primary_peer_id().to_string();
         let dispatch = peers.dispatch_handle(&pid).expect("routed");
-        let writer = peers.writer_handle_for(&pid).expect("writer");
+        let writer = peers.dispatch_handle(&pid).expect("writer");
         for len in [0usize, 5, CHUNK_TARGET * 5 + 7] {
             let raw = noise(len, 0xf11e + len as u64);
             let reads = std::cell::RefCell::new(Vec::new());

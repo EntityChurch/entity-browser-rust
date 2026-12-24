@@ -104,12 +104,7 @@ pub type ConnectPeerFuture<'a> = std::pin::Pin<
 /// Not `Send`: it is awaited where it was built (a spawned local task in the
 /// browser, the test body natively).
 pub type RemoteSubscribeFuture = std::pin::Pin<
-    Box<dyn std::future::Future<Output = Result<entity_sdk::subscription::L1SubscriptionHandle, String>>>,
->;
-
-/// [`Peers::follow_remote`]'s future: the follow's handle, held to keep it.
-pub type RemoteFollowFuture = std::pin::Pin<
-    Box<dyn std::future::Future<Output = Result<entity_sdk::follow::FollowHandle, String>>>,
+    Box<dyn std::future::Future<Output = Result<entity_sdk_port::port::Held, String>>>,
 >;
 
 /// Future yielding the `maintain-peer` handler result. Used by
@@ -184,12 +179,25 @@ pub(crate) enum Sdk {
     Worker(WorkerPeerStore),
 }
 
-/// [`Sdk::direct_put_if_absent`]'s future: `Send` on native, as the native
-/// `put_if_absent` promises; not on wasm, where the store's futures are not.
+/// What a transport method of [`Sdk`] returns: an owning future (`Send` on native, where a
+/// `tokio::spawn` takes it), its failure a sentence. The handle's [`DispatchError`] keeps its
+/// text through [`sentence`].
+///
+/// [`DispatchError`]: entity_sdk_dispatch::error::DispatchError
 #[cfg(not(target_arch = "wasm32"))]
-type PutIfAbsent = std::pin::Pin<Box<dyn std::future::Future<Output = Result<bool, String>> + Send>>;
+pub(crate) type SdkFuture<T> = std::pin::Pin<Box<dyn std::future::Future<Output = Result<T, String>> + Send>>;
 #[cfg(target_arch = "wasm32")]
-type PutIfAbsent = std::pin::Pin<Box<dyn std::future::Future<Output = Result<bool, String>>>>;
+pub(crate) type SdkFuture<T> = std::pin::Pin<Box<dyn std::future::Future<Output = Result<T, String>>>>;
+
+/// A dispatch handle's future, its error as the sentence it carries.
+fn sentence<T: 'static>(fut: crate::adapters::entity::dispatch_handle::DispatchFuture<T>) -> SdkFuture<T> {
+    Box::pin(async move { fut.await.map_err(String::from) })
+}
+
+/// A transport method that cannot start: `why`, answered.
+fn failed<T: 'static + Send>(why: String) -> SdkFuture<T> {
+    Box::pin(async move { Err(why) })
+}
 
 impl Sdk {
     pub fn primary_peer_id(&self) -> &str {
@@ -338,222 +346,70 @@ impl Sdk {
         }
     }
 
-    /// Fire-and-forget write. Both arms spawn an async put internally and
-    /// return immediately; consumers see the result of the write on the
-    /// next subscription event flowing back into the cache (Worker) or
-    /// the next L0 read (Direct).
+    /// Fire-and-forget write through the peer's dispatch handle (`entity_sdk_port::write::put_detached`):
+    /// spawned, numbered in the write fence, its refusal logged. The consumer sees it on the next
+    /// subscription event (Worker) or read (Direct). An unrouted peer writes nothing, as before.
     pub fn dispatch_write(&self, peer_id: &str, path: impl Into<String>, entity: Entity) {
-        match self {
-            Sdk::Direct(pm) => pm.dispatch_write(peer_id, path, entity),
-            #[cfg(target_arch = "wasm32")]
-            Sdk::Worker(w) => w.dispatch_write(peer_id.to_string(), path.into(), entity),
+        match self.dispatch_handle(peer_id) {
+            Some(h) => h.put_detached(path.into(), entity),
+            None => tracing::warn!(peer_id, "dispatch_write: no handle for this peer; nothing written"),
         }
     }
 
-    /// Awaitable write that resolves only after the cache reflects the
-    /// new entity. Use when an action handler must transition view state
-    /// to display the just-written entity — `dispatch_write` returns
-    /// immediately and races the subscription-driven cache update,
-    /// producing a brief "no longer available" flash. See WORKER-MODE
-    /// living doc §3.2.
-    ///
-    /// Direct arm: `ctx.put(...)` IS the cache update (the in-process
-    /// tree is the cache); resolves on success. Worker arm: delegates to
-    /// `WorkerPeerStore::put_and_wait` → `proxy.put_and_wait_for_cache`.
-    ///
-    /// Returns an owning future. `timeout_ms` only applies to the worker
-    /// arm; ignored on Direct.
-    #[cfg(not(target_arch = "wasm32"))]
-    pub fn put_and_wait(
-        &self,
-        peer_id: &str,
-        path: impl Into<String>,
-        entity: Entity,
-        _timeout_ms: u32,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send>> {
-        let path: String = path.into();
-        match self {
-            // Direct: the in-process tree IS the cache, so a resolved
-            // put is immediately consistent — `put_and_wait`'s
-            // semantics. §4.1b: flat op owns its future + folds the
-            // unknown-peer miss into SdkError.
-            Sdk::Direct(pm) => {
-                let fut = pm.sdk().put(peer_id, &path, entity);
-                Box::pin(async move { fut.await.map(|_| ()).map_err(|e| e.to_string()) })
-            }
+
+    /// Awaitable write that resolves only after the cache reflects the new entity
+    /// ([`DispatchHandle::put_waiting`]): Direct's in-process tree is the cache; Worker waits for its
+    /// mirror, up to `timeout_ms`. Use when an action handler must show the just-written entity next —
+    /// `dispatch_write` returns at once and races the cache update. See WORKER-MODE living doc §3.2.
+    pub fn put_and_wait(&self, peer_id: &str, path: impl Into<String>, entity: Entity, timeout_ms: u32) -> SdkFuture<()> {
+        match self.handle_for(peer_id) {
+            Ok(h) => sentence(h.put_waiting(path.into(), entity, timeout_ms)),
+            Err(e) => failed(e),
         }
     }
 
-    #[cfg(target_arch = "wasm32")]
-    pub fn put_and_wait(
-        &self,
-        peer_id: &str,
-        path: impl Into<String>,
-        entity: Entity,
-        timeout_ms: u32,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>>>> {
-        let path: String = path.into();
-        match self {
-            Sdk::Direct(pm) => {
-                let _ = timeout_ms;
-                let fut = pm.sdk().put(peer_id, &path, entity);
-                Box::pin(async move { fut.await.map(|_| ()).map_err(|e| e.to_string()) })
-            }
-            #[cfg(target_arch = "wasm32")]
-            Sdk::Worker(w) => Box::pin(w.put_and_wait(
-                peer_id.to_string(),
-                path,
-                entity,
-                timeout_ms,
-            )),
+
+
+    /// Durable-authoritative seed — write `default` only if nothing is bound at the path, checked by
+    /// the kernel under the write ([`DispatchHandle::put_if_absent`]). See [`Peers::put_if_absent`]
+    /// for the contract. `Ok(true)` = seeded, `Ok(false)` = already present. Worker waits for its
+    /// mirror up to `timeout_ms`, so the seed is readable on the first frame.
+    pub fn put_if_absent(&self, peer_id: &str, path: impl Into<String>, default: Entity, timeout_ms: u32) -> SdkFuture<bool> {
+        match self.dispatch_handle(peer_id) {
+            Some(h) => sentence(h.put_if_absent(path.into(), default, timeout_ms)),
+            None => failed(format!("put_if_absent: no Direct context for peer {peer_id}")),
         }
     }
 
-    /// Durable-authoritative seed — write `default` only if the path is
-    /// absent in the **durable** store, awaited. See the [`Peers`]-level
-    /// [`Peers::put_if_absent`] for the full contract; this is the per-arm
-    /// dispatch. `Ok(true)` = seeded, `Ok(false)` = already present.
-    ///
-    /// Direct arm: the awaited location probe decides absence (a body on disk
-    /// and not read yet is bound, so never seeded over), then an awaited
-    /// `tree.put_async` seeds. Worker arm: delegates to
-    /// [`WorkerPeerStore::put_if_absent`] (L1 durable get → `put_and_wait`).
-    #[cfg(not(target_arch = "wasm32"))]
-    pub fn put_if_absent(
-        &self,
-        peer_id: &str,
-        path: impl Into<String>,
-        default: Entity,
-        _timeout_ms: u32,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<bool, String>> + Send>> {
-        let path: String = path.into();
-        match self {
-            Sdk::Direct(pm) => Self::direct_put_if_absent(pm, peer_id, path, default),
-        }
-    }
 
-    #[cfg(target_arch = "wasm32")]
-    pub fn put_if_absent(
-        &self,
-        peer_id: &str,
-        path: impl Into<String>,
-        default: Entity,
-        timeout_ms: u32,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<bool, String>>>> {
-        let path: String = path.into();
-        match self {
-            Sdk::Direct(pm) => {
-                let _ = timeout_ms;
-                Self::direct_put_if_absent(pm, peer_id, path, default)
-            }
-            #[cfg(target_arch = "wasm32")]
-            Sdk::Worker(w) => {
-                Box::pin(w.put_if_absent(peer_id.to_string(), path, default, timeout_ms))
-            }
-        }
-    }
 
-    /// Direct-arm **CAS-create** (`B-178`): a dispatched `system/tree:put`
-    /// expecting the zero hash, which the kernel checks under the write (core
-    /// §3.9) — a path bound by anyone in between answers `409`, and that is
-    /// `Ok(false)`. Shared by both `cfg` forms of [`Self::put_if_absent`].
-    /// It was a location probe then `put_async`: two awaits, and a writer
-    /// between them was written over. ⛔ *Absent* is still the binding's
-    /// absence: a path bound to a body this peer does not hold is bound.
-    fn direct_put_if_absent(
-        pm: &entity_sdk::PeerManager,
-        peer_id: &str,
-        path: String,
-        default: Entity,
-    ) -> PutIfAbsent {
-        let put = pm.sdk().peer(peer_id).map(|ctx| ctx.put_cas(path, default, None));
-        let peer_id = peer_id.to_string();
-        Box::pin(async move {
-            let put = put.ok_or_else(|| format!("put_if_absent: no Direct context for peer {peer_id}"))?;
-            match put.await {
-                Ok(_) => Ok(true),
-                Err(entity_sdk::SdkError::Conflict { .. }) => Ok(false),
-                Err(e) => Err(format!("put_if_absent: {e}")),
-            }
-        })
-    }
 
-    /// Fire-and-forget remove. Direct arm: the dispatched remove, through
-    /// [`crate::adapters::entity::writer_handle::WriterHandle::remove_detached`].
-    /// Worker arm spawns an async `proxy.remove(...)`. Like
-    /// `dispatch_write`, the consumer learns the outcome via the next
-    /// subscription event / cache read, not from a return value.
+    /// Fire-and-forget remove through the peer's dispatch handle (`remove_detached`), numbered like
+    /// [`Self::dispatch_write`]; the consumer learns the outcome from the next event or read.
     pub fn dispatch_remove(&self, peer_id: &str, path: impl Into<String>) {
-        let path: String = path.into();
-        match self {
-            Sdk::Direct(pm) => {
-                if let Some(ctx) = pm.sdk().peer_arc(peer_id) {
-                    crate::adapters::entity::writer_handle::WriterHandle::Direct(ctx).remove_detached(path);
-                }
-            }
-            #[cfg(target_arch = "wasm32")]
-            Sdk::Worker(w) => w.dispatch_remove(peer_id.to_string(), path),
+        match self.dispatch_handle(peer_id) {
+            Some(h) => h.remove_detached(path.into()),
+            None => tracing::warn!(peer_id, "dispatch_remove: no handle for this peer; nothing removed"),
         }
     }
 
-    /// Awaited remove — the paired primitive for [`Sdk::put_and_wait`], per-arm.
+
+    /// Awaited remove — the paired primitive for [`Sdk::put_and_wait`]
+    /// ([`DispatchHandle::remove_reporting`]). `Ok(true)` = a value was there and is gone,
+    /// `Ok(false)` = nothing was there; both are success for a caller whose goal is the path's absence.
     ///
-    /// `Ok(true)` = a value was there and is gone, `Ok(false)` = nothing was
-    /// there. Both are success for a caller whose goal is the path's *absence*.
-    ///
-    /// **What it awaits is the durable removal, not a cache reflection.** The
-    /// worker proxy has no `remove_and_wait_for_cache` twin, so a Worker-arm
-    /// reader that mirrors this prefix may briefly still see the entity. That is
-    /// fine for the caller this exists for (`peer_supersession`, whose read path
-    /// is an in-process map loaded at boot) and is stated here so the next
-    /// caller checks rather than assumes.
-    ///
-    /// **Why this one BORROWS `&self` where [`Sdk::put_and_wait`] does not:**
-    /// `EntitySDK::put` is a plain `fn` returning an owned future, but
-    /// `EntitySDK::remove` is an `async fn` borrowing the SDK — an asymmetry in
-    /// SDK-tier code, which is not ours to change. Taking the L0 `tree.remove`
-    /// back door would dodge the lifetime and quietly downgrade a durable delete
-    /// to a store opt-out (D2), so the lifetime is carried instead. Callers hold
-    /// `&Peers` across the await, which every boot-path caller already does.
-    #[cfg(not(target_arch = "wasm32"))]
-    pub fn remove_and_wait<'a>(
-        &'a self,
-        peer_id: &str,
-        path: impl Into<String>,
-        _timeout_ms: u32,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<bool, String>> + 'a>> {
-        let path: String = path.into();
-        let peer_id = peer_id.to_string();
-        match self {
-            Sdk::Direct(pm) => Box::pin(async move {
-                pm.sdk()
-                    .remove(&peer_id, &path)
-                    .await
-                    .map_err(|e| e.to_string())
-            }),
+    /// **What it awaits is the durable removal, not a cache reflection**: the worker proxy has no
+    /// `remove_and_wait_for_cache` twin, so a Worker-arm reader mirroring this prefix may briefly
+    /// still see the entity. Fine for `peer_supersession` (an in-process map loaded at boot); the
+    /// next caller checks rather than assumes. `timeout_ms` is unused.
+    pub fn remove_and_wait(&self, peer_id: &str, path: impl Into<String>, _timeout_ms: u32) -> SdkFuture<bool> {
+        match self.handle_for(peer_id) {
+            Ok(h) => sentence(h.remove_reporting(path.into())),
+            Err(e) => failed(e),
         }
     }
 
-    #[cfg(target_arch = "wasm32")]
-    pub fn remove_and_wait<'a>(
-        &'a self,
-        peer_id: &str,
-        path: impl Into<String>,
-        _timeout_ms: u32,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<bool, String>> + 'a>> {
-        let path: String = path.into();
-        let peer_id = peer_id.to_string();
-        match self {
-            Sdk::Direct(pm) => Box::pin(async move {
-                pm.sdk()
-                    .remove(&peer_id, &path)
-                    .await
-                    .map_err(|e| e.to_string())
-            }),
-            #[cfg(target_arch = "wasm32")]
-            Sdk::Worker(w) => Box::pin(w.remove_and_wait(peer_id, path)),
-        }
-    }
+
 
     /// Subscribe a prefix into the window's dirty-flag pattern. Direct:
     /// `ctx.store().subscribe(prefix, callback)` storing the
@@ -798,7 +654,7 @@ impl Sdk {
     /// `dispatch_write` flow. Returns `None` on Direct or on builds
     /// without the `worker` feature.
     ///
-    /// **Prefer [`writer_handle`](Self::writer_handle) for app-tier
+    /// **Prefer [`primary_dispatch_handle`](Self::primary_dispatch_handle) for app-tier
     /// writers** — it bundles both arms into a single cloneable type,
     /// eliminating the per-writer dual-arm boilerplate. This raw
     /// proxy handle is kept for cases that genuinely need the
@@ -820,34 +676,29 @@ impl Sdk {
     /// without a primary peer's `PeerShared`, or a non-worker non-wasm
     /// target).
     ///
-    /// See [`crate::adapters::entity::writer_handle::WriterHandle`].
-    pub fn writer_handle(&self) -> Option<crate::adapters::entity::writer_handle::WriterHandle> {
+    /// See [`crate::adapters::entity::dispatch_handle::DispatchHandle`].
+    pub fn primary_dispatch_handle(&self) -> Option<crate::adapters::entity::dispatch_handle::DispatchHandle> {
         match self {
             Sdk::Direct(pm) => {
                 let pid = pm.primary_peer_id();
-                pm.sdk().peer_arc(pid).map(crate::adapters::entity::writer_handle::WriterHandle::Direct)
+                pm.sdk().peer_arc(pid).map(crate::adapters::entity::dispatch_handle::DispatchHandle::Direct)
             }
             #[cfg(target_arch = "wasm32")]
-            Sdk::Worker(w) => Some(crate::adapters::entity::writer_handle::WriterHandle::Worker {
+            Sdk::Worker(w) => Some(crate::adapters::entity::dispatch_handle::DispatchHandle::Worker {
                 proxy: w.proxy_handle(),
                 peer_id: w.primary_peer_id().to_string(),
             }),
         }
     }
 
-    /// Like [`writer_handle`](Self::writer_handle) but bound to a SPECIFIC
-    /// `peer_id` (which this SDK must host) rather than the SDK's primary.
-    /// Use for **per-peer** writers — a write whose tree path is keyed to a
-    /// non-system peer (e.g. the derived site-index at `/{me}/app/...`). The
-    /// arm-split footgun is that the primary-bound `writer_handle` lands the
-    /// write in the PRIMARY SDK's store; on the Worker arm a backend peer has
-    /// its OWN store, so a `/{me}/...`-keyed read then misses what the primary
-    /// store holds (the "No sites yet" divergence).
-    /// Per-peer dispatch handle — the awaited, read-capable counterpart to
-    /// [`writer_handle_for`](Self::writer_handle_for). Direct hands out the
-    /// peer's own `Arc<PeerContext>` (whose L1 methods already return owning
-    /// futures); Worker hands out the proxy plus the peer id, the same pair
-    /// `WorkerPeerStore` dispatches through.
+    /// Like [`primary_dispatch_handle`](Self::primary_dispatch_handle) but bound to a SPECIFIC
+    /// `peer_id` (which this SDK must host) rather than the SDK's primary. Use for **per-peer**
+    /// writes and reads — a path keyed to a non-system peer (e.g. the derived site-index at
+    /// `/{me}/app/...`). The arm-split footgun is that the primary-bound handle lands the write in
+    /// the PRIMARY SDK's store; on the Worker arm a backend peer has its OWN store, so a
+    /// `/{me}/...`-keyed read then misses what the primary store holds (the "No sites yet"
+    /// divergence). Direct hands out the peer's own `Arc<PeerContext>`; Worker the proxy plus the
+    /// peer id, the pair `WorkerPeerStore` dispatches through.
     fn dispatch_handle(&self, peer_id: &str) -> Option<crate::adapters::entity::dispatch_handle::DispatchHandle> {
         match self {
             Sdk::Direct(pm) => pm
@@ -862,23 +713,15 @@ impl Sdk {
         }
     }
 
-    fn writer_handle_for(&self, peer_id: &str) -> Option<crate::adapters::entity::writer_handle::WriterHandle> {
-        match self {
-            Sdk::Direct(pm) => pm.sdk().peer_arc(peer_id).map(crate::adapters::entity::writer_handle::WriterHandle::Direct),
-            #[cfg(target_arch = "wasm32")]
-            Sdk::Worker(w) => Some(crate::adapters::entity::writer_handle::WriterHandle::Worker {
-                proxy: w.proxy_handle(),
-                peer_id: peer_id.to_string(),
-            }),
-        }
+    /// [`Self::dispatch_handle`], or the SDK's own *unknown peer* sentence (what the Direct arm's
+    /// flat ops always answered).
+    fn handle_for(&self, peer_id: &str) -> Result<crate::adapters::entity::dispatch_handle::DispatchHandle, String> {
+        self.dispatch_handle(peer_id)
+            .ok_or_else(|| entity_sdk::SdkError::UnknownPeer(peer_id.to_string()).to_string())
     }
 
-    /// L1 execute, branched. Returns a `'static` future so callers can
-    /// move it into `spawn_local` / `tokio::spawn` without holding a
-    /// borrow on `Peers`. The `Send` bound is added only on non-WASM
-    /// targets — native `tokio::spawn` requires it; WASM `spawn_local`
-    /// does not and the Worker arm's `Rc`-backed proxy isn't Send.
-    #[cfg(not(target_arch = "wasm32"))]
+    /// L1 execute through the peer's dispatch handle. Returns a `'static` future so callers can move
+    /// it into `spawn_local` / `tokio::spawn` without holding a borrow on `Peers` (`Send` on native).
     pub fn execute(
         &self,
         peer_id: &str,
@@ -886,164 +729,52 @@ impl Sdk {
         operation: String,
         params: Entity,
         opts: entity_handler::ExecuteOptions,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<entity_handler::HandlerResult, String>> + Send>>
-    {
-        match self {
-            Sdk::Direct(pm) => {
-                let fut = pm.sdk().execute(peer_id, handler_uri, operation, params, opts);
-                Box::pin(async move { fut.await.map_err(|e| e.to_string()) })
+    ) -> SdkFuture<entity_handler::HandlerResult> {
+        match self.handle_for(peer_id) {
+            Ok(h) => sentence(h.execute(handler_uri, operation, params, opts)),
+            Err(e) => failed(e),
+        }
+    }
+
+
+
+    /// L1 query through the peer's dispatch handle; full fidelity on both arms.
+    pub fn query(&self, peer_id: &str, expression: Entity) -> SdkFuture<entity_sdk::QueryResults> {
+        match self.handle_for(peer_id) {
+            Ok(h) => sentence(h.query(expression)),
+            Err(e) => failed(e),
+        }
+    }
+
+
+
+    /// L1 count through the peer's dispatch handle; full fidelity on both arms.
+    pub fn count(&self, peer_id: &str, expression: Entity) -> SdkFuture<u64> {
+        match self.handle_for(peer_id) {
+            Ok(h) => sentence(h.count(expression)),
+            Err(e) => failed(e),
+        }
+    }
+
+
+
+    /// On-demand async tree read ([`DispatchHandle::load_at`]): it **loads**, on both arms and both
+    /// targets, so a large body on disk and not in memory is read rather than answered `None` (a
+    /// read-then-write caller took that `None` for *nothing there* and overwrote it, audit (h),
+    /// 2026-11-16; natively the program host's seed read *missing*, 2026-11-19). `Ok(None)` for a
+    /// missing path, and for a peer this SDK names but holds no context for, as before. Works for
+    /// paths the caller never subscribed to on the Worker arm — needed by `compute show`.
+    pub fn get_entity_async(&self, peer_id: &str, path: &str) -> SdkFuture<Option<Entity>> {
+        match self.dispatch_handle(peer_id) {
+            Some(h) => {
+                let path = path.to_string();
+                Box::pin(async move { h.load_at(&path).await.map_err(|e| e.to_string()) })
             }
+            None => Box::pin(async move { Ok(None) }),
         }
     }
 
-    #[cfg(target_arch = "wasm32")]
-    pub fn execute(
-        &self,
-        peer_id: &str,
-        handler_uri: String,
-        operation: String,
-        params: Entity,
-        opts: entity_handler::ExecuteOptions,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<entity_handler::HandlerResult, String>>>>
-    {
-        match self {
-            // §4.1b: flat EntitySDK op resolves the peer + owns its
-            // future internally (SdkError::UnknownPeer on miss). The
-            // hand-rolled peer_context lookup + None-bridge is gone;
-            // only the SdkError→String map remains (correctly ours).
-            Sdk::Direct(pm) => {
-                let fut = pm.sdk().execute(peer_id, handler_uri, operation, params, opts);
-                Box::pin(async move { fut.await.map_err(|e| e.to_string()) })
-            }
-            #[cfg(target_arch = "wasm32")]
-            Sdk::Worker(w) => Box::pin(w.execute(
-                peer_id.to_string(),
-                handler_uri,
-                operation,
-                params,
-                opts,
-            )),
-        }
-    }
 
-    /// L1 query, branched. Worker arm returns `QueryResults` with
-    /// `total = 0`, `cursor = None`, and empty `entity_type` per match
-    /// until the wire protocol carries those fields. Documented in
-    /// `WORKER-MODE-LIVING-DOC.md` §3.5.
-    #[cfg(not(target_arch = "wasm32"))]
-    pub fn query(
-        &self,
-        peer_id: &str,
-        expression: Entity,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<entity_sdk::QueryResults, String>> + Send>>
-    {
-        match self {
-            Sdk::Direct(pm) => {
-                let fut = pm.sdk().query(peer_id, expression);
-                Box::pin(async move { fut.await.map_err(|e| e.to_string()) })
-            }
-        }
-    }
-
-    #[cfg(target_arch = "wasm32")]
-    pub fn query(
-        &self,
-        peer_id: &str,
-        expression: Entity,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<entity_sdk::QueryResults, String>>>>
-    {
-        match self {
-            Sdk::Direct(pm) => {
-                let fut = pm.sdk().query(peer_id, expression);
-                Box::pin(async move { fut.await.map_err(|e| e.to_string()) })
-            }
-            #[cfg(target_arch = "wasm32")]
-            Sdk::Worker(w) => Box::pin(w.query(peer_id.to_string(), expression)),
-        }
-    }
-
-    /// L1 count, branched. Full fidelity in both arms.
-    #[cfg(not(target_arch = "wasm32"))]
-    pub fn count(
-        &self,
-        peer_id: &str,
-        expression: Entity,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<u64, String>> + Send>> {
-        match self {
-            Sdk::Direct(pm) => {
-                let fut = pm.sdk().count(peer_id, expression);
-                Box::pin(async move { fut.await.map_err(|e| e.to_string()) })
-            }
-        }
-    }
-
-    #[cfg(target_arch = "wasm32")]
-    pub fn count(
-        &self,
-        peer_id: &str,
-        expression: Entity,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<u64, String>>>> {
-        match self {
-            Sdk::Direct(pm) => {
-                let fut = pm.sdk().count(peer_id, expression);
-                Box::pin(async move { fut.await.map_err(|e| e.to_string()) })
-            }
-            #[cfg(target_arch = "wasm32")]
-            Sdk::Worker(w) => Box::pin(w.count(peer_id.to_string(), expression)),
-        }
-    }
-
-    /// On-demand async tree get, branched. Direct **loads**
-    /// (`WriterHandle::load_at`) on both targets; Worker issues a `Get`
-    /// round-trip. `Ok(None)` for a missing path. Unlike the sync mirror
-    /// read `get_entity`, this works for paths the caller never
-    /// subscribed to on the Worker arm — needed by `compute show`.
-    ///
-    /// ⛔ Native loads too, as wasm does. It used to `get` synchronously, so a
-    /// native row over a store whose bodies are on disk (`ColdBodiesStore`)
-    /// read *missing* where the browser reads the body — the program host's
-    /// seed said *"state0 missing (not materialized?)"* (2026-11-19).
-    #[cfg(not(target_arch = "wasm32"))]
-    pub fn get_entity_async(
-        &self,
-        peer_id: &str,
-        path: &str,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Option<Entity>, String>> + Send>>
-    {
-        match self {
-            Sdk::Direct(pm) => match pm.sdk().peer_arc(peer_id) {
-                Some(ctx) => {
-                    let (writer, path) = (crate::adapters::entity::writer_handle::WriterHandle::Direct(ctx), path.to_string());
-                    Box::pin(async move { writer.load_at(&path).await.map_err(|e| e.to_string()) })
-                }
-                None => Box::pin(async move { Ok(None) }),
-            },
-        }
-    }
-
-    /// ⛔ On wasm the Direct arm **loads** (`WriterHandle::load_at`), it does not
-    /// `get`: a synchronous `get` answers `None` for a large body that is on disk
-    /// and not in memory, and for a body quarantined because it did not re-hash
-    /// — and a caller that reads-then-writes (`apply_folder_share`) took that
-    /// `None` for *nothing there* and overwrote it (audit (h), 2026-11-16).
-    #[cfg(target_arch = "wasm32")]
-    pub fn get_entity_async(
-        &self,
-        peer_id: &str,
-        path: &str,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Option<Entity>, String>>>> {
-        match self {
-            Sdk::Direct(pm) => match pm.sdk().peer_arc(peer_id) {
-                Some(ctx) => {
-                    let (writer, path) = (crate::adapters::entity::writer_handle::WriterHandle::Direct(ctx), path.to_string());
-                    Box::pin(async move { writer.load_at(&path).await.map_err(|e| e.to_string()) })
-                }
-                None => Box::pin(async move { Ok(None) }),
-            },
-            #[cfg(target_arch = "wasm32")]
-            Sdk::Worker(w) => Box::pin(w.get_entity_async(peer_id.to_string(), path.to_string())),
-        }
-    }
 
     /// ⛔ **The raw arm-asymmetric prefix read — two different questions, and
     /// `B-93`(2) renamed it to say so.** Prefer [`Self::tree_children_async`].
@@ -1091,146 +822,62 @@ impl Sdk {
         }
     }
 
-    /// ⭐ **Immediate children of `prefix`, in `EXTENSION-TREE` §2's shape** —
-    /// the specified listing semantics, and the same question on both arms.
+    /// ⭐ **Immediate children of `prefix`, in `EXTENSION-TREE` §2's shape** — the specified listing
+    /// semantics, and the same question on both arms: the L1 `list` through the peer's dispatch
+    /// handle ([`DispatchHandle::children`]). Subscription-independent, so safe on the boot path
+    /// where the sync `tree_listing` mirror answers empty. Directory-shaped children are named on
+    /// both arms (Worker's since PROTOCOL_VERSION=19, `B-93`(1)). Until `B-345` S6 Direct folded its
+    /// recursive L0 scan down instead.
     ///
-    /// Direct folds its recursive L0 answer down with
-    /// [`crate::adapters::entity::tree_children::fold_to_children`]; Worker takes the L1 `List`
-    /// round-trip as-is. Both are subscription-independent, so this is safe on
-    /// the boot path where the sync `tree_listing` mirror answers empty.
-    ///
-    /// Directory-shaped children are named on both arms: Worker's since
-    /// PROTOCOL_VERSION=19 (`B-93`(1)). Before it the wire dropped them, and
-    /// `window_index::sweep_unreachable` swept nothing on Worker.
-    #[cfg(not(target_arch = "wasm32"))]
-    pub fn tree_children_async(
-        &self,
-        peer_id: &str,
-        prefix: &str,
-    ) -> std::pin::Pin<
-        Box<dyn std::future::Future<Output = Result<crate::adapters::entity::tree_children::ChildListing, String>> + Send>,
-    > {
-        match self {
-            Sdk::Direct(pm) => {
-                let entries = pm.tree_listing(peer_id, prefix);
-                let folded = crate::adapters::entity::tree_children::fold_to_children(&entries, prefix);
-                Box::pin(async move {
-                    Ok(crate::adapters::entity::tree_children::ChildListing { entries: folded })
+    /// A peer this SDK names but holds no context for (a backend registered by its metadata alone)
+    /// lists nothing, as it always has, and as [`Self::get_entity_async`] reads `None` for it.
+    pub fn tree_children_async(&self, peer_id: &str, prefix: &str) -> SdkFuture<crate::adapters::entity::tree_children::ChildListing> {
+        let Some(h) = self.dispatch_handle(peer_id) else {
+            return Box::pin(async move { Ok(crate::adapters::entity::tree_children::ChildListing { entries: Vec::new() }) });
+        };
+        let listing = h.children(prefix.to_string());
+        Box::pin(async move {
+            let mut entries: Vec<_> = listing
+                .await
+                .map_err(String::from)?
+                .into_iter()
+                .map(|c| crate::adapters::entity::tree_children::ChildEntry {
+                    path: c.path,
+                    hash: c.hash,
+                    has_children: c.has_children,
                 })
-            }
+                .collect();
+            // Ascending by path, as every caller has read it.
+            entries.sort_by(|a, b| a.path.cmp(&b.path));
+            Ok(crate::adapters::entity::tree_children::ChildListing { entries })
+        })
+    }
+
+
+
+    /// Every handler on the peer, through its dispatch handle. UIs that depend on handler-listing
+    /// info call this on init/peer-change and cache the result. ⚠ `pattern` is advertisement:
+    /// *is X installed* is [`Self::discover_handler_bindings_async`].
+    pub fn discover_handlers_async(&self, peer_id: &str) -> SdkFuture<Vec<entity_sdk::HandlerInfo>> {
+        match self.handle_for(peer_id) {
+            Ok(h) => sentence(h.discover_handlers()),
+            Err(e) => failed(e),
         }
     }
 
-    #[cfg(target_arch = "wasm32")]
-    pub fn tree_children_async(
-        &self,
-        peer_id: &str,
-        prefix: &str,
-    ) -> std::pin::Pin<
-        Box<dyn std::future::Future<Output = Result<crate::adapters::entity::tree_children::ChildListing, String>>>,
-    > {
-        match self {
-            Sdk::Direct(pm) => {
-                let entries = pm.tree_listing(peer_id, prefix);
-                let folded = crate::adapters::entity::tree_children::fold_to_children(&entries, prefix);
-                Box::pin(async move {
-                    Ok(crate::adapters::entity::tree_children::ChildListing { entries: folded })
-                })
-            }
-            #[cfg(target_arch = "wasm32")]
-            Sdk::Worker(w) => {
-                let fut = w.children_async(peer_id.to_string(), prefix.to_string());
-                Box::pin(async move {
-                    // `B-93`(1), PROTOCOL_VERSION=19: a directory-shaped child
-                    // crosses the wire, so this arm names them too.
-                    Ok(crate::adapters::entity::tree_children::ChildListing { entries: fut.await? })
-                })
-            }
+
+
+    /// ⭐ **The composition read a surface should use** — every handler on `peer_id` keyed by its
+    /// **binding**, the key a call resolves through (core §6.6, `K-28`); both arms (`K-29`). ⛔ Never
+    /// substitute `discover_handlers_async` here: its `pattern` is advertisement.
+    pub fn discover_handler_bindings_async(&self, peer_id: &str) -> SdkFuture<crate::adapters::entity::composition::Bindings> {
+        match self.handle_for(peer_id) {
+            Ok(h) => sentence(h.discover_handler_bindings()),
+            Err(e) => failed(e),
         }
     }
 
-    /// Async discover_handlers, branched. Direct mirrors the sync
-    /// method; Worker rounds through the proxy. UIs that depend on
-    /// handler-listing info should call this on init/peer-change and
-    /// cache the result.
-    #[cfg(not(target_arch = "wasm32"))]
-    pub fn discover_handlers_async(
-        &self,
-        peer_id: &str,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Vec<entity_sdk::HandlerInfo>, String>> + Send>>
-    {
-        match self {
-            Sdk::Direct(pm) => {
-                // §4.1b: flat op folds unknown-peer into
-                // SdkError::UnknownPeer (consistent with §4.4) rather
-                // than whatever the bare PeerManager call did on miss.
-                let fut = pm.sdk().discover_handlers(peer_id);
-                Box::pin(async move { fut.await.map_err(|e| e.to_string()) })
-            }
-        }
-    }
 
-    #[cfg(target_arch = "wasm32")]
-    pub fn discover_handlers_async(
-        &self,
-        peer_id: &str,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Vec<entity_sdk::HandlerInfo>, String>>>>
-    {
-        match self {
-            Sdk::Direct(pm) => {
-                // §4.1b: flat op folds unknown-peer into
-                // SdkError::UnknownPeer (consistent with §4.4) rather
-                // than whatever the bare PeerManager call did on miss.
-                let fut = pm.sdk().discover_handlers(peer_id);
-                Box::pin(async move { fut.await.map_err(|e| e.to_string()) })
-            }
-            #[cfg(target_arch = "wasm32")]
-            Sdk::Worker(w) => Box::pin(w.discover_handlers(peer_id.to_string())),
-        }
-    }
-
-    /// ⭐ **The composition read a surface should use** — every handler on
-    /// `peer_id` keyed by its **binding**, which is the key a call resolves
-    /// through (core §6.6). `EntitySDK::discover_handler_bindings`,
-    /// `entity-core-rust` `6aaae7e` / `K-28`.
-    ///
-    /// Both arms answer it. The Worker arm reads `WireHandlerInfo.binding`
-    /// (`K-29`, `entity-core-rust` `beb1324`, PROTOCOL_VERSION=14); before
-    /// that it refused, because a pattern-keyed fallback would answer *no* for
-    /// `system/content` and `system/type/constraint` on a peer that has them —
-    /// on one arm only. ⛔ Never substitute `discover_handlers_async` here: its
-    /// `pattern` is advertisement.
-    #[cfg(not(target_arch = "wasm32"))]
-    pub fn discover_handler_bindings_async(
-        &self,
-        peer_id: &str,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<crate::adapters::entity::composition::Bindings, String>> + Send>>
-    {
-        match self {
-            Sdk::Direct(pm) => {
-                let fut = pm.sdk().discover_handler_bindings(peer_id);
-                Box::pin(async move { fut.await.map_err(|e| e.to_string()) })
-            }
-        }
-    }
-
-    /// See the native twin for the Worker arm's refusal and why it is not a
-    /// fallback.
-    #[cfg(target_arch = "wasm32")]
-    pub fn discover_handler_bindings_async(
-        &self,
-        peer_id: &str,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<crate::adapters::entity::composition::Bindings, String>>>>
-    {
-        match self {
-            Sdk::Direct(pm) => {
-                let fut = pm.sdk().discover_handler_bindings(peer_id);
-                Box::pin(async move { fut.await.map_err(|e| e.to_string()) })
-            }
-            #[cfg(target_arch = "wasm32")]
-            Sdk::Worker(w) => Box::pin(w.discover_handler_bindings(peer_id.to_string())),
-        }
-    }
 
     /// List every known peer id (local + backend). Owned strings so
     /// callers don't hold borrows across the worker boundary.
@@ -1335,7 +982,7 @@ pub use entity_sdk_port::port::WriteBase;
 pub use entity_sdk_port::write::{change_from, rewrite_awaited, Change, Rewrite};
 #[cfg(test)]
 use entity_sdk_port::write::REWRITE_ATTEMPTS;
-use crate::adapters::entity::writer_handle::WriterExt;
+use crate::adapters::entity::dispatch_ext::DispatchExt;
 #[cfg(test)]
 pub(crate) use entity_sdk_port::write::race;
 
@@ -2239,7 +1886,7 @@ impl Peers {
     /// write, on the **target** peer's owning SDK, never the primary's.
     ///
     /// ⛔ **Kept before it is seen, on both arms** (`B-178` step 5). Direct
-    /// writes through the dispatched put ([`crate::adapters::entity::writer_handle::WriterHandle::put_detached`]),
+    /// writes through the dispatched put ([`crate::adapters::entity::dispatch_handle::DispatchHandle::put_detached`]),
     /// so on IndexedDB the binding is readable once IndexedDB has kept it and
     /// never in the pass that wrote it (`same_pass_probe`). It used to be the
     /// unscoped L0 write, readable at the call. A caller that reads its seed
@@ -2262,14 +1909,14 @@ impl Peers {
 
     /// Seed a **content-addressed entity with no tree binding** into `peer_id`'s content store — a site
     /// asset's blob and chunks (content-site §4's pointer `[MUST]`). `Ok` once the store keeps it, through the scoped road
-    /// ([`crate::adapters::entity::writer_handle::WriterHandle::content_put_kept`]), never L0 (`B-165`). A caller that binds a path to these bytes
+    /// ([`crate::adapters::entity::dispatch_handle::DispatchHandle::content_put_kept`]), never L0 (`B-165`). A caller that binds a path to these bytes
     /// awaits this first: a binding is observable from its commit and not before (`-18-b`, ruled 2026-11-19).
     /// Native only: its callers are the CLI ingests and the tests; a browser surface awaits
-    /// [`crate::adapters::entity::writer_handle::WriterHandle::content_put_kept`] on the writer it already holds.
+    /// [`crate::adapters::entity::dispatch_handle::DispatchHandle::content_put_kept`] on the writer it already holds.
     #[cfg(not(target_arch = "wasm32"))]
     pub async fn seed_content_kept(&self, peer_id: &str, entity: Entity) -> Result<(), String> {
         let writer = self
-            .writer_handle_for(peer_id)
+            .dispatch_handle(peer_id)
             .ok_or_else(|| format!("content for an unrouted peer {peer_id}"))?;
         writer.content_put_kept(entity).await
     }
@@ -2843,7 +2490,7 @@ impl Peers {
     }
 
     /// ⭐ **Wait until every write taken outside a dispatch is kept** — the
-    /// roster's `writer_handle` writes, a `seed_write`, a fresh peer's own build.
+    /// roster's `primary_dispatch_handle` writes, a `seed_write`, a fresh peer's own build.
     /// A dispatched write needs none of this: it answers only once committed.
     /// Identity and destructive ops (create/delete peer, the roster backfill)
     /// await it before acking, so a roster write survives an immediate reload.
@@ -2856,12 +2503,12 @@ impl Peers {
     #[cfg(target_arch = "wasm32")]
     pub fn keep_unscoped(&self) -> Option<std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>>>>> {
         let ctx = self.primary_as_direct()?.sdk().peer_arc(self.system_peer_id())?;
-        // Every write `WriterHandle` spawned before this call is answered first:
+        // Every write `DispatchHandle` spawned before this call is answered first:
         // a dispatched write is invisible to `keep` until then (`B-178` step 5).
-        let writes = crate::adapters::entity::writer_handle::fence::in_flight();
+        let writes = crate::adapters::entity::dispatch_ext::fence::in_flight();
         Some(Box::pin(async move {
             // A refused write is not kept, so this is never *saved* over one.
-            if !crate::adapters::entity::writer_handle::fence::all_kept(writes).await {
+            if !crate::adapters::entity::dispatch_ext::fence::all_kept(writes).await {
                 return Err("a write was refused; it was not saved".to_string());
             }
             ctx.keep().await.map_err(|e| e.to_string())
@@ -3204,42 +2851,29 @@ impl Peers {
 
     /// Connect from `peer_id` to a remote peer at `address` —
     /// **uniform across arms (§4.1b)**. Returns a detached future
-    /// resolving to the remote peer's id on success. Direct: clones
-    /// shared state, runs transport-connect + handshake inline, then
-    /// installs the remote into the shared pool. Worker: routes
-    /// through `WorkerPeerStore::connect_peer`. The caller does not
+    /// resolving to the remote peer's id on success. Through the peer's
+    /// dispatch handle ([`DispatchHandle::connect_to`]: Direct's `PeerContext::connect_to`, Worker's
+    /// `proxy.connect_peer`). The caller does not
     /// choose the arm. Unrouted `peer_id` → `Err`.
-    #[cfg(target_arch = "wasm32")]
     pub fn connect_peer(&self, peer_id: &str, address: String) -> ConnectPeerFuture<'static> {
-        let sdk = match self.sdk_for(peer_id) {
-            Ok(s) => s,
-            Err(e) => {
-                let m = e.to_string();
-                return Box::pin(async move { Err(m) });
-            }
+        if let Err(e) = self.sdk_for(peer_id) {
+            let m = e.to_string();
+            return Box::pin(async move { Err(m) });
+        }
+        let Some(handle) = self.dispatch_handle(peer_id) else {
+            let m = format!("connect_peer: peer {peer_id} not found");
+            return Box::pin(async move { Err(m) });
         };
-        let writer = self.writer_handle_for(peer_id);
-        let inner = match sdk {
-            Sdk::Direct(pm) => direct_connect_future(pm.peer_context(peer_id), peer_id, address.clone()),
-            Sdk::Worker(w) => Box::pin(w.connect_peer(peer_id.to_string(), address.clone())),
-        };
-        publishing_transport_profile(inner, writer, peer_id.to_string(), address)
-    }
-
-    /// Native variant — Direct arm only.
-    #[cfg(not(target_arch = "wasm32"))]
-    pub fn connect_peer(&self, peer_id: &str, address: String) -> ConnectPeerFuture<'static> {
-        let sdk = match self.sdk_for(peer_id) {
-            Ok(s) => s,
-            Err(e) => {
-                let m = e.to_string();
-                return Box::pin(async move { Err(m) });
-            }
-        };
-        let Sdk::Direct(pm) = sdk;
-        let writer = self.writer_handle_for(peer_id);
-        let inner = direct_connect_future(pm.peer_context(peer_id), peer_id, address.clone());
-        publishing_transport_profile(inner, writer, peer_id.to_string(), address)
+        // `PeerContext::connect_to` dials through the kernel's `connect_and_pool` — NOT a
+        // hand-rolled `perform_connect_with_dispatch` + `remote.insert`, which skipped the four
+        // post-handshake writes (the R6 held-session cap, the §3.13 `active` connection entity, the
+        // Amendment 12 §A3 `system/peer/status=connected` write, §5 keepalive;
+        // `FINDING-2026-08-10-app-connect-bypasses-kernel-liveness`).
+        let connect = handle.connect_to(address.clone());
+        let dialed = address.clone();
+        let inner: ConnectPeerFuture<'static> =
+            Box::pin(async move { connect.await.map_err(|e| format!("Connect to {dialed} failed: {e}")) });
+        publishing_transport_profile(inner, Some(handle), peer_id.to_string(), address)
     }
 
     /// ⭐ **Tell me when `remote`'s tree changes under `pattern`** — a remote
@@ -3280,50 +2914,25 @@ impl Peers {
                 // `open_only`: the subscribe opens no connection (DX §19-4, `B-343`).
                 let options = entity_sdk::subscription::SubscribeOptions { open_connection_only: open_only, ..Default::default() };
                 let fut = ctx.subscribe_at_with_options(remote.to_string(), pattern, options, move |ev| on_change(ev.path));
-                Some(Box::pin(async move { fut.await.map_err(|e| e.to_string()) }))
-            }
-            #[cfg(target_arch = "wasm32")]
-            Sdk::Worker(_) => None,
-        }
-    }
-
-    /// ⛔ **Follow `remote`'s `prefix` from `peer_id`** (`PeerContext::follow`),
-    /// so its entities arrive here as the remote writes them. **`None` on the
-    /// Worker arm**, for the reason [`Self::subscribe_remote_changes`] gives:
-    /// no remote subscribe crosses the worker boundary. A caller reads `None`
-    /// as *no follow here* and keeps its own poll. Routed here rather than
-    /// through `direct_peer_context`, which `views/chat/delivery.rs` used
-    /// until `B-193` (risk 4, step 2): answering both arms is the router's job.
-    ///
-    /// ⛔ **A refused follow renews the grant and asks once more** (`B-278`). A
-    /// remote subscribe presents no caller capability, so the remote judges it
-    /// on the grant it conferred at the handshake — and the share that covers
-    /// it (a Chat room's) is written when the room is bound, AFTER the person
-    /// connected. `connect:renew` fetches the grant the remote's policy gives
-    /// now, on the open connection, as `ops::execute` does for a read.
-    pub fn follow_remote(
-        &self,
-        peer_id: &str,
-        remote: &str,
-        prefix: String,
-        options: entity_sdk::follow::FollowOptions,
-    ) -> Option<RemoteFollowFuture> {
-        match self.sdk_for(peer_id).ok()? {
-            Sdk::Direct(pm) => {
-                let ctx = pm.sdk().peer_arc(peer_id)?;
-                let remote = remote.to_string();
-                let first = ctx.follow(remote.clone(), prefix.clone(), options.clone());
                 Some(Box::pin(async move {
-                    match first.await {
-                        Err(entity_sdk::SdkError::Forbidden { .. }) if ctx.renew(&remote).await.is_ok() => {
-                            ctx.follow(remote, prefix, options).await.map_err(|e| e.to_string())
-                        }
-                        other => other.map_err(|e| e.to_string()),
-                    }
+                    fut.await.map(|h| Box::new(h) as entity_sdk_port::port::Held).map_err(|e| e.to_string())
                 }))
             }
+            // ⭐ Through the worker since protocol v21 (`B-294` S4): the worker holds the SDK's
+            // subscription and posts each notification back; the proxy's handle unsubscribes on drop.
             #[cfg(target_arch = "wasm32")]
-            Sdk::Worker(_) => None,
+            Sdk::Worker(w) => {
+                let proxy = w.proxy_handle();
+                let ring: entity_wasm_worker_proxy::RemoteRing = std::rc::Rc::new(on_change);
+                let (me, remote) = (peer_id.to_string(), remote.to_string());
+                Some(Box::pin(async move {
+                    proxy
+                        .subscribe_remote(me, remote, pattern, open_only, ring)
+                        .await
+                        .map(|h| Box::new(h) as entity_sdk_port::port::Held)
+                        .map_err(|e| e.to_string())
+                }))
+            }
         }
     }
 
@@ -3338,25 +2947,16 @@ impl Peers {
     /// for good on the session, and this answered with a fresh handshake;
     /// `B-292` has that history.
     pub fn renew_peer(&self, peer_id: &str, remote: &str) -> ConnectPeerFuture<'static> {
-        let sdk = match self.sdk_for(peer_id) {
-            Ok(s) => s,
-            Err(e) => {
-                let m = e.to_string();
-                return Box::pin(async move { Err(m) });
-            }
-        };
-        match sdk {
-            Sdk::Direct(pm) => {
-                let Some(ctx) = pm.peer_context(peer_id) else {
-                    let m = format!("renew_peer: peer {peer_id} not found");
-                    return Box::pin(async move { Err(m) });
-                };
-                let renew = ctx.renew(remote);
-                Box::pin(async move { renew.await.map(|h| h.to_hex()).map_err(|e| e.to_string()) })
-            }
-            #[cfg(target_arch = "wasm32")]
-            Sdk::Worker(w) => Box::pin(w.renew_peer(peer_id.to_string(), remote.to_string())),
+        if let Err(e) = self.sdk_for(peer_id) {
+            let m = e.to_string();
+            return Box::pin(async move { Err(m) });
         }
+        let Some(handle) = self.dispatch_handle(peer_id) else {
+            let m = format!("renew_peer: peer {peer_id} not found");
+            return Box::pin(async move { Err(m) });
+        };
+        let renew = handle.renew(remote.to_string());
+        Box::pin(async move { renew.await.map_err(String::from) })
     }
 
     /// EXECUTE `maintain-peer` on `local_pid`'s own `/{local}/system/network`,
@@ -3406,7 +3006,7 @@ impl Peers {
         remote_pid: &str,
         address: &str,
     ) -> MaintainPeerFuture<'static> {
-        let writer = self.writer_handle_for(local_pid);
+        let writer = self.dispatch_handle(local_pid);
         // System-peer-scoped by construction (`ConnectionsWriter::new`), because
         // that is the one namespace `read_connections` reads — a row written
         // under the dialing local peer would be invisible to every picker.
@@ -3463,7 +3063,7 @@ impl Peers {
     pub fn forget_routes_to(&self, remote_pid: &str) -> usize {
         let locals = self.peer_ids();
         for local in &locals {
-            if let Some(w) = self.writer_handle_for(local) {
+            if let Some(w) = self.dispatch_handle(local) {
                 crate::adapters::connectivity::transport_profiles::forget(&w, local, remote_pid);
             }
         }
@@ -3474,36 +3074,20 @@ impl Peers {
     /// across arms**. The next `connect_peer` re-handshakes fresh, which is
     /// how `peer_id` adopts a capability grant authored on the remote *after*
     /// it connected (the granter re-mints at authenticate; a pooled reuse
-    /// keeps the stale cap — see `DESIGN-ENFORCEMENT-CUTOVER.md`). Direct:
-    /// `RemoteState::remove` (sync, wrapped). Worker: routes through the
-    /// proxy. Idempotent (absent connection = success). Unrouted → `Err`.
-    #[cfg(target_arch = "wasm32")]
+    /// keeps the stale cap — see `DESIGN-ENFORCEMENT-CUTOVER.md`). Through the peer's dispatch handle
+    /// ([`DispatchHandle::disconnect`]), which evicts when AWAITED, never when built (the 11-30
+    /// socket leak). Idempotent (absent connection = success). Unrouted → `Err`.
     pub fn disconnect_peer(&self, peer_id: &str, remote_peer_id: &str) -> DisconnectPeerFuture<'static> {
-        let sdk = match self.sdk_for(peer_id) {
-            Ok(s) => s,
-            Err(e) => {
-                let m = e.to_string();
-                return Box::pin(async move { Err(m) });
-            }
-        };
-        match sdk {
-            Sdk::Direct(pm) => Box::pin(direct_disconnect(pm, peer_id, remote_peer_id)),
-            Sdk::Worker(w) => Box::pin(w.disconnect_peer(peer_id.to_string(), remote_peer_id.to_string())),
+        if let Err(e) = self.sdk_for(peer_id) {
+            let m = e.to_string();
+            return Box::pin(async move { Err(m) });
         }
-    }
-
-    /// Native variant — Direct arm only.
-    #[cfg(not(target_arch = "wasm32"))]
-    pub fn disconnect_peer(&self, peer_id: &str, remote_peer_id: &str) -> DisconnectPeerFuture<'static> {
-        let sdk = match self.sdk_for(peer_id) {
-            Ok(s) => s,
-            Err(e) => {
-                let m = e.to_string();
-                return Box::pin(async move { Err(m) });
-            }
+        let Some(handle) = self.dispatch_handle(peer_id) else {
+            let m = format!("disconnect_peer: peer {peer_id} not found");
+            return Box::pin(async move { Err(m) });
         };
-        let Sdk::Direct(pm) = sdk;
-        Box::pin(direct_disconnect(pm, peer_id, remote_peer_id))
+        let evict = handle.disconnect(remote_peer_id.to_string());
+        Box::pin(async move { evict.await.map_err(String::from) })
     }
 
     /// Drop the pooled connection `peer_id → remote_peer_id` and re-dial it at
@@ -3585,31 +3169,18 @@ impl Peers {
         }
     }
 
-    /// Cloneable write handle bound to the primary (system) peer.
-    /// Same shape as today — Stage 2B may add a peer_id-parameterized
-    /// variant for app-tier writers that target non-primary peers.
-    pub fn writer_handle(&self) -> Option<crate::adapters::entity::writer_handle::WriterHandle> {
-        self.primary_sdk().writer_handle()
+    /// The dispatch handle bound to the primary (system) peer. A write keyed to another peer
+    /// takes [`dispatch_handle`](Self::dispatch_handle).
+    pub fn primary_dispatch_handle(&self) -> Option<crate::adapters::entity::dispatch_handle::DispatchHandle> {
+        self.primary_sdk().primary_dispatch_handle()
     }
 
-    /// A cloneable writer bound to `peer_id`'s OWNING SDK — the per-peer
-    /// counterpart to [`writer_handle`](Self::writer_handle). Routes through
-    /// `sdk_for(peer_id)` so a write to a `/{peer_id}/...` path lands in the
-    /// store the matching reader (`get_entity(peer_id, …)`) reads from, on
-    /// BOTH arms. `None` on an unrouted peer (never silently the primary's
-    /// store — that silent fall-through is the divergence this exists to kill).
-    /// Use this for any write whose path is keyed to a non-system peer; reserve
-    /// [`writer_handle`](Self::writer_handle) for genuinely system-owned state
+    /// ⭐ **The handle bound to `peer_id`'s OWNING SDK** — every write and awaited read keyed to
+    /// `/{peer_id}/...` goes through it, so it lands in the store the matching reader reads, on BOTH
+    /// arms. `None` on an unrouted peer, never silently the primary's (that silent fall-through is
+    /// the divergence this exists to kill). Reserve
+    /// [`primary_dispatch_handle`](Self::primary_dispatch_handle) for genuinely system-owned state
     /// (event log, connections, peer registry).
-    pub fn writer_handle_for(&self, peer_id: &str) -> Option<crate::adapters::entity::writer_handle::WriterHandle> {
-        self.sdk_for(peer_id).ok()?.writer_handle_for(peer_id)
-    }
-
-    /// A cloneable **dispatch** handle bound to `peer_id` — the awaited
-    /// counterpart to [`writer_handle_for`](Self::writer_handle_for), for a
-    /// flow that must keep dispatching *after* its first `.await`
-    /// (`crate::domain::files::file_offer`'s list-then-read and blob-then-chunks walks).
-    /// `None` on an unrouted peer, never silently the primary's.
     ///
     /// See [`crate::adapters::entity::dispatch_handle::DispatchHandle`] for why an owned handle
     /// is needed at all — in short, every L1 future here already owns itself,
@@ -3628,7 +3199,7 @@ impl Peers {
     /// There is deliberately **no** primary-defaulting `worker_proxy_handle`
     /// variant — a primary-only accessor would silently default cross-peer
     /// surfaces to the primary (AP2). Per-peer is the only shape; app-tier
-    /// writers use [`writer_handle`](Self::writer_handle). See
+    /// writers use [`primary_dispatch_handle`](Self::primary_dispatch_handle). See
     /// `Action::ConnectPeer`.
     #[cfg(target_arch = "wasm32")]
     pub fn worker_proxy_handle_for(
@@ -3715,67 +3286,6 @@ impl Peers {
     }
 }
 
-/// Direct-arm builder for the connect future. Shared by the wasm and
-/// native arms of `Peers::connect_peer` to keep the four-step body
-/// (`connector.connect` → `perform_connect` → `remote.insert`) in one
-/// place. The future is detached (owns its inputs) so callers
-/// `spawn_local`/`tokio::spawn` it without lifetime tangle.
-fn direct_connect_future(
-    ctx: Option<&entity_sdk::PeerContext>,
-    peer_id: &str,
-    address: String,
-) -> ConnectPeerFuture<'static> {
-    let Some(ctx) = ctx else {
-        let m = format!("connect_peer: peer {peer_id} not found");
-        return Box::pin(async move { Err(m) });
-    };
-    // `PeerContext::connect_to` dials through the kernel's `connect_and_pool` — the
-    // SAME primitive `Peer::connect_to` runs — NOT a hand-rolled
-    // `perform_connect_with_dispatch` + `remote.insert`. That hand-roll (which this
-    // used to be) skipped the four post-handshake writes `connect_and_pool` does: the
-    // R6 held-session cap, the §3.13 `active` connection entity, the Amendment 12 §A3
-    // `system/peer/status=connected` write (the whole input to the `peer_liveness`
-    // read-model), and §5 keepalive (`FINDING-2026-08-10-app-connect-bypasses-kernel-liveness`).
-    // It keeps the reentry dispatch, for the pushes a listener-less browser peer can
-    // only receive over a connection IT dialed (chat delivery, subscription
-    // `receive`), and rebinds the endpoint (fresh dial wins). Its future owns what it
-    // needs, so nothing is borrowed across the await.
-    let connect = ctx.connect_to(&address);
-    Box::pin(async move { connect.await.map_err(|e| format!("Connect to {address} failed: {e}")) })
-}
-
-/// The Direct arm of `disconnect_peer`: drop the pooled connection
-/// `peer_id → remote_peer_id` (`PeerContext::disconnect`, sync; absent = success).
-///
-/// ⛔ **The eviction happens when the future is AWAITED, never when it is built.**
-/// It used to be a `std::future::ready(..)` that evicted at construction, and
-/// `ops::execute` BUILDS a `reconnect_peer` heal for every remote call and awaits
-/// it only on failure — so every remote dispatch evicted its own live connection.
-/// On wasm an evicted connection is never closed (the kernel's
-/// `RemoteConnection` reader-abort `Drop` is native-only), so the desktop's 1.5 s
-/// device-authorization read leaked one WebSocket per tick: **199 open sockets to
-/// B in five minutes, then the browser's ~200 cap refused every new one** — in
-/// Firefox, across every window, private included, until a full restart
-/// (2026-11-30). The Worker arm was already lazy; this makes the arms agree.
-fn direct_disconnect(
-    pm: &entity_sdk::PeerManager,
-    peer_id: &str,
-    remote_peer_id: &str,
-) -> impl std::future::Future<Output = Result<(), String>> + 'static {
-    let ctx = pm.peer_context_arc(peer_id);
-    let peer_id = peer_id.to_string();
-    let remote_peer_id = remote_peer_id.to_string();
-    async move {
-        match ctx {
-            Some(ctx) => {
-                ctx.disconnect(&remote_peer_id);
-                Ok(())
-            }
-            None => Err(format!("disconnect_peer: peer {peer_id} not found")),
-        }
-    }
-}
-
 /// Wrap a connect future so a **successful** dial publishes the durable
 /// transport profile the kernel's dispatch ladder reads (rung 2,
 /// `resolve_transport_address`) — see `crate::adapters::connectivity::transport_profiles`.
@@ -3784,7 +3294,7 @@ fn direct_disconnect(
 /// for two reasons. It is the **arm-uniform** seam: the Worker arm connects
 /// inside the worker and never touches `direct_connect_future`, so publishing
 /// there would have been a Direct-only fix that compiled clean — the
-/// silently-stubbed-worker-arm footgun `WriterHandle` exists to prevent. And it
+/// silently-stubbed-worker-arm footgun `DispatchHandle` exists to prevent. And it
 /// is the **address-dial** seam: `connect_peer` is reached only when a caller
 /// had an address to dial, which is what keeps traversal (WebRTC) connections
 /// from publishing a profile they must never publish.
@@ -3794,7 +3304,7 @@ fn direct_disconnect(
 /// every later dispatch.
 fn publishing_transport_profile(
     inner: ConnectPeerFuture<'static>,
-    writer: Option<crate::adapters::entity::writer_handle::WriterHandle>,
+    writer: Option<crate::adapters::entity::dispatch_handle::DispatchHandle>,
     local_peer_id: String,
     address: String,
 ) -> ConnectPeerFuture<'static> {
@@ -4045,14 +3555,14 @@ pub(crate) mod memory_transport_tests {
         shares: &[crate::domain::share::Share],
     ) {
         let writer = owner
-            .writer_handle_for(owner_pid)
+            .dispatch_handle(owner_pid)
             .expect("a writer handle for our own peer");
         for share in shares {
             crate::domain::share::publish_share(&writer, owner_pid, share).expect("the share encodes");
         }
         // Constructed AFTER the writes: the watch starts dirty, so the first
         // pass is the boot pass and reads everything just published. (Direct
-        // arm: `WriterHandle::put_detached` is a synchronous in-process `tree.put`.)
+        // arm: `DispatchHandle::put_detached` is a synchronous in-process `tree.put`.)
         let mut sync = crate::domain::share::ShareSync::new(owner, owner_pid);
         let wrote = sync.sync_awaited(owner).await.wrote;
         assert!(
@@ -4229,7 +3739,7 @@ pub(crate) mod memory_transport_tests {
     /// precisely the failure mode a path-only test would miss.
     ///
     /// Not covered: the wasm/Worker arm (the publish routes through the same
-    /// `WriterHandle`, but no harness drives it), and profile staleness — an
+    /// `DispatchHandle`, but no harness drives it), and profile staleness — an
     /// address that stops working is never pruned.
     #[tokio::test]
     async fn a_dialed_address_survives_losing_the_pooled_connection() {
@@ -5747,7 +5257,7 @@ pub(crate) mod memory_transport_tests {
         //    says exactly that. B can no longer discover the file; B (or anyone)
         //    who already holds the content id still can. Asserting both halves
         //    is what keeps "stop offering" from drifting into "delete".
-        let writer_a = peers_a.writer_handle_for(&pid_a).expect("A writer");
+        let writer_a = peers_a.dispatch_handle(&pid_a).expect("A writer");
         file_offer::withdraw_offer(&writer_a, &pid_a, &offer.id());
         assert!(
             file_offer::read_own_offers(&peers_a, &pid_a).is_empty(),
@@ -5837,7 +5347,7 @@ pub(crate) mod memory_transport_tests {
             .await
             .expect("old-style app offer");
         let mine = file_offer::offer_file(&dispatch_a, "chosen.txt", b"offered on purpose").await.expect("offer");
-        let writer_a = peers_a.writer_handle_for(&pid_a).expect("A writer");
+        let writer_a = peers_a.dispatch_handle(&pid_a).expect("A writer");
         let moved = kept_files::take_back_app_offers(&dispatch_a, &writer_a, file_offer::read_own_offers(&peers_a, &pid_a))
             .await
             .expect("take back");
@@ -5869,7 +5379,7 @@ pub(crate) mod memory_transport_tests {
         let (peers_a, pid_a, handle_a) = spawn_peer_on_registry(registry.clone());
         tokio::task::yield_now().await;
         let dispatch = peers_a.dispatch_handle(&pid_a).expect("dispatch");
-        let writer = peers_a.writer_handle_for(&pid_a).expect("writer");
+        let writer = peers_a.dispatch_handle(&pid_a).expect("writer");
         let source = OfferSource { set: "apps".into(), app: "doc-converter".into(), name: "Doc Converter".into() };
         let raw: Vec<u8> = (0..(file_offer::CHUNK_TARGET * 2 + 9)).map(|i| (i * 7 % 253) as u8).collect();
         kept_files::keep(&dispatch, "diary.txt", &raw, source.clone()).await.expect("keep");
@@ -5941,7 +5451,7 @@ pub(crate) mod memory_transport_tests {
         let too_big = vec![0u8; (crate::base::bytes::MAX_OFFER_BYTES + 1) as usize];
         assert!(user_files::keep(&dispatch_a, "huge.bin", &too_big).await.is_err(), "the ceiling applies");
 
-        let writer = peers_a.writer_handle_for(&pid_a).expect("writer");
+        let writer = peers_a.dispatch_handle(&pid_a).expect("writer");
         writer.remove_detached(crate::app_paths::user_file_path(crate::app_paths::APP_ID, &pid_a, &mine.id()));
         tokio::time::sleep(Duration::from_millis(50)).await;
         assert!(user_files::read_mine(&peers_a.folder_peer(&pid_a),).is_empty(), "removed from the list");
@@ -6019,7 +5529,7 @@ pub(crate) mod memory_transport_tests {
     /// `get` and `ingest` (`extensions/content/src/handler.rs`) — there is no
     /// forget/unbind op — and `handle_get` serves straight from the content
     /// store by hash without consulting the binding, so removing the binding
-    /// would not even stop us serving. `WriterHandle::content_remove` is
+    /// would not even stop us serving. `DispatchHandle::content_remove` is
     /// Direct-arm only and refuses while a live path binds the blob, which the
     /// presence binding is.
     ///
@@ -6056,7 +5566,7 @@ pub(crate) mod memory_transport_tests {
              per ingested entity) — got {after_offer}"
         );
 
-        let writer = peers.writer_handle_for(&pid).expect("writer");
+        let writer = peers.dispatch_handle(&pid).expect("writer");
         file_offer::withdraw_offer(&writer, &pid, &offer.id());
         assert!(
             file_offer::read_own_offers(&peers, &pid).is_empty(),
@@ -6381,177 +5891,6 @@ pub(crate) mod memory_transport_tests {
         }
     }
 
-    /// The same crossing, but driven by the app's `ChatDelivery` service (not
-    /// hand-rolled subscribe/fetch/cache) — proves the shipped delivery
-    /// component works: `subscribe` once, then `pump` each "frame" until A's
-    /// message lands in B's union view.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-    async fn chat_delivery_service_delivers_a_to_b() {
-        use crate::shell::views::chat::delivery::ChatDelivery;
-        use crate::shell::views::chat::model::ChatModel;
-
-        let registry = MemoryTransportRegistry::new();
-        let (peers_a, pid_a, handle_a) = spawn_peer_on_registry(registry.clone());
-        let (peers_b, pid_b, handle_b) = spawn_peer_on_registry(registry.clone());
-        tokio::task::yield_now().await;
-
-        let conv = "room-2".to_string();
-        // ⛔⛔ The two-way conversation grant, before either dial — see
-        // `author_conversation_policy` (`B-101`).
-        author_conversation_policy(&peers_a, &pid_a, &pid_b, &conv).await;
-        author_conversation_policy(&peers_b, &pid_b, &pid_a, &conv).await;
-
-        // Both directions connected (subscribe + notify push).
-        peers_b
-            .connect_peer(&pid_b, format!("memory://{pid_a}"))
-            .await
-            .expect("B connects to A");
-        peers_a
-            .connect_peer(&pid_a, format!("memory://{pid_b}"))
-            .await
-            .expect("A connects to B");
-        let participants = vec![pid_a.clone(), pid_b.clone()];
-
-        // B's delivery service subscribes to every remote participant (A).
-        let mut delivery = ChatDelivery::new(pid_b.clone(), conv.clone(), participants.clone());
-        delivery.subscribe(&peers_b).await;
-
-        // A authors a message.
-        let model_a =
-            ChatModel::with_conversation(pid_a.clone(), conv.clone(), participants.clone());
-        assert!(model_a.send(&peers_a, "delivered by the service"));
-
-        // Drive delivery "frames": pump until B's union has the message.
-        let model_b =
-            ChatModel::with_conversation(pid_b.clone(), conv.clone(), participants.clone());
-        let mut crossed = false;
-        for _ in 0..40 {
-            tokio::time::sleep(Duration::from_millis(100)).await;
-            delivery.pump(&peers_b);
-            if !model_b.load_messages(&peers_b).is_empty() {
-                crossed = true;
-                break;
-            }
-        }
-        assert!(crossed, "ChatDelivery must deliver A's message into B's store");
-
-        let out = model_b.render_output(&peers_b, &crate::adapters::connectivity::dial_markers::DialMarkers::new());
-        assert_eq!(out.messages.len(), 1);
-        assert_eq!(out.messages[0].body, "delivered by the service");
-        assert!(!out.messages[0].mine, "authored by A → not-mine in B's view");
-
-        handle_a.abort();
-        handle_b.abort();
-    }
-
-    /// ⛔ **`B-278`: the product's order — connected FIRST, the conversation
-    /// share written after.** Every gate above authors the share before either
-    /// dial, so the handshake's grant already carries it. A person opens Chat
-    /// with a peer they are already connected to, and binding the room is what
-    /// writes the share. A remote subscribe presents no caller capability and
-    /// is authorized on the connection grant (`subscription.rs`), which then
-    /// predates the share: the field's `follow failed … 403 capability_denied`,
-    /// 51 times, while the poll (healed by `ops::execute`) delivered.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-    async fn a_follow_opened_after_the_conversation_share_is_written_is_installed() {
-        use crate::shell::views::chat::model::{conversation_messages_prefix, ChatModel};
-        use entity_sdk::follow::FollowOptions;
-
-        let registry = MemoryTransportRegistry::new();
-        let (peers_a, pid_a, handle_a) = spawn_peer_on_registry(registry.clone());
-        let (peers_b, pid_b, handle_b) = spawn_peer_on_registry(registry.clone());
-        tokio::task::yield_now().await;
-
-        peers_b.connect_peer(&pid_b, format!("memory://{pid_a}")).await.expect("B connects to A");
-        peers_a.connect_peer(&pid_a, format!("memory://{pid_b}")).await.expect("A connects to B");
-
-        let conv = "room-after".to_string();
-        author_conversation_policy(&peers_a, &pid_a, &pid_b, &conv).await;
-        author_conversation_policy(&peers_b, &pid_b, &pid_a, &conv).await;
-
-        let prefix = conversation_messages_prefix(&pid_a, &conv);
-        let follow = peers_b
-            .follow_remote(&pid_b, &pid_a, prefix, FollowOptions::payload())
-            .expect("Direct arm follows");
-        let installed = tokio::time::timeout(Duration::from_secs(5), follow).await.expect("the follow answers in time");
-        assert!(installed.is_ok(), "a follow opened after the share was refused: {:?}", installed.err());
-        let _held = installed.unwrap();
-
-        // And it delivers: A's message reaches B's store through the follow
-        // alone — no `pump`, so no poll.
-        let participants = vec![pid_a.clone(), pid_b.clone()];
-        let model_a = ChatModel::with_conversation(pid_a.clone(), conv.clone(), participants.clone());
-        assert!(model_a.send(&peers_a, "after the share"));
-        let model_b = ChatModel::with_conversation(pid_b.clone(), conv.clone(), participants);
-        let mut arrived = false;
-        for _ in 0..30 {
-            tokio::time::sleep(Duration::from_millis(100)).await;
-            if !model_b.load_messages(&peers_b).is_empty() {
-                arrived = true;
-                break;
-            }
-        }
-        assert!(arrived, "the follow installed but A's message never reached B through it");
-
-        handle_a.abort();
-        handle_b.abort();
-    }
-
-    /// ⭐ **`B-294` prerequisite 1, natively: over ONE connection, which only B dialed, each side's
-    /// follow delivers the other's message — both directions, no poll.** The gate above has both
-    /// peers dial; a person has one link (the phone dials the desktop), so one follow runs over the
-    /// connection its own side opened and the other over a connection it ACCEPTED. September's
-    /// asymmetry (`PLAN-2026-09-09-b` §1.3: B→A reactive, A→B not) was measured over WebRTC; this
-    /// separates *a follow over an accepted connection* from the transport.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-    async fn over_one_connection_each_sides_follow_delivers_the_others_message() {
-        use crate::shell::views::chat::model::{conversation_messages_prefix, ChatModel};
-        use entity_sdk::follow::FollowOptions;
-
-        let registry = MemoryTransportRegistry::new();
-        let (peers_a, pid_a, handle_a) = spawn_peer_on_registry(registry.clone());
-        let (peers_b, pid_b, handle_b) = spawn_peer_on_registry(registry.clone());
-        tokio::task::yield_now().await;
-        peers_b.connect_peer(&pid_b, format!("memory://{pid_a}")).await.expect("B dials A; A dials no one");
-
-        let conv = "one-link".to_string();
-        author_conversation_policy(&peers_a, &pid_a, &pid_b, &conv).await;
-        author_conversation_policy(&peers_b, &pid_b, &pid_a, &conv).await;
-
-        // B follows A over the connection B opened; A follows B over the one it accepted.
-        let follow = |peers: &Peers, me: &str, them: &str| {
-            peers.follow_remote(me, them, conversation_messages_prefix(them, &conv), FollowOptions::payload()).expect("Direct arm follows")
-        };
-        let b_follows = tokio::time::timeout(Duration::from_secs(5), follow(&peers_b, &pid_b, &pid_a)).await.expect("B's follow answers in time");
-        let a_follows = tokio::time::timeout(Duration::from_secs(5), follow(&peers_a, &pid_a, &pid_b)).await.expect("A's follow answers in time");
-        eprintln!("[measure] follow over the dialed side: {:?}; over the accepted side: {:?}", b_follows.as_ref().err(), a_follows.as_ref().err());
-        let (_b_held, _a_held) = (b_follows.expect("B's follow of A (its own dial)"), a_follows.expect("A's follow of B (an accepted connection)"));
-
-        let participants = vec![pid_a.clone(), pid_b.clone()];
-        let model_a = ChatModel::with_conversation(pid_a.clone(), conv.clone(), participants.clone());
-        let model_b = ChatModel::with_conversation(pid_b.clone(), conv.clone(), participants);
-        async fn arrives(model: &ChatModel, peers: &Peers, body: &str) -> Option<Duration> {
-            let start = std::time::Instant::now();
-            while start.elapsed() < Duration::from_secs(3) {
-                if model.load_messages(peers).iter().any(|m| m.body == body) {
-                    return Some(start.elapsed());
-                }
-                tokio::time::sleep(Duration::from_millis(20)).await;
-            }
-            None
-        }
-        assert!(model_a.send(&peers_a, "a to b"));
-        let a_to_b = arrives(&model_b, &peers_b, "a to b").await;
-        assert!(model_b.send(&peers_b, "b to a"));
-        let b_to_a = arrives(&model_a, &peers_a, "b to a").await;
-        eprintln!("[measure] one link, follows only: A→B {a_to_b:?}, B→A {b_to_a:?}");
-        assert!(a_to_b.is_some(), "A→B never arrived through B's follow over the connection B dialed");
-        assert!(b_to_a.is_some(), "B→A never arrived through A's follow over the connection A accepted");
-
-        handle_a.abort();
-        handle_b.abort();
-    }
-
     /// **`B-129`: the DIALLED side finds the inbound connection — and, dialled by
     /// ADDRESS, originates under the dialler's grant and nothing more.** Only A
     /// dials. On 11-11 B's read of A answered *"no transport profile for peer …
@@ -6614,106 +5953,151 @@ pub(crate) mod memory_transport_tests {
         handle_b.abort();
     }
 
-    /// The POLL path in isolation — the mechanism that carries delivery on the
-    /// Worker arm (`?worker=1`) and thus over the worker-only WebRTC channel,
-    /// where the reactive `subscribe_at` is unavailable. NO subscribe is called:
-    /// `pump`'s throttled `tree:get`-listing is the only discovery. It routes
-    /// over the connection pool via `execute`, so proving it over the memory
-    /// transport is evidence it works over any transport.
+    /// ⛔ **The order a person does it in:** connect FIRST, then open the
+    /// conversation. The conversation's grant is a share authored at bind
+    /// (`Share::conversation`), so B's handshake grant predates it: B's first
+    /// read of A's messages AND B's doorbell on them are refused (`B-104`,
+    /// `B-132`, `B-278`). Every other gate here authors the policy before the
+    /// dial, which is why none saw it.
+    ///
+    /// ⭐ **`B-294` S4: with no poll, the duty cures it.** The pass renews on
+    /// the refusal and reads; the renew re-handshakes, and a new connection is
+    /// a connection event (core-rust `636d4de8`), whose pass asks the refused
+    /// doorbell again over the renewed grant: A's NEXT message arrives at ring
+    /// latency, not at the timer (measured 12-10 (f): the doorbell held 100 ms
+    /// after the refused start-up pass).
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-    async fn chat_delivery_poll_delivers_without_subscribe() {
-        use crate::shell::views::chat::delivery::ChatDelivery;
-        use crate::shell::views::chat::model::ChatModel;
+    async fn a_conversation_opened_after_connecting_rings_after_a_renew() {
+        use crate::shell::action::Action;
+        use crate::shell::views::chat::ChatWindow;
+        use crate::shell::windowing::window::WindowView;
 
         let registry = MemoryTransportRegistry::new();
         let (peers_a, pid_a, handle_a) = spawn_peer_on_registry(registry.clone());
         let (peers_b, pid_b, handle_b) = spawn_peer_on_registry(registry.clone());
         tokio::task::yield_now().await;
-        let conv = "room-poll".to_string();
-        // ⛔ One direction only, deliberately: this gate POLLS (`tree:get`
-        // listing) and never subscribes, so A must grant B the read half and
-        // nothing else is needed. See `author_conversation_policy` (`B-101`).
-        author_conversation_policy(&peers_a, &pid_a, &pid_b, &conv).await;
         peers_b
             .connect_peer(&pid_b, format!("memory://{pid_a}"))
             .await
             .expect("B connects to A");
 
-        let participants = vec![pid_a.clone(), pid_b.clone()];
-
-        let model_a =
-            ChatModel::with_conversation(pid_a.clone(), conv.clone(), participants.clone());
-        assert!(model_a.send(&peers_a, "polled across the wire"));
-
-        // NO subscribe — poll only.
-        let mut delivery = ChatDelivery::new(pid_b.clone(), conv.clone(), participants.clone());
-        let model_b =
-            ChatModel::with_conversation(pid_b.clone(), conv.clone(), participants.clone());
-        let mut crossed = false;
-        for _ in 0..60 {
-            tokio::time::sleep(Duration::from_millis(100)).await;
-            delivery.pump(&peers_b);
-            if !model_b.load_messages(&peers_b).is_empty() {
-                crossed = true;
-                break;
+        let local = tokio::task::LocalSet::new();
+        local.run_until(async {
+        let _installed = entity_sdk_port::spawn::install(std::rc::Rc::new(|f: entity_sdk_port::spawn::LocalFuture| {
+            tokio::task::spawn_local(f);
+        }));
+        // Only now are the conversations opened, and so the shares authored.
+        let mut win_a = ChatWindow::new(1, pid_a.clone());
+        let mut win_b = ChatWindow::new(2, pid_b.clone());
+        win_a.bind_one_to_one(&peers_a, &pid_b);
+        win_b.bind_one_to_one(&peers_b, &pid_a);
+        let mut duties_a = crate::domain::peer_duties::PeerDuties::new(&peers_a, &pid_a);
+        let mut duties_b = crate::domain::peer_duties::PeerDuties::new(&peers_b, &pid_b);
+        /// A sends `body` through its window; both duties and B's window run until B's window shows it.
+        async fn arrives(
+            (win_a, win_b): (&mut ChatWindow, &mut ChatWindow),
+            (duties_a, duties_b): (&mut crate::domain::peer_duties::PeerDuties, &mut crate::domain::peer_duties::PeerDuties),
+            (peers_a, peers_b): (&Peers, &Peers),
+            (pid_a, pid_b): (&str, &str),
+            body: &str,
+            budget: Duration,
+        ) -> Option<Duration> {
+            let now = || std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as f64).unwrap_or(0.0);
+            let dials = crate::adapters::connectivity::dial_markers::DialMarkers::new();
+            win_a.handle_action(&Action::ChatSend { window_id: 1, body: body.to_string() }, peers_a);
+            let started = std::time::Instant::now();
+            while started.elapsed() < budget {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                duties_a.tick_at(&peers_a.folder_peer(pid_a), now());
+                duties_b.tick_at(&peers_b.folder_peer(pid_b), now());
+                win_b.tick(peers_b);
+                if win_b.render_output(peers_b, &dials).messages.iter().any(|m| m.body == body) {
+                    return Some(started.elapsed());
+                }
             }
+            None
         }
-        assert!(crossed, "poll-only delivery must land A's message in B's store");
-        let out = model_b.render_output(&peers_b, &crate::adapters::connectivity::dial_markers::DialMarkers::new());
-        assert_eq!(out.messages[0].body, "polled across the wire");
-        assert!(!out.messages[0].mine);
+        let first = arrives((&mut win_a, &mut win_b), (&mut duties_a, &mut duties_b), (&peers_a, &peers_b), (&pid_a, &pid_b), "sent after the handshake", Duration::from_secs(10)).await;
+        let next = arrives((&mut win_a, &mut win_b), (&mut duties_a, &mut duties_b), (&peers_a, &peers_b), (&pid_a, &pid_b), "and the next one", Duration::from_secs(5)).await;
+        eprintln!("[measure] connected first, conversation opened after: first {first:?}, next {next:?}");
+        assert!(first.is_some(), "a conversation opened after connecting must deliver: the pass renews on the refusal");
+        assert!(next.is_some(), "the next message waited for the timer: the doorbell refused before the renew was never asked again");
+        }).await;
 
         handle_a.abort();
         handle_b.abort();
     }
 
-    /// ⛔ **The order a person does it in:** connect FIRST, then open the
-    /// conversation. The conversation's grant is a share authored at bind
-    /// (`Share::conversation`), so B's handshake grant predates it and B's
-    /// listing of A's messages is refused — and `pump` used to drop a refusal
-    /// and poll the same stale grant forever. Every other gate here authors the
-    /// policy before the dial, which is why none saw it; `make e2e-webrtc-meet`
-    /// did (red since the grants were enforced, found by `make preview
-    /// SCENARIO=federated-live`, B-132). Delivery now renews on a refusal.
+    /// ⛔ **The other member opens the conversation AFTER us** (`B-132`'s other
+    /// half), in the order where nothing else tells us: B opens it, THEN the
+    /// two connect (so A's handshake grant already carries B's share, and A
+    /// never renews: no re-handshake, no connection event at B), THEN A opens
+    /// it. B's grant predates A's share, so B's read and doorbell stay refused,
+    /// and only B's own timer is left. The 5 Hz poll renewed every 2 s for this.
+    ///
+    /// ⭐ **`B-294` S4: the timer's floor bounds it.** A pass whose doorbell was
+    /// refused leaves work (`entity_sdk_chat::doorbell`), so B's duty keeps its
+    /// timer at 30 s instead of backing off to 240 s after a quiet start-up. B's
+    /// clock is moved 31 s on (the duty plans by the clock it is handed), and
+    /// A's message arrives by that timer pass. Falsified (12-10 (f)) twice,
+    /// each red (the next pass 240 s out): the refused bell not leaving work,
+    /// and the duty letting only FULL passes set its spacing (the refusal is
+    /// learned of by the connection event's pass; core-rust `keep.rs`).
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-    async fn a_conversation_opened_after_connecting_delivers_after_a_renew() {
-        use crate::shell::views::chat::delivery::ChatDelivery;
-        use crate::shell::views::chat::model::ChatModel;
+    async fn a_conversation_the_other_member_opens_later_arrives_by_the_timers_floor() {
+        use crate::shell::action::Action;
+        use crate::shell::views::chat::ChatWindow;
+        use crate::shell::windowing::window::WindowView;
 
         let registry = MemoryTransportRegistry::new();
         let (peers_a, pid_a, handle_a) = spawn_peer_on_registry(registry.clone());
         let (peers_b, pid_b, handle_b) = spawn_peer_on_registry(registry.clone());
         tokio::task::yield_now().await;
-        let conv = "room-after-connect".to_string();
+
+        let local = tokio::task::LocalSet::new();
+        local.run_until(async {
+        let _installed = entity_sdk_port::spawn::install(std::rc::Rc::new(|f: entity_sdk_port::spawn::LocalFuture| {
+            tokio::task::spawn_local(f);
+        }));
+        let wall = || std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as f64).unwrap_or(0.0);
+        let dials = crate::adapters::connectivity::dial_markers::DialMarkers::new();
+        let mut duties_a = crate::domain::peer_duties::PeerDuties::new(&peers_a, &pid_a);
+        let mut duties_b = crate::domain::peer_duties::PeerDuties::new(&peers_b, &pid_b);
+        // ── B opens it first, with no link; then B connects, and its connection event's pass is refused.
+        let mut win_b = ChatWindow::new(2, pid_b.clone());
+        win_b.bind_one_to_one(&peers_b, &pid_a);
+        for _ in 0..5 {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            duties_b.tick_at(&peers_b.folder_peer(&pid_b), wall());
+        }
         peers_b
             .connect_peer(&pid_b, format!("memory://{pid_a}"))
             .await
             .expect("B connects to A");
-        // Only now does A open the conversation (and so author B's grant).
-        author_conversation_policy(&peers_a, &pid_a, &pid_b, &conv).await;
-
-        let participants = vec![pid_a.clone(), pid_b.clone()];
-        let model_a =
-            ChatModel::with_conversation(pid_a.clone(), conv.clone(), participants.clone());
-        assert!(model_a.send(&peers_a, "sent after the handshake"));
-
-        let mut delivery = ChatDelivery::new(pid_b.clone(), conv.clone(), participants.clone());
-        let model_b =
-            ChatModel::with_conversation(pid_b.clone(), conv.clone(), participants.clone());
-        let mut crossed = false;
-        for _ in 0..80 {
+        for _ in 0..10 {
             tokio::time::sleep(Duration::from_millis(100)).await;
-            delivery.pump(&peers_b);
-            if !model_b.load_messages(&peers_b).is_empty() {
-                crossed = true;
+            duties_b.tick_at(&peers_b.folder_peer(&pid_b), wall());
+        }
+        // ── A opens it now, and writes.
+        let mut win_a = ChatWindow::new(1, pid_a.clone());
+        win_a.bind_one_to_one(&peers_a, &pid_b);
+        win_a.handle_action(&Action::ChatSend { window_id: 1, body: "opened after you".into() }, &peers_a);
+        // ── B's clock, 31 s on: past the timer's floor, short of a quiet pass's backed-off 240 s.
+        let started = std::time::Instant::now();
+        let mut arrived = None;
+        while started.elapsed() < Duration::from_secs(5) {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            duties_a.tick_at(&peers_a.folder_peer(&pid_a), wall());
+            duties_b.tick_at(&peers_b.folder_peer(&pid_b), wall() + 31_000.0);
+            win_b.tick(&peers_b);
+            if win_b.render_output(&peers_b, &dials).messages.iter().any(|m| m.body == "opened after you") {
+                arrived = Some(started.elapsed());
                 break;
             }
         }
-        assert!(
-            crossed,
-            "a conversation opened after connecting must still deliver: B's handshake grant \
-             predates A's share, so delivery has to renew the connection on the refusal"
-        );
+        eprintln!("[measure] the other member opened it later: arrived {arrived:?} after B's clock moved past the timer's floor");
+        assert!(arrived.is_some(), "B's refused doorbell let its timer back off: A's message waits minutes");
+        }).await;
 
         handle_a.abort();
         handle_b.abort();
@@ -6721,10 +6105,18 @@ pub(crate) mod memory_transport_tests {
 
     /// THE FULL FLOW through the actual Chat WINDOW: two `ChatWindow`s on two
     /// connected peers, each bound to the well-known 1:1 conversation. A sends
-    /// via the window's `ChatSend` action; B's window `tick`s its delivery each
-    /// "frame"; A's message appears in B's window render — and B replies and it
-    /// appears in A's. This is the end-to-end app flow (window → delivery →
-    /// model → render), minus only the DOM/browser layer.
+    /// via the window's `ChatSend` action; A's message appears in B's window
+    /// render — and B replies and it appears in A's. The end-to-end app flow
+    /// (window → peer duty → model → render), minus only the DOM/browser layer.
+    ///
+    /// ⭐ **`B-294` S3, G1 on the page's own port: the window only asks.** Each
+    /// peer runs its `PeerDuties` (the roster B runs, over `PeersPort`) on a
+    /// clock, as the page's duty interval does; the windows hold no delivery on
+    /// the Direct arm, so a message arrives by the conversation kind's pass,
+    /// rung by its doorbell. Falsified (12-10 (f)) twice: the duties not
+    /// ticking (red at A→B: the window delivers nothing itself), and the kind's
+    /// doorbell never asked (A→B still arrives by the start-up pass; red at the
+    /// reply, which only a ring brings forward before the timer).
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn two_chat_windows_exchange_messages_full_flow() {
         use crate::shell::action::Action;
@@ -6762,8 +6154,18 @@ pub(crate) mod memory_transport_tests {
         // no genesis exchange.
         let mut win_a = ChatWindow::new(1, pid_a.clone());
         let mut win_b = ChatWindow::new(2, pid_b.clone());
-        win_a.bind_and_subscribe(&peers_a, &pid_b).await;
-        win_b.bind_and_subscribe(&peers_b, &pid_a).await;
+        // Each peer's duties, as the page's duty interval runs them: on a clock, on a spawner. The binds
+        // run on it too: their keep record (what the duty keeps) is a write on the port's spawner.
+        let local = tokio::task::LocalSet::new();
+        local.run_until(async {
+        let _installed = entity_sdk_port::spawn::install(std::rc::Rc::new(|f: entity_sdk_port::spawn::LocalFuture| {
+            tokio::task::spawn_local(f);
+        }));
+        win_a.bind_one_to_one(&peers_a, &pid_b);
+        win_b.bind_one_to_one(&peers_b, &pid_a);
+        let mut duties_a = crate::domain::peer_duties::PeerDuties::new(&peers_a, &pid_a);
+        let mut duties_b = crate::domain::peer_duties::PeerDuties::new(&peers_b, &pid_b);
+        let now = || std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as f64).unwrap_or(0.0);
 
         // A → B: A sends through the window's `ChatSend` action; drive both
         // windows' delivery each "frame" until A's message shows in B's window.
@@ -6777,6 +6179,8 @@ pub(crate) mod memory_transport_tests {
         let mut saw_on_b = false;
         for _ in 0..40 {
             tokio::time::sleep(Duration::from_millis(100)).await;
+            duties_a.tick_at(&peers_a.folder_peer(&pid_a), now());
+            duties_b.tick_at(&peers_b.folder_peer(&pid_b), now());
             win_a.tick(&peers_a);
             win_b.tick(&peers_b);
             if win_b
@@ -6811,6 +6215,8 @@ pub(crate) mod memory_transport_tests {
         let mut saw_on_a = false;
         for _ in 0..40 {
             tokio::time::sleep(Duration::from_millis(100)).await;
+            duties_a.tick_at(&peers_a.folder_peer(&pid_a), now());
+            duties_b.tick_at(&peers_b.folder_peer(&pid_b), now());
             win_a.tick(&peers_a);
             win_b.tick(&peers_b);
             if win_a
@@ -6835,6 +6241,8 @@ pub(crate) mod memory_transport_tests {
             .find(|m| m.body == "got it, A — B here")
             .expect("B's reply in A's window");
         assert!(!b_reply.mine, "B's reply is not-mine in A's window");
+
+        }).await;
 
         handle_a.abort();
         handle_b.abort();
@@ -6978,7 +6386,7 @@ pub(crate) mod memory_transport_tests {
         // `system/peer/status` on handshake, so this is the read-model's own
         // answer, not something the window inferred from its own dial.
         let mut win_a = ChatWindow::new(1, pid_a.clone());
-        win_a.bind_and_subscribe(&peers_a, &pid_b).await;
+        win_a.bind_one_to_one(&peers_a, &pid_b);
         let mut connected = false;
         for _ in 0..40 {
             let out = win_a.render_output(&peers_a, &dials);
@@ -7013,7 +6421,7 @@ pub(crate) mod memory_transport_tests {
         // line is the only thing that explains the silence.
         let unreachable = "2KnobodyHomeAtThisPeerdForTheReachabiityGatezz";
         let mut win_dark = ChatWindow::new(2, pid_a.clone());
-        win_dark.bind_and_subscribe(&peers_a, unreachable).await;
+        win_dark.bind_one_to_one(&peers_a, unreachable);
         let out = win_dark.render_output(&peers_a, &dials);
         assert_eq!(out.reachability.len(), 1);
         assert_ne!(
@@ -7034,7 +6442,7 @@ pub(crate) mod memory_transport_tests {
         let webrtc_pid = peers_webrtc.primary_peer_id().to_string();
         peers_webrtc.mark_webrtc_peer_for_test(&webrtc_pid);
         let mut win_ok = ChatWindow::new(3, webrtc_pid.clone());
-        win_ok.bind_and_subscribe(&peers_webrtc, unreachable).await;
+        win_ok.bind_one_to_one(&peers_webrtc, unreachable);
         let out = win_ok.render_output(&peers_webrtc, &dials);
         assert_eq!(out.reachability.len(), 1);
         assert_ne!(
@@ -7589,7 +6997,7 @@ mod mirror_read_tests {
             if seeded {
                 peers.seed_write(&pid, path.clone(), n(1));
             }
-            let other = peers.writer_handle_for(&pid).unwrap();
+            let other = peers.dispatch_handle(&pid).unwrap();
             let (raced, calls) = (std::cell::Cell::new(false), std::rc::Rc::new(std::cell::Cell::new(0)));
             let (theirs, seen) = (path.clone(), calls.clone());
             let out = peers.rewrite(&pid, path.clone(), move |now| {
@@ -7614,7 +7022,7 @@ mod mirror_read_tests {
         let pid = peers.system_peer_id().to_string();
         let path = format!("/{pid}/app/test/rewrite_moving");
         peers.seed_write(&pid, path.clone(), n(1));
-        let other = peers.writer_handle_for(&pid).unwrap();
+        let other = peers.dispatch_handle(&pid).unwrap();
         let theirs = path.clone();
         let out = peers.rewrite(&pid, path.clone(), move |now| {
             other.put_detached(theirs.clone(), n(n_of(now) + 100));
@@ -7674,5 +7082,22 @@ mod backend_peer_upsert_tests {
         assert_eq!(second.listen_addresses, vec!["ws://127.0.0.1:4043".to_string()]);
         assert!(second.persisted, "an update records persisted: true, as the drain always did");
         assert_eq!(peers.peer_ids().len(), count, "an update adds no peer");
+    }
+    /// A peer known by its metadata alone (a backend, before its context exists here) lists no
+    /// children and reads nothing, and neither is an error: what `window_index`, the roster and
+    /// `peer_supersession` read as *nothing there* (`B-345` S6 kept it when the read moved under
+    /// the dispatch handle).
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_metadata_only_peer_lists_nothing_and_reads_nothing_rather_than_failing() {
+        let registry = MemoryTransportRegistry::new();
+        let mut peers = Peers::new_direct_with_connector(std::sync::Arc::new(MemoryConnector::new(registry)));
+        let backend = "backend-peer-without-context".to_string();
+        peers.upsert_backend_peer_primary(backend.clone(), None, Vec::new());
+        let listing = peers
+            .tree_children_async(&backend, &format!("/{backend}/app/"))
+            .await
+            .expect("an empty listing, not an error");
+        assert!(listing.all().is_empty());
+        assert_eq!(peers.get_entity_async(&backend, &format!("/{backend}/app/x")).await, Ok(None));
     }
 }

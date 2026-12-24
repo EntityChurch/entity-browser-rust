@@ -22,7 +22,7 @@
 //! Only **public** identity goes here (peer_id, label, classification,
 //! role). Private key seed material stays in `persistence.rs`.
 //!
-//! Both arms supported via [`WriterHandle`]; no per-arm boilerplate.
+//! Both arms supported via [`DispatchHandle`]; no per-arm boilerplate.
 
 use std::collections::HashMap;
 
@@ -33,8 +33,8 @@ use crate::app_paths;
 use crate::adapters::desktop::peer_display::{self, resolve_role};
 use crate::base::peer_mode::PeerMode;
 use crate::adapters::entity::peers::Peers;
-use crate::adapters::entity::writer_handle::WriterHandle;
-use crate::adapters::entity::writer_handle::WriterExt;
+use crate::adapters::entity::dispatch_handle::DispatchHandle;
+use crate::adapters::entity::dispatch_ext::DispatchExt;
 
 /// Entity type name for hosted-peer registry records.
 pub const REGISTRY_ENTRY_TYPE: &str = "app/entity-browser/peer-registry-entry";
@@ -223,7 +223,7 @@ impl PeerRecord {
 /// registry only ever touches entries it wrote).
 pub struct PeerRegistry {
     system_peer_id: String,
-    handle: Option<WriterHandle>,
+    handle: Option<DispatchHandle>,
     written: HashMap<String, entity_hash::Hash>,
 }
 
@@ -231,7 +231,7 @@ impl PeerRegistry {
     pub fn new(peers: &Peers) -> Self {
         Self {
             system_peer_id: peers.system_peer_id().to_string(),
-            handle: peers.writer_handle(),
+            handle: peers.primary_dispatch_handle(),
             written: HashMap::new(),
         }
     }

@@ -8,7 +8,7 @@
 //! verb is not a call into `crate::domain` or a member package: `act(pkg::verb(&d, …), done)`, a
 //! name bound to such a call, or `async move { pkg::verb(&d, …).await }` with nothing else inside.
 //!
-//! [`act`] runs on the host's spawner (`writer_handle::run_local`), so it needs no
+//! [`act`] runs on the host's spawner (`dispatch_ext::run_local`), so it needs no
 //! `cfg(target_arch)`: the page spawns on wasm, and a native test runs it on the deferred queue
 //! or inline.
 
@@ -17,7 +17,7 @@ use std::future::Future;
 /// Run `verb`, then hand its outcome to `done` — on the page's runtime in the browser, on the
 /// host's installed spawner natively.
 pub fn act<T: 'static>(verb: impl Future<Output = T> + 'static, done: impl FnOnce(T) + 'static) {
-    crate::adapters::entity::writer_handle::run_local(async move { done(verb.await) });
+    crate::adapters::entity::dispatch_ext::run_local(async move { done(verb.await) });
 }
 
 #[cfg(test)]

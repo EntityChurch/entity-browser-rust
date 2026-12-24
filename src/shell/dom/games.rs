@@ -1326,7 +1326,7 @@ fn sanitize_svg(root: &Element) {
 // `EMBEDDING.md` §5 documents as required stayed missing for two months with
 // every gate green. Re-exported so no call site changed.
 pub use crate::domain::apps::app_sandbox::AppDelivery;
-use crate::adapters::entity::writer_handle::WriterExt;
+use crate::adapters::entity::dispatch_ext::DispatchExt;
 
 /// Fixed inputs the host loop needs for one loaded app.
 pub struct GamesHostConfig {
@@ -2063,7 +2063,7 @@ pub fn render_player(
         name: cfg.game_name.clone(),
     };
 
-    let writer = peers.writer_handle_for(&cfg.peer_id);
+    let writer = peers.dispatch_handle(&cfg.peer_id);
     let peer_id = cfg.peer_id.clone();
     let state_key = cfg.state_key.clone();
     let init_state = cfg.init_state.clone();

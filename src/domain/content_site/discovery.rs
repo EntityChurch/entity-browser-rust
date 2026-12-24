@@ -23,7 +23,7 @@ use std::collections::BTreeMap;
 
 use super::paths;
 use crate::adapters::entity::peers::Peers;
-use crate::adapters::entity::writer_handle::WriterExt;
+use crate::adapters::entity::dispatch_ext::DispatchExt;
 
 /// One immediate child under a pages prefix — what a sidebar / tree-nav /
 /// the offline-sync walk consumes. Body-free: we know the name and
@@ -345,13 +345,13 @@ pub fn list_targetable_sites(peers: &Peers, me: &str) -> Vec<SiteRef> {
 pub fn refresh_site_index(peers: &Peers, me: &str) {
     let query_fut = peers.query(me, manifest_type_query());
     // PER-PEER write: the index path is `/{me}/app/.../site-index`, so it MUST
-    // land in `me`'s own store — `writer_handle_for(me)`, not the primary-bound
-    // `writer_handle()`. On the Worker arm a non-primary (backend) peer has its
+    // land in `me`'s own store — `dispatch_handle(me)`, not the primary-bound
+    // `primary_dispatch_handle()`. On the Worker arm a non-primary (backend) peer has its
     // own store; the old primary-bound writer wrote the index there while
     // `read_site_index(me)` read `me`'s store → empty rail ("No sites yet",
     // since fixed). Native shares one store, which is why no native test
     // caught it — the e2e regression pin runs on the Worker arm.
-    let Some(writer) = peers.writer_handle_for(me) else {
+    let Some(writer) = peers.dispatch_handle(me) else {
         tracing::warn!(me = %me, "refresh_site_index: no writer handle for peer — site index NOT refreshed");
         return;
     };
@@ -378,9 +378,9 @@ pub fn refresh_site_index(peers: &Peers, me: &str) {
 #[cfg(not(target_arch = "wasm32"))]
 pub fn refresh_site_index(peers: &Peers, me: &str) {
     let query_fut = peers.query(me, manifest_type_query());
-    // Per-peer write — see the wasm arm for why this is `writer_handle_for(me)`
-    // and not the primary-bound `writer_handle()`.
-    let Some(writer) = peers.writer_handle_for(me) else {
+    // Per-peer write — see the wasm arm for why this is `dispatch_handle(me)`
+    // and not the primary-bound `primary_dispatch_handle()`.
+    let Some(writer) = peers.dispatch_handle(me) else {
         return;
     };
     let me = me.to_string();
@@ -495,7 +495,7 @@ pub fn warm_peer_sites(peers: &Peers, me: &str, targets: Vec<(String, String)>, 
     if targets.is_empty() {
         return;
     }
-    let Some(writer) = peers.writer_handle_for(me) else {
+    let Some(writer) = peers.dispatch_handle(me) else {
         tracing::warn!(me = %me, "warm_peer_sites: no writer handle for peer — site warm-up skipped");
         return;
     };

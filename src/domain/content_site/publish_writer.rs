@@ -649,7 +649,7 @@ mod tests {
         let src = FsBinSource { root: out.clone(), origin: origin.to_string() };
         let reader = Peers::new_direct();
         let me = reader.primary_peer_id().to_string();
-        let writer = reader.writer_handle_for(&me).unwrap();
+        let writer = reader.dispatch_handle(&me).unwrap();
         let what = ForeignArtifact::AppAssetIndex {
             peer: publisher.clone(),
             set: "apps".into(),
@@ -720,7 +720,7 @@ mod tests {
         let src = FsBinSource { root: out.clone(), origin: origin.to_string() };
         let reader = Peers::new_direct();
         let me = reader.primary_peer_id().to_string();
-        let writer = reader.writer_handle_for(&me).unwrap();
+        let writer = reader.dispatch_handle(&me).unwrap();
         let what = ForeignArtifact::AppCatalog { peer: publisher.clone(), set: "apps".into() };
         let held = || held_hash_at(&reader.folder_peer(&me), &what);
 
@@ -798,7 +798,7 @@ mod tests {
         let at = |dir: &PathBuf| FsBinSource { root: dir.clone(), origin: origin.to_string() };
         let reader = Peers::new_direct();
         let me = reader.primary_peer_id().to_string();
-        let writer = reader.writer_handle_for(&me).unwrap();
+        let writer = reader.dispatch_handle(&me).unwrap();
         let what = ForeignArtifact::AppCatalog { peer: publisher.clone(), set: "apps".into() };
         let ask = |src: &FsBinSource| {
             block_on(ensure_current(src, &writer, held_hash_at(&reader.folder_peer(&me), &what), origin, &what, Trigger::Need))

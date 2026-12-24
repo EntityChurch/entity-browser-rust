@@ -97,7 +97,7 @@ impl EntityApp {
         let roster_migrated_before = crate::adapters::storage::persistence::roster_migration_done(&system_pid);
         if durable_substrate && !roster_migrated_before {
             let entries = crate::adapters::storage::persistence::load_all_peer_entries();
-            if let Some(handle) = self.peer_manager.writer_handle() {
+            if let Some(handle) = self.peer_manager.primary_dispatch_handle() {
                 for e in &entries {
                     let peer_id = e.persisted.keypair.peer_id().to_string();
                     crate::shell::windowing::roster::put_entry(
@@ -175,7 +175,7 @@ impl EntityApp {
                 //     instead would make this prune drop a live peer; keep them derived.
                 // Idempotent; stops a transient drift from festering into permanent
                 // DRIFT. Checkpoint-flush on the IDB arm (Worker = flush-on-write).
-                if let Some(handle) = self.peer_manager.writer_handle() {
+                if let Some(handle) = self.peer_manager.primary_dispatch_handle() {
                     if !report.missing_from_roster.is_empty() {
                         let entries = crate::adapters::storage::persistence::load_all_peer_entries();
                         let by_id: std::collections::HashMap<String, &crate::adapters::storage::persistence::PersistedPeerEntry> =
@@ -1428,8 +1428,8 @@ impl EntityApp {
             // reading. Spawned, and read awaited inside: nothing here waits on it,
             // and a cold store cannot pass for *no conversations*.
             for pid in self.peer_manager.peer_ids() {
-                let Some(writer) = self.peer_manager.writer_handle_for(&pid) else { continue };
-                crate::adapters::entity::writer_handle::fence::spawn_tracked(async move {
+                let Some(writer) = self.peer_manager.dispatch_handle(&pid) else { continue };
+                crate::adapters::entity::dispatch_ext::fence::spawn_tracked(async move {
                     match crate::domain::kept::seed_conversation_keeps(writer, pid.clone()).await {
                         crate::domain::kept::Seeded::Already => true,
                         crate::domain::kept::Seeded::Done(n) => {

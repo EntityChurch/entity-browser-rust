@@ -10,7 +10,7 @@ use super::*;
 /// entry carries one share's grants.
 #[tokio::test]
 async fn the_policy_is_never_authored_from_a_share_set_still_being_read() {
-    let store = std::sync::Arc::new(crate::adapters::entity::writer_handle::tests::WaitsOnceStore::default());
+    let store = std::sync::Arc::new(crate::adapters::entity::dispatch_ext::tests::WaitsOnceStore::default());
     let (peers, pid) = crate::adapters::entity::peers::Peers::new_direct_over_store(store.clone());
     // A real PeerID: the pass dispatches `configure`, which refuses a key
     // that is not one.

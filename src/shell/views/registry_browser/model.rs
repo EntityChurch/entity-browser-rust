@@ -298,7 +298,7 @@ impl RegistryBrowserModel {
         // The reader's floor for the registry, kept across a reload (DX §20-3,
         // `B-335`): what this resolve answers can be opened, and the open is
         // written down (`register_route`).
-        let writer = peers.writer_handle_for(&Self::reader_peer(peers));
+        let writer = peers.dispatch_handle(&Self::reader_peer(peers));
         crate::shell::views::shell::model::spawn_task(async move {
             use crate::domain::content_site::session_cache::{keep_floor, seed_kept_floor};
             if let Some(w) = &writer {

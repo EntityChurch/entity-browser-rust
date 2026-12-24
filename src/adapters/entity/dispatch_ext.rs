@@ -1,29 +1,27 @@
-//! The page's write handle: **a [`DispatchHandle`], and nothing else** (core-rust `-09-h` step 1,
-//! `B-345`, `DESIGN-2026-12-09-l`).
+//! ⭐ **What the page spells on top of a [`DispatchHandle`]** (core-rust `-09-h` step 1, `B-345`,
+//! `DESIGN-2026-12-09-l`): [`DispatchExt`] (the detached writes, the ordering write, the closure
+//! loaders, each one call into the SDK), the write [`fence`], the host's spawn seams, and the render
+//! helpers that read ahead of a synchronous render ([`WarmClosures`], [`read_for_render`]).
 //!
-//! It was its own two-arm enum, the same two arms as the dispatch handle, with a write engine and
-//! the content forms of its own. Those moved to the SDK: the awaited forms (`put_over`, `load_at`,
-//! the content forms) onto [`DispatchHandle`] in `entity-sdk-dispatch`, the bound-write loop and the
-//! detached writes into `entity-sdk-port::write`. What stays here is the name, while 89 files still
-//! say it, and [`WriterExt`]: the few forms a host spells on top of the handle.
+//! The page had a write handle of its own, a two-arm enum beside the dispatch handle with a write
+//! engine and the content forms of its own. Those moved to the SDK (the awaited forms onto
+//! [`DispatchHandle`] in `entity-sdk-dispatch`, the bound-write loop and the detached writes into
+//! `entity-sdk-port::write`), and the name went with S5: **one handle.**
 //!
 //! ⛔ **A detached write is `*_detached`.** [`DispatchHandle::put`] returns a future; a
-//! `writer.put(p, e);` drops it and writes nothing (rustc warns, and `make lint` denies the warning on
+//! `handle.put(p, e);` drops it and writes nothing (rustc warns, and `make lint` denies the warning on
 //! native; a wasm-only site has only the name). Fire-and-forget is
-//! [`WriterExt::put_detached`].
+//! [`DispatchExt::put_detached`].
 
 use entity_entity::Entity;
 
 pub use entity_sdk_dispatch::dispatch_handle::{DispatchHandle, Over};
 pub use entity_sdk_files::closure::ClosureLoad;
 
-/// The page's name for the dispatch handle (S5 renames it away).
-pub type WriterHandle = DispatchHandle;
-
 /// ⭐ **What the page spells on top of the handle**: the detached writes (the port's, numbered in
 /// [`fence`]), the ordering write, and the closure loaders (`entity-sdk-files::closure`). Every one
 /// is a call into the SDK; nothing here chooses an arm.
-pub trait WriterExt {
+pub trait DispatchExt {
     /// The handle a write goes through: an `OpenOnly` mark is for dispatches, and a local write opens
     /// no connection, so it is unwrapped.
     fn from_dispatch(dispatch: &DispatchHandle) -> DispatchHandle {
@@ -63,7 +61,7 @@ pub trait WriterExt {
     fn closure_held_awaited(&self, blob: &entity_hash::Hash) -> impl std::future::Future<Output = bool>;
 }
 
-impl WriterExt for DispatchHandle {
+impl DispatchExt for DispatchHandle {
     fn put_detached(&self, path: String, entity: Entity) {
         entity_sdk_port::write::put_detached(self, path, entity);
     }
@@ -170,7 +168,7 @@ impl WarmClosures {
 
     /// Read `blob`'s closure unless it is loaded, loading, or failed; `on_ready`
     /// runs once it lands or fails (mark the window dirty there).
-    pub fn warm(&self, writer: &WriterHandle, blob: entity_hash::Hash, on_ready: impl FnOnce() + 'static) {
+    pub fn warm(&self, writer: &DispatchHandle, blob: entity_hash::Hash, on_ready: impl FnOnce() + 'static) {
         {
             let mut inner = self.0.borrow_mut();
             inner.used.insert(blob);
@@ -344,11 +342,11 @@ pub enum Copied {
 }
 
 /// Bind the entity at `from` at `to` as well (a backup, a restore): read with
-/// [`WriterHandle::load_at`], since a large body is on disk, then `put`.
+/// [`DispatchHandle::load_at`], since a large body is on disk, then `put`.
 /// `done` says which [`Copied`] it was. On native it completes now. ⛔ Say
 /// nothing about the copy before `done`: it is spawned, and "Backed up" used to
 /// be said before it was even in memory.
-pub fn copy_entity(writer: &WriterHandle, from: String, to: String, done: impl FnOnce(Copied) + 'static) {
+pub fn copy_entity(writer: &DispatchHandle, from: String, to: String, done: impl FnOnce(Copied) + 'static) {
     let writer = writer.clone();
     run_local(async move {
         match writer.load_at(&from).await {
@@ -460,7 +458,7 @@ pub(crate) mod tests {
     fn a_held_closure_whose_blob_is_not_in_memory_is_still_held() {
         let cold = Arc::new(entity_store::testing::ColdBodiesStore::new());
         let (peers, pid) = Peers::new_direct_over_store(cold.clone());
-        let writer = peers.writer_handle_for(&pid).expect("a writer for the cold peer");
+        let writer = peers.dispatch_handle(&pid).expect("a writer for the cold peer");
         let scratch: Arc<dyn entity_store::ContentStore> = Arc::new(entity_store::MemoryContentStore::new());
         let (entry, closure) = crate::domain::apps::assets::stage_bytes(b"a small figure", &scratch).unwrap();
         for e in closure {
@@ -479,7 +477,7 @@ pub(crate) mod tests {
     fn a_cold_closure_is_held_warmed_resolved_and_released() {
         let cold = Arc::new(entity_store::testing::ColdBodiesStore::new());
         let (peers, pid) = Peers::new_direct_over_store(cold.clone());
-        let writer = peers.writer_handle_for(&pid).expect("a writer for the cold peer");
+        let writer = peers.dispatch_handle(&pid).expect("a writer for the cold peer");
 
         let bytes: Vec<u8> = (0..3 * 1024 * 1024u32).map(|i| (i % 251) as u8).collect();
         let scratch: Arc<dyn entity_store::ContentStore> = Arc::new(entity_store::MemoryContentStore::new());
@@ -518,7 +516,7 @@ pub(crate) mod tests {
     #[test]
     fn a_warm_of_a_blob_not_held_is_absent_not_unreadable_and_is_released() {
         let (peers, pid) = Peers::new_direct_over_store(Arc::new(entity_store::testing::ColdBodiesStore::new()));
-        let writer = peers.writer_handle_for(&pid).expect("a writer");
+        let writer = peers.dispatch_handle(&pid).expect("a writer");
         let not_held = Entity::new("system/content/blob", vec![4, 5, 6]).unwrap().content_hash;
 
         let warm = WarmClosures::new();
@@ -595,7 +593,7 @@ pub(crate) mod tests {
         // Awaited: a seed is kept before it is seen (`B-178` step 5).
         crate::domain::feed::feed_read::block_on(peers.put_and_wait(&pid, format!("/{pid}/app/test/save"), record, 0)).expect("the fixture is kept");
 
-        let writer = peers.writer_handle_for(&pid).expect("a direct peer has a writer");
+        let writer = peers.dispatch_handle(&pid).expect("a direct peer has a writer");
         writer.content_remove_detached(blob_h);
         assert!(writer.content_has(&blob_h), "a blob an unreadable bound body may name is kept");
     }
@@ -735,7 +733,7 @@ pub(crate) mod tests {
     async fn load_at_and_copy_entity_read_a_large_body_from_disk() {
         let cold = Arc::new(entity_store::testing::ColdBodiesStore::new());
         let (peers, pid) = Peers::new_direct_over_store(cold.clone());
-        let writer = peers.writer_handle_for(&pid).unwrap();
+        let writer = peers.dispatch_handle(&pid).unwrap();
         let big = Entity::new("app/app-save", entity_ecf::to_ecf(&ciborium::Value::Bytes(vec![9u8; 4096]))).unwrap();
         cold.make_cold(big.content_hash);
         let (from, to) = (format!("/{pid}/app/test/from"), format!("/{pid}/app/test/to"));
@@ -754,7 +752,7 @@ pub(crate) mod tests {
     async fn an_unreadable_body_is_an_error_not_absent_and_is_not_copied() {
         let store = Arc::new(entity_store::testing::ColdBodiesStore::new());
         let (peers, pid) = Peers::new_direct_over_store(store.clone());
-        let writer = peers.writer_handle_for(&pid).unwrap();
+        let writer = peers.dispatch_handle(&pid).unwrap();
         let big = Entity::new("app/app-save", entity_ecf::to_ecf(&ciborium::Value::Bytes(vec![7u8; 4096]))).unwrap();
         store.make_unreadable(big.content_hash);
         let (from, to) = (format!("/{pid}/app/test/from"), format!("/{pid}/app/test/to"));
@@ -771,14 +769,14 @@ pub(crate) mod tests {
     /// Constructing a handle from a Direct `Peers` returns the
     /// Direct variant wired to the primary peer's PeerContext.
     #[test]
-    fn direct_writer_handle_is_constructed() {
+    fn direct_dispatch_handle_is_constructed() {
         let peers = Peers::new_direct();
-        let handle = peers.writer_handle().expect("Direct peers yield a handle");
+        let handle = peers.primary_dispatch_handle().expect("Direct peers yield a handle");
         match handle {
-            WriterHandle::Direct(_) => {}
+            DispatchHandle::Direct(_) => {}
             #[cfg(target_arch = "wasm32")]
-            WriterHandle::Worker { .. } => panic!("expected Direct variant"),
-            WriterHandle::OpenOnly(_) => panic!("expected Direct variant"),
+            DispatchHandle::Worker { .. } => panic!("expected Direct variant"),
+            DispatchHandle::OpenOnly(_) => panic!("expected Direct variant"),
         }
     }
 
@@ -787,7 +785,7 @@ pub(crate) mod tests {
     #[test]
     fn direct_put_writes_to_tree() {
         let peers = Peers::new_direct();
-        let handle = peers.writer_handle().expect("handle");
+        let handle = peers.primary_dispatch_handle().expect("handle");
         let pid = peers.primary_peer_id().to_string();
         let path = format!("/{}/app/test/marker", pid);
         handle.put_detached(path.clone(), make_entity());
@@ -800,7 +798,7 @@ pub(crate) mod tests {
     #[test]
     fn direct_remove_drops_entry() {
         let peers = Peers::new_direct();
-        let handle = peers.writer_handle().expect("handle");
+        let handle = peers.primary_dispatch_handle().expect("handle");
         let pid = peers.primary_peer_id().to_string();
         let path = format!("/{}/app/test/marker", pid);
         handle.put_detached(path.clone(), make_entity());
@@ -810,18 +808,18 @@ pub(crate) mod tests {
         assert!(peers.get_entity(&pid, &path).is_none(), "remove dropped it");
     }
 
-    /// `writer_handle_for(peer)` round-trips a write keyed to that peer.
+    /// `dispatch_handle(peer)` round-trips a write keyed to that peer.
     /// The point of the per-peer variant is that on the Worker arm it targets
     /// the peer's OWN store (so a `/{peer}/...` read sees it) instead of the
     /// primary's — native shares one store, so this asserts the API exists and
     /// lands the write where the matching reader looks. Pairs with the
     /// Worker-arm e2e that exercises the cross-store divergence directly.
     #[test]
-    fn per_peer_writer_handle_writes_under_its_peer() {
+    fn per_peer_dispatch_handle_writes_under_its_peer() {
         let peers = Peers::new_direct();
         let pid = peers.primary_peer_id().to_string();
         let handle = peers
-            .writer_handle_for(&pid)
+            .dispatch_handle(&pid)
             .expect("per-peer handle for a hosted peer");
         let path = format!("/{}/app/test/per_peer", pid);
         handle.put_detached(path.clone(), make_entity());
@@ -831,7 +829,7 @@ pub(crate) mod tests {
         );
         // An unrouted peer yields no handle — never a silent fall-through to
         // the primary's store (the divergence this method exists to prevent).
-        assert!(peers.writer_handle_for("ghost-peer").is_none());
+        assert!(peers.dispatch_handle("ghost-peer").is_none());
     }
 
     /// The handle is `Clone` — required so writers can move clones
@@ -841,7 +839,7 @@ pub(crate) mod tests {
     #[test]
     fn handle_is_clone_and_clones_share_target() {
         let peers = Peers::new_direct();
-        let handle = peers.writer_handle().expect("handle");
+        let handle = peers.primary_dispatch_handle().expect("handle");
         let clone = handle.clone();
 
         let pid = peers.primary_peer_id().to_string();

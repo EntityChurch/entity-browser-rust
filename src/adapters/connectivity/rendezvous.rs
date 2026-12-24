@@ -51,7 +51,7 @@
 //!
 //! A meet is several round trips over minutes, and every one of them needs
 //! `&Peers` to build — which a spawned task cannot hold across an `.await`
-//! (`WriterHandle`'s module doc is the same problem for writes). So
+//! (`DispatchHandle`'s module doc is the same problem for writes). So
 //! [`MeetSession`] is a state machine pumped from the frame loop, exactly like
 //! `ChatDelivery::pump` and `EntityApp::sync_maintained_peers`: each pump builds
 //! at most one `'static` round trip from the `&Peers` it was handed, spawns it,

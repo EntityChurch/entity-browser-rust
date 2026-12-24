@@ -1083,7 +1083,7 @@ mod tests {
         let remote = entity_crypto::Keypair::generate().peer_id().to_string();
         ConnectionsWriter::new(&peers).add(&remote);
         crate::adapters::connectivity::transport_profiles::publish_dialed(
-            &peers.writer_handle().expect("Direct writer handle"),
+            &peers.primary_dispatch_handle().expect("Direct writer handle"),
             &pid,
             &remote,
             "ws://10.0.0.9:4041",

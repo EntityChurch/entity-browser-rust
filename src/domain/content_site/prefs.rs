@@ -37,7 +37,7 @@ use crate::app_paths::{self, APP_ID};
 use entity_sdk_port::port::HostPeer;
 use crate::adapters::entity::port_write::PortWrite;
 #[cfg(test)] // used only by this file's tests, through `use super::*`
-use crate::adapters::entity::writer_handle::WriterExt;
+use crate::adapters::entity::dispatch_ext::DispatchExt;
 
 /// Entity type for an app-tier site preferences record.
 const PREFS_TYPE: &str = "app/state/site_cache_prefs";
@@ -230,7 +230,7 @@ mod tests {
         let peers = Peers::new_direct();
         let me = peers.primary_peer_id().to_string();
         write_prefs(&peers, &me, "BOB", "blog", &SitePrefs { visit_count: 3, ..Default::default() });
-        let other = peers.writer_handle_for(&me).unwrap();
+        let other = peers.dispatch_handle(&me).unwrap();
         let raced = crate::adapters::entity::peers::race::between_read_and_write(move |path| {
             other.put_detached(path.to_string(), SitePrefs { visit_count: 3, bookmarked: true, ..Default::default() }.to_entity());
         });

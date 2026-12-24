@@ -51,7 +51,7 @@ use crate::adapters::entity::peers::Peers;
 use crate::shell::windowing::window::{Hydration, WindowId};
 
 use super::output::{ScrollbackEntry, ShellOutput};
-use crate::adapters::entity::writer_handle::WriterExt;
+use crate::adapters::entity::dispatch_ext::DispatchExt;
 
 /// Maximum scrollback rows held in memory. Scrollback is in-memory
 /// only — only history persists, matching workbench-go and
@@ -731,7 +731,7 @@ impl ShellModel {
         // update.
         let witness = self.inner.lock().unwrap().to_entity().data;
         let state_fut = peers.get_entity_async(&self.peer_id, &self.state_path());
-        let writer = peers.writer_handle_for(&self.peer_id);
+        let writer = peers.dispatch_handle(&self.peer_id);
         let inner = self.inner.clone();
         let hydrated = self.hydrated.clone();
         let pending = self.hydration_pending.clone();
@@ -1104,7 +1104,7 @@ impl ShellModel {
                 let page = args.get(3).cloned();
                 // The registry's floor is the system peer's, as the Registry
                 // Browser keeps it: one record per reader (`B-335`).
-                let writer = peers.writer_handle_for(peers.system_peer_id());
+                let writer = peers.dispatch_handle(peers.system_peer_id());
                 self.spawn_name_lookup(sub, name, reg_pid, reg_origin, site, page, writer, report);
             }
             _ => {
@@ -1173,7 +1173,7 @@ impl ShellModel {
         _reg_origin: String,
         _site: Option<String>,
         _page: Option<String>,
-        _writer: Option<crate::adapters::entity::writer_handle::WriterHandle>,
+        _writer: Option<crate::adapters::entity::dispatch_handle::DispatchHandle>,
         report: impl Fn(ScrollbackEntry) + 'static,
     ) {
         report(ScrollbackEntry::ErrorText(
@@ -1193,7 +1193,7 @@ impl ShellModel {
         reg_origin: String,
         site: Option<String>,
         page: Option<String>,
-        writer: Option<crate::adapters::entity::writer_handle::WriterHandle>,
+        writer: Option<crate::adapters::entity::dispatch_handle::DispatchHandle>,
         report: impl Fn(ScrollbackEntry) + 'static,
     ) {
         use crate::domain::content_site::http_poll::FetchBinSource;
@@ -1596,7 +1596,7 @@ impl ShellModel {
                 let short = crate::shell::views::short_pid(&node);
                 // §4.5.1's automatic half — the same recording the Peer
                 // Connections `Check` does, because it is the same round trip.
-                let writer = peers.writer_handle();
+                let writer = peers.primary_dispatch_handle();
                 // **The registry peer, not this window's bound peer.** The
                 // connector registry is deployment infrastructure and lives on
                 // the system peer — writing it under the bound peer is how a
@@ -1984,7 +1984,7 @@ impl ShellModel {
                 push(ScrollbackEntry::Info(format!(
                     "offering {name} ({n} bytes)…" // i18n-ignore — dev-facing CLI
                 )));
-                let share_writer = peers.writer_handle_for(&self.peer_id);
+                let share_writer = peers.dispatch_handle(&self.peer_id);
                 let share_pid = self.peer_id.clone();
                 spawn_task(async move {
                     report(match file_offer::offer_file(&dispatch, &name, &bytes).await {

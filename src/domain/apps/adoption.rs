@@ -60,7 +60,7 @@ use entity_sdk_port::port::HostPeer;
 use entity_entity::Entity;
 use entity_hash::Hash;
 #[cfg(test)] // used only by this file's tests, through `use super::*`
-use crate::adapters::entity::writer_handle::WriterExt;
+use crate::adapters::entity::dispatch_ext::DispatchExt;
 
 /// Entity type — the convention's (§2.5).
 pub const ADOPTION_TYPE: &str = "app/application/adoption"; // i18n-ignore — a type tag
@@ -409,7 +409,7 @@ mod tests {
         adopt(&peers.folder_peer(&me), &pubr, "sudoku", h(1), &ExchangeDisposition::Attributed, 1).unwrap();
         let mut theirs = get(&peers.folder_peer(&me), &pubr, "sudoku").unwrap();
         theirs.extra.push((ciborium::Value::Text("granted".into()), ciborium::Value::Map(vec![])));
-        let other = peers.writer_handle_for(&me).unwrap();
+        let other = peers.dispatch_handle(&me).unwrap();
         let raced = crate::adapters::entity::peers::race::between_read_and_write(move |path| other.put_detached(path.to_string(), theirs.to_entity()));
         adopt(&peers.folder_peer(&me), &pubr, "sudoku", h(2), &ExchangeDisposition::Attributed, 9).unwrap();
         assert!(raced.fired(), "the adoption's write is not bound to what it read");

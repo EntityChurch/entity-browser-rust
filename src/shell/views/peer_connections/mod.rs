@@ -284,7 +284,7 @@ impl PeerConnectionsWindow {
         let short = crate::shell::views::short_pid(node_peer_id);
         // §4.5.1's automatic half: a `Check` is exactly the round trip that
         // learns the node's own reflectors, so record them while we have them.
-        let writer = peers.writer_handle();
+        let writer = peers.primary_dispatch_handle();
         let sys_for_write = sys.clone();
         crate::shell::views::peer_connections::spawn_check(async move {
             let outcome = match reach.await {

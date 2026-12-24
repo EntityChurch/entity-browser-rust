@@ -93,7 +93,7 @@ struct BackendPeerRuntime {
     /// restart (every `set_backend_*` toggle) cannot leave the old one running
     /// beside the new. Named `b-duty-{first 8 of the peer id}`, 15 bytes,
     /// which is Linux's limit for a thread name.
-    duty: crate::duty::DutyThread,
+    duty: entity_sdk_port::runtime::DutyThread,
     /// ⭐ **`app/files`, the convention's byte handler** (`DESIGN-2026-11-27-j`
     /// S2). Held, never read: dropping it unregisters, which is what a stop
     /// should do. A *killed* B leaves the registration in its SQLite tree, and
@@ -186,7 +186,7 @@ impl BackendPeer {
     fn stop_returning_release(&mut self) -> Option<impl std::future::Future<Output = ()> + Send + 'static> {
         let mut rt = self.runtime.take()?;
         // The duty thread first, and joined: when this returns, nothing of
-        // the peer's duty is still running against `ctx` (`duty.rs`).
+        // the peer's duty is still running against `ctx` (`entity_sdk_port::runtime`).
         rt.duty.stop();
         // Close the door BEFORE dropping the listener, and close it
         // explicitly: a mapping that outlives its listener forwards
@@ -658,7 +658,7 @@ async fn start_backend_peer(
 
     // Before anything is served, so a peer that cannot get its duty thread
     // refuses to start rather than running without the loop it exists for.
-    let duty = crate::duty::DutyThread::start(&duty_thread_name(&peer_id))
+    let duty = entity_sdk_port::runtime::DutyThread::start(&duty_thread_name(&peer_id))
         .map_err(|e| format!("Failed to start the backend duty thread: {e}"))?;
 
     // `app/files` BEFORE the listener serves: a peer that handshakes before a
@@ -1331,8 +1331,8 @@ pub struct UnmanagedIdentityResponse {
 ///
 /// They are real peer identities on this computer and saying so is honest; what
 /// would not be honest is listing them beside the managed peers as though the
-/// app could start them. It cannot, and must not — see
-/// `persistence::is_tauri_managed`.
+/// app could start them. It cannot, and must not — ownership is the folder's marker,
+/// read by `entity_sdk::peer_folders` (`Owner::Marked`).
 ///
 /// **On demand.** A developer box accumulates these in the thousands (measured:
 /// 1511 against 3 managed), and the startup path has no reason to parse a

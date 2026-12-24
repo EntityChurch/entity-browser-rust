@@ -4,7 +4,7 @@
 //!
 //! ## Why this exists
 //!
-//! Step 5 moved the Direct arm's `WriterHandle::put` / `put_over` / `remove`
+//! Step 5 moved the Direct arm's `DispatchHandle::put` / `put_over` / `remove`
 //! from the pipeline's unscoped L0 writes onto the dispatched `PeerContext`
 //! writes (`B-165`'s one road). A dispatch runs in a write scope
 //! (`entity_store::scope`), and on IndexedDB a scoped write is hidden from
@@ -26,7 +26,7 @@
 //!
 //! | road | what |
 //! |---|---|
-//! | `put` | `WriterHandle::put_detached`, fire-and-forget; read again until it lands |
+//! | `put` | `DispatchHandle::put_detached`, fire-and-forget; read again until it lands |
 //! | `rewrite` | `Peers::rewrite`; read again until it lands |
 //! | `dispatched` | `PeerContext::put_cas(.., None)`, polled once, then read; then awaited and read again |
 //!
@@ -42,7 +42,7 @@ use entity_entity::Entity;
 
 use crate::adapters::entity::dispatch_handle::DispatchHandle;
 use crate::adapters::entity::peers::{Peers, Rewrite, WriteBase};
-use crate::adapters::entity::writer_handle::WriterExt;
+use crate::adapters::entity::dispatch_ext::DispatchExt;
 
 /// The prefix every road writes under.
 pub fn probe_prefix(peer_id: &str) -> String {
@@ -101,7 +101,7 @@ pub async fn run(peers: &Peers, peer_id: &str, seed: u64) -> serde_json::Value {
         report["stage"] = "not the direct arm".into();
         return report;
     };
-    let Some(writer) = peers.writer_handle_for(peer_id) else {
+    let Some(writer) = peers.dispatch_handle(peer_id) else {
         report["stage"] = "no writer".into();
         return report;
     };

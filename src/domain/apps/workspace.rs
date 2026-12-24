@@ -59,7 +59,7 @@
 //! ## Stated bounds
 //!
 //! - **Direct/IDB arm only.** The Worker/OPFS proxy has no content verb (see
-//!   [`crate::adapters::entity::writer_handle::WriterHandle::content_put_kept`]), so on `?worker=1`
+//!   [`crate::adapters::entity::dispatch_handle::DispatchHandle::content_put_kept`]), so on `?worker=1`
 //!   every operation answers `unavailable` rather than an empty workspace.
 //! - **Overwritten and removed files leave their blobs behind.** Reclaiming a
 //!   blob safely needs to know no other file shares it, and the binding-safe
@@ -75,7 +75,7 @@ use entity_hash::Hash;
 use entity_store::{ContentStore, MemoryContentStore};
 
 use crate::domain::apps::assets::{self, AssetEntry};
-use crate::adapters::entity::writer_handle::WriterExt;
+use crate::adapters::entity::dispatch_ext::DispatchExt;
 
 /// The catalog key an app sets to `true` to get a workspace.
 pub const MANIFEST_KEY: &str = "x-workspace";
@@ -222,7 +222,7 @@ impl WorkFile {
 // ---------------------------------------------------------------------------
 
 /// The store a workspace is kept in. A trait so every rule below is gated
-/// natively; the player implements it over [`crate::adapters::entity::writer_handle::WriterHandle`].
+/// natively; the player implements it over [`crate::adapters::entity::dispatch_handle::DispatchHandle`].
 /// What [`WorkStore::content_put`] answers: `Ok` once the store keeps the entity.
 pub type ContentPut<'a> = std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>> + 'a>>;
 /// What a bound write answers: `Ok(true)` landed, `Ok(false)` the path moved and nothing was written.
@@ -250,25 +250,25 @@ pub trait WorkStore {
     fn content_get(&self, hash: &Hash) -> Option<Entity>;
 }
 
-impl WorkStore for crate::adapters::entity::writer_handle::WriterHandle {
+impl WorkStore for crate::adapters::entity::dispatch_handle::DispatchHandle {
     fn usable(&self) -> Result<(), String> {
         match self {
-            crate::adapters::entity::writer_handle::WriterHandle::Direct(_) => Ok(()),
+            crate::adapters::entity::dispatch_handle::DispatchHandle::Direct(_) => Ok(()),
             #[cfg(target_arch = "wasm32")]
-            crate::adapters::entity::writer_handle::WriterHandle::Worker { .. } => {
+            crate::adapters::entity::dispatch_handle::DispatchHandle::Worker { .. } => {
                 Err("this storage mode cannot hold working files (worker mode has no content store)".into())
             }
             // The mark is for dispatches; the store is the inner arm's.
-            crate::adapters::entity::writer_handle::WriterHandle::OpenOnly(inner) => WorkStore::usable(&**inner),
+            crate::adapters::entity::dispatch_handle::DispatchHandle::OpenOnly(inner) => WorkStore::usable(&**inner),
         }
     }
     fn get(&self, path: &str) -> Option<Entity> {
         match self {
             // B-161: the binding from the index, the body through the SDK's copy.
-            crate::adapters::entity::writer_handle::WriterHandle::Direct(ctx) => ctx.store().get(path),
+            crate::adapters::entity::dispatch_handle::DispatchHandle::Direct(ctx) => ctx.store().get(path),
             #[cfg(target_arch = "wasm32")]
-            crate::adapters::entity::writer_handle::WriterHandle::Worker { .. } => None,
-            crate::adapters::entity::writer_handle::WriterHandle::OpenOnly(inner) => WorkStore::get(&**inner, path),
+            crate::adapters::entity::dispatch_handle::DispatchHandle::Worker { .. } => None,
+            crate::adapters::entity::dispatch_handle::DispatchHandle::OpenOnly(inner) => WorkStore::get(&**inner, path),
         }
     }
     fn has(&self, path: &str) -> bool {
@@ -276,40 +276,40 @@ impl WorkStore for crate::adapters::entity::writer_handle::WriterHandle {
             // Bound and its body held (`StoreAccess::has`) — a body on disk is
             // held; only a binding whose blob is missing outright differs from
             // the index's own `has`.
-            crate::adapters::entity::writer_handle::WriterHandle::Direct(ctx) => ctx.store().has(path),
+            crate::adapters::entity::dispatch_handle::DispatchHandle::Direct(ctx) => ctx.store().has(path),
             #[cfg(target_arch = "wasm32")]
-            crate::adapters::entity::writer_handle::WriterHandle::Worker { .. } => false,
-            crate::adapters::entity::writer_handle::WriterHandle::OpenOnly(inner) => WorkStore::has(&**inner, path),
+            crate::adapters::entity::dispatch_handle::DispatchHandle::Worker { .. } => false,
+            crate::adapters::entity::dispatch_handle::DispatchHandle::OpenOnly(inner) => WorkStore::has(&**inner, path),
         }
     }
     fn list(&self, prefix: &str) -> Vec<String> {
         match self {
-            crate::adapters::entity::writer_handle::WriterHandle::Direct(ctx) => ctx.store().list(prefix).into_iter().map(|e| e.path).collect(),
+            crate::adapters::entity::dispatch_handle::DispatchHandle::Direct(ctx) => ctx.store().list(prefix).into_iter().map(|e| e.path).collect(),
             #[cfg(target_arch = "wasm32")]
-            crate::adapters::entity::writer_handle::WriterHandle::Worker { .. } => Vec::new(),
-            crate::adapters::entity::writer_handle::WriterHandle::OpenOnly(inner) => WorkStore::list(&**inner, prefix),
+            crate::adapters::entity::dispatch_handle::DispatchHandle::Worker { .. } => Vec::new(),
+            crate::adapters::entity::dispatch_handle::DispatchHandle::OpenOnly(inner) => WorkStore::list(&**inner, prefix),
         }
     }
     fn put_detached(&self, path: &str, entity: Entity) {
-        crate::adapters::entity::writer_handle::WriterExt::put_detached(self, path.to_string(), entity)
+        crate::adapters::entity::dispatch_ext::DispatchExt::put_detached(self, path.to_string(), entity)
     }
     fn remove_detached(&self, path: &str) {
-        crate::adapters::entity::writer_handle::WriterExt::remove_detached(self, path.to_string())
+        crate::adapters::entity::dispatch_ext::DispatchExt::remove_detached(self, path.to_string())
     }
     fn put_over(&self, path: &str, entity: Entity, expected: Option<Hash>) -> BoundWrite<'_> {
-        let fut = crate::adapters::entity::writer_handle::WriterHandle::put_over(self, path.to_string(), entity, expected);
-        Box::pin(async move { fut.await.map(|o| o == crate::adapters::entity::writer_handle::Over::Bound) })
+        let fut = crate::adapters::entity::dispatch_handle::DispatchHandle::put_over(self, path.to_string(), entity, expected);
+        Box::pin(async move { fut.await.map(|o| o == crate::adapters::entity::dispatch_ext::Over::Bound).map_err(String::from) })
     }
     fn remove_over(&self, path: &str, expected: Hash) -> BoundWrite<'_> {
-        let fut = crate::adapters::entity::writer_handle::WriterHandle::remove_over(self, path.to_string(), expected);
-        Box::pin(async move { fut.await.map(|o| o == crate::adapters::entity::writer_handle::Over::Bound) })
+        let fut = crate::adapters::entity::dispatch_handle::DispatchHandle::remove_over(self, path.to_string(), expected);
+        Box::pin(async move { fut.await.map(|o| o == crate::adapters::entity::dispatch_ext::Over::Bound).map_err(String::from) })
     }
     fn content_put(&self, entity: Entity) -> ContentPut<'_> {
-        Box::pin(crate::adapters::entity::writer_handle::WriterHandle::content_put_kept(self, entity))
+        Box::pin(crate::adapters::entity::dispatch_handle::DispatchHandle::content_put_kept(self, entity))
     }
     #[cfg(not(target_arch = "wasm32"))]
     fn content_get(&self, hash: &Hash) -> Option<Entity> {
-        crate::adapters::entity::writer_handle::WriterHandle::content_get(self, hash)
+        crate::adapters::entity::dispatch_handle::DispatchHandle::content_get(self, hash)
     }
 }
 
@@ -433,10 +433,10 @@ pub fn read(store: &dyn WorkStore, prefix: &str, path: &str) -> Result<Vec<u8>, 
 }
 
 /// [`read`] for a caller that can await: the file's content closure is read
-/// with `load` first (`WriterHandle::load_closure`), so a large chunk kept on
+/// with `load` first (`DispatchHandle::load_closure`), so a large chunk kept on
 /// disk rather than in memory is read, not refused as *not held*.
 pub async fn read_loaded(
-    writer: &crate::adapters::entity::writer_handle::WriterHandle,
+    writer: &crate::adapters::entity::dispatch_handle::DispatchHandle,
     prefix: &str,
     path: &str,
 ) -> Result<Vec<u8>, Refusal> {

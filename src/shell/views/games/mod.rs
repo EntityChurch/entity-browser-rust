@@ -30,7 +30,7 @@
 //! one window a bare id can name two different apps with two different saves.
 //! It travels through the DOM event as `"{set}/{id}"` ([`parse_selection`]).
 
-use crate::adapters::entity::writer_handle::WriterExt;
+use crate::adapters::entity::dispatch_ext::DispatchExt;
 
 /// The player bar's size affordances (expand-in-window / fill-the-screen) as
 /// rules, so the labels and what is offered are covered by `make test` rather
@@ -670,7 +670,7 @@ pub fn ensure_demo_release(peers: &Peers, peer_id: &str) {
     if up_to_date {
         return;
     }
-    let Some(writer) = peers.writer_handle_for(peer_id) else {
+    let Some(writer) = peers.dispatch_handle(peer_id) else {
         tracing::warn!(peer = %peer_id, "demo apps: unrouted peer — the §2 demo app was not seeded");
         return;
     };
@@ -700,7 +700,7 @@ pub fn ensure_demo_release(peers: &Peers, peer_id: &str) {
     }
     bindings.push((crate::domain::apps::catalog::catalog_path(peer_id), catalog_entity));
     // The content KEPT before any release or the catalog names it (`B-165`, `-18-b`).
-    crate::adapters::entity::writer_handle::run_local(async move {
+    crate::adapters::entity::dispatch_ext::run_local(async move {
         for e in content {
             if let Err(why) = writer.content_put_kept(e).await {
                 tracing::warn!(%why, "demo apps: a content entity was not kept — the §2 demo app was not seeded");
@@ -777,7 +777,7 @@ pub fn ensure_demo_workspace(peers: &Peers, peer_id: &str) {
     if !asked {
         return;
     }
-    let Some(writer) = peers.writer_handle_for(peer_id) else {
+    let Some(writer) = peers.dispatch_handle(peer_id) else {
         tracing::warn!(peer = %peer_id, "demo workspace: unrouted peer — nothing seeded");
         return;
     };
@@ -1616,7 +1616,7 @@ pub struct AppWindow {
     /// chunks are held but kept on disk (B-153 P2c). Held while the app is the
     /// selection; swept on the first render that does not ask for it.
     #[cfg(target_arch = "wasm32")]
-    warm: crate::adapters::entity::writer_handle::WarmClosures,
+    warm: crate::adapters::entity::dispatch_ext::WarmClosures,
     /// The retry generation this window has already acted on.
     ///
     /// `refreshed` above makes a failed set unrecoverable for the life of the
@@ -1671,7 +1671,7 @@ impl AppWindow {
             #[cfg(target_arch = "wasm32")]
             settled: std::rc::Rc::new(std::cell::RefCell::new(std::collections::HashSet::new())),
             #[cfg(target_arch = "wasm32")]
-            warm: crate::adapters::entity::writer_handle::WarmClosures::new(),
+            warm: crate::adapters::entity::dispatch_ext::WarmClosures::new(),
             // Start at the CURRENT generation, not zero: a window opened after
             // a retry was requested has already re-fetched from scratch, and
             // arming it again would fire a second round of fetches for nothing.
@@ -1749,7 +1749,7 @@ impl AppWindow {
 
     /// Snapshot the live save under a fresh timestamp (`saves::backup_live`).
     fn backup_save(&self, peers: &Peers, key: &str) {
-        let Some(writer) = peers.writer_handle_for(&self.peer_id) else {
+        let Some(writer) = peers.dispatch_handle(&self.peer_id) else {
             return;
         };
         use crate::domain::apps::saves::BackupOutcome;
@@ -1768,7 +1768,7 @@ impl AppWindow {
 
     /// Copy a snapshot back over the live save (`saves::restore_backup`).
     fn restore_save(&self, peers: &Peers, key: &str, stamp: u64) {
-        let Some(writer) = peers.writer_handle_for(&self.peer_id) else {
+        let Some(writer) = peers.dispatch_handle(&self.peer_id) else {
             return;
         };
         // The backup list is rendered from the tree it lives in, so a missing
@@ -1789,18 +1789,18 @@ impl AppWindow {
         peers: &Peers,
         saved: String,
         app: &str,
-    ) -> impl FnOnce(crate::adapters::entity::writer_handle::Copied) + 'static {
+    ) -> impl FnOnce(crate::adapters::entity::dispatch_ext::Copied) + 'static {
         let written = peers.written_so_far(&self.peer_id);
         let slot = self.saves_notice();
         let app = app.to_string();
         move |copied| match copied {
-            crate::adapters::entity::writer_handle::Copied::Done(_) => crate::shell::monitor::save_ack::acknowledge(written.again(), saved, slot),
-            crate::adapters::entity::writer_handle::Copied::Nothing => crate::shell::monitor::save_ack::NoticeSlot::show(
+            crate::adapters::entity::dispatch_ext::Copied::Done(_) => crate::shell::monitor::save_ack::acknowledge(written.again(), saved, slot),
+            crate::adapters::entity::dispatch_ext::Copied::Nothing => crate::shell::monitor::save_ack::NoticeSlot::show(
                 &slot,
                 crate::i18n::t("saves.err_no_save", &[("app", &app)]),
                 true,
             ),
-            crate::adapters::entity::writer_handle::Copied::Unreadable => crate::shell::monitor::save_ack::NoticeSlot::show(
+            crate::adapters::entity::dispatch_ext::Copied::Unreadable => crate::shell::monitor::save_ack::NoticeSlot::show(
                 &slot,
                 crate::i18n::t("saves.err_unreadable", &[("app", &app)]),
                 true,
@@ -1826,7 +1826,7 @@ impl AppWindow {
 
     /// Forget a snapshot, and reclaim its bytes if nothing else binds them.
     fn drop_backup(&self, peers: &Peers, key: &str, stamp: u64) {
-        let Some(writer) = peers.writer_handle_for(&self.peer_id) else {
+        let Some(writer) = peers.dispatch_handle(&self.peer_id) else {
             return;
         };
         let mark = peers.written_so_far(&self.peer_id);
@@ -1851,7 +1851,7 @@ impl AppWindow {
             Some((key, stamp)) => (key.to_string(), Some(stamp)),
             None => (value.to_string(), None),
         };
-        let Some(writer) = peers.writer_handle_for(&self.peer_id) else {
+        let Some(writer) = peers.dispatch_handle(&self.peer_id) else {
             return;
         };
         let name = self.app_display_name(peers, &key);
@@ -1860,7 +1860,7 @@ impl AppWindow {
         let ui = self.saves_ui.clone();
         let dirty = self.watch.flag();
         // Read with an await (`saves::bundle_at`): a large save is on disk.
-        crate::adapters::entity::writer_handle::run_local(async move {
+        crate::adapters::entity::dispatch_ext::run_local(async move {
             let said = match crate::domain::apps::saves::bundle_at(&writer, &me, &key, stamp, &name, now_ms()).await {
                 Ok(Some(bundle)) => {
                     let file = bundle.file_name();
@@ -1885,7 +1885,7 @@ impl AppWindow {
     /// up what it replaces).
     fn import_picked(&self, peers: &Peers) {
         let Some((name, bytes)) = self.saves_ui.borrow_mut().picked.take() else { return };
-        let Some(writer) = peers.writer_handle_for(&self.peer_id) else { return };
+        let Some(writer) = peers.dispatch_handle(&self.peer_id) else { return };
         let me = self.peer_id.clone();
         let outcome = crate::domain::apps::saves::import_file(
             peers,
@@ -1929,7 +1929,7 @@ impl AppWindow {
         let Some(dispatch) = peers.dispatch_handle(&self.peer_id) else {
             return;
         };
-        let Some(writer) = peers.writer_handle_for(&self.peer_id) else {
+        let Some(writer) = peers.dispatch_handle(&self.peer_id) else {
             return;
         };
         let app_name = self.app_display_name(peers, key);
@@ -2043,7 +2043,7 @@ impl AppWindow {
         else {
             return;
         };
-        let Some(writer) = peers.writer_handle_for(&self.peer_id) else {
+        let Some(writer) = peers.dispatch_handle(&self.peer_id) else {
             return;
         };
         let held = if bundle.key.is_empty() { publishers_of_id(peers, &self.peer_id, &bundle.id) } else { Vec::new() };
@@ -2378,7 +2378,7 @@ impl AppWindow {
             _ => None,
         };
         if install::payload_bytes(&shown.hash).is_none() {
-            if let Some(writer) = peers.writer_handle_for(&self.peer_id) {
+            if let Some(writer) = peers.dispatch_handle(&self.peer_id) {
                 install::weigh(writer, app.origin.clone(), shown.release.payload, shown.hash, self.window_id, self.watch.flag());
             }
         }
@@ -2466,7 +2466,7 @@ impl AppWindow {
         if !self.refreshed.borrow_mut().insert(key.clone()) || self.fetching.borrow().contains(&key) {
             return;
         }
-        let Some(writer) = peers.writer_handle_for(&self.peer_id) else { return };
+        let Some(writer) = peers.dispatch_handle(&self.peer_id) else { return };
         let rref = crate::domain::apps::foreign::ReleaseRef { publisher: app.publisher.clone(), id: app.id.clone(), hash };
         // The release is what the signature is verified against, so it must be
         // held first (the detail view fetched it to draw).
@@ -2519,7 +2519,7 @@ impl AppWindow {
         launcher: &crate::domain::apps::launcher::Launcher,
         adoptions: &[crate::domain::apps::adoption::Adoption],
     ) {
-        let Some(writer) = peers.writer_handle_for(&self.peer_id) else { return };
+        let Some(writer) = peers.dispatch_handle(&self.peer_id) else { return };
         let port = peers.folder_peer(&self.peer_id);
         for a in adoptions {
             let Some(app) = launcher.apps.iter().find(|x| x.publisher == a.publisher && x.id == a.id) else { continue };
@@ -2648,7 +2648,7 @@ impl AppWindow {
         // Foreign content caches into MY store (the system peer's), at the
         // foreign path — route the writer by `self.peer_id`, never the
         // (unrouted) foreign peer.
-        let Some(writer) = peers.writer_handle_for(&self.peer_id) else {
+        let Some(writer) = peers.dispatch_handle(&self.peer_id) else {
             tracing::warn!(peer = %self.peer_id, "apps: no writer handle — fetch skipped");
             return;
         };
@@ -2862,7 +2862,7 @@ impl AppWindow {
             tracing::warn!(registry = %pin.peer_id, "registry walk: the pin carries no key");
             return;
         };
-        let Some(writer) = peers.writer_handle_for(&self.peer_id) else { return };
+        let Some(writer) = peers.dispatch_handle(&self.peer_id) else { return };
         let me = self.peer_id.clone();
         let names = registry_walk::names(&peers.folder_peer(&me), &pin.peer_id);
         let reads = registry_walk::reads(&peers.folder_peer(&me), &pin.peer_id);
@@ -3017,7 +3017,7 @@ impl AppWindow {
         if self.fetching.borrow().contains(&key) {
             return;
         }
-        let Some(writer) = peers.writer_handle_for(&self.peer_id) else {
+        let Some(writer) = peers.dispatch_handle(&self.peer_id) else {
             tracing::warn!(peer = %self.peer_id, "apps: no writer handle — release fetch skipped");
             return;
         };
@@ -3054,7 +3054,7 @@ impl AppWindow {
         if self.fetching.borrow().contains(&key) {
             return;
         }
-        let Some(writer) = peers.writer_handle_for(&self.peer_id) else {
+        let Some(writer) = peers.dispatch_handle(&self.peer_id) else {
             tracing::warn!(peer = %self.peer_id, "apps: no writer handle — payload fetch skipped");
             return;
         };
@@ -3133,16 +3133,16 @@ impl AppWindow {
         // synchronous read of it is `None`, so the app sat on the grid for good
         // (`B-153`). Warmed off the render; the window is dirtied when it lands.
         let dirty = self.watch.flag();
-        let bundle = match crate::adapters::entity::writer_handle::read_for_render(
+        let bundle = match crate::adapters::entity::dispatch_ext::read_for_render(
             peers,
             &self.peer_id,
             &paths::bundle_path(&app.publisher, app.set, &app.id),
             &self.warm,
             move || dirty.mark(),
         ) {
-            crate::adapters::entity::writer_handle::ForRender::Ready(e) => AppBundle::from_entity(&e),
-            crate::adapters::entity::writer_handle::ForRender::Unreadable => return Err(crate::i18n::t("state.unreadable", &[])),
-            crate::adapters::entity::writer_handle::ForRender::Loading | crate::adapters::entity::writer_handle::ForRender::Absent => return Ok(None),
+            crate::adapters::entity::dispatch_ext::ForRender::Ready(e) => AppBundle::from_entity(&e),
+            crate::adapters::entity::dispatch_ext::ForRender::Unreadable => return Err(crate::i18n::t("state.unreadable", &[])),
+            crate::adapters::entity::dispatch_ext::ForRender::Loading | crate::adapters::entity::dispatch_ext::ForRender::Absent => return Ok(None),
         };
         Ok(Some(Runnable {
             html: bundle.html,
@@ -3271,12 +3271,12 @@ impl AppWindow {
             return Err(crate::i18n::t("state.unreadable", &[]));
         }
         let html = match self.warm.get(&payload) {
-            Some(closure) => release_view.html_from(crate::adapters::entity::writer_handle::closure_lookup(&closure)),
+            Some(closure) => release_view.html_from(crate::adapters::entity::dispatch_ext::closure_lookup(&closure)),
             None => {
                 // ⭐ `B-72`: on the Worker arm `closure_held` cannot answer, so it
                 // says *warm*, and the warm is the question. A warm that found
                 // it not held falls through to the fetch below.
-                if let Some(writer) = peers.writer_handle_for(&self.peer_id) {
+                if let Some(writer) = peers.dispatch_handle(&self.peer_id) {
                     if !self.warm.absent(&payload) && writer.closure_held(&payload) {
                         let dirty = self.watch.flag();
                         self.warm.warm(&writer, payload, move || dirty.mark());
@@ -3436,7 +3436,7 @@ const OPEN_WAIT_MS: i32 = 2500;
 /// (`x-opens` lives only on the release). `true` when the release is stored.
 #[cfg(target_arch = "wasm32")]
 pub(crate) async fn fetch_release(
-    writer: &crate::adapters::entity::writer_handle::WriterHandle,
+    writer: &crate::adapters::entity::dispatch_handle::DispatchHandle,
     origin: &str,
     rref: &crate::domain::apps::foreign::ReleaseRef,
     window_id: Option<crate::shell::windowing::window::WindowId>,
@@ -3930,11 +3930,11 @@ impl WindowView for AppWindow {
         let mine = target.peer() == self.peer_id;
         let subject = if mine { String::new() } else { target.peer().to_string() };
         let selected = self.selection_for(target, payload);
-        let Some(writer) = peers.writer_handle_for(&self.peer_id) else {
+        let Some(writer) = peers.dispatch_handle(&self.peer_id) else {
             return Aim::Unusable("this profile cannot write its window state"); // i18n-ignore
         };
         let path = self.state_path();
-        crate::adapters::entity::writer_handle::write_now(async move {
+        crate::adapters::entity::dispatch_ext::write_now(async move {
             crate::adapters::entity::peers::rewrite_awaited(writer, path, move |now| {
                 let mut st = now.map(AppViewState::from_entity).unwrap_or_default();
                 st.subject = subject.clone();
@@ -4049,7 +4049,7 @@ impl WindowView for AppWindow {
                 tracing::info!(publisher = %app.publisher, app = %app.id, release = %hash.to_hex(), ?outcome, "apps: install");
                 #[cfg(target_arch = "wasm32")]
                 if outcome.is_ok() {
-                    if let Some(writer) = peers.writer_handle_for(&self.peer_id) {
+                    if let Some(writer) = peers.dispatch_handle(&self.peer_id) {
                         install::hold(writer, app.origin.clone(), view.release, hash, self.window_id, self.watch.flag());
                     }
                 }
@@ -4500,26 +4500,26 @@ impl WindowView for AppWindow {
         let state_key = app.state_key();
         let save_path = crate::app_paths::app_save_path(crate::app_paths::APP_ID, &self.peer_id, &state_key);
         let dirty = self.watch.flag();
-        let save_ent = match crate::adapters::entity::writer_handle::read_for_render(
+        let save_ent = match crate::adapters::entity::dispatch_ext::read_for_render(
             peers,
             &self.peer_id,
             &save_path,
             &self.warm,
             move || dirty.mark(),
         ) {
-            crate::adapters::entity::writer_handle::ForRender::Ready(e) => Some(e),
-            crate::adapters::entity::writer_handle::ForRender::Absent => None,
+            crate::adapters::entity::dispatch_ext::ForRender::Ready(e) => Some(e),
+            crate::adapters::entity::dispatch_ext::ForRender::Absent => None,
             // ⛔⛔ A save that is HELD and not yet read is not an empty save.
             // Launching with an empty state here is how a large save was lost:
             // the app's first save wrote over it (`B-153`). Wait for it, and say
             // so (`B-238`).
-            crate::adapters::entity::writer_handle::ForRender::Loading => {
+            crate::adapters::entity::dispatch_ext::ForRender::Loading => {
                 crate::shell::dom::games::render_opening(container, ctx, &grid_title, &app.name);
                 return;
             }
             // …and one that could not be read is said, never launched over
             // (`B-153` M9): the app would start empty and save over it.
-            crate::adapters::entity::writer_handle::ForRender::Unreadable => {
+            crate::adapters::entity::dispatch_ext::ForRender::Unreadable => {
                 crate::shell::dom::games::render_refusal(
                     container,
                     ctx,
@@ -5031,7 +5031,7 @@ mod tests {
         let peers = Peers::new_direct();
         let pid = peers.primary_peer_id().to_string();
         let mut w = (AppWindow::apps_window_type().create)(1, &pid, &peers);
-        let other = peers.writer_handle_for(&pid).unwrap();
+        let other = peers.dispatch_handle(&pid).unwrap();
         let raced = crate::adapters::entity::peers::race::between_read_and_write(move |path| {
             other.put_detached(path.to_string(), AppViewState { filter: "games".into(), ..AppViewState::default() }.to_entity());
         });
@@ -5051,7 +5051,7 @@ mod tests {
         let peers = Peers::new_direct();
         let pid = peers.primary_peer_id().to_string();
         let mut w = (AppWindow::apps_window_type().create)(1, &pid, &peers);
-        let other = peers.writer_handle_for(&pid).unwrap();
+        let other = peers.dispatch_handle(&pid).unwrap();
         let raced = crate::adapters::entity::peers::race::between_read_and_write(move |path| {
             let theirs = AppViewState { selected: "apps/calculator@2KPub".into(), ..AppViewState::default() };
             other.put_detached(path.to_string(), theirs.to_entity());
@@ -5737,11 +5737,11 @@ mod tests {
 
         // THE PRECONDITION. A returning profile holds the retired publisher's
         // catalog and nothing else — the stale copy the heuristic reads as
-        // "stable". Written through the `WriterHandle`, which is the same path
+        // "stable". Written through the `DispatchHandle`, which is the same path
         // `foreign_cache::ensure_current` uses to land a fetched catalog, so the
         // fixture reproduces the profile rather than approximating it.
         peers
-            .writer_handle_for(&me)
+            .dispatch_handle(&me)
             .expect("direct arm always has a writer")
             .put_detached(
                 paths::catalog_path(retired, paths::APPS_SET),

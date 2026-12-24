@@ -230,7 +230,7 @@ use entity_sdk_port::port::HostPeer;
 use crate::adapters::entity::port_write::PortWrite;
 use crate::base::deployment::DEMO_SITE_ID;
 use crate::adapters::entity::port_write::PortWriter;
-use crate::adapters::entity::writer_handle::WriterExt;
+use crate::adapters::entity::dispatch_ext::DispatchExt;
 
 /// The companion demo site — a second owned site on the SAME peer that the
 /// primary demo cross-site-links to, so the bundled demo exercises `site:`
@@ -448,7 +448,7 @@ mod tests {
         let peers = Peers::new_direct();
         let pid = peers.primary_peer_id().to_string();
         let theirs = SiteManifest::new(DEMO_SITE_ID, "My site", "index", vec![]).to_entity();
-        let (other, mine) = (peers.writer_handle_for(&pid).unwrap(), theirs.clone());
+        let (other, mine) = (peers.dispatch_handle(&pid).unwrap(), theirs.clone());
         let raced = crate::adapters::entity::peers::race::between_read_and_write(move |path| other.put_detached(path.to_string(), mine));
         ensure_demo_site(&peers.folder_peer(&pid));
         assert!(raced.fired(), "the seed is not bound to what it read");

@@ -83,7 +83,7 @@ What boots once and lives until the tab closes, in construction order
 - The **boot/primary SDK** (slot 0 of `Peers.sdks`) — Direct or Worker.
 - `xworker_broker` (main-thread `MessagePortBroker`) + per-Worker control ports.
 - App-tier writers (`event_log_writer`, `connections`, `listener_state`,
-  `peer_registry_signal`) — each a clonable `WriterHandle`.
+  `peer_registry_signal`) — each a clonable `DispatchHandle` (the page's `WriterHandle` until `B-345` S5).
 
 **The content store is a process-lifetime singleton too, and it used to be the largest one** (measured 2026-11-15,
 `B-153`). Both arms now run one store core (`entity-core-rust` `core/store`: `write_behind` over an `idb` or `opfs`

@@ -14,3 +14,4 @@ X.md#anchor  # the audit naming the class of reference, not one
 page.md#section  # REFERENCE-CONTENT-SITE-APP's link-resolution table: an example input
 B-361  # entity-system-architecture's backlog: where the keep loop lives (TR-9), ruled SDK by the operator 12-09 (b)
 B-484  # entity-system-architecture's backlog: SDK-DATA-EXCHANGE DRAFT 1, the registration interface (-09-a A-08l-2)
+B-519  # arch's row (entity-system-architecture BACKLOG), cited from their -10-n: H-14, a failed pull classified by its code

@@ -268,17 +268,12 @@ extension ops are the **first** thing to read when building anything.
 
 | | |
 |---|---|
-| ⭐ **`bindings/*` — the SDK** (`sdk` · `shell` · `worker-proxy` · `ffi` · `godot`) | **OURS. We are primarily responsible for it** (operator, 2026-11-10: *"we are the ones who manage the SDK"*). It lives in their tree because the crate ships from there and **Godot consumes it too**, not because it is theirs. The arm-split and the subscription wiring are ours outright |
+| ⭐ **`bindings/*` — the SDK** | **Ours to answer for** (operator 11-10), **in lanes core-rust set for its tree** (`-10-e`): **we write** `sdk-conventions/*` but `port`, and `wasm-worker-*` · **they write** `shell`, `shell-port`, `godot`, `ffi` · `sdk` and `port` are **seams, claimed by packet**. Outside our lane: **a patch**, they land it |
 | **`core/*` — the kernel** | **theirs**, and the spec governs it. A kernel defect is a `K-` row and a packet, never a local fix |
 | **`extensions/*`** | theirs to implement; **their ops are the parts we build with**, and arch's specs govern them |
 | **this repo** | the app tier and the veneer — windows, DOM, places, copy, app conventions (`app/entity-browser/…`) |
 
-**How a core-rust change lands.** ⛔⛔ **We write and commit `bindings/*` only** (operator, 2026-11-17,
-after B-153 put ~10k lines of our design into their `core/store` and kernel). It goes in their tree,
-gated by THEIR `make lint`/`make test`, in `git -C` form, pushed to **`origin` ONLY** (never
-`github`/`pub`/`codeberg`). **`core/*` and `extensions/*` we neither edit nor design: no small fix,
-no trait, no signature.** We send core-rust the requirement and the measurement. They design it, and
-arch rules the contract. The 11-11 *"small fix is ours"* licence is scoped to `bindings/*`.
+**How a core-rust change lands** (`memory/cross-repo-routing-and-claims`, *Two seats*). ⛔⛔ **Never in their checkout, never a worktree on it: our own clone, our own caches.** From fresh `origin/dev`; before pushing, fetch, rebase only our unpushed commits, **gate THEIR `make lint`/`make test` at the tip pushed**; fast-forward to **`origin` ONLY**, never `--force`. A landing owns its green tip, every caller it broke, its changelog line, a packet. **`core/*` and `extensions/*` we neither edit nor design** (operator 11-17, after B-153): we send the requirement and the measurement; they design it, arch rules the contract.
 
 ⇒ **So when something is missing the question is never *may we* — it is *where does it go*:** an
 **op** is the kernel's (packet) · a **wrapper or param builder** is **ours** (patch + route) · a

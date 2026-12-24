@@ -24,7 +24,7 @@
 //! spawned tasks). Reads via [`read_connected`] from any consumer that
 //! has a `&Peers`.
 //!
-//! Both arms supported via [`WriterHandle`]; no per-arm boilerplate.
+//! Both arms supported via [`DispatchHandle`]; no per-arm boilerplate.
 //!
 //! **D9 lifecycle:** entries are added on successful connect; eviction is wired
 //! through [`ConnectionsWriter::remove`] but **no consumer calls it
@@ -39,10 +39,10 @@
 use entity_ecf::{cbor_map, integer, text, to_ecf};
 use entity_entity::Entity;
 use crate::adapters::entity::peers::Peers;
-use crate::adapters::entity::writer_handle::WriterHandle;
+use crate::adapters::entity::dispatch_handle::DispatchHandle;
 
 use crate::app_paths;
-use crate::adapters::entity::writer_handle::WriterExt;
+use crate::adapters::entity::dispatch_ext::DispatchExt;
 
 /// Entity type name for connection-presence entries.
 pub const CONNECTION_TYPE: &str = "app/entity-browser/connection";
@@ -89,14 +89,14 @@ pub struct RememberedPeer {
 #[derive(Clone)]
 pub struct ConnectionsWriter {
     system_peer_id: String,
-    handle: Option<WriterHandle>,
+    handle: Option<DispatchHandle>,
 }
 
 impl ConnectionsWriter {
     pub fn new(peers: &Peers) -> Self {
         Self {
             system_peer_id: peers.system_peer_id().to_string(),
-            handle: peers.writer_handle(),
+            handle: peers.primary_dispatch_handle(),
         }
     }
 
@@ -447,7 +447,7 @@ mod tests {
         let pm = Peers::new_direct();
         let sys = pm.system_peer_id().to_string();
         let writer = ConnectionsWriter::new(&pm);
-        let handle = pm.writer_handle().expect("Direct writer handle");
+        let handle = pm.primary_dispatch_handle().expect("Direct writer handle");
 
         // Two real identity-form PeerIDs — the route path is keyed by the
         // identity hash, which only derives from a genuine PeerID.
@@ -497,7 +497,7 @@ mod tests {
     fn a_legacy_row_keeps_its_address_until_the_first_reconnect() {
         let pm = Peers::new_direct();
         let sys = pm.system_peer_id().to_string();
-        let handle = pm.writer_handle().expect("Direct writer handle");
+        let handle = pm.primary_dispatch_handle().expect("Direct writer handle");
         let remote = entity_crypto::Keypair::generate().peer_id().to_string();
 
         // Hand-write a pre-migration row: body carries `addr`, no route exists.

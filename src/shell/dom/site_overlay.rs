@@ -64,7 +64,7 @@ pub struct SiteOverlay {
     /// Pointer assets' closures, read ahead of the render (B-153 P2c), and how
     /// many had landed at the last rebuild: a landing is a reason to rebuild
     /// though the output is unchanged.
-    warm: crate::adapters::entity::writer_handle::WarmClosures,
+    warm: crate::adapters::entity::dispatch_ext::WarmClosures,
     last_warm_landed: u64,
     /// `entity_sdk::body_copy::generation` at the last rebuild: a body a render
     /// read as *loading* has landed since (B-161). The window loop forces its
@@ -148,7 +148,7 @@ impl SiteOverlay {
             drafts: Rc::new(RefCell::new(std::collections::HashMap::new())),
             last_output: None,
             last_can_exit: None,
-            warm: crate::adapters::entity::writer_handle::WarmClosures::new(),
+            warm: crate::adapters::entity::dispatch_ext::WarmClosures::new(),
             last_warm_landed: 0,
             last_body_copy_generation: 0,
         }

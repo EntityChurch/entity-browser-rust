@@ -59,7 +59,7 @@ impl Pair {
             vec![AudienceMember::direct(&self.pid_reader, NOW)],
             NOW,
         );
-        let writer = self.owner.writer_handle_for(&self.pid_owner).expect("a writer");
+        let writer = self.owner.dispatch_handle(&self.pid_owner).expect("a writer");
         publish_share(&writer, &self.pid_owner, &share).expect("the share encodes");
         (id, share)
     }
@@ -88,7 +88,7 @@ impl Pair {
     }
 
     fn withdraw(&self, share: &Share) {
-        let writer = self.owner.writer_handle_for(&self.pid_owner).expect("a writer");
+        let writer = self.owner.dispatch_handle(&self.pid_owner).expect("a writer");
         withdraw_share(&writer, &self.pid_owner, &share.id());
     }
 }
@@ -256,7 +256,7 @@ async fn access_ended_is_said_once_the_revoke_has_and_not_before() {
 async fn a_feed_share_reaches_no_bytes_once_nothing_is_offered() {
     let p = Pair::new().await;
     let dispatch = p.owner.dispatch_handle(&p.pid_owner).expect("the owner is routed");
-    let writer = p.owner.writer_handle_for(&p.pid_owner).expect("a writer");
+    let writer = p.owner.dispatch_handle(&p.pid_owner).expect("a writer");
     let offer = crate::domain::files::file_offer::offer_file(&dispatch, "private.txt", b"no longer offered")
         .await
         .expect("an offer");

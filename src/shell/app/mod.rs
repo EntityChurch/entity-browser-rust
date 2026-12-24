@@ -1099,7 +1099,7 @@ impl EntityApp {
                 // the roster so the two converge. A genuine delete removed the vault
                 // line synchronously, so it is correctly absent here.
                 if !vault.is_empty() {
-                    let handle = peer_manager.writer_handle();
+                    let handle = peer_manager.primary_dispatch_handle();
                     for (_id, entry) in vault {
                         let pid = entry.persisted.keypair.peer_id().to_string();
                         if let Some(h) = handle.as_ref() {
@@ -1493,8 +1493,8 @@ impl EntityApp {
             crate::domain::peer_duties::PeerDuties::new(&peer_manager, &pid)
         };
         let files_handler = std::rc::Rc::new(std::cell::RefCell::new(None));
-        if let Some(crate::adapters::entity::writer_handle::WriterHandle::Direct(ctx)) =
-            peer_manager.writer_handle_for(peer_manager.system_peer_id())
+        if let Some(crate::adapters::entity::dispatch_handle::DispatchHandle::Direct(ctx)) =
+            peer_manager.dispatch_handle(peer_manager.system_peer_id())
         {
             let (slot, pid) = (files_handler.clone(), peer_manager.system_peer_id().to_string());
             wasm_bindgen_futures::spawn_local(async move {

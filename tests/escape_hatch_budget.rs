@@ -38,7 +38,7 @@ const DIRECT_PEER_CONTEXT_ALLOWED: &[&str] = &[
     // answer. Reviewed and kept, `B-193` risk 4 step 2 (2026-11-25).
     "src/shell/views/shell/binding.rs",
     // (`views/chat/delivery.rs` left 2026-11-25, `B-193`: its follow goes
-    // through `Peers::follow_remote`, which answers `None` on Worker.)
+    // through `Peers::follow_remote`, deleted 12-10 (f) with the follow, `B-294` S3.)
 ];
 
 /// Files allowed to call `Peers::direct_peer_shared` (Direct-only
@@ -235,7 +235,7 @@ fn the_kernel_is_reached_only_where_budgeted() {
     assert!(
         unexpected.is_empty(),
         "NEW kernel reach-through ({KERNEL_REACH:?}) in shipped code: {unexpected:?}\n\
-         Use the SDK's scoped road: `ctx.store()` to read, `ctx.put` / `WriterHandle::put` to write, \
+         Use the SDK's scoped road: `ctx.store()` to read, `ctx.put` / `DispatchHandle::put` to write, \
          `content_put_kept` for content, `PeerContext::content_remove` to reclaim. If the file is \
          genuinely the owner's road, add it to KERNEL_REACH_ALLOWED in tests/escape_hatch_budget.rs WITH \
          a one-line reason."
@@ -285,25 +285,28 @@ fn the_owner_face_is_held_only_at_the_composition_root() {
     assert!(stale.is_empty(), "OWNER_FACE_ALLOWED lists files that no longer name `{OWNER_FACE}`: {stale:?} — prune them.");
 }
 
-/// ⛔ **`B-193` risk 4: `WriterHandle::Direct(ctx)` is the same L0 `PeerContext` as
+/// ⛔ **`B-193` risk 4: `DispatchHandle::Direct(ctx)` is the same L0 `PeerContext` as
 /// [`direct_peer_context`](DIRECT_PEER_CONTEXT_ALLOWED), by a road that budget never saw.** The variant is
-/// public, so any holder of a writer was one `match` from the raw store. Every shipped file outside
+/// public, so any holder of a writer was one `match` from the raw store. (Until `B-345` S5 this matched
+/// `WriterHandle::Direct(` only; the two probes below bound the same context through the dispatch
+/// handle's spelling, unseen, and were named when the two became one type.) Every shipped file outside
 /// `adapters/entity/` (which builds the handle) that BINDS the context is named here; a new one is red.
-/// An arm query, `WriterHandle::Direct(_)`, binds nothing and is not counted.
+/// An arm query, `DispatchHandle::Direct(_)`, binds nothing and is not counted.
 ///
 /// ⛔⛔ **And no file under `src/shell/views/` may ever be on this list** — the operator's 11-18 rule, *the
 /// STRUCTURE enforces this, not memory*. A view takes its tree through `ctx.store()` or the router, where
 /// the opt-out is visible at the call site.
-const WRITER_DIRECT: &str = "WriterHandle::Direct(";
+const WRITER_DIRECT: &str = "DispatchHandle::Direct(";
 const WRITER_DIRECT_HOME: &str = "src/adapters/entity/";
 const WRITER_DIRECT_ALLOWED: &[&str] = &[
-    "src/adapters/storage/event_log_writer.rs", // the event log's own writer: Direct writes its entries in place
     "src/domain/apps/workspace.rs",             // an app workspace's sync reads (`get`/`has`/`list`) on Direct
+    "src/probes/commit_probe.rs",               // `?commit_probe`: presents the owner capability, Direct only, and says so
+    "src/probes/same_pass_probe.rs",            // `?same_pass_probe`: measures the Direct arm's same-pass write, by design
     "src/shell/app/mod.rs",                     // the composition root installs the files handler on the Direct peer
 ];
 
 #[test]
-fn the_writer_handles_peer_context_is_bound_only_where_budgeted() {
+fn the_dispatch_handles_peer_context_is_bound_only_where_budgeted() {
     assert!(
         !WRITER_DIRECT_ALLOWED.iter().any(|f| f.starts_with("src/shell/views/")),
         "a view is on WRITER_DIRECT_ALLOWED; views may not hold the raw PeerContext (`B-193` risk 4)"
@@ -332,7 +335,7 @@ fn the_writer_handles_peer_context_is_bound_only_where_budgeted() {
     assert!(
         unexpected.is_empty(),
         "NEW `{WRITER_DIRECT}ctx)` in shipped code: {unexpected:?}\nThat is the raw L0 `PeerContext`, and on \
-         the Worker arm there is none. Use `WriterHandle::put` / `put_wait`, `ctx.store()` or the `Peers` \
+         the Worker arm there is none. Use `DispatchHandle::put` / `put_wait`, `ctx.store()` or the `Peers` \
          router. If the file is genuinely Direct-only, add it to WRITER_DIRECT_ALLOWED WITH a one-line reason \
          (never a file under src/shell/views/)."
     );

@@ -259,7 +259,7 @@ pub async fn run(peers: &Peers, peer_id: &str) -> ShareProbeReport {
     let policy_path = format!("/{peer_id}/system/capability/policy/{}", report.key);
 
     // ── 1. Publish the offer-list share, through the product's own write.
-    let Some(writer) = peers.writer_handle_for(peer_id) else {
+    let Some(writer) = peers.dispatch_handle(peer_id) else {
         report.notes.push("no writer handle for our own peer — nothing was written".into());
         return report;
     };

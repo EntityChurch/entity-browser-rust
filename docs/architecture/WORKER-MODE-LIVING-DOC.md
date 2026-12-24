@@ -478,15 +478,22 @@ global → navigator → storage → getDirectory). The trace shows
 `navigator.storage` returns undefined, so the next Reflect.get
 throws.
 
-### 3.7 App-tier writers — use [`WriterHandle`], no per-arm boilerplate
+### 3.7 App-tier writers — use [`DispatchHandle`], no per-arm boilerplate
 
 App-tier modules that publish to the system peer's tree from
 clonable handles (`event_log_writer`, `peer_registry_signal`,
-`connections`, etc.) hold a [`crate::writer_handle::WriterHandle`]
-obtained via `peers.writer_handle()`. The handle wraps either an
-`Arc<PeerShared>` (Direct) or `Rc<WorkerProxy>` (Worker) and
-exposes a uniform `put(path, entity)` / `remove(path)` surface.
-The arm-branching is owned by the handle, not by each writer.
+`connections`, etc.) hold a `DispatchHandle` (`entity-sdk-dispatch`,
+re-exported at `crate::adapters::entity::dispatch_handle`) obtained via
+`peers.primary_dispatch_handle()`, or `peers.dispatch_handle(pid)` for a
+path keyed to another peer. The handle wraps either the peer's context
+(Direct) or the worker proxy (Worker); fire-and-forget writes are
+`DispatchExt::{put_detached, remove_detached}`. The arm-branching is
+owned by the handle, not by each writer. (Until `B-345` S5 this was the
+page's own `WriterHandle`.)
+
+⛔ **`put`/`remove` on the handle return a future.** `h.put(p, e);`
+drops it and writes nothing: a fire-and-forget write is
+`h.put_detached(p, e)`.
 
 **Reference template (shape after the refactor):**
 
@@ -494,20 +501,20 @@ The arm-branching is owned by the handle, not by each writer.
 #[derive(Clone)]
 pub struct MyWriter {
     system_peer_id: String,
-    handle: Option<WriterHandle>,
+    handle: Option<DispatchHandle>,
 }
 
 impl MyWriter {
     pub fn new(peers: &Peers) -> Self {
         Self {
             system_peer_id: peers.primary_peer_id().to_string(),
-            handle: peers.writer_handle(),
+            handle: peers.primary_dispatch_handle(),
         }
     }
 
     pub fn write_thing(&self, ...) {
         let Some(h) = &self.handle else { return };
-        h.put(path, entity);
+        h.put_detached(path, entity);
     }
 }
 ```
@@ -532,12 +539,12 @@ abstraction landed:
 
 After the third instance the abstraction was extracted instead of
 codifying the pattern. Net: ~90 LOC of dual-arm boilerplate
-removed, ~80 LOC added in `WriterHandle`, the bug class is now
+removed, ~80 LOC added in `WriterHandle` (now `DispatchHandle`), the bug class is now
 unrepresentable.
 
 **Audit shortcut:** any `#[derive(Clone)] pub struct *Writer` (or
 similar app-tier signaling type) in `src/` should hold an
-`Option<WriterHandle>` and not branch on arm. Today:
+`Option<DispatchHandle>` and not branch on arm. Today:
 `event_log_writer`, `peer_registry_signal`, `connections` all
 follow this. `listener_state` is Direct-only by design (worker
 can't bind sockets per §3.3, gated to `feature = "native-ws"`)

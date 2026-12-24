@@ -53,7 +53,7 @@ const STATE_TYPE: &str = "app/state/session_config";
 
 pub use crate::base::deployment::DEMO_SITE_ID;
 #[cfg(test)] // used only by this file's tests, through `use super::*`
-use crate::adapters::entity::writer_handle::WriterExt;
+use crate::adapters::entity::dispatch_ext::DispatchExt;
 
 /// Which surface boot lands in (reframe §4-B).
 ///
@@ -1393,7 +1393,7 @@ mod tests {
     /// surface, the home site and every posture override.
     #[tokio::test]
     async fn a_mutator_never_writes_the_defaults_over_a_config_still_being_read() {
-        let store = std::sync::Arc::new(crate::adapters::entity::writer_handle::tests::WaitsOnceStore::default());
+        let store = std::sync::Arc::new(crate::adapters::entity::dispatch_ext::tests::WaitsOnceStore::default());
         let (peers, pid) = Peers::new_direct_over_store(store.clone());
         let chosen = SessionConfig { boot_surface: BootSurface::Site, fast_paint: false, ..SessionConfig::default() };
         let entity = chosen.to_entity();
@@ -2183,7 +2183,7 @@ mod tests {
         let peers = Peers::new_direct();
         let pid = peers.primary_peer_id().to_string();
         write(&peers, &pid, &SessionConfig::default());
-        let other = peers.writer_handle_for(&pid).unwrap();
+        let other = peers.dispatch_handle(&pid).unwrap();
         let raced = crate::adapters::entity::peers::race::between_read_and_write(move |path| {
             let theirs = SessionConfig { boot_surface: BootSurface::Site, ..SessionConfig::default() };
             other.put_detached(path.to_string(), theirs.to_entity());
@@ -2202,7 +2202,7 @@ mod tests {
         let peers = Peers::new_direct();
         let pid = peers.primary_peer_id().to_string();
         write(&peers, &pid, &SessionConfig::default());
-        let other = peers.writer_handle_for(&pid).unwrap();
+        let other = peers.dispatch_handle(&pid).unwrap();
         let raced = crate::adapters::entity::peers::race::between_read_and_write(move |path| {
             let mut theirs = SessionConfig::default();
             theirs.site_mode.show_toggle = false;

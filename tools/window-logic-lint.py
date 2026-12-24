@@ -29,11 +29,10 @@ first), in two populations:
 | `spawn` | `spawn_local`, `run_local` |
 | `spawn-via` | any other spawner: `spawn_*(` (`spawn_task`, `spawn_tracked`, `spawn_after`), `write_now`, `future_to_promise` |
 | `spawner-def` | a window file DEFINING a spawner (`fn spawn*`, `fn run_*`) — how `spawn_task` hid |
-| `writer` | `.writer_handle_for(` |
-| `handle` | `.writer_handle(`, `.worker_proxy_handle*(`, `WriterHandle::from_dispatch(` |
-| `dispatch` | `.dispatch_handle(` |
+| `handle` | `.primary_dispatch_handle(`, `.worker_proxy_handle*(`, `DispatchExt::from_dispatch(` |
+| `dispatch` | `.dispatch_handle(` (counted with the old `.writer_handle_for(`, the same call since `B-345` S5) |
 | `write` | `.dispatch_write`, `.put`, `.put_detached`, `.put_wait` |
-| `remove` | `.dispatch_remove`, `.remove_over/_and_wait/_if/_reporting`, and `.remove(` / `.remove_detached(` on a writer, dispatch or handle receiver, or `WriterExt::{put,remove}_detached(` named |
+| `remove` | `.dispatch_remove`, `.remove_over/_and_wait/_if/_reporting`, and `.remove(` / `.remove_detached(` on a writer, dispatch or handle receiver, or `DispatchExt::{put,remove}_detached(` named |
 | `write-other` | `.put_over`, `.put_and_wait`, `.put_entity`, `.put_if_absent`, `.copy_entity`, `.content_put*`, `.content_remove[_detached]` |
 | `seed` | `.seed_*(` — a write that skips dispatch (not `seed_state_if_absent`: a window's own view state) |
 | `rewrite` | `rewrite*(` whose arguments do not name a `state_path` (a window's OWN view state is allowed) |
@@ -80,11 +79,11 @@ DOMAIN_SCOPES = ("src/domain",)
 BASELINE = os.path.join(ROOT, "tools", "window-logic-baseline.txt")
 
 WRITES = {
-    "write": re.compile(r"\.(?:dispatch_write|put|put_detached|put_wait)\s*\(|\bWriterExt::put_detached\s*\("),
+    "write": re.compile(r"\.(?:dispatch_write|put|put_detached|put_wait)\s*\(|\bDispatchExt::put_detached\s*\("),
     "remove": re.compile(
         r"\.(?:dispatch_remove|remove_over|remove_and_wait|remove_if|remove_reporting)\s*\("
         r"|\b(?:writer|dispatch|handle|wh|dh)\w*(?:\(\))?\s*\.\s*remove(?:_detached)?\s*\("
-        r"|\bWriterExt::remove_detached\s*\("),
+        r"|\bDispatchExt::remove_detached\s*\("),
     "write-other": re.compile(
         r"\.(?:put_over|put_and_wait|put_entity|put_if_absent|copy_entity|content_put\w*|content_remove(?:_detached)?)\s*\("),
     "seed": re.compile(r"\.seed_(?!state_if_absent\b)\w+\s*\("),
@@ -93,8 +92,7 @@ KINDS = {
     "spawn": re.compile(r"\b(?:spawn_local|run_local)\s*\("),
     "spawn-via": re.compile(r"(?<!fn )\b(?:spawn_(?!local\b)\w+|write_now|future_to_promise)\s*(?:::<[^>]*>)?\s*\("),
     "spawner-def": re.compile(r"\bfn\s+(?:spawn(?:_\w+)?|run_\w+)\b"),
-    "writer": re.compile(r"\.writer_handle_for\s*\("),
-    "handle": re.compile(r"\.(?:writer_handle|worker_proxy_handle\w*)\s*\(|\bWriterHandle::from_dispatch\s*\("),
+    "handle": re.compile(r"\.(?:primary_dispatch_handle|worker_proxy_handle\w*)\s*\(|\b(?:DispatchHandle|DispatchExt)::from_dispatch\s*\("),
     "dispatch": re.compile(r"\.dispatch_handle\s*\("),
     **WRITES,
     "execute": re.compile(r"\.execute\s*\("),

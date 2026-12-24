@@ -140,7 +140,7 @@ Our bugs live at the **boundaries**, so name every hop the change crosses and
   `memory://` hop. (Transport table in `IMPLEMENTATION-ARCHITECTURE.md`.)
 - **store write ↔ store read** — *which store* writes, *which store* reads. On
   the Worker arm these can be **different stores per peer** — the
-  divergence class behind "No sites yet" (`Peers::writer_handle_for`).
+  divergence class behind "No sites yet" (`Peers::dispatch_handle`).
 
 For each hop: what crosses it, and *can you see the value on the other side?*
 If a hop is invisible, that is where the next "it's crazy" bug will hide — give
@@ -239,7 +239,7 @@ self-review stop:
   log so "0 panics" lies** (`feedback_dropped_promise_reloads_app`). Consume
   via `spawn_local` + `JsFuture`.
 - **Never decide a per-peer arm from the primary** (`as_direct().is_none()`).
-  Route by the **target peer's** owning SDK; use `peers.writer_handle_for(pid)`
+  Route by the **target peer's** owning SDK; use `peers.dispatch_handle(pid)`
   / `sdk_for(pid)` (D15/AP4).
 - **L0 `store()` only** for render-loop reads, boot bootstrap, or session
   scratch no peer observes. Anything observable → L1 `get/put` (D2). Every

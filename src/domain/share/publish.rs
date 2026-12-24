@@ -1,7 +1,7 @@
 //! Reading, publishing and withdrawing this peer's own shares — the writes a person makes.
 
 use super::*;
-use crate::adapters::entity::writer_handle::WriterExt;
+use crate::adapters::entity::dispatch_ext::DispatchExt;
 
 /// Every share this peer publishes, sorted by title (so the list does not
 /// reshuffle under the cursor when one is added — tree order is by content
@@ -53,7 +53,7 @@ pub(super) fn read_own_shares_settled_or_not(peers: &crate::adapters::entity::pe
 /// reverted (it read a possibly-unseeded Worker mirror and authored a union
 /// computed from nothing). Publishing is a write; authoring is a reconcile.
 pub fn publish_share(
-    writer: &crate::adapters::entity::writer_handle::WriterHandle,
+    writer: &crate::adapters::entity::dispatch_handle::DispatchHandle,
     peer_id: &str,
     share: &Share,
 ) -> Result<(), String> {
@@ -81,7 +81,7 @@ pub fn publish_share(
 /// holding the content id can still fetch it (buildout item 21). The surface
 /// must keep saying "stop sharing", never "delete".
 pub fn withdraw_share(
-    writer: &crate::adapters::entity::writer_handle::WriterHandle,
+    writer: &crate::adapters::entity::dispatch_handle::DispatchHandle,
     peer_id: &str,
     share_id: &str,
 ) {

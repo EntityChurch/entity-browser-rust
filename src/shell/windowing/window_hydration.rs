@@ -99,7 +99,7 @@ use entity_entity::Entity;
 
 use crate::adapters::entity::peers::Peers;
 use crate::shell::windowing::window::Hydration;
-use crate::adapters::entity::writer_handle::WriterExt;
+use crate::adapters::entity::dispatch_ext::DispatchExt;
 
 /// The D13 line for the whole AP41 class: **exactly one line per surface per
 /// resolution, naming which of the five outcomes it was.**
@@ -251,7 +251,7 @@ where
     // Created here, from `&Peers`, and `'static` once boxed. Creating a future
     // does not start it, so this costs nothing on the path that returned above.
     let read_fut = peers.get_entity_async(peer_id, &path);
-    let writer = peers.writer_handle_for(peer_id);
+    let writer = peers.dispatch_handle(peer_id);
     hold(&path, true);
     Some(async move {
         let read = read_fut.await;

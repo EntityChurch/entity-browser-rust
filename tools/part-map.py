@@ -66,7 +66,7 @@ PARTS = [
      "site_format"),  # the site wire vocabulary; uses only `embed` (BR-20d-2)
     ("adapters",
      "adapters "  # the part's own directory (P5): its mod.rs declares the members, nothing else
-     "peers peers_worker writer_handle dispatch_handle window_watch remote_read composition "
+     "peers peers_worker dispatch_ext dispatch_handle window_watch remote_read composition "
      "inspect_router persistence event_log_writer access_log_store late_establish tree_children "
      "boot net capabilities multitab diagnostics watchdog frame_wedge boot_diagnostics build_id "
      "idb_cleanup opfs_cleanup storage_durability tauri_ipc ops asset_store "

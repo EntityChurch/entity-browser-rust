@@ -32,8 +32,8 @@ use entity_entity::Entity;
 use crate::app_paths;
 use crate::base::peer_mode::PeerMode;
 use crate::adapters::entity::peers::Peers;
-use crate::adapters::entity::writer_handle::WriterHandle;
-use crate::adapters::entity::writer_handle::WriterExt;
+use crate::adapters::entity::dispatch_handle::DispatchHandle;
+use crate::adapters::entity::dispatch_ext::DispatchExt;
 
 /// Entity type name for authoritative roster records.
 pub const ROSTER_ENTRY_TYPE: &str = "app/entity-browser/peer-roster-entry";
@@ -123,13 +123,13 @@ impl RosterEntry {
 /// Upsert one roster entry into the system peer's tree. Public-only; the
 /// caller supplies the handle (works on both arms). Content-addressed, so
 /// re-putting an unchanged entry is idempotent at the store level.
-pub fn put_entry(handle: &WriterHandle, system_peer_id: &str, entry: &RosterEntry) {
+pub fn put_entry(handle: &DispatchHandle, system_peer_id: &str, entry: &RosterEntry) {
     let path = app_paths::roster_entry_path(app_paths::APP_ID, system_peer_id, &entry.peer_id);
     handle.put_detached(path, entry.to_entity());
 }
 
 /// Remove one roster entry (on delete). Keyed on the seed-derived id.
-pub fn remove_entry(handle: &WriterHandle, system_peer_id: &str, peer_id: &str) {
+pub fn remove_entry(handle: &DispatchHandle, system_peer_id: &str, peer_id: &str) {
     let path = app_paths::roster_entry_path(app_paths::APP_ID, system_peer_id, peer_id);
     handle.remove_detached(path);
 }
@@ -326,7 +326,7 @@ mod tests {
     fn put_then_read_via_tree() {
         let pm = Peers::new_direct();
         let sys = pm.system_peer_id().to_string();
-        let handle = pm.writer_handle().expect("direct arm has a writer handle");
+        let handle = pm.primary_dispatch_handle().expect("direct arm has a writer handle");
 
         put_entry(
             &handle,
@@ -361,7 +361,7 @@ mod tests {
     fn reconcile_clean_when_roster_matches_spawn_list() {
         let pm = Peers::new_direct();
         let sys = pm.system_peer_id().to_string();
-        let handle = pm.writer_handle().unwrap();
+        let handle = pm.primary_dispatch_handle().unwrap();
         put_entry(&handle, &sys, &RosterEntry { peer_id: "P1".into(), mode: PeerMode::BackendOpfs, label: None });
         put_entry(&handle, &sys, &RosterEntry { peer_id: "P2".into(), mode: PeerMode::Frontend, label: Some("x".into()) });
 
@@ -395,7 +395,7 @@ mod tests {
     fn remove_drops_the_entry() {
         let pm = Peers::new_direct();
         let sys = pm.system_peer_id().to_string();
-        let handle = pm.writer_handle().unwrap();
+        let handle = pm.primary_dispatch_handle().unwrap();
 
         let entry = RosterEntry {
             peer_id: "PEER0003".into(),

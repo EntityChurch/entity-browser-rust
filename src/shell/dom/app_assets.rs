@@ -36,8 +36,8 @@ use crate::domain::apps::assets::{self, AssetIndex, AssetSource, Refusal};
 use crate::domain::apps::datasets::{DatasetIndex, IndexBinding};
 use crate::domain::content_site::foreign_cache::{self, Currency, ForeignArtifact};
 use crate::adapters::entity::peers::Peers;
-use crate::adapters::entity::writer_handle::WriterHandle;
-use crate::adapters::entity::writer_handle::WriterExt;
+use crate::adapters::entity::dispatch_handle::DispatchHandle;
+use crate::adapters::entity::dispatch_ext::DispatchExt;
 
 enum BundleState {
     /// The currency check is in flight. Requests wait here.
@@ -56,7 +56,7 @@ struct Pending {
 /// closure, so it lives exactly as long as the frame does.
 pub struct AssetHost {
     source: AssetSource,
-    writer: WriterHandle,
+    writer: DispatchHandle,
     frame: web_sys::HtmlIFrameElement,
     bundles: RefCell<HashMap<String, BundleState>>,
     /// The window the app runs in — what the System Monitor charges its data to.
@@ -77,7 +77,7 @@ impl AssetHost {
         if source.bundles.is_empty() {
             return None;
         }
-        let Some(writer) = peers.writer_handle_for(me) else {
+        let Some(writer) = peers.dispatch_handle(me) else {
             tracing::warn!(peer = %me, app = %source.app_id, "app assets: no writer handle — every request will be refused");
             return None;
         };

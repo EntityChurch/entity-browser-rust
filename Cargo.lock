@@ -722,6 +722,7 @@ dependencies = [
  "entity-hash",
  "entity-peer",
  "entity-sdk",
+ "entity-sdk-chat",
  "entity-sdk-convention",
  "entity-sdk-dispatch",
  "entity-sdk-duties",
@@ -740,7 +741,6 @@ dependencies = [
  "serde_json",
  "tempfile",
  "tokio",
- "toml",
  "tracing-subscriber",
 ]
 
@@ -751,7 +751,6 @@ dependencies = [
  "async-trait",
  "ciborium",
  "console_error_panic_hook",
- "dirs",
  "entity-capability",
  "entity-content",
  "entity-crypto",
@@ -1399,6 +1398,7 @@ version = "0.11.0"
 dependencies = [
  "async-trait",
  "ciborium",
+ "dirs",
  "entity-capability",
  "entity-compute",
  "entity-crypto",
@@ -1416,6 +1416,7 @@ dependencies = [
  "js-sys",
  "thiserror 2.0.18",
  "tokio",
+ "toml",
  "tracing",
  "wasm-bindgen",
  "wasm-bindgen-futures",
@@ -1426,6 +1427,8 @@ dependencies = [
 name = "entity-sdk-chat"
 version = "0.11.0"
 dependencies = [
+ "ciborium",
+ "entity-ecf",
  "entity-entity",
  "entity-sdk",
  "entity-sdk-convention",
@@ -1434,6 +1437,7 @@ dependencies = [
  "entity-sdk-files",
  "entity-sdk-port",
  "tracing",
+ "web-time",
 ]
 
 [[package]]
@@ -1464,11 +1468,14 @@ dependencies = [
 name = "entity-sdk-duties"
 version = "0.11.0"
 dependencies = [
+ "entity-sdk",
  "entity-sdk-chat",
  "entity-sdk-exchange",
  "entity-sdk-feed",
  "entity-sdk-files",
  "entity-sdk-port",
+ "tokio",
+ "tracing",
 ]
 
 [[package]]
@@ -1563,6 +1570,7 @@ dependencies = [
  "entity-sdk-convention",
  "entity-sdk-dispatch",
  "entity-store",
+ "tokio",
  "tracing",
  "wasm-bindgen-futures",
 ]

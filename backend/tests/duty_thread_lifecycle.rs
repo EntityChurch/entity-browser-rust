@@ -1,6 +1,6 @@
 //! **A running B has exactly one duty thread, and stopping B joins it.**
 //! `DESIGN-2026-11-27-j` §6 S1, the peer-level half of the gate (the unit half,
-//! *a `!Send` future runs there*, is in `backend/src/duty.rs`).
+//! *a `!Send` future runs there*, is in the SDK's `entity_sdk_port::runtime`).
 //!
 //! Observed black-box, as the OS sees it: by thread name in
 //! `/proc/self/task/*/comm`. That needs no `pub` hook into the crate, and it is

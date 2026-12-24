@@ -226,7 +226,7 @@ fn build_sidebar(
 /// definition.
 pub use crate::shell::windowing::window::Hydration;
 #[cfg(test)] // used only by this file's tests, through `use super::*`
-use crate::adapters::entity::writer_handle::WriterExt;
+use crate::adapters::entity::dispatch_ext::DispatchExt;
 
 /// Persisted per-window navigation state: which location we're viewing.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -2650,7 +2650,7 @@ mod tests {
         let peers = pm();
         let m = model(&peers);
         let me = peers.primary_peer_id().to_string();
-        let other = peers.writer_handle_for(&me).unwrap();
+        let other = peers.dispatch_handle(&me).unwrap();
         let raced = crate::adapters::entity::peers::race::between_read_and_write(move |path| {
             other.put_detached(path.to_string(), prefs::SitePrefs { bookmarked: true, ..Default::default() }.to_entity());
         });

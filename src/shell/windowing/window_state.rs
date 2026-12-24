@@ -189,7 +189,7 @@ mod tests {
     /// awaited first and applied to what it reads (`Rewrite::Sent`, in flight), never dropped.
     #[tokio::test]
     async fn a_held_record_is_not_written_over() {
-        let store = std::sync::Arc::new(crate::adapters::entity::writer_handle::tests::WaitsOnceStore::default());
+        let store = std::sync::Arc::new(crate::adapters::entity::dispatch_ext::tests::WaitsOnceStore::default());
         let (peers, me) = Peers::new_direct_over_store(store.clone());
         let state = WindowState::<Count>::for_window(&me, 10);
         let held = Count { n: 41 }.to_entity();

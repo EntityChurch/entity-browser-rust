@@ -628,7 +628,7 @@ is an editing UI, not new architecture.** The honest assessment:
   and the view would refresh for free.
 - The directory rail already enumerates owned vs cached sites; the actions
   (`SiteOpen`/`SiteBookmarkToggle`/…) and the per-peer writer seam
-  (`writer_handle_for`) are in place.
+  (`dispatch_handle`) are in place.
 
 **What's missing (the actual work).**
 1. **Create/delete a site** — UI to write an initial manifest at a new
@@ -685,7 +685,7 @@ restart it per `tools/e2e/README.md`, not the code.)
   divergence in our own code (writer used the primary, reader the backend peer).
   Add `tracing::debug!(found=…)` and re-run before blaming the arm.
 - **Never split arm choice off the primary for a per-peer op.** Use
-  `Peers::writer_handle_for(peer_id)`, not the primary-bound handle. (`AGENTS.md`
+  `Peers::dispatch_handle(peer_id)`, not the primary-bound handle. (`AGENTS.md`
   arm-split footgun.)
 - **Worker-arm e2e is mandatory for any tree-reading surface.** Native tests
   share one store and hide arm asymmetry; assert the user-visible result on the

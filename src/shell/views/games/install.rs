@@ -4,7 +4,7 @@
 //! Two passes over one release, both composed of parts that ship:
 //!
 //! - [`survey`] — **reads only**: walks the index pages that are held
-//!   (`WriterHandle::content_load`), plans, and asks *is it held* of every
+//!   (`DispatchHandle::content_load`), plans, and asks *is it held* of every
 //!   member with an await (`closure_held_awaited`; the Worker arm answers no
 //!   synchronous question). What a card or the details screen shows.
 //! - [`hold`] — **fetches what is missing**, by hash, from the publisher's
@@ -29,11 +29,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use entity_hash::Hash;
 
 use crate::adapters::entity::window_watch::DirtyFlag;
-use crate::adapters::entity::writer_handle::WriterHandle;
+use crate::adapters::entity::dispatch_handle::DispatchHandle;
 use crate::domain::apps::datasets::DatasetIndex;
 use crate::domain::apps::install::{census, plan, Census, PayloadWeight, Plan, Progress};
 use crate::domain::apps::release::AppRelease;
-use crate::adapters::entity::writer_handle::WriterExt;
+use crate::adapters::entity::dispatch_ext::DispatchExt;
 
 thread_local! {
     /// The last census of each release, by release hash.
@@ -68,7 +68,7 @@ pub fn payload_bytes(release: &Hash) -> Option<u64> {
 /// no chunk. Held already: read it, no network. Once per release per session;
 /// a failure leaves the size unknown, and unknown is said as nothing.
 pub fn weigh(
-    writer: WriterHandle,
+    writer: DispatchHandle,
     origin: Option<String>,
     payload: Hash,
     release_hash: Hash,
@@ -167,7 +167,7 @@ fn end(release: Hash) {
 }
 
 /// Read the held index pages of `release`, in walk order, without fetching.
-async fn held_pages(writer: &WriterHandle, release: &AppRelease) -> BTreeMap<Hash, DatasetIndex> {
+async fn held_pages(writer: &DispatchHandle, release: &AppRelease) -> BTreeMap<Hash, DatasetIndex> {
     let mut pages = BTreeMap::new();
     // Walk with the pure planner over what is held so far; each round reads the
     // pages the last one found unread, until a round finds nothing new.
@@ -189,7 +189,7 @@ async fn held_pages(writer: &WriterHandle, release: &AppRelease) -> BTreeMap<Has
 }
 
 /// Which members of `plan` are held, every question awaited.
-async fn held_members(writer: &WriterHandle, plan: &Plan) -> BTreeSet<Hash> {
+async fn held_members(writer: &DispatchHandle, plan: &Plan) -> BTreeSet<Hash> {
     let mut held = BTreeSet::new();
     for m in plan.members() {
         // A page is an entity with no chunks; a blob (the payload, an entry)
@@ -206,7 +206,7 @@ async fn held_members(writer: &WriterHandle, plan: &Plan) -> BTreeSet<Hash> {
     held
 }
 
-async fn take_census(writer: &WriterHandle, release: &AppRelease, release_hash: Hash) {
+async fn take_census(writer: &DispatchHandle, release: &AppRelease, release_hash: Hash) {
     let pages = held_pages(writer, release).await;
     let p = plan(release, |h| pages.get(h).cloned());
     let held = held_members(writer, &p).await;
@@ -222,7 +222,7 @@ async fn take_census(writer: &WriterHandle, release: &AppRelease, release_hash: 
 
 /// ⭐ **Survey `release`: what of its closure is held.** Reads only. Once at a
 /// time per release; `dirty` is marked when the count lands.
-pub fn survey(writer: WriterHandle, release: AppRelease, release_hash: Hash, dirty: DirtyFlag) {
+pub fn survey(writer: DispatchHandle, release: AppRelease, release_hash: Hash, dirty: DirtyFlag) {
     if !begin(release_hash) {
         return;
     }
@@ -239,7 +239,7 @@ pub fn survey(writer: WriterHandle, release: AppRelease, release_hash: Hash, dir
 /// moves. A member that gives up leaves the release *incomplete*, and the next
 /// press or window-open asks again.
 pub fn hold(
-    writer: WriterHandle,
+    writer: DispatchHandle,
     origin: Option<String>,
     release: AppRelease,
     release_hash: Hash,

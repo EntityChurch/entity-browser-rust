@@ -36,7 +36,7 @@ use super::paths;
 use crate::base::obtained::Obtained;
 use crate::adapters::entity::peers::Peers;
 use crate::base::ids::RepaintFn;
-use crate::adapters::entity::writer_handle::WriterExt;
+use crate::adapters::entity::dispatch_ext::DispatchExt;
 
 /// A fully-resolved page ready to render: the page itself plus the
 /// site manifest (for nav/chrome) and the concrete location reached.
@@ -317,7 +317,7 @@ pub struct MultiResolver {
     /// [`Self::schedule_grace_repaint`]). The same cell the `http` arm holds.
     repaint: RepaintCell,
     /// Pages over the large-body line, read from disk off the render (`B-153`).
-    warm: crate::adapters::entity::writer_handle::WarmClosures,
+    warm: crate::adapters::entity::dispatch_ext::WarmClosures,
 }
 
 impl MultiResolver {
@@ -337,7 +337,7 @@ impl MultiResolver {
             persisted: RefCell::new(HashSet::new()),
             manifest_persisted: RefCell::new(HashSet::new()),
             repaint,
-            warm: crate::adapters::entity::writer_handle::WarmClosures::new(),
+            warm: crate::adapters::entity::dispatch_ext::WarmClosures::new(),
         }
     }
 
@@ -346,12 +346,12 @@ impl MultiResolver {
     /// read (answer `Pending`; the repaint fires when it lands), or unreadable
     /// (answer [`ResolveError::PageUnreadable`], never an endless `Pending`).
     fn page_reader<'a>(&'a self, peers: &'a Peers) -> (impl Fn(&str, &str) -> Option<Entity> + 'a, Rc<std::cell::Cell<PageWait>>) {
-        use crate::adapters::entity::writer_handle::ForRender;
+        use crate::adapters::entity::dispatch_ext::ForRender;
         let wait = Rc::new(std::cell::Cell::new(PageWait::No));
         let flag = wait.clone();
         let read = move |pid: &str, path: &str| {
             let repaint = self.repaint.clone();
-            match crate::adapters::entity::writer_handle::read_for_render(peers, pid, path, &self.warm, move || {
+            match crate::adapters::entity::dispatch_ext::read_for_render(peers, pid, path, &self.warm, move || {
                 if let Some(rp) = repaint.borrow().clone() {
                     rp();
                 }
@@ -547,11 +547,11 @@ impl MultiResolver {
         if super::prefs::read_prefs(&peers.folder_peer(me), foreign, site).keep_offline {
             bindings.push((paths::page_path(foreign, site, &rp.location.page), rp.page.entity()));
         }
-        match peers.writer_handle_for(me) {
+        match peers.dispatch_handle(me) {
             Some(writer) => {
                 let content = rp.content.clone();
                 let site = site.clone();
-                crate::adapters::entity::writer_handle::run_local(async move {
+                crate::adapters::entity::dispatch_ext::run_local(async move {
                     for entity in content {
                         if let Err(why) = writer.content_put_kept(entity).await {
                             tracing::warn!(site = %site, %why, "site cache: a content entity was not kept — \
@@ -1667,7 +1667,7 @@ mod tests {
 
         let verdict = crate::domain::feed::feed_read::block_on(ensure_current(
             &src,
-            &peers.writer_handle_for(&me).expect("writer"),
+            &peers.dispatch_handle(&me).expect("writer"),
             held,
             origin,
             &what,

@@ -28,7 +28,7 @@ async fn run_oracle(key: &str) {
 /// are on disk the synchronous one answers *loading* (core step 5 (e)).
 async fn read(peers: &Peers, peer_id: &str, path: &str, what: &str) -> entity_entity::Entity {
     peers
-        .writer_handle_for(peer_id)
+        .dispatch_handle(peer_id)
         .expect("a writer")
         .load_at(path)
         .await

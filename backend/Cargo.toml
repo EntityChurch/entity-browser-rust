@@ -94,11 +94,6 @@ entity-capability = { path = "../../entity-core-rust/core/capability" }
 entity-ecf = { path = "../../entity-core-rust/core/ecf" }
 entity-entity = { path = "../../entity-core-rust/core/entity" }
 entity-types = { path = "../../entity-core-rust/core/types" }
-# `display` as well as `parse`: `persistence::set_signaling_node` rewrites
-# config.toml from the parsed table rather than appending a line, so flipping a
-# setting twice cannot leave two keys with the stale first one winning — and
-# round-tripping the table is what preserves keys this version does not know.
-toml = { version = "0.8", default-features = false, features = ["parse", "display"] }
 # Capture the backend peer's `tracing` output. entity-peer logs exclusively via
 # `tracing` (handshake/dispatch/write/errors); without a subscriber in the
 # process those events are dropped and B runs dark (DESIGN-SYSTEM-BACKEND-PEER §2).
@@ -129,6 +124,8 @@ entity-sdk-files = { path = "../../entity-core-rust/bindings/sdk-conventions/fil
 entity-sdk-dispatch = { path = "../../entity-core-rust/bindings/sdk-conventions/dispatch" }
 # `a_timer_pass_dials_nothing`: the shared duty driven on a test clock, and the port a wrapper restates.
 entity-sdk-exchange = { path = "../../entity-core-rust/bindings/sdk-conventions/exchange" }
+# `a_conversation_rings_both_ways`: the conversation kind held by the test, so it can read its doorbells.
+entity-sdk-chat = { path = "../../entity-core-rust/bindings/sdk-conventions/chat" }
 entity-store = { path = "../../entity-core-rust/core/store" }
 entity-sdk = { path = "../../entity-core-rust/bindings/sdk" }
 tempfile = "3"

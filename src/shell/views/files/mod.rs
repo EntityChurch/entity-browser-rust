@@ -35,7 +35,7 @@
 //! round-trip and report `Superseded` forever (`entity_tree`'s trap, one window
 //! over). The last notice stays session-only too.
 
-use crate::adapters::entity::writer_handle::WriterExt;
+use crate::adapters::entity::dispatch_ext::DispatchExt;
 
 pub mod output;
 pub mod shared;
@@ -176,7 +176,7 @@ pub enum ExportSource {
     /// An app's working file, read with `workspace::read_loaded` when the
     /// archive is built (an await: a chunk may be on disk, not in memory).
     Work { prefix: String, path: String },
-    /// An app save (or backup) at `path`, read with `WriterHandle::load_at` when
+    /// An app save (or backup) at `path`, read with `DispatchHandle::load_at` when
     /// the archive is built: a large save is on disk, and a synchronous read of
     /// it answered "gone" (`B-153`).
     Save { path: String },
@@ -629,7 +629,7 @@ impl FilesWindow {
     /// since the snapshot was taken refuses it, never is written over.
     fn apply(&self, peers: &Peers, fs: &PeersFs<'_>, change: crate::domain::apps::app_fs::Change, done: String, name: String) {
         let (saying, writer) = (self.saying(peers), fs.writer.clone());
-        crate::adapters::entity::writer_handle::run_local(async move {
+        crate::adapters::entity::dispatch_ext::run_local(async move {
             saying.say(match crate::domain::apps::app_fs::apply(&writer, change).await {
                 Ok(()) => FilesNotice::Info(done),
                 Err(r) => FilesNotice::Error(reason_text(&r, &name)),
@@ -1270,7 +1270,7 @@ impl FilesWindow {
         if !self.releases_asked.borrow_mut().insert(key.clone()) {
             return;
         }
-        let Some(writer) = peers.writer_handle_for(&self.peer_id) else { return };
+        let Some(writer) = peers.dispatch_handle(&self.peer_id) else { return };
         let rref = crate::domain::apps::foreign::ReleaseRef { publisher: app.publisher.clone(), id: app.id.clone(), hash };
         let dirty = self.watch.flag();
         let window_id = self.window_id;
@@ -1335,7 +1335,7 @@ impl FilesWindow {
             .ok_or("that app no longer opens this file")?; // i18n-ignore
         let launcher = crate::shell::views::games::resolve_launcher(peers, &self.peer_id);
         let app = launcher.find(selection).ok_or("that app is not installed here")?; // i18n-ignore
-        let writer = peers.writer_handle_for(&self.peer_id).ok_or("this profile cannot write")?; // i18n-ignore
+        let writer = peers.dispatch_handle(&self.peer_id).ok_or("this profile cannot write")?; // i18n-ignore
         let app_key = app.state_key();
         let me = &self.peer_id;
         let prefix = crate::domain::apps::app_fs::grants_prefix(me, &app_key);
@@ -1405,7 +1405,7 @@ impl FilesWindow {
     }
 
     fn fs<'a>(&'a self, peers: &'a Peers) -> Option<PeersFs<'a>> {
-        let writer = peers.writer_handle_for(&self.peer_id)?;
+        let writer = peers.dispatch_handle(&self.peer_id)?;
         Some(PeersFs { peers, peer_id: &self.peer_id, writer })
     }
 
@@ -1509,7 +1509,7 @@ impl FilesWindow {
                 // A deleted folder is pulled from nobody: its member records go
                 // with it (the share above was its other half).
                 for remote in crate::domain::files::folder_sync::members_of(peers, &self.peer_id, id) {
-                    WriterExt::remove_detached(&fs.writer, entity_sdk_files::members::member_path(&self.peer_id, id, &remote));
+                    DispatchExt::remove_detached(&fs.writer, entity_sdk_files::members::member_path(&self.peer_id, id, &remote));
                 }
                 self.cwd.borrow_mut().clear();
                 self.say_saved(peers, crate::i18n::t("files.deleted", &[("name", &label)]));
@@ -1544,7 +1544,7 @@ impl FilesWindow {
         if root.as_deref() != Some(folder.as_str()) || rel.contains('/') {
             return; // only a directory at the Hub's own top; a hand-made event is ignored
         }
-        let (Some(dispatch), Some(writer)) = (peers.dispatch_handle(&self.peer_id), peers.writer_handle_for(&self.peer_id)) else {
+        let (Some(dispatch), Some(writer)) = (peers.dispatch_handle(&self.peer_id), peers.dispatch_handle(&self.peer_id)) else {
             return self.say(FilesNotice::Error(crate::domain::files::file_offer::not_routed_message(&self.peer_id)));
         };
         // ⭐ A folder already called that takes it, as an upload's does
@@ -1556,7 +1556,7 @@ impl FilesWindow {
             .map(|f| f.id);
         let saying = self.saying(peers);
         let me = self.peer_id.clone();
-        crate::adapters::entity::writer_handle::run_local(async move {
+        crate::adapters::entity::dispatch_ext::run_local(async move {
             use crate::domain::apps::app_fs::FsTree;
             let to = match existing {
                 Some(id) => id,
@@ -1601,7 +1601,7 @@ impl FilesWindow {
     }
 
     fn remove(&self, peers: &Peers, file: &FileRef) {
-        let Some(writer) = peers.writer_handle_for(&self.peer_id) else { return };
+        let Some(writer) = peers.dispatch_handle(&self.peer_id) else { return };
         match file {
             // The manifest goes; the bytes stay in this device's content store,
             // unlisted, until storage reclaim exists (buildout item 21) — the
@@ -1640,13 +1640,13 @@ impl FilesWindow {
             FileRef::Backup { key, stamp } => (key.clone(), Some(*stamp)),
             _ => return,
         };
-        let Some(writer) = peers.writer_handle_for(&self.peer_id) else { return };
+        let Some(writer) = peers.dispatch_handle(&self.peer_id) else { return };
         let name = crate::shell::views::games::state_key_name(peers, &self.peer_id, &key);
         let me = self.peer_id.clone();
         let value = value.to_string();
         let notice = self.notice.clone();
         let flag = self.watch.flag();
-        crate::adapters::entity::writer_handle::run_local(async move {
+        crate::adapters::entity::dispatch_ext::run_local(async move {
             let said = match crate::domain::apps::saves::bundle_at(&writer, &me, &key, stamp, &name, now_ms()).await {
                 Ok(Some(bundle)) => {
                     let file = bundle.file_name();
@@ -1668,7 +1668,7 @@ impl FilesWindow {
 
     fn import(&self, peers: &Peers) {
         let Some((name, bytes)) = self.inbox.borrow_mut().take() else { return };
-        let Some(writer) = peers.writer_handle_for(&self.peer_id) else { return };
+        let Some(writer) = peers.dispatch_handle(&self.peer_id) else { return };
         let me = self.peer_id.clone();
         let outcome = crate::domain::apps::saves::import_file(
             peers,
@@ -1710,7 +1710,7 @@ impl FilesWindow {
             Ok(blob) => ExportSource::Stored { namespace, blob },
             Err(e) => ExportSource::Unreadable(e),
         };
-        let writer = peers.writer_handle_for(&self.peer_id);
+        let writer = peers.dispatch_handle(&self.peer_id);
         file_kinds::list(peers, &self.peer_id)
             .into_iter()
             .filter(|r| r.place() == place)
@@ -1837,7 +1837,7 @@ impl FilesWindow {
                 self.say(FilesNotice::Error(crate::domain::files::file_offer::not_routed_message(&self.peer_id)));
                 return;
             };
-            let writer = peers.writer_handle_for(&self.peer_id);
+            let writer = peers.dispatch_handle(&self.peer_id);
             let self_peer = self.peer_id.clone();
             let notice = self.notice.clone();
             let flag = self.watch.flag();
@@ -2005,7 +2005,7 @@ impl FilesWindow {
             .find(|(id, _)| *id == folder_id)
             .map(|(_, shown)| shown.clone())
             .unwrap_or_else(|| folder_id.clone());
-        let Some(writer) = peers.writer_handle_for(&self.peer_id) else {
+        let Some(writer) = peers.dispatch_handle(&self.peer_id) else {
             self.say(FilesNotice::Error(crate::domain::files::file_offer::not_routed_message(&self.peer_id)));
             return;
         };
@@ -2479,7 +2479,7 @@ impl FilesWindow {
                 };
                 let mut stopped = crate::domain::files::folder_sync::stop_syncing(&_dispatch, &remotes, &id).await;
                 if made_here && stopped.is_ok() {
-                    stopped = _dispatch.remove(share_path).await;
+                    stopped = _dispatch.remove(share_path).await.map_err(String::from);
                 }
                 let label = crate::domain::files::person_files::read_own_entity(&_dispatch, &crate::domain::files::person_files::folder_record_path(&_dispatch.local_peer_id(), &id))
                     .await
@@ -2586,7 +2586,7 @@ impl FilesWindow {
     /// Download an app's working file. Read after an await (`read_loaded`: a
     /// chunk may be on disk, not in memory), so the notice lands when it is done.
     #[cfg(target_arch = "wasm32")]
-    fn download_work(&self, writer: crate::adapters::entity::writer_handle::WriterHandle, prefix: String, path: String) {
+    fn download_work(&self, writer: crate::adapters::entity::dispatch_handle::DispatchHandle, prefix: String, path: String) {
         let notice = self.notice.clone();
         let flag = self.watch.flag();
         wasm_bindgen_futures::spawn_local(async move {
@@ -2610,7 +2610,7 @@ impl FilesWindow {
     }
 
     #[cfg(not(target_arch = "wasm32"))]
-    fn download_work(&self, writer: crate::adapters::entity::writer_handle::WriterHandle, prefix: String, path: String) {
+    fn download_work(&self, writer: crate::adapters::entity::dispatch_handle::DispatchHandle, prefix: String, path: String) {
         match crate::domain::apps::workspace::read(&writer, &prefix, &path) {
             Ok(bytes) => self.download(path.rsplit('/').next().unwrap_or(&path), &bytes),
             Err(why) => self.say(FilesNotice::Error(crate::i18n::t(
@@ -2628,7 +2628,7 @@ impl FilesWindow {
 struct PeersFs<'a> {
     peers: &'a Peers,
     peer_id: &'a str,
-    writer: crate::adapters::entity::writer_handle::WriterHandle,
+    writer: crate::adapters::entity::dispatch_handle::DispatchHandle,
 }
 
 impl crate::domain::apps::app_fs::FsTree for PeersFs<'_> {
@@ -2639,10 +2639,10 @@ impl crate::domain::apps::app_fs::FsTree for PeersFs<'_> {
         self.peers.tree_listing(self.peer_id, prefix).into_iter().map(|e| e.path).collect()
     }
     fn put_detached(&self, path: String, entity: Entity) {
-        WriterExt::put_detached(&self.writer, path, entity)
+        DispatchExt::put_detached(&self.writer, path, entity)
     }
     fn remove_detached(&self, path: String) {
-        WriterExt::remove_detached(&self.writer, path)
+        DispatchExt::remove_detached(&self.writer, path)
     }
     fn remove_over(&self, path: String, expected: entity_hash::Hash) -> crate::domain::apps::app_fs::CreateFuture {
         crate::domain::apps::app_fs::FsTree::remove_over(&self.writer, path, expected)
@@ -2780,7 +2780,7 @@ fn folder_share_effect(verb: &str, grantee: &str) -> (Vec<String>, crate::shell:
 /// SET over the audience as it is now, never over the one first read.
 #[allow(clippy::too_many_arguments)] // each argument is a distinct fact the caller already holds; a params struct would be built once and destructured once
 pub(crate) async fn apply_folder_share(
-    writer: &crate::adapters::entity::writer_handle::WriterHandle,
+    writer: &crate::adapters::entity::dispatch_handle::DispatchHandle,
     peer_id: &str,
     folder_id: &str,
     label: &str,
@@ -3072,7 +3072,7 @@ impl WindowView for FilesWindow {
             },
             DOWNLOAD_WORK_EVENT => {
                 if let Some(FileRef::Work { key, path }) = FileRef::decode(value) {
-                    let Some(writer) = peers.writer_handle_for(&self.peer_id) else { return };
+                    let Some(writer) = peers.dispatch_handle(&self.peer_id) else { return };
                     let prefix = crate::app_paths::app_workspace_prefix(crate::app_paths::APP_ID, &self.peer_id, &key);
                     self.download_work(writer, prefix, path);
                 }
@@ -3617,7 +3617,7 @@ mod tests {
         let peers = Peers::new_direct();
         let pid = peers.primary_peer_id().to_string();
         let trip = seed_person_folder(&peers, &pid, "Trip", &[("a.txt", b"a"), ("b.txt", b"b")]);
-        let writer = peers.writer_handle_for(&pid).unwrap();
+        let writer = peers.dispatch_handle(&pid).unwrap();
         let grant = Grant { handle: "h1".into(), folder: trip.clone(), root: "a.txt".into(), kind: Kind::File, mode: Mode::Write, granted_at: 1 };
         writer.put_detached(grant_path(&pid, "pub-gone", "h1"), grant.to_entity().unwrap());
         let mut w = FilesWindow::new(1, pid.clone());
@@ -4021,7 +4021,7 @@ mod tests {
     async fn sharing_a_folder_appends_to_the_audience_and_an_UNREADABLE_read_writes_nothing() {
         let peers = Peers::new_direct();
         let pid = peers.primary_peer_id().to_string();
-        let writer = peers.writer_handle_for(&pid).expect("a local writer");
+        let writer = peers.dispatch_handle(&pid).expect("a local writer");
         let id = seed_person_folder(&peers, &pid, "Holiday", &[("a.txt", b"a")]);
         let share_path = |share: &crate::domain::share::Share| {
             app_paths::share_path(APP_ID, &pid, &share.id())
@@ -4092,7 +4092,7 @@ mod tests {
     async fn two_adds_at_once_keep_both_members() {
         let peers = Peers::new_direct();
         let pid = peers.primary_peer_id().to_string();
-        let writer = peers.writer_handle_for(&pid).expect("a local writer");
+        let writer = peers.dispatch_handle(&pid).expect("a local writer");
         let id = seed_person_folder(&peers, &pid, "Holiday", &[]);
         apply_folder_share(&writer, &pid, &id, "Holiday", "add", "2KPeerA", Ok(None), 10).await;
         tokio::time::sleep(std::time::Duration::from_millis(20)).await;
@@ -4166,7 +4166,7 @@ mod tests {
     async fn a_role_moves_one_person_and_their_member_record_follows() {
         let peers = Peers::new_direct();
         let pid = peers.primary_peer_id().to_string();
-        let writer = peers.writer_handle_for(&pid).expect("a local writer");
+        let writer = peers.dispatch_handle(&pid).expect("a local writer");
         let id = seed_person_folder(&peers, &pid, "Work", &[]);
         let find = || {
             crate::domain::share::read_own_shares(&peers, &pid)
@@ -4235,7 +4235,7 @@ mod tests {
             crate::domain::files::person_files::Folder::labelled("Trip").to_entity().unwrap(),
         );
         let ours = seed_person_folder(&peers, &pid, "Work", &[]);
-        let writer = peers.writer_handle_for(&pid).expect("a local writer");
+        let writer = peers.dispatch_handle(&pid).expect("a local writer");
         apply_folder_share(&writer, &pid, &ours, "Work", "add-edit", "2KPeerA", Ok(None), 10).await;
         tokio::time::sleep(std::time::Duration::from_millis(20)).await;
 
@@ -4259,7 +4259,7 @@ mod tests {
     async fn stopping_with_the_last_person_withdraws_the_whole_row() {
         let peers = Peers::new_direct();
         let pid = peers.primary_peer_id().to_string();
-        let writer = peers.writer_handle_for(&pid).expect("a local writer");
+        let writer = peers.dispatch_handle(&pid).expect("a local writer");
         let id = seed_person_folder(&peers, &pid, "Work", &[]);
         let find = || {
             crate::domain::share::read_own_shares(&peers, &pid)
@@ -4350,7 +4350,7 @@ mod tests {
     async fn the_share_picker_and_the_shared_with_list_are_disjoint_by_construction() {
         let peers = Peers::new_direct();
         let pid = peers.primary_peer_id().to_string();
-        let writer = peers.writer_handle_for(&pid).expect("a local writer");
+        let writer = peers.dispatch_handle(&pid).expect("a local writer");
         let id = seed_person_folder(&peers, &pid, "Holiday", &[]);
         // Two remembered peers, through the product's own writer.
         let connections = crate::adapters::connectivity::connections::ConnectionsWriter::new(&peers);
@@ -4538,7 +4538,7 @@ mod tests {
         );
         // …and a save's source is read with an await when the archive is built
         // (a large one is on disk), to the save's own state.
-        let writer = peers.writer_handle_for(&pid).unwrap();
+        let writer = peers.dispatch_handle(&pid).unwrap();
         let ExportSource::Save { path } = &plan[0].2 else { panic!("not a save source") };
         let read = writer.load_at(path).await.unwrap().expect("the save reads back");
         assert_eq!(AppSave::from_entity(&read).state, "{\"a\":1}");

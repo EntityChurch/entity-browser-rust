@@ -35,7 +35,7 @@ use crate::app_paths::{self, APP_ID};
 use crate::adapters::entity::peers::Rewrite;
 use entity_entity::Entity;
 #[cfg(test)] // used only by this file's tests, through `use super::*`
-use crate::adapters::entity::writer_handle::WriterExt;
+use crate::adapters::entity::dispatch_ext::DispatchExt;
 
 /// Entity type of one added publisher — host-private (§2.6).
 pub const APP_SOURCE_TYPE: &str = "app/entity-browser/app-source"; // i18n-ignore — a type tag
@@ -170,7 +170,7 @@ mod tests {
         let me = peers.primary_peer_id().to_string();
         let theirs = AddedSource { publisher: "2KPubA".into(), since: 1, via: Some("theirs.example".into()) };
         let landed = theirs.to_entity().unwrap();
-        let other = peers.writer_handle_for(&me).unwrap();
+        let other = peers.dispatch_handle(&me).unwrap();
         let raced = crate::adapters::entity::peers::race::between_read_and_write(move |path| other.put_detached(path.to_string(), landed));
 
         let outcome = add(&peers.folder_peer(&me), "2KPubA", 7, Some("games.example"));

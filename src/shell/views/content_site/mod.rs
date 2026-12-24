@@ -36,7 +36,7 @@ pub struct ContentSiteWindow {
     model: ContentSiteModel,
     watch: WindowWatch,
     /// Pointer assets' closures, read ahead of the render (B-153 P2c).
-    warm: crate::adapters::entity::writer_handle::WarmClosures,
+    warm: crate::adapters::entity::dispatch_ext::WarmClosures,
 }
 
 impl ContentSiteWindow {
@@ -47,7 +47,7 @@ impl ContentSiteWindow {
             peer_id,
             model,
             watch: WindowWatch::new(),
-            warm: crate::adapters::entity::writer_handle::WarmClosures::new(),
+            warm: crate::adapters::entity::dispatch_ext::WarmClosures::new(),
         }
     }
 

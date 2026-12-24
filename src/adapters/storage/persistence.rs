@@ -67,26 +67,25 @@ mod native {
     use super::*;
     use std::path::{Path, PathBuf};
 
-    /// Resolve the configuration root. Honors `ENTITY_DATA_DIR` so
-    /// tests and ops can redirect without touching `$HOME`.
-    fn data_root() -> PathBuf {
-        if let Ok(env) = std::env::var("ENTITY_DATA_DIR") {
-            if !env.is_empty() {
-                return PathBuf::from(env);
-            }
-        }
-        dirs::home_dir()
-            .unwrap_or_else(|| PathBuf::from("."))
-            .join(".entity")
+    use entity_sdk::peer_folders::{self, Owner, PeerFolders};
+
+    /// ⭐ **The layout is the SDK's** (`entity_sdk::peer_folders`, `-09-h` step 2, A7): the root
+    /// (`ENTITY_DATA_DIR`, else `~/.entity`, read per call so tests and ops can redirect), the name
+    /// rule, collision and ownership. What is this arm's: its marker, `mode`, and the `keys/`
+    /// migration.
+    fn folders() -> PeerFolders {
+        PeerFolders::resolve(None)
     }
 
-    fn peers_dir() -> PathBuf {
-        let dir = data_root().join("peers");
-        if !dir.exists() {
-            std::fs::create_dir_all(&dir).ok();
-        }
-        dir
+    fn data_root() -> PathBuf {
+        folders().root().to_path_buf()
     }
+
+    /// The `managed_by` this arm stamps on the folders it creates, and the only folders it lists,
+    /// adopts or deletes. ⛔ **Not the desktop peer's `"tauri"`**: those are B's to run, and one
+    /// identity run twice is what `B-203`'s folder lock refuses. Until A7 this arm stamped nothing
+    /// and deleted any folder whose keypair matched, another tool's included.
+    const MANAGED_BY_PAGE: &str = "entity-browser";
 
     fn legacy_keys_dir() -> PathBuf {
         data_root().join("keys")
@@ -167,100 +166,6 @@ mod native {
         kp
     }
 
-    /// Sanitize a label or peer-id prefix into a filesystem-safe alias.
-    /// Lowercases ASCII alnum/`-`/`_`, drops everything else, caps at 32.
-    fn sanitize_name(raw: &str) -> String {
-        let cleaned: String = raw
-            .chars()
-            .filter_map(|c| {
-                if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
-                    Some(c.to_ascii_lowercase())
-                } else if c.is_whitespace() {
-                    Some('-')
-                } else {
-                    None
-                }
-            })
-            .collect();
-        let trimmed = cleaned.trim_matches(|c: char| c == '-' || c == '_').to_string();
-        if trimmed.is_empty() {
-            "peer".to_string()
-        } else {
-            trimmed.chars().take(32).collect()
-        }
-    }
-
-    /// Synthesize a unique directory name. `name = sanitize(label).unwrap_or(peer_id_prefix)`,
-    /// suffixed with `-N` if a peer dir already exists for a different peer-id.
-    fn synthesize_name(peer_id: &str, label: Option<&str>) -> String {
-        let base = match label {
-            Some(s) if !s.is_empty() => sanitize_name(s),
-            _ => sanitize_name(&peer_id[..peer_id.len().min(8)]),
-        };
-        let dir = peers_dir();
-        // Bare base is fine if the dir doesn't exist or already houses this peer.
-        if name_matches_or_free(&dir, &base, peer_id) {
-            return base;
-        }
-        for i in 2.. {
-            let candidate = format!("{}-{}", base, i);
-            if name_matches_or_free(&dir, &candidate, peer_id) {
-                return candidate;
-            }
-            if i > 100 {
-                // Defensive cap — extremely unlikely to fire.
-                return format!("{}-{}", base, peer_id);
-            }
-        }
-        unreachable!()
-    }
-
-    /// True if `peers/{name}/` is either absent or already holds a
-    /// keypair belonging to `expected_peer_id` (same peer, OK to reuse).
-    fn name_matches_or_free(parent: &Path, name: &str, expected_peer_id: &str) -> bool {
-        let dir = parent.join(name);
-        if !dir.exists() {
-            return true;
-        }
-        let kp_path = dir.join("keypair");
-        match Keypair::load_from_file(&kp_path) {
-            Ok(kp) => kp.peer_id().to_string() == expected_peer_id,
-            Err(_) => false,
-        }
-    }
-
-    /// Find an existing peers/{name}/ directory for the given peer-id.
-    fn find_peer_dir_by_id(peer_id: &str) -> Option<PathBuf> {
-        let dir = peers_dir();
-        let entries = std::fs::read_dir(&dir).ok()?;
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if !path.is_dir() {
-                continue;
-            }
-            let kp_path = path.join("keypair");
-            if let Ok(kp) = Keypair::load_from_file(&kp_path) {
-                if kp.peer_id().to_string() == peer_id {
-                    return Some(path);
-                }
-            }
-        }
-        None
-    }
-
-    fn write_config(dir: &Path, label: Option<&str>, mode: PeerMode) {
-        let body = format!(
-            "# entity-browser peer configuration\n\
-             # Spec: GUIDE-PERSISTENCE.md §1\n\
-             storage_backend = \"sqlite\"\n\
-             mode = \"{}\"\n\
-             {}\n",
-            mode.persist_key(),
-            label.map(|l| format!("label = \"{}\"", l.replace('"', "\\\""))).unwrap_or_default(),
-        );
-        let _ = std::fs::write(dir.join("config.toml"), body);
-    }
-
     /// Parsed `config.toml` — only the fields this app reads today.
     /// Unknown keys are ignored so future spec additions don't break us.
     struct PeerConfigFile {
@@ -280,34 +185,27 @@ mod native {
     }
 
     fn read_config(dir: &Path) -> PeerConfigFile {
-        let body = match std::fs::read_to_string(dir.join("config.toml")) {
-            Ok(s) => s,
-            Err(_) => return PeerConfigFile::default(),
-        };
-        let table = match body.parse::<toml::Table>() {
-            Ok(t) => t,
-            Err(e) => {
-                tracing::warn!(dir = ?dir, error = %e, "config.toml: parse failed; using defaults");
-                return PeerConfigFile::default();
-            }
+        let Some(table) = peer_folders::read_config(dir) else {
+            return PeerConfigFile::default();
         };
         PeerConfigFile {
-            storage_backend: table
-                .get("storage_backend")
-                .and_then(|v| v.as_str())
-                .unwrap_or("sqlite")
-                .to_string(),
-            label: table
-                .get("label")
-                .and_then(|v| v.as_str())
-                .map(String::from)
-                .filter(|s| !s.is_empty()),
+            storage_backend: peer_folders::storage_backend(Some(&table)).to_string(),
+            label: peer_folders::label(Some(&table)),
             mode: table
                 .get("mode")
                 .and_then(|v| v.as_str())
                 .and_then(PeerMode::from_persist_key)
                 .unwrap_or(PeerMode::Frontend),
         }
+    }
+
+    /// Create a peer's folder (the SDK's layout and marker) and record its `mode`.
+    fn create(keypair: &Keypair, label: Option<&str>, mode: PeerMode) -> std::io::Result<PathBuf> {
+        let dir = folders().create(keypair, label, Some(MANAGED_BY_PAGE))?;
+        peer_folders::update_config(&dir, |t| {
+            t.insert("mode".into(), peer_folders::Value::String(mode.persist_key().into()));
+        })?;
+        Ok(dir)
     }
 
     /// Default-mode save (Frontend). Kept for callers that don't care
@@ -330,18 +228,12 @@ mod native {
             peer_id_arg, peer_id,
             "save_peer_with_mode: passed peer_id must match the keypair-derived id"
         );
-        let name = synthesize_name(&peer_id, label);
-        let dir = peers_dir().join(&name);
-        if let Err(e) = std::fs::create_dir_all(&dir) {
-            tracing::error!(peer_id = %peer_id, error = %e, "failed to create peer dir");
-            return;
+        match create(keypair, label, mode) {
+            Ok(dir) => {
+                tracing::info!(peer_id = %peer_id, mode = %mode.persist_key(), "peer saved to {:?}", dir)
+            }
+            Err(e) => tracing::error!(peer_id = %peer_id, error = %e, "failed to save the peer's folder"),
         }
-        if let Err(e) = keypair.save_to_file(&dir.join("keypair")) {
-            tracing::error!(peer_id = %peer_id, error = %e, "failed to save keypair");
-            return;
-        }
-        write_config(&dir, label, mode);
-        tracing::info!(peer_id = %peer_id, name = %name, mode = %mode.persist_key(), "peer saved to {:?}", dir);
     }
 
     pub fn load_all_peers() -> Vec<PersistedPeer> {
@@ -372,53 +264,29 @@ mod native {
         // the new spec layout before reading.
         migrate_legacy_layout_if_needed();
 
-        let dir = peers_dir();
-        let mut peers = Vec::new();
-        let entries = match std::fs::read_dir(&dir) {
-            Ok(e) => e,
-            Err(_) => return peers,
-        };
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if !path.is_dir() {
-                continue;
-            }
-            let kp_path = path.join("keypair");
-            let keypair = match Keypair::load_from_file(&kp_path) {
-                Ok(kp) => kp,
-                Err(e) => {
-                    tracing::warn!(path = ?path, error = %e, "skipping peer dir without valid keypair");
-                    continue;
+        let store = folders();
+        let peers: Vec<PersistedPeerEntry> = store
+            .list(Owner::Marked(MANAGED_BY_PAGE))
+            .into_iter()
+            .map(|folder| {
+                let cfg = read_config(&folder.dir);
+                let sqlite_path = (cfg.storage_backend == "sqlite").then(|| folder.dir.join(peer_folders::STORE));
+                PersistedPeerEntry {
+                    persisted: PersistedPeer { keypair: folder.keypair, label: cfg.label, sqlite_path },
+                    mode: cfg.mode,
                 }
-            };
-            let cfg = read_config(&path);
-            let sqlite_path = if cfg.storage_backend == "sqlite" {
-                Some(path.join("store.db"))
-            } else {
-                None
-            };
-            peers.push(PersistedPeerEntry {
-                persisted: PersistedPeer {
-                    keypair,
-                    label: cfg.label,
-                    sqlite_path,
-                },
-                mode: cfg.mode,
-            });
-        }
-        tracing::info!(count = peers.len(), "loaded persisted peer entries from {:?}", dir);
+            })
+            .collect();
+        tracing::info!(count = peers.len(), "loaded persisted peer entries from {:?}", store.peers_dir());
         peers
     }
 
+    /// Delete this arm's folder for `peer_id`; a folder another tool marked (or nobody did) is left.
     pub fn delete_peer(peer_id: &str) {
-        if let Some(dir) = find_peer_dir_by_id(peer_id) {
-            if let Err(e) = std::fs::remove_dir_all(&dir) {
-                tracing::warn!(peer_id = %peer_id, error = %e, "failed to remove peer dir");
-            } else {
-                tracing::info!(peer_id = %peer_id, "deleted persisted peer at {:?}", dir);
-            }
-        } else {
-            tracing::debug!(peer_id = %peer_id, "delete_peer: no dir found (already gone?)");
+        match folders().delete(peer_id, MANAGED_BY_PAGE) {
+            Ok(true) => tracing::info!(peer_id = %peer_id, "deleted persisted peer"),
+            Ok(false) => tracing::debug!(peer_id = %peer_id, "delete_peer: no folder of ours (already gone?)"),
+            Err(e) => tracing::warn!(peer_id = %peer_id, error = %e, "failed to remove peer dir"),
         }
     }
 
@@ -452,25 +320,18 @@ mod native {
                 Err(_) => continue,
             };
             let pid = keypair.peer_id().to_string();
-            // Already migrated? Skip.
-            if find_peer_dir_by_id(&pid).is_some() {
+            // Already present anywhere in the store (ours or not)? Skip.
+            if folders().find(&pid, Owner::Any).is_some() {
                 continue;
             }
             // Pull legacy label sidecar.
             let label = std::fs::read_to_string(legacy.join(format!("{}.meta", pid)))
                 .ok()
                 .filter(|s| !s.is_empty());
-            let name = synthesize_name(&pid, label.as_deref());
-            let target_dir = peers_dir().join(&name);
-            if let Err(e) = std::fs::create_dir_all(&target_dir) {
-                tracing::warn!(peer_id = %pid, error = %e, "migrate: mkdir failed");
+            if let Err(e) = create(&keypair, label.as_deref(), PeerMode::Frontend) {
+                tracing::warn!(peer_id = %pid, error = %e, "migrate: failed");
                 continue;
             }
-            if let Err(e) = keypair.save_to_file(&target_dir.join("keypair")) {
-                tracing::warn!(peer_id = %pid, error = %e, "migrate: save keypair failed");
-                continue;
-            }
-            write_config(&target_dir, label.as_deref(), PeerMode::Frontend);
             migrated += 1;
         }
         if migrated > 0 {
@@ -1309,7 +1170,7 @@ mod tests {
         kp.save_to_file(&dir.join("keypair")).unwrap();
         std::fs::write(
             dir.join("config.toml"),
-            "storage_backend = \"sqlite\"\nlabel = \"Legacy\"\n",
+            "storage_backend = \"sqlite\"\nlabel = \"Legacy\"\nmanaged_by = \"entity-browser\"\n",
         )
         .unwrap();
 
@@ -1335,6 +1196,31 @@ mod tests {
 
         delete_peer(&pid);
         assert_eq!(load_all_peers().len(), 0);
+
+        std::env::remove_var("ENTITY_DATA_DIR");
+    }
+
+    /// ⭐ **A7: this arm deletes and adopts only its own folders.** The store is the machine's
+    /// (`GUIDE-PERSISTENCE` §1.1); a folder the desktop peer or the CLI keeps, holding the same
+    /// identity, is neither loaded nor removed. Until A7 both happened, by keypair id alone.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_folder_another_tool_keeps_is_neither_adopted_nor_deleted() {
+        let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let tmp = tempfile::tempdir().unwrap();
+        std::env::set_var("ENTITY_DATA_DIR", tmp.path());
+
+        let kp = Keypair::generate();
+        let pid = kp.peer_id().to_string();
+        let foreign = tmp.path().join("peers").join("desktop");
+        std::fs::create_dir_all(&foreign).unwrap();
+        kp.save_to_file(&foreign.join("keypair")).unwrap();
+        std::fs::write(foreign.join("config.toml"), "storage_backend = \"sqlite\"\nmanaged_by = \"tauri\"\n")
+            .unwrap();
+
+        assert_eq!(load_all_peers().len(), 0, "another tool's identity must not be adopted");
+        delete_peer(&pid);
+        assert!(foreign.join("keypair").exists(), "another tool's folder must survive a delete");
 
         std::env::remove_var("ENTITY_DATA_DIR");
     }

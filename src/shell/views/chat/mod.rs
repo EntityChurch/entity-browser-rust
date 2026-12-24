@@ -5,12 +5,16 @@
 //! entity shapes, the `app/chat/` path convention, and the §1.4 **union read**
 //! (`load_messages` merges every participant's messages, `subscription_prefixes`
 //! drives one watch per participant); and the **window** — compose, send, live
-//! list. Still ahead (the delivery slice): populating other participants' cached
-//! copies — subscription over INBOX/RELAY, then the live P2P upgrade over the
-//! §6.5 WebRTC floor. Until then the shipped surface binds only the single-peer
-//! default self-conversation.
+//! list.
+//!
+//! ⭐ **The window only asks** (`B-294`, `DESIGN-2026-12-10-e` S3). The other members' messages arrive
+//! by the conversation kind's pass, which the peer's duty runs on every host whatever window is open
+//! (`entity_sdk_chat::kept`), brought forward by the kind's doorbell when a member writes
+//! (`entity_sdk_chat::doorbell`). The window raises the conversation's subjects when it is opened
+//! (`Trigger::Need`) and when a message is sent (`Trigger::Person`), and holds no delivery of its own,
+//! on either arm: since worker protocol v21 (S4) the doorbell's remote subscribe crosses the worker
+//! boundary too, and the 5 Hz poll that lived in `delivery.rs` is gone.
 
-pub mod delivery;
 pub mod model;
 pub mod output;
 pub mod view_state;
@@ -23,7 +27,6 @@ use crate::adapters::entity::peers::Peers;
 use crate::shell::windowing::window::{WindowId, WindowType, WindowView};
 
 use crate::adapters::entity::window_watch::WindowWatch;
-use delivery::ChatDelivery;
 use model::ChatModel;
 
 pub struct ChatWindow {
@@ -32,10 +35,6 @@ pub struct ChatWindow {
     // Used only on the WASM render path; native sees it via handle_action/tests.
     model: ChatModel,
     watch: WindowWatch,
-    /// Cross-peer delivery for a bound conversation. `None` while the window
-    /// shows the default single-peer `self` conversation; `Some` once bound to a
-    /// 1:1 with another peer (drives subscribe/fetch/cache; `tick` pumps it).
-    delivery: Option<ChatDelivery>,
     /// Which conversation is open, as stored (`B-266`): written on every bind
     /// and leave, read back at construction and by the durable hydration.
     view: std::sync::Arc<std::sync::Mutex<view_state::ChatViewState>>,
@@ -53,7 +52,6 @@ impl ChatWindow {
             peer_id: peer_id.clone(),
             model: ChatModel::new(peer_id),
             watch: WindowWatch::new(),
-            delivery: None,
             view: Default::default(),
             hydrated: Default::default(),
             restore: Default::default(),
@@ -111,8 +109,16 @@ impl ChatWindow {
 
     /// The peer this window is bound to, if any.
     fn bound_to(&self) -> Option<&str> {
-        self.delivery.as_ref()?;
         self.model.participants().iter().map(String::as_str).find(|p| *p != self.peer_id)
+    }
+
+    /// ⭐ **Ask the duty for a pass over every other member's side of the open conversation**, now
+    /// (`peer_duties::raise`): the window's whole part in delivery.
+    fn ask(&self, trigger: entity_sdk::exchange::Trigger) {
+        let conversation = self.model.conversation_id();
+        for other in self.model.participants().iter().filter(|p| **p != self.peer_id) {
+            crate::domain::peer_duties::raise(&self.peer_id, entity_sdk_chat::kept::conversation_subject(conversation, other), trigger);
+        }
     }
 
     /// Apply a stored conversation the read produced: bind it, or go back to
@@ -120,7 +126,7 @@ impl ChatWindow {
     fn apply_restore(&mut self, peers: &Peers) {
         let Some(with) = self.restore.lock().unwrap().take() else { return };
         if with.is_empty() {
-            if self.delivery.is_some() {
+            if self.bound_to().is_some() {
                 self.unbind();
             }
             return;
@@ -135,19 +141,14 @@ impl ChatWindow {
         // overlap and the chat stays silent. ONE window, as for any drop — not a
         // standing retry (B-272; found by the 12-03 (i) review).
         self.arm_others();
-        #[cfg(target_arch = "wasm32")]
-        if let Some(delivery) = &self.delivery {
-            delivery.start(peers);
-        }
     }
 
     /// Rebind the window to the well-known 1:1 conversation with `other`: swap
     /// the model to the two-participant union, subscribe the window's watch to
-    /// both participants' prefixes (so render reads them and wakes on a delivered
-    /// write), and install a fresh [`ChatDelivery`]. Returns the participant list
-    /// so the caller can kick off delivery. Shared by the wasm action path and
-    /// the awaitable test path.
-    fn bind_one_to_one(&mut self, peers: &Peers, other: &str) -> Vec<String> {
+    /// both participants' prefixes (so render reads them and wakes on a held
+    /// write), and ask the duty for the other member's side ([`Self::ask`]).
+    /// Returns the participant list.
+    pub(crate) fn bind_one_to_one(&mut self, peers: &Peers, other: &str) -> Vec<String> {
         let conversation_id = model::wellknown_one_to_one_id(&self.peer_id, other);
         let participants = vec![self.peer_id.clone(), other.to_string()];
         // ⭐⭐ **Talking to somebody grants them read of our side of the room**
@@ -163,8 +164,8 @@ impl ChatWindow {
         //
         // ⚠ **`bind` is the authoring moment, not `send`.** A person who opens a
         // conversation and types nothing has still said *I am talking to you*,
-        // and the other side's delivery pipeline starts polling and subscribing
-        // at bind, not at the first message.
+        // and the other side's duty starts asking for our side (its doorbell
+        // subscribes under this share) at bind, not at the first message.
         //
         // ⛔ **Once per conversation** (`B-193` R7). It re-published on every
         // bind, so a share the person took back in Sharing came back the next
@@ -176,10 +177,10 @@ impl ChatWindow {
         // **authenticate** time, so a peer connected before this write needs a
         // re-handshake. That is a product behaviour, not a test artefact —
         // `B-104`.
-        if let Some(writer) = peers.writer_handle_for(&self.peer_id) {
+        if let Some(writer) = peers.dispatch_handle(&self.peer_id) {
             let (owner, room, other) = (self.peer_id.clone(), conversation_id.clone(), other.to_string());
             let now = crate::domain::share::now_epoch_ms();
-            crate::adapters::entity::writer_handle::fence::spawn_tracked(
+            crate::adapters::entity::dispatch_ext::fence::spawn_tracked(
                 crate::domain::share::conversation::apply_default(writer, owner, room, other, now),
             );
         }
@@ -194,11 +195,9 @@ impl ChatWindow {
         for prefix in self.model.subscription_prefixes() {
             peers.watch_prefix(&mut self.watch, &self.peer_id, prefix);
         }
-        self.delivery = Some(ChatDelivery::new(
-            self.peer_id.clone(),
-            conversation_id,
-            participants.clone(),
-        ));
+        // Opening the conversation is a need: its pass may dial (the keep record this bind writes is a
+        // declaration change too, which runs its own; a raise before the keep exists is dropped).
+        self.ask(entity_sdk::exchange::Trigger::Need);
         self.watch.mark_dirty();
         participants
     }
@@ -227,19 +226,7 @@ impl ChatWindow {
     /// not have, and inventing one to save a repaint is the wrong trade.
     fn unbind(&mut self) {
         self.model = ChatModel::new(self.peer_id.clone());
-        self.delivery = None;
         self.watch.mark_dirty();
-    }
-
-    /// Bind + await delivery subscription — the awaitable form used by tests and
-    /// any non-frame-loop caller. (The live window binds via `ChatStartWith`,
-    /// which spawns the subscribe off the frame loop.)
-    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
-    pub async fn bind_and_subscribe(&mut self, peers: &Peers, other: &str) {
-        self.bind_one_to_one(peers, other);
-        if let Some(delivery) = &self.delivery {
-            delivery.subscribe(peers).await;
-        }
     }
 
     /// The current render projection (message list + `mine` flags + conversation
@@ -332,10 +319,7 @@ impl WindowView for ChatWindow {
     /// a 1:1 is the deliberate user act that makes the relationship worth
     /// keeping alive across a drop.
     fn maintained_remotes(&self) -> Vec<String> {
-        match &self.delivery {
-            Some(d) => d.remotes().to_vec(),
-            None => Vec::new(),
-        }
+        self.model.participants().iter().filter(|p| **p != self.peer_id).cloned().collect()
     }
 
     fn watch(&self) -> &WindowWatch {
@@ -358,20 +342,16 @@ impl WindowView for ChatWindow {
                 // (`reach_window`, B-272). A restored conversation gets one
                 // window at restore (a reload is a drop), and nothing after.
                 self.arm_others();
+                // The person acted: a pass over their side now, which may dial.
+                if self.bound_to().is_some() {
+                    self.ask(entity_sdk::exchange::Trigger::Person);
+                }
             }
             // Bind a 1:1 with the picked peer and start pulling their messages.
             Action::ChatStartWith { window_id, peer_id } if *window_id == self.window_id => {
                 self.bind_one_to_one(peers, peer_id);
                 self.persist(peers, peer_id);
                 self.arm_others();
-                // Start reactive delivery off the frame loop (Direct arm; can't
-                // await here). `tick` pumps the pipeline each frame — and its
-                // poll is what carries delivery on the Worker arm, where
-                // subscribe is unavailable.
-                #[cfg(target_arch = "wasm32")]
-                if let Some(delivery) = &self.delivery {
-                    delivery.start(peers);
-                }
             }
             // Back to the picker. Binding used to be one-way — this window could
             // talk to exactly one peer for the rest of its life.
@@ -380,11 +360,11 @@ impl WindowView for ChatWindow {
                 self.persist(peers, "");
             }
             Action::ChatShareAgain { window_id } if *window_id == self.window_id => {
-                let Some(writer) = peers.writer_handle_for(&self.peer_id) else { return };
+                let Some(writer) = peers.dispatch_handle(&self.peer_id) else { return };
                 let me = self.peer_id.clone();
                 let room = self.model.conversation_id().to_string();
                 for other in self.model.participants().iter().filter(|p| **p != me) {
-                    crate::adapters::entity::writer_handle::fence::spawn_tracked(crate::domain::share::conversation::publish(
+                    crate::adapters::entity::dispatch_ext::fence::spawn_tracked(crate::domain::share::conversation::publish(
                         writer.clone(),
                         me.clone(),
                         room.clone(),
@@ -399,11 +379,6 @@ impl WindowView for ChatWindow {
 
     fn tick(&mut self, peers: &Peers) {
         self.apply_restore(peers);
-        // Drain the delivery pipeline: spawn fetches for newly-notified messages,
-        // cache completed ones into our store (which wakes render via the watch).
-        if let Some(delivery) = &mut self.delivery {
-            delivery.pump(peers);
-        }
     }
 
     /// `B-270`: audited 12-05 (c) — no closure in its render reads or writes an
@@ -514,7 +489,7 @@ mod window_tests {
         let dials = crate::adapters::connectivity::dial_markers::DialMarkers::new();
 
         let mut win = ChatWindow::new(7, pid.clone());
-        win.bind_and_subscribe(&peers, &other).await;
+        win.bind_one_to_one(&peers, &other);
         assert!(win.render_output(&peers, &dials).bound);
         assert_eq!(win.maintained_remotes(), vec![other.clone()]);
 
@@ -530,7 +505,7 @@ mod window_tests {
         );
 
         // A leave meant for another window must not unbind this one.
-        win.bind_and_subscribe(&peers, &other).await;
+        win.bind_one_to_one(&peers, &other);
         win.handle_action(&Action::ChatLeave { window_id: 999 }, &peers);
         assert!(win.render_output(&peers, &dials).bound);
     }
@@ -547,7 +522,7 @@ mod window_tests {
         let dials = crate::adapters::connectivity::dial_markers::DialMarkers::new();
 
         let mut win = ChatWindow::new(7, pid.clone());
-        win.bind_and_subscribe(&peers, &alice).await;
+        win.bind_one_to_one(&peers, &alice);
         win.handle_action(&Action::ChatSend { window_id: 7, body: "for alice".into() }, &peers);
         tokio::time::sleep(std::time::Duration::from_millis(30)).await;
         let with_alice = win.render_output(&peers, &dials).conversation_id;
@@ -555,7 +530,7 @@ mod window_tests {
         // Leave, then start with somebody else — the flow the missing button
         // made impossible without opening a second window.
         win.handle_action(&Action::ChatLeave { window_id: 7 }, &peers);
-        win.bind_and_subscribe(&peers, &bob).await;
+        win.bind_one_to_one(&peers, &bob);
         let out = win.render_output(&peers, &dials);
         assert_ne!(out.conversation_id, with_alice, "a different pair, a different conversation");
         assert!(
@@ -566,7 +541,7 @@ mod window_tests {
 
         // ...and going back finds the history where it was left.
         win.handle_action(&Action::ChatLeave { window_id: 7 }, &peers);
-        win.bind_and_subscribe(&peers, &alice).await;
+        win.bind_one_to_one(&peers, &alice);
         let out = win.render_output(&peers, &dials);
         assert_eq!(out.conversation_id, with_alice);
         assert_eq!(
@@ -596,7 +571,7 @@ mod window_tests {
         // Bind a 1:1 — now the other participant is what must survive a drop.
         let other = "2KotherPeerIdForTheBoundConversation".to_string();
         let mut win = ChatWindow::new(7, pid.clone());
-        win.bind_and_subscribe(&peers, &other).await;
+        win.bind_one_to_one(&peers, &other);
         assert_eq!(
             win.maintained_remotes(),
             vec![other],

@@ -13,7 +13,7 @@
 //!   tick off a subscription, so it cannot run before the reply was posted.
 //! - **§6.3 the notice's version is the reply's** — both are the blob's hash.
 //!
-//! ⚠ **Direct arm only.** Reads are synchronous over the [`WriterHandle`]'s
+//! ⚠ **Direct arm only.** Reads are synchronous over the [`DispatchHandle`]'s
 //! tree, which the Worker proxy does not have — so on `?worker=1` the host
 //! offers nothing (`init` carries no `x-fs`, §1's *absent*) and the app falls
 //! back to the device, rather than being offered verbs that would all fail.
@@ -30,10 +30,9 @@ use crate::shell::dom::components::{self, ButtonKind};
 use crate::shell::dom::util;
 use crate::i18n::t;
 use crate::domain::files::person_files;
-use crate::adapters::entity::writer_handle::WriterHandle;
 
 pub use crate::domain::apps::app_fs::FsSource;
-use crate::adapters::entity::writer_handle::WriterExt;
+use crate::adapters::entity::dispatch_ext::DispatchExt;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum PickKind {
@@ -93,7 +92,7 @@ struct PickerUi {
 pub struct FsHost {
     me: String,
     source: FsSource,
-    writer: WriterHandle,
+    writer: DispatchHandle,
     dispatch: DispatchHandle,
     /// This peer's store, for "is the change on disk" (`DESIGN-2026-11-16-b` §1b).
     disk: crate::shell::monitor::save_ack::Written,
@@ -176,8 +175,8 @@ impl FsHost {
         frame: &web_sys::HtmlIFrameElement,
         stage: &web_sys::Element,
     ) -> Option<Rc<Self>> {
-        let writer = peers.writer_handle_for(me)?;
-        if !matches!(writer, WriterHandle::Direct(_)) {
+        let writer = peers.dispatch_handle(me)?;
+        if !matches!(writer, DispatchHandle::Direct(_)) {
             tracing::info!(app = %source.app_key, "app fs: worker arm — not offered");
             return None;
         }
@@ -252,7 +251,7 @@ impl FsHost {
         let handle = self.tree_get(&path).and_then(|e| app_fs::open_request_handle(&e))?;
         self.taking.set(true);
         let this = self.clone();
-        crate::adapters::entity::writer_handle::run_local(async move {
+        crate::adapters::entity::dispatch_ext::run_local(async move {
             if let Err(why) = this.dispatch.remove(path).await {
                 tracing::warn!(app = %this.source.app_key, %why, "app fs: an open request was not removed; it may be offered again");
             }
@@ -1140,7 +1139,7 @@ impl FsHost {
         self.close_pick();
         let (this, path) = (self.clone(), app_fs::grant_path(&self.me, &self.source.app_key, &grant.handle));
         let (app_key, kind_s, mode_s) = (self.source.app_key.clone(), kind.as_str(), grant.mode.as_str());
-        crate::adapters::entity::writer_handle::run_local(async move {
+        crate::adapters::entity::dispatch_ext::run_local(async move {
             match this.dispatch.put(path, entity).await {
                 Ok(()) => {
                     set(&msg, "ok", &JsValue::TRUE);
@@ -1149,7 +1148,7 @@ impl FsHost {
                 }
                 Err(why) => {
                     tracing::warn!(app = %app_key, %why, "app fs: the grant was not kept; the pick is refused");
-                    this.refuse(&msg, &Reason::Unavailable(why));
+                    this.refuse(&msg, &Reason::Unavailable(why.to_string()));
                 }
             }
             this.post(&msg, None);

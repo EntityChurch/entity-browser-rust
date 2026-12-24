@@ -31,7 +31,7 @@ mod tests {
             fn get(
                 &self,
                 relative_key: String,
-            ) -> Pin<Box<dyn Future<Output = Result<Option<Entity>, String>>>> {
+            ) -> Pin<Box<dyn Future<Output = Result<Option<Entity>, SourceError>>>> {
                 let found = self.0 .0.get(&relative_key).cloned();
                     let mut polls = 0u32;
                 // Pending twice, then ready — a stand-in for a network round
@@ -82,8 +82,8 @@ mod tests {
             fn get(
                 &self,
                 _relative_key: String,
-            ) -> Pin<Box<dyn Future<Output = Result<Option<Entity>, String>>>> {
-                Box::pin(std::future::ready(Err("origin served 504".to_string())))
+            ) -> Pin<Box<dyn Future<Output = Result<Option<Entity>, SourceError>>>> {
+                Box::pin(std::future::ready(Err("origin served 504".into())))
             }
         }
         assert!(
@@ -213,13 +213,13 @@ mod tests {
             fn get(
                 &self,
                 relative_key: String,
-            ) -> Pin<Box<dyn Future<Output = Result<Option<Entity>, String>>>> {
+            ) -> Pin<Box<dyn Future<Output = Result<Option<Entity>, SourceError>>>> {
                 self.0.get(relative_key)
             }
             fn list(
                 &self,
                 relative_prefix: String,
-            ) -> Pin<Box<dyn Future<Output = Result<Option<Vec<String>>, String>>>> {
+            ) -> Pin<Box<dyn Future<Output = Result<Option<Vec<String>>, SourceError>>>> {
                 let names: Vec<String> = self
                     .0
                      .0

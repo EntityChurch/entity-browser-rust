@@ -8,29 +8,10 @@
 //!   └── b.lock         ← held by the running B: one per folder (`B-203`)
 //! ```
 //!
-//! **Helpers duplicated from `entity-browser-rust/src/persistence.rs`.**
-//!
-//! ⛔⛔ **THE REASON GIVEN HERE WAS FALSE, AND IT JUSTIFIED THIS DUPLICATION**
-//! (corrected 2026-11-26, `DESIGN-2026-11-26-i`). It said *"`src-tauri/` is
-//! excluded from the main workspace so it can't import that module directly."*
-//! **A path dependency works fine** — thirty-three of them reach
-//! `entity-core-rust`, and this crate is itself a workspace member now. Two real
-//! obstacles exist and neither is the `exclude`:
-//!
-//!  1. The app library keeps `mod base/adapters/domain/shell` **private on
-//!     purpose** — *"dead-code analysis in a lib roots at what the lib exports"*,
-//!     so a `pub mod` would silence its wasm32 `deny(dead_code)` floor.
-//!  2. ⭐ **The direction is wrong.** The app library is the **front end**; this
-//!     crate is B. B depending on a front end is the thing the split exists to
-//!     prevent, so even a public item would not make the import right.
-//!
-//! ⇒ **The duplication stands, on the correct reason.** The pure helpers
-//! (data_root, sanitize_name, synthesize_name,
-//! read_config/write_default_config, etc.) match the frontend-side copies
-//! exactly; if they drift, fix in both places. Arch has an open question about
-//! whether name synthesis belongs in `entity-sdk` — **that** is what would
-//! collapse the two copies, by moving them under something both sides already
-//! depend on, which is the only shape of fix available here.
+//! ⭐ **The layout is the SDK's** (`entity_sdk::peer_folders`, `-09-h` step 2, A7): the root, the
+//! name rule, collision, ownership and `config.toml`'s read and write are the code every native host
+//! runs. What is B's here: the `managed_by = "tauri"` marker, the service flags and their defaults,
+//! and the legacy migration.
 //!
 //! Desktop-specific: the legacy migration source is
 //! `~/.entity/backend-peers/{peer_id}` (flat PEM + sidecar `.meta` /
@@ -43,166 +24,30 @@
 use std::path::{Path, PathBuf};
 
 use entity_crypto::Keypair;
+use entity_sdk::peer_folders::{self, Owner, PeerFolders};
 
-// ---------------------------------------------------------------------------
-// Shared pure helpers (mirror src/adapters/storage/persistence.rs exactly)
-// ---------------------------------------------------------------------------
-
-/// Resolve the configuration root. Honors `ENTITY_DATA_DIR` so tests
-/// and ops can redirect without touching `$HOME`.
-fn data_root() -> PathBuf {
-    if let Ok(env) = std::env::var("ENTITY_DATA_DIR") {
-        if !env.is_empty() {
-            return PathBuf::from(env);
-        }
-    }
-    dirs::home_dir()
-        .unwrap_or_else(|| PathBuf::from("."))
-        .join(".entity")
-}
-
-fn peers_dir() -> PathBuf {
-    let dir = data_root().join("peers");
-    if !dir.exists() {
-        std::fs::create_dir_all(&dir).ok();
-    }
-    dir
+/// The store under the data root (`ENTITY_DATA_DIR`, else `~/.entity`), read per call so a test or
+/// an operator can redirect it.
+fn folders() -> PeerFolders {
+    PeerFolders::resolve(None)
 }
 
 fn legacy_backend_peers_dir() -> PathBuf {
-    data_root().join("backend-peers")
-}
-
-/// Sanitize a label or peer-id prefix into a filesystem-safe alias.
-fn sanitize_name(raw: &str) -> String {
-    let cleaned: String = raw
-        .chars()
-        .filter_map(|c| {
-            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
-                Some(c.to_ascii_lowercase())
-            } else if c.is_whitespace() {
-                Some('-')
-            } else {
-                None
-            }
-        })
-        .collect();
-    let trimmed = cleaned.trim_matches(|c: char| c == '-' || c == '_').to_string();
-    if trimmed.is_empty() {
-        "peer".to_string()
-    } else {
-        trimmed.chars().take(32).collect()
-    }
-}
-
-/// Synthesize a unique directory name for a peer.
-fn synthesize_name(peer_id: &str, label: Option<&str>) -> String {
-    let base = match label {
-        Some(s) if !s.is_empty() => sanitize_name(s),
-        _ => sanitize_name(&peer_id[..peer_id.len().min(8)]),
-    };
-    let dir = peers_dir();
-    if name_matches_or_free(&dir, &base, peer_id) {
-        return base;
-    }
-    for i in 2.. {
-        let candidate = format!("{}-{}", base, i);
-        if name_matches_or_free(&dir, &candidate, peer_id) {
-            return candidate;
-        }
-        if i > 100 {
-            return format!("{}-{}", base, peer_id);
-        }
-    }
-    unreachable!()
-}
-
-fn name_matches_or_free(parent: &Path, name: &str, expected_peer_id: &str) -> bool {
-    let dir = parent.join(name);
-    if !dir.exists() {
-        return true;
-    }
-    let kp_path = dir.join("keypair");
-    match Keypair::load_from_file(&kp_path) {
-        Ok(kp) => kp.peer_id().to_string() == expected_peer_id,
-        Err(_) => false,
-    }
+    folders().root().join("backend-peers")
 }
 
 /// Locate a peer directory by id, **restricted to identities Tori manages**.
 ///
-/// Every mutating caller (delete, config toggles) goes through this rather than
-/// [`find_peer_dir_by_id`]. The shared store holds foreign identities, and a
-/// mutation addressed by peer-id alone would happily `remove_dir_all` or
-/// rewrite the `config.toml` of another tool's fixture. Not reachable from the
-/// UI today — the frontend only ever holds managed ids — but the guard belongs
-/// at the lookup, not in each caller's head.
-///
-/// Checking ownership first also makes this cheap: it skips the keypair parse
-/// for every directory that is not ours.
+/// Every mutating caller (delete, config toggles) goes through this. The shared store holds foreign
+/// identities, and a mutation addressed by peer-id alone would happily `remove_dir_all` or rewrite
+/// the `config.toml` of another tool's fixture.
 fn find_managed_peer_dir_by_id(peer_id: &str) -> Option<PathBuf> {
-    let entries = std::fs::read_dir(peers_dir()).ok()?;
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if !path.is_dir() || !is_tauri_managed(&read_config(&path)) {
-            continue;
-        }
-        if let Ok(kp) = Keypair::load_from_file(&path.join("keypair")) {
-            if kp.peer_id().to_string() == peer_id {
-                return Some(path);
-            }
-        }
-    }
-    None
-}
-
-/// Locate a peer directory by id across the **whole** shared store, managed or
-/// not. Used only by the legacy migration, whose question is "does this
-/// identity already exist on disk anywhere" — re-migrating a peer that is
-/// already present under another tool's name would duplicate it.
-fn find_peer_dir_by_id(peer_id: &str) -> Option<PathBuf> {
-    let dir = peers_dir();
-    let entries = std::fs::read_dir(&dir).ok()?;
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if !path.is_dir() {
-            continue;
-        }
-        let kp_path = path.join("keypair");
-        if let Ok(kp) = Keypair::load_from_file(&kp_path) {
-            if kp.peer_id().to_string() == peer_id {
-                return Some(path);
-            }
-        }
-    }
-    None
-}
-
-fn write_default_config(dir: &Path, label: Option<&str>) {
-    let body = format!(
-        "# entity-browser backend peer (Tauri-managed)\n\
-         # Spec: GUIDE-PERSISTENCE.md §1\n\
-         storage_backend = \"sqlite\"\n\
-         managed_by = \"tauri\"\n\
-         {}\n",
-        label.map(|l| format!("label = \"{}\"", l.replace('"', "\\\""))).unwrap_or_default(),
-    );
-    let _ = std::fs::write(dir.join("config.toml"), body);
+    folders().find(peer_id, Owner::Marked(MANAGED_BY_TAURI))
 }
 
 struct PeerConfigFile {
     storage_backend: String,
     label: Option<String>,
-    /// Who owns this identity. `~/.entity/peers/` is the **machine-wide**
-    /// identity store (`GUIDE-PERSISTENCE.md` §1) shared by every entity-core
-    /// tool on the box — the CLI, the conformance harness, sibling repos'
-    /// fixtures. Tori stamps `managed_by = "tauri"` on the ones it creates
-    /// ([`write_default_config`]), and [`is_tauri_managed`] is the only thing
-    /// that decides adoption. **Absent means not ours**, which is the
-    /// fail-closed direction: adopting a foreign identity means holding its
-    /// secret key and, on start, creating a `store.db` inside another tool's
-    /// directory under a key we did not issue.
-    managed_by: Option<String>,
     /// Serve `system/signaling` — act as a §6.5 rendezvous for peers that
     /// reach this listener. **Absent from a readable document means TRUE**
     /// since 2026-09-07; see [`read_config`] for why the default moved and
@@ -245,7 +90,7 @@ struct PeerConfigFile {
 /// choose; a document we could not read is not permission to open a listener,
 /// so this stays fail-closed on all three.
 ///
-/// In practice such a peer is not adopted at all — [`is_tauri_managed`] needs
+/// In practice such a peer is not adopted at all — [`MANAGED_BY_TAURI`] needs
 /// `managed_by`, which an unreadable document also cannot supply — so this is
 /// belt-and-braces. It is written down because the two paths share a function
 /// and the next person to widen a default here should have to notice that.
@@ -254,7 +99,6 @@ impl Default for PeerConfigFile {
         Self {
             storage_backend: "sqlite".into(),
             label: None,
-            managed_by: None,
             signaling_node: false,
             port_mapping: false,
             app_server: false,
@@ -322,35 +166,14 @@ pub const DEFAULT_ENABLED: bool = true;
 /// user who turned either off keeps it off across this change and across
 /// upgrades. Only a document that never mentioned the key adopts the new
 /// default — which is every peer this app has ever created, since
-/// [`write_default_config`] emits neither key.
+/// `peer_folders::create` emits neither key.
 fn read_config(dir: &Path) -> PeerConfigFile {
-    let body = match std::fs::read_to_string(dir.join("config.toml")) {
-        Ok(s) => s,
-        Err(_) => return PeerConfigFile::default(),
-    };
-    let table = match body.parse::<toml::Table>() {
-        Ok(t) => t,
-        Err(e) => {
-            log::warn!("config.toml at {:?}: parse failed ({}); using defaults", dir, e);
-            return PeerConfigFile::default();
-        }
+    let Some(table) = peer_folders::read_config(dir) else {
+        return PeerConfigFile::default();
     };
     PeerConfigFile {
-        storage_backend: table
-            .get("storage_backend")
-            .and_then(|v| v.as_str())
-            .unwrap_or("sqlite")
-            .to_string(),
-        label: table
-            .get("label")
-            .and_then(|v| v.as_str())
-            .map(String::from)
-            .filter(|s| !s.is_empty()),
-        managed_by: table
-            .get("managed_by")
-            .and_then(|v| v.as_str())
-            .map(String::from)
-            .filter(|s| !s.is_empty()),
+        storage_backend: peer_folders::storage_backend(Some(&table)).to_string(),
+        label: peer_folders::label(Some(&table)),
         signaling_node: table
             .get("signaling_node")
             .and_then(|v| v.as_bool())
@@ -414,13 +237,9 @@ fn set_peer_flag(peer_id: &str, key: &str, enabled: bool) -> bool {
         log::warn!("set_peer_flag({key}): no managed peer dir for {}", peer_id);
         return false;
     };
-    let path = dir.join("config.toml");
-    let mut table = std::fs::read_to_string(&path)
-        .ok()
-        .and_then(|b| b.parse::<toml::Table>().ok())
-        .unwrap_or_default();
-    table.insert(key.into(), toml::Value::Boolean(enabled));
-    match std::fs::write(&path, table.to_string()) {
+    match peer_folders::update_config(&dir, |t| {
+        t.insert(key.into(), peer_folders::Value::Boolean(enabled));
+    }) {
         Ok(()) => {
             log::info!(
                 "Backend peer {} {} = {}",
@@ -431,7 +250,7 @@ fn set_peer_flag(peer_id: &str, key: &str, enabled: bool) -> bool {
             true
         }
         Err(e) => {
-            log::warn!("set_peer_flag({key}): write {:?} failed: {}", path, e);
+            log::warn!("set_peer_flag({key}): write in {:?} failed: {}", dir, e);
             false
         }
     }
@@ -464,28 +283,24 @@ pub struct LoadedBackendPeer {
 
 pub fn save_peer(keypair: &Keypair, label: Option<&str>) -> Option<PathBuf> {
     let peer_id = keypair.peer_id().to_string();
-    let name = synthesize_name(&peer_id, label);
-    let dir = peers_dir().join(&name);
-    if let Err(e) = std::fs::create_dir_all(&dir) {
-        log::error!("Failed to create peer dir for {}: {}", peer_id, e);
-        return None;
+    match folders().create(keypair, label, Some(MANAGED_BY_TAURI)) {
+        Ok(dir) => {
+            log::info!("Backend peer {} saved to {:?}", &peer_id[..12.min(peer_id.len())], dir);
+            Some(dir.join(peer_folders::STORE))
+        }
+        Err(e) => {
+            log::error!("Failed to save peer {}: {}", peer_id, e);
+            None
+        }
     }
-    if let Err(e) = keypair.save_to_file(&dir.join("keypair")) {
-        log::error!("Failed to save keypair for {}: {}", peer_id, e);
-        return None;
-    }
-    write_default_config(&dir, label);
-    log::info!("Backend peer {} saved to {:?}", &peer_id[..12.min(peer_id.len())], dir);
-    Some(dir.join("store.db"))
 }
 
-/// The `managed_by` value Tori stamps on identities it creates.
-const MANAGED_BY_TAURI: &str = "tauri";
-
-/// Does this directory hold an identity **Tori manages**, as opposed to one
-/// that merely lives on this machine?
+/// The `managed_by` value Tori stamps on identities it creates, and the
+/// [`Owner::Marked`] every list, lookup and delete here asks for: does this
+/// directory hold an identity **Tori manages**, as opposed to one that merely
+/// lives on this machine?
 ///
-/// The distinction is the whole point of this predicate and it is not
+/// The distinction is the whole point of the marker and it is not
 /// cosmetic. `~/.entity/peers/` is shared: on a developer box it accumulates
 /// conformance-harness identities, CLI peers and sibling-repo fixtures, and
 /// every one of them is a valid keypair in the spec layout. Adopting them all
@@ -498,9 +313,7 @@ const MANAGED_BY_TAURI: &str = "tauri";
 /// box, 317 of 1514 directories carried one (the CLI writes them too) while
 /// exactly 3 carried `managed_by = "tauri"`, and those 3 were precisely the
 /// peers the app already knew about.
-fn is_tauri_managed(cfg: &PeerConfigFile) -> bool {
-    cfg.managed_by.as_deref() == Some(MANAGED_BY_TAURI)
-}
+const MANAGED_BY_TAURI: &str = "tauri";
 
 /// An identity present in the machine-wide store that Tori does **not**
 /// manage. Carries no keypair, deliberately: the point of the split is that
@@ -513,56 +326,35 @@ pub struct UnmanagedIdentity {
 }
 
 /// Load the backend peers **Tori manages**. Foreign identities sharing the
-/// store are skipped — see [`is_tauri_managed`] — and reported as a count so a
+/// store are skipped — see [`MANAGED_BY_TAURI`] — and reported as a count so a
 /// developer box with a large shared store says so once in the log rather than
 /// silently producing a short list.
 pub fn load_all_peers() -> Vec<LoadedBackendPeer> {
     migrate_legacy_layout_if_needed();
 
-    let dir = peers_dir();
-    let mut peers = Vec::new();
-    let mut skipped = 0usize;
-    let entries = match std::fs::read_dir(&dir) {
-        Ok(e) => e,
-        Err(_) => return peers,
-    };
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if !path.is_dir() {
-            continue;
-        }
-        // Read the config BEFORE the keypair: an unmanaged identity's secret
-        // key must never be loaded into this process at all, so the cheap
-        // ownership check has to come first.
-        let cfg = read_config(&path);
-        if !is_tauri_managed(&cfg) {
-            skipped += 1;
-            continue;
-        }
-        let kp_path = path.join("keypair");
-        let keypair = match Keypair::load_from_file(&kp_path) {
-            Ok(kp) => kp,
-            Err(e) => {
-                log::warn!("Skipping peer dir {:?} without valid keypair: {}", path, e);
-                continue;
+    let store = folders();
+    // `list` checks the marker BEFORE it reads a keypair: an unmanaged identity's secret key must
+    // never be loaded into this process at all.
+    let peers: Vec<LoadedBackendPeer> = store
+        .list(Owner::Marked(MANAGED_BY_TAURI))
+        .into_iter()
+        .map(|folder| {
+            let cfg = read_config(&folder.dir);
+            let sqlite_path = (cfg.storage_backend == "sqlite").then(|| folder.dir.join(peer_folders::STORE));
+            LoadedBackendPeer {
+                peer_id: folder.peer_id(),
+                keypair: folder.keypair,
+                label: cfg.label,
+                sqlite_path,
+                signaling_node: cfg.signaling_node,
+                port_mapping: cfg.port_mapping,
+                app_server: cfg.app_server,
+                enabled: cfg.enabled,
             }
-        };
-        let sqlite_path = if cfg.storage_backend == "sqlite" {
-            Some(path.join("store.db"))
-        } else {
-            None
-        };
-        peers.push(LoadedBackendPeer {
-            peer_id: keypair.peer_id().to_string(),
-            keypair,
-            label: cfg.label,
-            sqlite_path,
-            signaling_node: cfg.signaling_node,
-            port_mapping: cfg.port_mapping,
-            app_server: cfg.app_server,
-            enabled: cfg.enabled,
-        });
-    }
+        })
+        .collect();
+    let skipped = store.count_not(Owner::Marked(MANAGED_BY_TAURI));
+    let dir = store.peers_dir();
     if skipped > 0 {
         log::info!(
             "Loaded {} managed backend peer(s) from {:?}; {} other identit{} in this \
@@ -585,16 +377,7 @@ pub fn load_all_peers() -> Vec<LoadedBackendPeer> {
 /// startup report. On a developer box the difference is 1500 Ed25519 parses
 /// against 1500 small file reads, and the report does not need the ids.
 pub fn count_unmanaged_identities() -> usize {
-    let Ok(entries) = std::fs::read_dir(peers_dir()) else {
-        return 0;
-    };
-    entries
-        .flatten()
-        .filter(|e| {
-            let p = e.path();
-            p.is_dir() && !is_tauri_managed(&read_config(&p))
-        })
-        .count()
+    folders().count_not(Owner::Marked(MANAGED_BY_TAURI))
 }
 
 /// Enumerate the identities in the shared store that Tori does not manage.
@@ -604,39 +387,18 @@ pub fn count_unmanaged_identities() -> usize {
 /// and the startup path has no reason to pay it. The keypair is dropped as
 /// soon as the peer-id is derived from it.
 pub fn list_unmanaged_identities() -> Vec<UnmanagedIdentity> {
-    let dir = peers_dir();
-    let mut out = Vec::new();
-    let entries = match std::fs::read_dir(&dir) {
-        Ok(e) => e,
-        Err(_) => return out,
-    };
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if !path.is_dir() || is_tauri_managed(&read_config(&path)) {
-            continue;
-        }
-        let Ok(kp) = Keypair::load_from_file(&path.join("keypair")) else {
-            continue;
-        };
-        out.push(UnmanagedIdentity {
-            name: path
-                .file_name()
-                .map(|n| n.to_string_lossy().into_owned())
-                .unwrap_or_default(),
-            peer_id: kp.peer_id().to_string(),
-        });
-    }
-    out.sort_by(|a, b| a.name.cmp(&b.name));
-    out
+    folders()
+        .list_not(Owner::Marked(MANAGED_BY_TAURI))
+        .into_iter()
+        .map(|f| UnmanagedIdentity { peer_id: f.peer_id(), name: f.name })
+        .collect()
 }
 
 pub fn delete_peer(peer_id: &str) {
-    if let Some(dir) = find_managed_peer_dir_by_id(peer_id) {
-        if let Err(e) = std::fs::remove_dir_all(&dir) {
-            log::warn!("Failed to remove peer dir {:?}: {}", dir, e);
-        } else {
-            log::info!("Deleted backend peer at {:?}", dir);
-        }
+    match folders().delete(peer_id, MANAGED_BY_TAURI) {
+        Ok(true) => log::info!("Deleted backend peer {}", &peer_id[..12.min(peer_id.len())]),
+        Ok(false) => {}
+        Err(e) => log::warn!("Failed to remove the peer dir of {}: {}", peer_id, e),
     }
 }
 
@@ -654,6 +416,7 @@ fn migrate_legacy_layout_if_needed() {
         Err(_) => return,
     };
 
+    let store = folders();
     let mut migrated = 0usize;
     for entry in entries.flatten() {
         let pem_path = entry.path();
@@ -670,23 +433,18 @@ fn migrate_legacy_layout_if_needed() {
             Err(_) => continue,
         };
         let pid = keypair.peer_id().to_string();
-        if find_peer_dir_by_id(&pid).is_some() {
+        // The whole store, not only ours: re-migrating an identity already present under another
+        // tool's name would duplicate it.
+        if store.find(&pid, Owner::Any).is_some() {
             continue;
         }
         let label = std::fs::read_to_string(legacy.join(format!("{}.meta", pid)))
             .ok()
             .filter(|s| !s.is_empty());
-        let name = synthesize_name(&pid, label.as_deref());
-        let target_dir = peers_dir().join(&name);
-        if let Err(e) = std::fs::create_dir_all(&target_dir) {
-            log::warn!("migrate: mkdir {:?} failed: {}", target_dir, e);
+        if let Err(e) = store.create(&keypair, label.as_deref(), Some(MANAGED_BY_TAURI)) {
+            log::warn!("migrate: {} failed: {}", pid, e);
             continue;
         }
-        if let Err(e) = keypair.save_to_file(&target_dir.join("keypair")) {
-            log::warn!("migrate: save keypair for {} failed: {}", pid, e);
-            continue;
-        }
-        write_default_config(&target_dir, label.as_deref());
         migrated += 1;
     }
     if migrated > 0 {
@@ -717,6 +475,25 @@ mod tests {
         assert_eq!(p.peer_id, pid);
         assert_eq!(p.label.as_deref(), Some("Backend One"));
         assert!(p.sqlite_path.as_ref().unwrap().ends_with("store.db"));
+
+        std::env::remove_var("ENTITY_DATA_DIR");
+    }
+
+    /// ⭐ **A7: a label with a backslash does not lose the peer.** The config used to be formatted by
+    /// hand, escaping only `"`; `C:\peers` wrote an invalid escape, the file stopped parsing, the
+    /// marker with it, and the next launch did not adopt the person's own peer.
+    #[test]
+    fn a_peer_labelled_with_a_backslash_is_still_ours_after_a_restart() {
+        let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let tmp = tempfile::tempdir().unwrap();
+        std::env::set_var("ENTITY_DATA_DIR", tmp.path());
+
+        let kp = Keypair::generate();
+        save_peer(&kp, Some("C:\\peers")).expect("saved");
+        let loaded = load_all_peers();
+        assert_eq!(loaded.len(), 1, "the person's own peer must be adopted again");
+        assert_eq!(loaded[0].label.as_deref(), Some("C:\\peers"));
+        assert!(set_enabled(&kp.peer_id().to_string(), false), "and stays reconfigurable");
 
         std::env::remove_var("ENTITY_DATA_DIR");
     }
@@ -856,7 +633,7 @@ mod tests {
     /// shipped defaults.**
     ///
     /// The defaults live in `read_config`'s absent-key arm, so they apply only
-    /// while `write_default_config` keeps *not* emitting those keys. Nothing
+    /// while `peer_folders::create` keeps *not* emitting those keys. Nothing
     /// but this test connects the two: adding `signaling_node = false` to the
     /// written document would silently disable the default for every new peer
     /// and leave `DEFAULT_SIGNALING_NODE` sitting there reading as if it were

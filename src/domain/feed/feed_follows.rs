@@ -35,7 +35,7 @@ use crate::app_paths::{self, APP_ID};
 use crate::domain::feed::Follow;
 use crate::adapters::entity::peers::{Peers, Rewrite};
 #[cfg(test)] // used only by this file's tests, through `use super::*`
-use crate::adapters::entity::writer_handle::WriterExt;
+use crate::adapters::entity::dispatch_ext::DispatchExt;
 
 /// Every peer this profile follows, **sorted by peer id** so a render is stable
 /// frame to frame.
@@ -321,7 +321,7 @@ mod tests {
         let mut theirs = Follow::new(&them, 1);
         theirs.via = Some("theirs.example".into());
         let landed = theirs.to_entity().unwrap();
-        let other = peers.writer_handle_for(&me).unwrap();
+        let other = peers.dispatch_handle(&me).unwrap();
         let raced = crate::adapters::entity::peers::race::between_read_and_write(move |path| other.put_detached(path.to_string(), landed));
 
         let outcome = follow_via(&peers, &me, &them, NOW, Some("mine.example"));
@@ -347,7 +347,7 @@ mod tests {
     fn a_follow_by_a_name_keeps_the_name_when_its_write_is_not_seen_yet() {
         let (p, me) = peers();
         let them = peer_id(12);
-        let out = crate::adapters::entity::writer_handle::deferred::spawn_after(|| follow_via(&p, &me, &them, NOW, Some("author.example")));
+        let out = crate::adapters::entity::dispatch_ext::deferred::spawn_after(|| follow_via(&p, &me, &them, NOW, Some("author.example")));
         assert_eq!(out, FollowOutcome::Followed);
         let row = list(&p, &me).into_iter().find(|r| r.subject == them).expect("the follow landed");
         assert_eq!(row.via.as_deref(), Some("author.example"), "the name is in the row's first write");

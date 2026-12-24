@@ -90,7 +90,7 @@ use entity_hash::Hash;
 use crate::domain::feed::{
     collection_key, entry_key, signature_key, CollectionId, FeedCollection, FeedEntry,
 };
-use crate::adapters::entity::writer_handle::WriterExt;
+use crate::adapters::entity::dispatch_ext::DispatchExt;
 
 // ---------------------------------------------------------------------------
 // The plan
@@ -417,12 +417,12 @@ pub fn plan_remove_from_collection(
 /// have a window where neither the old nor the new binding exists.
 ///
 /// Fire-and-forget, like every other app-tier write —
-/// [`WriterHandle::put_detached`](crate::adapters::entity::writer_handle::WriterHandle::put_detached) logs its own
+/// [`DispatchHandle::put_detached`](crate::adapters::entity::dispatch_handle::DispatchHandle::put_detached) logs its own
 /// failures. ⚠ **So this returns nothing and a caller must not read success into
 /// it**: on the Direct/IDB arm a `put` is write-behind on a 250 ms debounce, so
 /// *the call returned* is not *the bytes are durable*. A surface that needs to
 /// know waits on the store; see AGENTS.md's `durable_state_hash` entry.
-pub fn apply(writer: &crate::adapters::entity::writer_handle::WriterHandle, peer: &str, plan: &ComposePlan) {
+pub fn apply(writer: &crate::adapters::entity::dispatch_handle::DispatchHandle, peer: &str, plan: &ComposePlan) {
     for (key, entity) in &plan.writes {
         writer.put_detached(format!("/{peer}/{key}"), entity.clone());
     }
@@ -886,7 +886,7 @@ mod tests {
 
         let entry = FeedEntry::new(author.clone(), NOW, body("the whole act"));
         let minted = plan_add_entry(&signing, &entry).unwrap();
-        let writer = peers.writer_handle().expect("a Direct profile has a writer");
+        let writer = peers.primary_dispatch_handle().expect("a Direct profile has a writer");
         apply(&writer, &author, &minted.plan);
 
         let entry_path = format!("/{author}/{}", entry_key(&minted.hash));

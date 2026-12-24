@@ -221,7 +221,7 @@ mod tests {
             Err::<Vec<SharedFolder>, _>(RemoteReadError::NotShared { path: "/a/".into() }).into();
         assert!(matches!(refused, Load::Failed { kind: "not-shared", .. }));
         let gone: Load<Vec<SharedFolder>> =
-            Err::<Vec<SharedFolder>, _>(RemoteReadError::Unreachable { detail: "x".into() }).into();
+            Err::<Vec<SharedFolder>, _>(RemoteReadError::Unreachable { detail: crate::adapters::entity::dispatch_handle::DispatchError::worker("x".into()) }).into();
         assert!(matches!(gone, Load::Failed { kind: "unreachable", .. }));
         let empty: Load<Vec<SharedFolder>> = Ok(Vec::new()).into();
         assert_eq!(empty, Load::Ready(Vec::new()));

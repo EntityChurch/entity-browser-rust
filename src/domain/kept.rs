@@ -12,7 +12,7 @@ use std::rc::Rc;
 pub use entity_sdk_exchange::declarations::*;
 pub use entity_sdk_exchange::kept_current::{KeptKind, Status};
 use entity_sdk_exchange::kept_current::HostPorts;
-use crate::adapters::entity::writer_handle::WriterExt;
+use crate::adapters::entity::dispatch_ext::DispatchExt;
 #[cfg(test)]
 pub use entity_sdk_exchange::kept_current::{declaration_prefixes, kept_set, KeptCurrent};
 pub use entity_sdk_chat::kept::conversation_shares;
@@ -70,7 +70,7 @@ impl KeptKind<HostPorts> for AppCatalogKind {
         // Captured now: nothing borrows the port across the await.
         let held = foreign_cache::held_hash_at(port, &art);
         let origin = entity_sdk_published::origins::origin_of(port, &publisher);
-        let writer = port.dispatch().map(|d| crate::adapters::entity::writer_handle::WriterHandle::from_dispatch(&d));
+        let writer = port.dispatch().map(|d| crate::adapters::entity::dispatch_handle::DispatchHandle::from_dispatch(&d));
         let src = port.bytes();
         Some(Box::pin(async move {
             let (Some(origin), Some(writer)) = (origin, writer) else {
@@ -111,7 +111,7 @@ pub use migration::*;
 mod migration {
     use super::*;
     use crate::adapters::entity::peers::{rewrite_awaited, Rewrite};
-    use crate::adapters::entity::writer_handle::WriterHandle;
+    use crate::adapters::entity::dispatch_handle::DispatchHandle;
     use crate::domain::share::conversation;
 
     /// `B-333`'s one-shot marker: this peer's conversation keeps were seeded from the
@@ -146,7 +146,7 @@ mod migration {
     /// then marked done would drop every conversation for good; so the listing and
     /// each share are read awaited, and the marker is written only after every keep
     /// landed. Each keep is a create, so a second run after a partial one is safe.
-    pub async fn seed_conversation_keeps(writer: WriterHandle, me: String) -> Seeded {
+    pub async fn seed_conversation_keeps(writer: DispatchHandle, me: String) -> Seeded {
         let marker = conversation_keeps_migrated_path(&me);
         match writer.load_at(&marker).await {
             Ok(Some(_)) => return Seeded::Already,
@@ -249,7 +249,7 @@ mod tests {
         let (peers, me, _h) = spawn_peer_on_registry(registry.clone());
         tokio::task::yield_now().await;
         let dispatch = peers.dispatch_handle(&me).expect("routed");
-        let writer = peers.writer_handle_for(&me).expect("a local writer");
+        let writer = peers.dispatch_handle(&me).expect("a local writer");
         let (author, member, chat, publisher) = (other(), other(), other(), other());
         let declarations = Declarations::new(&peers.folder_peer(&me) as &dyn entity_sdk_port::port::HostPeer, &declaration_prefixes(&page_kinds(), &me));
         assert!(declarations.take_changed(), "the first look is a start-up pass");
@@ -300,7 +300,7 @@ mod tests {
 
         // Each withdrawal act drops its subject.
         feed_follows::unfollow(&peers, &me, &author);
-        assert!(conversation::stop_keeping(writer.clone(), me.clone(), "ROOM".into(), chat.clone()).await);
+        assert!(entity_sdk_chat::keep::stop_keeping(writer.clone(), me.clone(), "ROOM".into(), chat.clone()).await);
         peers.seed_remove(&me, adoption::adoption_path(&me, &publisher, "calc"));
         let left = vec![folder_subject(&folder.id, &member)];
         assert_eq!(settle(subjects, left.clone()).await, left, "unfollow, stop keeping and remove each withdrew one");
@@ -319,7 +319,7 @@ mod tests {
         let (peers, me, _h) = spawn_peer_on_registry(MemoryTransportRegistry::new());
         tokio::task::yield_now().await;
         let dispatch = peers.dispatch_handle(&me).expect("routed");
-        let writer = peers.writer_handle_for(&me).expect("a local writer");
+        let writer = peers.dispatch_handle(&me).expect("a local writer");
         let (a, b) = (other(), other());
         // A: shared, as every conversation opened before `B-333` is.
         assert!(conversation::publish(writer.clone(), me.clone(), "ROOM-A".into(), a.clone(), NOW).await);
@@ -341,7 +341,7 @@ mod tests {
         assert_eq!(seed_conversation_keeps(writer.clone(), me.clone()).await, Seeded::Already, "once per peer");
 
         // The person stops keeping A after the migration; a later start-up must not undo it.
-        assert!(conversation::stop_keeping(writer.clone(), me.clone(), "ROOM-A".into(), a.clone()).await);
+        assert!(entity_sdk_chat::keep::stop_keeping(writer.clone(), me.clone(), "ROOM-A".into(), a.clone()).await);
         assert!(
             peers.has_entity(&me, &crate::app_paths::share_path(crate::app_paths::APP_ID, &me, &Share::conversation(&me, "ROOM-A", &a, 0).id())),
             "stopping keeping leaves the share: they may still read us"

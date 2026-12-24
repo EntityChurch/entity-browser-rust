@@ -31,8 +31,8 @@ use entity_types::TYPE_TREE_LISTING;
 
 use crate::adapters::desktop::peer_auth::{AuthState, PeerAuthRow};
 use crate::adapters::entity::peers::Peers;
-use crate::adapters::entity::writer_handle::WriterHandle;
-use crate::adapters::entity::writer_handle::WriterExt;
+use crate::adapters::entity::dispatch_handle::DispatchHandle;
+use crate::adapters::entity::dispatch_ext::DispatchExt;
 
 /// Entity type for the backend-auth observation mirror.
 pub const BACKEND_AUTH_TYPE: &str = "app/entity-browser/backend-auth";
@@ -453,19 +453,19 @@ fn decode_row(row: &ciborium::Value) -> Option<PeerAuthRow> {
 // ---------------------------------------------------------------------------
 
 /// Writes the [`BackendAuthObservation`] mirror on the local system peer.
-/// Mirrors `ConnectionsWriter` — a `WriterHandle` (arm-branching) plus the
+/// Mirrors `ConnectionsWriter` — a `DispatchHandle` (arm-branching) plus the
 /// system peer id. `None` handle (no writable arm) makes writes silent no-ops.
 #[derive(Clone)]
 pub struct BackendAuthWriter {
     system_peer_id: String,
-    handle: Option<WriterHandle>,
+    handle: Option<DispatchHandle>,
 }
 
 impl BackendAuthWriter {
     pub fn new(peers: &Peers) -> Self {
         Self {
             system_peer_id: peers.system_peer_id().to_string(),
-            handle: peers.writer_handle(),
+            handle: peers.primary_dispatch_handle(),
         }
     }
 

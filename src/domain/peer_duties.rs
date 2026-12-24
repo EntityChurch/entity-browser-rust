@@ -28,8 +28,31 @@
 //! it from two clocks costs nothing. Each duty guards its own in-flight pass, so two clocks never
 //! start two passes.
 
+use std::cell::RefCell;
+
+use entity_sdk::exchange::Trigger;
+use entity_sdk_exchange::declarations::KeptSubject;
+
 use crate::adapters::entity::peers::Peers;
 use crate::domain::files::kept_files::{MoveOut, TakeBack};
+
+/// How many asks for other peers [`PeerDuties::tick_at`] leaves waiting.
+const MAX_UNTAKEN: usize = 64;
+
+thread_local! {
+    /// What surfaces raised since the duties last looked ([`raise`]).
+    static RAISED: RefCell<Vec<(String, KeptSubject, Trigger)>> = const { RefCell::new(Vec::new()) };
+}
+
+/// ⭐ **A surface on peer `me` asks for one kept subject's pass now** (DX §6.6's *a consumer's need*;
+/// `B-294` S3): a conversation opened (`Trigger::Need`), a message sent (`Trigger::Person`). `me`'s duty
+/// runs it at its next tick, after any pass already running, and drops it if the subject is not kept.
+/// **A window asks here and holds no delivery of its own.** App-wide, as `reach_window::arm` is: the
+/// window holds no handle to the duties. Keyed by `me`, so a duty takes only its own peer's asks; one
+/// for a peer with no duty here (a second local peer: [`PeerDuties`]' stated scope) is never taken.
+pub fn raise(me: &str, subject: KeptSubject, trigger: Trigger) {
+    RAISED.with(|r| r.borrow_mut().push((me.to_string(), subject, trigger)));
+}
 
 /// The duties of one peer — the one whose shares this app publishes and whose kept folders it
 /// syncs. **Scope, stated:** the system peer. A second local peer keeping its own folders syncs
@@ -60,12 +83,30 @@ impl PeerDuties {
         self.take_back.sync(peers);
         self.move_out.sync(peers);
         // The page's clock; the spawner is `host-port`'s. Natively the app drives no loop here (its
-        // tests drive each duty themselves).
+        // tests call [`tick_at`](Self::tick_at) on a clock and a spawner of their own).
         #[cfg(target_arch = "wasm32")]
         {
             let pid = self.duties.peer_id().to_string();
-            self.duties.tick(&peers.folder_peer(&pid), js_sys::Date::now());
+            self.tick_at(&peers.folder_peer(&pid), js_sys::Date::now());
         }
+    }
+
+    /// The shared roster at `now` over this peer's `port`, with what surfaces on this peer [`raise`]d since
+    /// the last look handed to it first.
+    pub fn tick_at(&mut self, port: &dyn entity_sdk_port::port::HostPeer, now: f64) {
+        let pid = self.duties.peer_id().to_string();
+        let ours = RAISED.with(|r| {
+            let mut r = r.borrow_mut();
+            let (ours, mut others): (Vec<_>, Vec<_>) = std::mem::take(&mut *r).into_iter().partition(|(me, ..)| *me == pid);
+            // Bounded: asks for a peer no duty here takes are dropped oldest first.
+            others.drain(..others.len().saturating_sub(MAX_UNTAKEN));
+            *r = others;
+            ours
+        });
+        for (_, subject, trigger) in ours {
+            self.duties.raise(subject, trigger);
+        }
+        self.duties.tick(port, now);
     }
 
     /// The kinds this peer keeps current: the standard ones, then the page's extra.
@@ -80,7 +121,7 @@ mod tests {
     use super::*;
 
     /// ⭐ **`B-341` 1c: the page runs B's roster, plus exactly its one named extra.** The standard kinds
-    /// come from `peer-duties` on both hosts (B's `duties_for` passes none); the page adds the adopted
+    /// come from `peer-duties` on both hosts (B runs `entity_sdk_duties::native::start`, which passes none); the page adds the adopted
     /// apps' catalogs and nothing else. A kind added on one host only is this test's red.
     #[test]
     fn the_page_and_b_run_the_same_standard_kinds() {

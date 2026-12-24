@@ -80,7 +80,7 @@ fn env_usize(key: &str, default: usize) -> usize {
 }
 
 async fn share_with(m: &Member, other: &Member, id: &str) {
-    let writer = m.peers.writer_handle_for(&m.pid).expect("a writer");
+    let writer = m.peers.dispatch_handle(&m.pid).expect("a writer");
     let share = Share::folder(&m.pid, id, LABEL, vec![AudienceMember::direct(&other.pid, NOW)], NOW).with_versions(true);
     publish_share(&writer, &m.pid, &share).expect("the share encodes");
     let mut sync = ShareSync::new(&m.peers, &m.pid);

@@ -1,11 +1,11 @@
 //! **The entity SDK's seams** (plan §3b Q4): `Peers` and its two arms (`peers`, `peers_worker`), the
-//! writers (`writer_handle`, `dispatch_handle`), subscriptions (`window_watch`), remote and composed
+//! the dispatch handle and its host forms (`dispatch_ext`), subscriptions (`window_watch`), remote and composed
 //! reads (`remote_read`, `composition`, `tree_children`, `inspect_router`) and the op primitives
 //! (`ops`). Everything here names `entity_*`; the SDK itself is `bindings/*` in entity-core-rust.
 
 pub mod inspect_router;
 // ⭐ Owned, arm-agnostic dispatch handle for spawned multi-step L1 flows (the
-// awaited twin of `writer_handle`) — and since 2026-11-27 it lives in the
+// awaited twin of the old `writer_handle`) — and since 2026-11-27 it lives in the
 // `entity-browser-dispatch` package, re-exported HERE at its old path so every
 // call site reads as it did. It moved because a non-window host (`backend/`, B)
 // must be able to run the duty that is written against it, and B does not link
@@ -36,7 +36,7 @@ pub mod port_write;
 #[cfg(target_arch = "wasm32")]
 pub mod peers_worker;
 pub mod window_watch;
-pub mod writer_handle;
+pub mod dispatch_ext;
 // `B-93`(2) — the immediate-children listing semantics, and the arm flag that
 // says whether this arm could see a directory-shaped child at all.
 pub mod tree_children;

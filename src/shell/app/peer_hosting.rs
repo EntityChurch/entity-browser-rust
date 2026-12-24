@@ -301,11 +301,11 @@ impl EntityApp {
         let boot_port = self.hosting.boot_control_port.clone();
         // Roster dual-write (Brick 3): capture the system-peer writer handle +
         // id + the keep BEFORE the spawn (the future can't borrow self).
-        // The roster lives on the SYSTEM peer, so writer_handle() (system-bound)
-        // is correct here — NOT the per-peer writer_handle_for. The keep is
+        // The roster lives on the SYSTEM peer, so primary_dispatch_handle() (system-bound)
+        // is correct here — NOT the per-peer dispatch_handle. The keep is
         // Some only on the Direct arm; awaiting it makes the create durable
         // across an immediate reload.
-        let roster_handle = self.peer_manager.writer_handle();
+        let roster_handle = self.peer_manager.primary_dispatch_handle();
         let roster_sys = self.peer_manager.system_peer_id().to_string();
         let roster_keep = self.peer_manager.keep_unscoped();
         wasm_bindgen_futures::spawn_local(async move {
@@ -475,7 +475,7 @@ impl EntityApp {
             );
             // Roster dual-write (Brick 3) on the SYSTEM peer, keyed on the
             // seed-derived id, mode = FrontendIdb. Checkpoint makes it durable.
-            if let Some(h) = self.peer_manager.writer_handle() {
+            if let Some(h) = self.peer_manager.primary_dispatch_handle() {
                 crate::shell::windowing::roster::put_entry(
                     &h,
                     self.peer_manager.system_peer_id(),
@@ -524,7 +524,7 @@ impl EntityApp {
         // Roster dual-write (Brick 3): shadow set A into the authoritative
         // roster on the SYSTEM peer. `peer_id` is already the seed-derived id
         // (keypair.peer_id()). Sync fn → spawn the checkpoint await.
-        if let Some(h) = self.peer_manager.writer_handle() {
+        if let Some(h) = self.peer_manager.primary_dispatch_handle() {
             crate::shell::windowing::roster::put_entry(
                 &h,
                 self.peer_manager.system_peer_id(),

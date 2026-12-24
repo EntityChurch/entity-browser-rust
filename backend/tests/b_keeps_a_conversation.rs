@@ -177,3 +177,55 @@ async fn b_holds_a_kept_members_message_when_the_members_link_opens() {
     assert!(took.is_some(), "B did not hold A's message within {BUDGET:?} of A's link opening");
     eprintln!("[measure] A's link opens -> A's message held on B: {:?}", opened.elapsed());
 }
+
+/// ⭐⭐ **G2 (`B-294`, `DESIGN-2026-12-10-e` §3.4): B, with no page, holds a member's NEXT message at ring
+/// latency.** The declaration's pass runs over the open link and asks the conversation's doorbell before it
+/// reads, so once A's first message is held the doorbell is too. A's second message is written then; the
+/// duty's next pass of its own is the timer's, ≥ 30 s away (`MIN_INTERVAL_MS`), so a hold within [`RING`]
+/// is the doorbell's. Falsified (12-10 (f)) by the kind never asking its doorbell: red.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn b_holds_a_members_next_message_at_ring_latency_with_no_page() {
+    const RING: Duration = Duration::from_secs(5);
+    let _env = ENV_LOCK.lock().await;
+    let _ = tracing_subscriber::fmt().with_env_filter(tracing_subscriber::EnvFilter::from_default_env()).with_test_writer().try_init();
+    let tmp = tempfile::tempdir().expect("tempdir");
+    isolate(&tmp);
+
+    let backend = Backend::load();
+    let b_pid = field(&backend.create_backend_peer(Some("chat-ring-test".into())).expect("create"), "peer_id");
+    let started = backend.start_backend_peer(b_pid.clone(), String::new()).await.expect("B starts");
+    let b = backend.peer_context_for_test(&b_pid).expect("B is running");
+    let ws = field(&started, "ws_addr");
+    let db = DispatchHandle::Direct(b.clone());
+    let b_port = DirectPeer::new(b.clone());
+
+    let a = enforcing_peer(93);
+    let a_pid = a.peer_id().to_string();
+    let da = DispatchHandle::Direct(a.clone());
+    let conv = "c-test-3";
+    let first = message("the first");
+    let first_at = format!("{}{}", conversation_messages_prefix(&a_pid, conv), first.content_hash);
+    da.put(first_at.clone(), first.clone()).await.expect("A writes its first message");
+    let s = Share::conversation(&a_pid, conv, &b_pid, share::now_epoch_ms());
+    da.put(app_paths::share_path(CONVENTION_NS, &a_pid, &s.id()), share::share_entity(&s).expect("encodes"))
+        .await
+        .expect("A shares the conversation with B");
+    for _ in 0..4 {
+        let _ = share::reconcile::reconcile_pass(&da, &a_pid).await;
+    }
+    assert_eq!(a.connect_to(&ws).await.expect("A reaches B"), b_pid);
+    db.put(app_paths::conversation_keep_path(CONVENTION_NS, &b_pid, conv, &a_pid), empty_record(CONVERSATION_KEEP_TYPE))
+        .await
+        .expect("B declares the conversation");
+    let held = within(BUDGET, || b_port.read(&first_at).entity().is_some()).await;
+    assert!(held.is_some(), "fixture: B did not hold A's first message within {BUDGET:?}");
+
+    // ── The next message: only a ring brings a pass forward now.
+    let next = message("the next");
+    let next_at = format!("{}{}", conversation_messages_prefix(&a_pid, conv), next.content_hash);
+    let wrote = Instant::now();
+    da.put(next_at.clone(), next.clone()).await.expect("A writes its next message");
+    let took = within(RING, || b_port.read(&next_at).entity().is_some_and(|e| e.content_hash == next.content_hash)).await;
+    eprintln!("[measure] A writes its next message -> held on B: {took:?} (wrote {:?} ago)", wrote.elapsed());
+    assert!(took.is_some(), "B did not hold A's next message within {RING:?}: no ring brought its pass forward");
+}

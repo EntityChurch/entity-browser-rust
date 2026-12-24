@@ -113,7 +113,7 @@ async fn one_domain(domain: &str, src: &Curl) -> (Vec<String>, bool) {
 
     let peers = Peers::new_direct();
     let me = peers.primary_peer_id().to_string();
-    let writer = peers.writer_handle_for(&me).expect("a writer for the primary peer");
+    let writer = peers.dispatch_handle(&me).expect("a writer for the primary peer");
     for (peer, origin) in &doc.origins {
         // `""` is same-origin: the page's own, which from here is the domain.
         let origin = if origin.is_empty() { base.as_str() } else { origin.as_str() };

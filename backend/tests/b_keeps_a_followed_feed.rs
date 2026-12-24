@@ -263,6 +263,7 @@ async fn bs_roster_is_the_standard_kinds_and_nothing_else() {
     backend.start_backend_peer(b_pid.clone(), String::new()).await.expect("B starts");
     let b = backend.peer_context_for_test(&b_pid).expect("B is running");
     let standard: Vec<&str> = entity_sdk_duties::standard_kinds().iter().map(|k| k.kind()).collect();
-    assert_eq!(entity_browser_backend::duties_for(&DirectPeer::new(b)).kinds(), standard);
+    // The roster `native::start` runs (`entity_sdk_duties::native::roster`), never a copy of it (12-10 (e) review).
+    assert_eq!(entity_sdk_duties::native::roster(&DirectPeer::new(b)).kinds(), standard);
     backend.stop_backend_peer(b_pid).expect("stop");
 }

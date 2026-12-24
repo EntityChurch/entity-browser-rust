@@ -44,7 +44,7 @@
 //! smuggled into somebody else's schema.
 
 #[cfg(test)] // used only by this file's tests, through `use super::*`
-use crate::adapters::entity::writer_handle::WriterExt;
+use crate::adapters::entity::dispatch_ext::DispatchExt;
 
 #[cfg(test)] // the record's encoding moved with it; the tests here still build one by hand
 use entity_ecf::{text, to_ecf, uinteger, Value};
@@ -173,7 +173,7 @@ mod tests {
         let (peers, me) = peers();
         let g = peer_id(9);
         let theirs = (GathererRow { peer_id: g.clone(), since: 1 }).to_entity().unwrap();
-        let other = peers.writer_handle_for(&me).unwrap();
+        let other = peers.dispatch_handle(&me).unwrap();
         let landed = theirs.clone();
         let raced = crate::adapters::entity::peers::race::between_read_and_write(move |path| other.put_detached(path.to_string(), landed));
 

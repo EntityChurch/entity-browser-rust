@@ -194,7 +194,7 @@ async fn a_followed_feed_is_kept_current_with_no_feed_window_open() {
     let me = peers.primary_peer_id().to_string();
     let origin = "http://author.example";
     crate::domain::content_site::origins::set_origin(&peers, &me, &author, origin);
-    crate::adapters::entity::writer_handle::deferred::spawn_after(|| {
+    crate::adapters::entity::dispatch_ext::deferred::spawn_after(|| {
         crate::domain::feed::feed_follows::follow(&peers, &me, &author, 1)
     });
 
@@ -276,7 +276,7 @@ async fn a_slow_origin_does_not_hold_up_the_others() {
     let (fast, slow) = ("http://author.example", "http://slow.example");
     crate::domain::content_site::origins::set_origin(&peers, &me, &author, fast);
     crate::domain::content_site::origins::set_origin(&peers, &me, &slow_author, slow);
-    crate::adapters::entity::writer_handle::deferred::spawn_after(|| {
+    crate::adapters::entity::dispatch_ext::deferred::spawn_after(|| {
         crate::domain::feed::feed_follows::follow(&peers, &me, &slow_author, 1);
         crate::domain::feed::feed_follows::follow(&peers, &me, &author, 1)
     });
@@ -327,7 +327,7 @@ async fn a_re_key_record_moves_where_the_page_looks_and_never_whose_posts_it_hol
     let origin = "http://successor.example";
     crate::domain::content_site::origins::set_origin(&peers, &me, &successor, origin);
     peer_supersession::set_all([(retired.clone(), successor.clone())].into());
-    crate::adapters::entity::writer_handle::deferred::spawn_after(|| {
+    crate::adapters::entity::dispatch_ext::deferred::spawn_after(|| {
         crate::domain::feed::feed_follows::follow(&peers, &me, &retired, 1);
         crate::domain::feed::feed_follows::follow(&peers, &me, &successor, 1)
     });

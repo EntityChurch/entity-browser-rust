@@ -6,7 +6,7 @@
 //! this file renders text a person reads.
 //!
 //! Every rule is in `apps::workspace` and gated natively. This file only turns
-//! messages into calls against the profile's [`WriterHandle`] and answers.
+//! messages into calls against the profile's [`DispatchHandle`] and answers.
 //! **Every declared request gets an answer**, including a refusal, and the frame
 //! is stamped so a gate can count outcomes without reading into an opaque-origin
 //! document.
@@ -17,11 +17,11 @@ use wasm_bindgen::JsValue;
 
 use crate::domain::apps::workspace::{self, PutFile, Refusal, WorkStore, WorkspaceSource};
 use crate::adapters::entity::peers::Peers;
-use crate::adapters::entity::writer_handle::WriterHandle;
+use crate::adapters::entity::dispatch_handle::DispatchHandle;
 
 pub struct WorkspaceHost {
     source: WorkspaceSource,
-    writer: WriterHandle,
+    writer: DispatchHandle,
     /// This peer's store, for "is the save on disk" (`DESIGN-2026-11-16-b` §1b).
     disk: crate::shell::monitor::save_ack::Written,
     frame: web_sys::HtmlIFrameElement,
@@ -37,7 +37,7 @@ impl WorkspaceHost {
         source: WorkspaceSource,
         frame: &web_sys::HtmlIFrameElement,
     ) -> Option<Rc<Self>> {
-        let Some(writer) = peers.writer_handle_for(me) else {
+        let Some(writer) = peers.dispatch_handle(me) else {
             tracing::warn!(peer = %me, app = %source.app_id, "app workspace: no writer handle — not offered");
             return None;
         };

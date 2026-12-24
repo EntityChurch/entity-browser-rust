@@ -29,7 +29,7 @@
 //! handed or posted in memory.
 //!
 //! ⚠ **Direct arm only**, as `x-fs`: the record is read synchronously over the
-//! [`WriterHandle`]'s tree, which the Worker proxy does not have — so on
+//! [`DispatchHandle`]'s tree, which the Worker proxy does not have — so on
 //! `?worker=1` the host offers no `x-hand` (*absent*) and an app falls back.
 
 use std::cell::{Cell, RefCell};
@@ -42,7 +42,6 @@ use serde_json::{json, Value as Json};
 use wasm_bindgen::{JsCast, JsValue};
 
 use crate::adapters::entity::dispatch_handle::DispatchHandle;
-use crate::adapters::entity::writer_handle::WriterHandle;
 use crate::domain::apps::app_fs::{self, Kind, Mode, Reason};
 use crate::domain::apps::app_hand::{self as hand, why, Choice, Described, HandApp, HandRecord, Item, Live, OutFolder, RawItem, State, WithRec};
 use crate::i18n::t;
@@ -71,7 +70,7 @@ type Taken = Vec<(String, Vec<u8>)>;
 #[derive(Clone)]
 struct Io {
     me: String,
-    writer: WriterHandle,
+    writer: DispatchHandle,
     dispatch: DispatchHandle,
 }
 
@@ -176,7 +175,7 @@ impl Io {
     /// Put a grant where the app's host reads it, awaited — the handle is
     /// handed over only once it resolves (`B-182`).
     async fn keep_grant(&self, path: String, g: &app_fs::Grant) -> Result<(), String> {
-        self.dispatch.put(path, g.to_entity()?).await
+        self.dispatch.put(path, g.to_entity()?).await.map_err(String::from)
     }
 
     /// The output folder settled when nobody takes its bytes: gone if nothing
@@ -300,8 +299,8 @@ impl HandHost {
         if !app.declares_any() {
             return None;
         }
-        let writer = peers.writer_handle_for(me)?;
-        if !matches!(writer, WriterHandle::Direct(_)) {
+        let writer = peers.dispatch_handle(me)?;
+        if !matches!(writer, DispatchHandle::Direct(_)) {
             tracing::info!(app = %app.key, "app hand: worker arm — not offered");
             return None;
         }
@@ -1306,7 +1305,7 @@ fn candidates(peers: &crate::adapters::entity::peers::Peers, me: &str) -> Vec<Ca
 
 /// The candidates whose release is readable HERE, now — what the hand counts.
 /// A miss is logged with its reason; never a bare skip.
-fn installed(writer: &WriterHandle, candidates: &[Candidate]) -> Vec<Installed> {
+fn installed(writer: &DispatchHandle, candidates: &[Candidate]) -> Vec<Installed> {
     use crate::domain::apps::workspace::WorkStore;
     let mut out: Vec<Installed> = Vec::new();
     for c in candidates {

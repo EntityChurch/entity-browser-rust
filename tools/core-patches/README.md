@@ -1,5 +1,12 @@
 # `tools/core-patches/` — our patches to `entity-core-rust`'s `bindings/`
 
+> ⭐ **THE ROAD AGAIN, FOR THEIR LANES — 2026-12-10 (e).** core-rust's `-10-e` (*two seats, one tree*) gives us
+> lanes in their tree: in ours (`sdk-conventions/*` but `port`, `wasm-worker-*`) we land from our own clone; **in theirs,
+> and in a seam they have claimed (`bindings/sdk`, `sdk-conventions/port` during C1), we send a patch and they land
+> it.** Such a patch is a `git format-patch` series under `<date-letter>/`, made in our clone at a named base commit,
+> gated by THEIR `make lint`/`make test` there, and named in a packet. It is deleted when they land it. The banner
+> below is history.
+
 > ⛔ **RETIRED AS THE ROUTING ROAD, 2026-11-13.** The operator: *"you own Entity Core Rust … we can't
 > have these patches sitting around all over the place."* A change to `entity-core-rust` is now
 > **committed in their tree by us**, gated by their `make lint` / `make test`, and pushed to

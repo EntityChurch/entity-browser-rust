@@ -45,7 +45,7 @@
 use entity_sdk_port::port::HostPeer;
 use crate::app_paths::{self, APP_ID};
 use entity_entity::Entity;
-use crate::adapters::entity::writer_handle::WriterExt;
+use crate::adapters::entity::dispatch_ext::DispatchExt;
 
 /// Entity type of a registry's name listing — host-private, cache class.
 pub const WALK_NAMES_TYPE: &str = "app/entity-browser/registry-walk-names"; // i18n-ignore — a type tag
@@ -342,7 +342,7 @@ pub struct Pass {
     /// What I hold of each publisher's catalog now. A publisher absent here is
     /// fetched whole, once.
     pub held: std::collections::BTreeMap<String, crate::domain::content_site::foreign_cache::HeldHash>,
-    pub writer: crate::adapters::entity::writer_handle::WriterHandle,
+    pub writer: crate::adapters::entity::dispatch_handle::DispatchHandle,
     pub policy: crate::domain::content_site::named_site::ResolverPolicy,
     pub now: u64,
     /// How many names this pass reads.

@@ -81,7 +81,7 @@ async fn three_members(first_files: &[(&str, &[u8])]) -> ([Member; 3], String) {
     for m in &members {
         let others: Vec<AudienceMember> =
             members.iter().filter(|o| o.pid != m.pid).map(|o| AudienceMember::direct(&o.pid, NOW)).collect();
-        let writer = m.peers.writer_handle_for(&m.pid).expect("a writer");
+        let writer = m.peers.dispatch_handle(&m.pid).expect("a writer");
         let share = Share::folder(&m.pid, &id, LABEL, others, NOW).with_versions(true);
         publish_share(&writer, &m.pid, &share).expect("the share encodes");
         let mut sync = ShareSync::new(&m.peers, &m.pid);

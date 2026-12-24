@@ -244,7 +244,7 @@ shape as `precache_origin_sites`. Pieces (`src/shell/views/games/mod.rs`):
   (prefer one whose catalog is already cached, else the first registered origin;
   `peer == me` skipped as owned/local; no origins → `(me, None)` = baked dev set).
 - `GamesWindow::ensure_fetched` (wasm) — `spawn_local`s `fetch_games_{catalog,bundle}`
-  and writes the result via `writer_handle_for(self.peer_id)` (route by my peer, write
+  and writes the result via `dispatch_handle(self.peer_id)` (route by my peer, write
   the foreign path), in-flight guarded by a `HashSet` key (`catalog`/`bundle:{id}`).
 - `render_dom` reads at the resolved games peer's path, kicks a fetch on a miss;
   **saves stay under `self.peer_id`**. The factory subscribes each routable foreign

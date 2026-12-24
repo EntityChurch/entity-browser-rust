@@ -23,7 +23,7 @@ use crate::domain::content_site::{classify_link, paths, LinkTarget, Location, Pa
 use crate::shell::dom::{morph, util, DomCtx};
 use crate::shell::views::content_site::output::{NavLink, SectionLink, SiteRenderOutput};
 use crate::shell::windowing::window::WindowId;
-use crate::adapters::entity::writer_handle::WriterExt;
+use crate::adapters::entity::dispatch_ext::DispatchExt;
 
 /// Which surface hosts this render — decides the nav action a link
 /// click dispatches. The renderer is otherwise identical for both.
@@ -93,7 +93,7 @@ pub fn make_asset_resolver<'a>(
     peers: &'a crate::adapters::entity::peers::Peers,
     bound_peer_id: &str,
     output: &SiteRenderOutput,
-    warm: &'a crate::adapters::entity::writer_handle::WarmClosures,
+    warm: &'a crate::adapters::entity::dispatch_ext::WarmClosures,
     ready: std::rc::Rc<dyn Fn()>,
 ) -> impl Fn(&str) -> Option<(String, Vec<u8>)> + 'a {
     use crate::adapters::storage::asset_store;
@@ -111,7 +111,7 @@ pub fn make_asset_resolver<'a>(
         let asset = SiteAsset::from_entity(&entity);
         if let crate::base::site_format::AssetPayload::Pointer(blob) = asset.payload {
             if let Some(closure) = warm.get(&blob) {
-                return match asset_store::resolve(&asset, crate::adapters::entity::writer_handle::closure_lookup(&closure)) {
+                return match asset_store::resolve(&asset, crate::adapters::entity::dispatch_ext::closure_lookup(&closure)) {
                     Ok(bytes) => Some((asset.media_type, bytes)),
                     Err(why) => {
                         tracing::warn!(site = %site_id, asset = %name, %why, "site asset did not resolve — the image is left unrendered");
@@ -119,14 +119,14 @@ pub fn make_asset_resolver<'a>(
                     }
                 };
             }
-            if let Some(writer) = peers.writer_handle_for(&selector) {
+            if let Some(writer) = peers.dispatch_handle(&selector) {
                 // `B-72`: a warm that found it not held is not asked again.
                 if !warm.absent(&blob) && writer.closure_held(&blob) {
                     let ready = ready.clone();
                     warm.warm(&writer, blob, move || ready());
                     if let Some(closure) = warm.get(&blob) {
                         // Native: the read finished inside `warm`.
-                        return asset_store::resolve(&asset, crate::adapters::entity::writer_handle::closure_lookup(&closure))
+                        return asset_store::resolve(&asset, crate::adapters::entity::dispatch_ext::closure_lookup(&closure))
                             .ok()
                             .map(|bytes| (asset.media_type, bytes));
                     }

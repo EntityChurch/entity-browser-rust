@@ -44,7 +44,6 @@ src/domain/files/mod.rs dead=1 unused=0
 src/domain/files/user_files.rs dead=2 unused=0
 src/domain/open_link.rs dead=1 unused=0
 src/domain/open_target.rs dead=4 unused=0
-src/domain/share/conversation.rs dead=1 unused=0
 src/lib.rs dead=1 unused=1
 src/shell/app/mod.rs dead=1 unused=0
 src/shell/build_update.rs dead=1 unused=0
@@ -58,9 +57,7 @@ src/shell/session_config.rs dead=2 unused=0
 src/shell/status_bar.rs dead=1 unused=0
 src/shell/views/access_log/mod.rs dead=0 unused=3
 src/shell/views/chain_trace/mod.rs dead=0 unused=3
-src/shell/views/chat/delivery.rs dead=1 unused=0
-src/shell/views/chat/mod.rs dead=1 unused=3
-src/shell/views/chat/model.rs dead=6 unused=0
+src/shell/views/chat/mod.rs dead=0 unused=3
 src/shell/views/chat/output.rs dead=1 unused=0
 src/shell/views/content_site/mod.rs dead=0 unused=3
 src/shell/views/content_stream/mod.rs dead=1 unused=3

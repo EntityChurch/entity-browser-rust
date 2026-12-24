@@ -238,7 +238,7 @@ CANARIES = {
          ": seed"),
         ("a remove on a writer",
          [("append", "src/shell/views/settings/mod.rs",
-           "\nfn lint_canary(writer: WriterHandle) { writer.remove(\"x\".into()); }\n")],
+           "\nfn lint_canary(writer: DispatchHandle) { writer.remove(\"x\".into()); }\n")],
          ": remove"),
         ("a rewrite of data, not view state",
          [("append", "src/shell/views/settings/mod.rs",
@@ -253,7 +253,7 @@ CANARIES = {
            "\nfn lint_canary(d: DispatchHandle) { act(async move { super::local_verb(&d).await }, |_| {}); }\n")],
          "act-local"),
         ("a handle taken in the composition root",
-         [("new", "src/shell/app/" + C, "fn lint_canary(peers: &Peers) { let _ = peers.writer_handle(); }\n")],
+         [("new", "src/shell/app/" + C, "fn lint_canary(peers: &Peers) { let _ = peers.primary_dispatch_handle(); }\n")],
          C),
         ("a domain verb over &Peers that writes",
          [("new", "src/domain/feed/" + C,
@@ -355,6 +355,19 @@ CANARIES = {
             "pub(crate) const MEMBER_TYPE",
             "const LINT_CANARY_PATH: &str = \"/p/app/entity-browser/lint-canary/\";\npub(crate) const MEMBER_TYPE")],
             "spells `entity-browser`"),
+    ],
+    # One per rule, each where a copy would come back: B's persistence (a member), the page's native arm
+    # (this repo's `src/`), the Godot binding (ours, in core-rust's tree) and a package that moved.
+    "python3 tools/peer-folders-lint.py": [
+        ("a name rule in B", [("append", "backend/src/folder_loop.rs",
+            "\nfn sanitize_name(raw: &str) -> String { raw.into() }\n")], "defines `sanitize_name`"),
+        ("a collision rule in the page", [("replace", "src/adapters/storage/persistence.rs",
+            "mod identity_keep;", "mod identity_keep;\nfn synthesize_name() {}")], "defines `synthesize_name`"),
+        ("the ownership key in Godot", [("replace", "../entity-core-rust/bindings/godot/src/persistence.rs",
+            "use entity_crypto::Keypair;", "use entity_crypto::Keypair;\nconst LINT_CANARY: &str = \"managed_by\";")],
+            '`"managed_by"`'),
+        ("the layout in a package", [("append", SDK + "duties/src/native.rs",
+            "\nfn lint_canary(r: &std::path::Path) -> std::path::PathBuf { r.join(\"peers\") }\n")], 'joins `"peers"`'),
     ],
     # A domain file that takes the page's façade where the port would do. Above the test module: below it,
     # clippy's `items_after_test_module` already refuses production code.
@@ -483,7 +496,9 @@ def make_copy(files):
 
 def inside(copy, rel):
     path = os.path.realpath(os.path.join(copy, rel))
-    homes = [os.path.realpath(copy), os.path.realpath(os.path.join(copy, SDK_APP))]
+    # All of the sibling's `bindings/` is a real copy (`make_copy`), so all of it is plantable: the
+    # Godot binding is ours as the SDK is (`peer-folders-lint`).
+    homes = [os.path.realpath(copy), os.path.realpath(os.path.join(copy, os.path.dirname(SDK_APP)))]
     if not any(os.path.commonpath([path, h]) == h for h in homes):
         raise PlantError(f"`{rel}` resolves outside the copy ({path}) — a plant never writes there")
     return path

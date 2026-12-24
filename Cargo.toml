@@ -375,7 +375,6 @@ tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync"] }
 # nothing. It is now in the shared section below.
 entity-wire = { path = "../entity-core-rust/core/wire" }
 local-ip-address = "0.6"
-dirs = "6"
 toml = { version = "0.8", default-features = false, features = ["parse"] }
 # ⛔ **The publish path emitted `tracing::warn!` into nothing, and had since the
 # warnings were written.** Measured 2026-11-02 (`B-55`): the native binary is

@@ -165,7 +165,7 @@ impl EntityApp {
         // The generalized row is a plain write, so it rides the same spawned
         // task — no deferral needed. Its grant is authored by
         // `share_sync`'s reconcile, which this write dirties.
-        let share_writer = self.peer_manager.writer_handle_for(&pid);
+        let share_writer = self.peer_manager.dispatch_handle(&pid);
         wasm_bindgen_futures::spawn_local(offer_and_publish(
             dispatch, share_writer, pid, filename, bytes, log, attempt, watchers,
         ));
@@ -204,7 +204,7 @@ impl EntityApp {
         for f in &watchers {
             f.mark();
         }
-        let share_writer = self.peer_manager.writer_handle_for(&pid);
+        let share_writer = self.peer_manager.dispatch_handle(&pid);
         wasm_bindgen_futures::spawn_local(async move {
             // Each of the store's namespaces in turn (`B-187`, never empty); the
             // first one's error is the one reported.
@@ -239,7 +239,7 @@ impl EntityApp {
     /// anyone who already has one (`file_offer::withdraw_offer`).
     pub(super) fn handle_withdraw_offer(&self, pid: String, offer_id: String, filename: String) {
         let log = self.writers.event_log.clone();
-        let Some(writer) = self.peer_manager.writer_handle_for(&pid) else {
+        let Some(writer) = self.peer_manager.dispatch_handle(&pid) else {
             log.log(format!("✗ stop offering {filename} → local peer {pid} is not routed"));
             return;
         };
@@ -603,7 +603,7 @@ fn shows_own_files(type_name: &str) -> bool {
 #[allow(clippy::too_many_arguments)]
 async fn offer_and_publish(
     dispatch: crate::adapters::entity::dispatch_handle::DispatchHandle,
-    share_writer: Option<crate::adapters::entity::writer_handle::WriterHandle>,
+    share_writer: Option<crate::adapters::entity::dispatch_handle::DispatchHandle>,
     share_pid: String,
     filename: String,
     bytes: Vec<u8>,

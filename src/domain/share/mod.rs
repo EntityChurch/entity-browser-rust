@@ -2,7 +2,7 @@
 //!
 //! ⭐ **Its portable half is `files-host`'s** (`entity_sdk_files::share`,
 //! `DESIGN-2026-11-27-a` slice 5), re-exported below, **with this module's full
-//! doc**. What stays here takes the app's `Peers` façade, a `WriterHandle`, a
+//! doc**. What stays here takes the app's `Peers` façade, a `DispatchHandle`, a
 //! window watch, or the app's words.
 
 pub use entity_sdk_files::share::*;

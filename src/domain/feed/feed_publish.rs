@@ -442,7 +442,7 @@ pub(crate) mod tests {
             &self,
             relative_key: String,
         ) -> std::pin::Pin<
-            Box<dyn std::future::Future<Output = Result<Option<Entity>, String>>>,
+            Box<dyn std::future::Future<Output = Result<Option<Entity>, crate::domain::feed::feed_read::SourceError>>>,
         > {
             use crate::domain::content_site::signed_fetch::SignedFetchError;
             let session = std::rc::Rc::clone(&self.session);
@@ -451,7 +451,7 @@ pub(crate) mod tests {
                 match session.resolve(&Origin(path), &relative_key).await {
                     Ok(e) => Ok(Some(e)),
                     Err(SignedFetchError::Absent) => Ok(None),
-                    Err(e) => Err(format!("{e:?}")),
+                    Err(e) => Err(format!("{e:?}").into()),
                 }
             })
         }
@@ -1467,7 +1467,7 @@ pub(crate) mod tests {
             fn get(
                 &self,
                 relative_key: String,
-            ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Option<Entity>, String>>>>
+            ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Option<Entity>, crate::domain::feed::feed_read::SourceError>>>>
             {
                 use crate::domain::content_site::signed_fetch::SignedFetchError;
                 let (path, session) = (self.0.clone(), std::rc::Rc::clone(&self.1));
@@ -1475,7 +1475,7 @@ pub(crate) mod tests {
                     match session.resolve(&Origin(path), &relative_key).await {
                         Ok(e) => Ok(Some(e)),
                         Err(SignedFetchError::Absent) => Ok(None),
-                        Err(e) => Err(format!("{e:?}")),
+                        Err(e) => Err(format!("{e:?}").into()),
                     }
                 })
             }
@@ -1716,11 +1716,11 @@ pub(crate) mod tests {
                 &self,
                 relative_key: String,
             ) -> std::pin::Pin<
-                Box<dyn std::future::Future<Output = Result<Option<Entity>, String>>>,
+                Box<dyn std::future::Future<Output = Result<Option<Entity>, crate::domain::feed::feed_read::SourceError>>>,
             > {
                 if relative_key == self.1 {
                     return Box::pin(std::future::ready(Err(
-                        "the origin dropped the connection".to_string()
+                        "the origin dropped the connection".into()
                     )));
                 }
                 self.0.get(relative_key)

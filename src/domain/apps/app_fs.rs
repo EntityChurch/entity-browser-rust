@@ -850,7 +850,7 @@ pub fn changes(before: &Snapshot, after: &Snapshot, grant: &Grant, at: &str, mov
 /// The tree a change to the person's files is made over.
 ///
 /// ⭐ **Two callers, one set of rules** (`B-131`): an app's `x-fs-*` verbs
-/// (`dom::app_fs`, over its [`crate::adapters::entity::writer_handle::WriterHandle`]) and the
+/// (`dom::app_fs`, over its [`crate::adapters::entity::dispatch_handle::DispatchHandle`]) and the
 /// person's own Files window (over `Peers`' subscribed reads). A rename or move
 /// in Files therefore re-roots every app's grant exactly as an app's move does —
 /// §3 *a grant follows its file* holds whoever moved it.
@@ -873,7 +873,7 @@ pub trait FsTree {
 /// [`FsTree::create`]'s and [`FsTree::remove_over`]'s answer: `Ok(true)` = done.
 pub type CreateFuture = std::pin::Pin<Box<dyn std::future::Future<Output = Result<bool, String>>>>;
 
-impl FsTree for crate::adapters::entity::writer_handle::WriterHandle {
+impl FsTree for crate::adapters::entity::dispatch_handle::DispatchHandle {
     fn get(&self, path: &str) -> Option<Entity> {
         crate::domain::apps::workspace::WorkStore::get(self, path)
     }
@@ -881,20 +881,20 @@ impl FsTree for crate::adapters::entity::writer_handle::WriterHandle {
         crate::domain::apps::workspace::WorkStore::list(self, prefix)
     }
     fn put_detached(&self, path: String, entity: Entity) {
-        crate::adapters::entity::writer_handle::WriterExt::put_detached(self, path, entity)
+        crate::adapters::entity::dispatch_ext::DispatchExt::put_detached(self, path, entity)
     }
     fn remove_detached(&self, path: String) {
-        crate::adapters::entity::writer_handle::WriterExt::remove_detached(self, path)
+        crate::adapters::entity::dispatch_ext::DispatchExt::remove_detached(self, path)
     }
     fn remove_over(&self, path: String, expected: entity_hash::Hash) -> CreateFuture {
-        use crate::adapters::entity::writer_handle::Over;
-        let remove = crate::adapters::entity::writer_handle::WriterHandle::remove_over(self, path, expected);
-        Box::pin(async move { remove.await.map(|over| over == Over::Bound) })
+        use crate::adapters::entity::dispatch_ext::Over;
+        let remove = crate::adapters::entity::dispatch_handle::DispatchHandle::remove_over(self, path, expected);
+        Box::pin(async move { remove.await.map(|over| over == Over::Bound).map_err(String::from) })
     }
     fn create(&self, path: String, entity: Entity) -> CreateFuture {
-        use crate::adapters::entity::writer_handle::Over;
+        use crate::adapters::entity::dispatch_ext::Over;
         let put = self.put_over(path, entity, None);
-        Box::pin(async move { put.await.map(|over| over == Over::Bound) })
+        Box::pin(async move { put.await.map(|over| over == Over::Bound).map_err(String::from) })
     }
 }
 
@@ -1266,7 +1266,7 @@ mod tests {
     fn two_endings_remembered_at_once_are_both_kept() {
         let peers = crate::adapters::entity::peers::Peers::new_direct();
         let me = peers.primary_peer_id().to_string();
-        let other = peers.writer_handle_for(&me).unwrap();
+        let other = peers.dispatch_handle(&me).unwrap();
         let raced = crate::adapters::entity::peers::race::between_read_and_write(move |path| {
             let theirs = BTreeMap::from([("md".to_string(), "pub/notes".to_string())]);
             other.put_detached(path.to_string(), remembered_entity(&theirs).unwrap());

@@ -610,7 +610,7 @@ impl EntityApp {
                             // reload (the BUG-A durability contract). Tauri-IPC
                             // backends are never in the roster (not set-A
                             // writers), so this stays inside `!tauri_ipc_backend`.
-                            if let Some(h) = self.peer_manager.writer_handle() {
+                            if let Some(h) = self.peer_manager.primary_dispatch_handle() {
                                 crate::shell::windowing::roster::remove_entry(
                                     &h,
                                     self.peer_manager.system_peer_id(),

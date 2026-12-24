@@ -50,7 +50,7 @@ use std::rc::Rc;
 
 use super::cache::PublishedRootFloor;
 use super::signed_fetch::{PinnedPublisher, SignedSession};
-use crate::adapters::entity::writer_handle::WriterHandle;
+use crate::adapters::entity::dispatch_handle::DispatchHandle;
 
 thread_local! {
     static SESSIONS: RefCell<HashMap<String, Rc<SignedSession>>> = RefCell::new(HashMap::new());
@@ -108,7 +108,7 @@ fn with_session(
 /// (DX §20-3): after a reload, a replayed older root is refused as it was
 /// before. Never lowers it. Pair with [`keep_floor`] after a resolve the
 /// caller accepts.
-pub async fn seed_kept_floor(writer: &WriterHandle, session: &SignedSession) {
+pub async fn seed_kept_floor(writer: &DispatchHandle, session: &SignedSession) {
     if let Some(f) = load_floor(writer, &session.pin().peer_id).await {
         session.seed_floor(f.seq);
     }
@@ -116,7 +116,7 @@ pub async fn seed_kept_floor(writer: &WriterHandle, session: &SignedSession) {
 
 /// Persist `session`'s floor for `writer`'s peer: never lowers it, and writes
 /// only on a change. A session that has verified no root keeps nothing.
-pub async fn keep_floor(writer: &WriterHandle, session: &SignedSession) {
+pub async fn keep_floor(writer: &DispatchHandle, session: &SignedSession) {
     let (Some(seq), Some(prefix)) = (session.floor(), session.verified_prefix()) else { return };
     let publisher = session.pin().peer_id.clone();
     let held = load_floor(writer, &publisher).await;
@@ -126,14 +126,14 @@ pub async fn keep_floor(writer: &WriterHandle, session: &SignedSession) {
 /// This reader's persisted floor for `publisher`, read awaited. A record that
 /// does not decode, or a store that does not answer, is reported and treated as
 /// none: the tab's own floor still applies.
-pub(crate) async fn load_floor(writer: &WriterHandle, publisher: &str) -> Option<PublishedRootFloor> {
+pub(crate) async fn load_floor(writer: &DispatchHandle, publisher: &str) -> Option<PublishedRootFloor> {
     entity_sdk_published::floor::load(writer, publisher).await
 }
 
 /// Raise the persisted floor to an accepted root's `seq`. Never lowers it, and
 /// writes only on a change.
 pub(crate) async fn raise_floor(
-    writer: &WriterHandle,
+    writer: &DispatchHandle,
     publisher: &str,
     held: Option<&PublishedRootFloor>,
     seq: u64,

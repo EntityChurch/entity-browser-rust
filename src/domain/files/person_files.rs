@@ -3,14 +3,14 @@
 //!
 //! ⭐ **Its portable half is `files-host`'s** (`entity_sdk_files::person_files`,
 //! `DESIGN-2026-11-27-a` slice 5), re-exported below, **with this module's full
-//! doc**. What stays here takes the app's `Peers` façade, a `WriterHandle`, a
+//! doc**. What stays here takes the app's `Peers` façade, a `DispatchHandle`, a
 //! window watch, or the app's words.
 
 pub use entity_sdk_files::person_files::*;
 
 use entity_ecf::{text, to_ecf, Value};
 use entity_entity::Entity;
-use crate::adapters::entity::writer_handle::WriterExt;
+use crate::adapters::entity::dispatch_ext::DispatchExt;
 #[cfg(test)] // used only by this file's tests, through `use super::*`
 use entity_hash::Hash;
 
@@ -234,7 +234,7 @@ pub async fn relabel(dispatch: &DispatchHandle, folder_id: &str, label: &str) ->
         let renamed = Folder { label: label.clone(), merge };
         (Folder::from_entity(now).ok().as_ref() != Some(&renamed)).then(|| renamed.over(now).ok()).flatten()
     };
-    written(crate::adapters::entity::peers::rewrite_awaited(crate::adapters::entity::writer_handle::WriterHandle::from_dispatch(dispatch), path, derive).await)
+    written(crate::adapters::entity::peers::rewrite_awaited(crate::adapters::entity::dispatch_handle::DispatchHandle::from_dispatch(dispatch), path, derive).await)
 }
 
 /// ⭐ **Set or clear the folder's merge rule — the person's act, and only that**
@@ -259,7 +259,7 @@ pub async fn set_merge_rule(dispatch: &DispatchHandle, folder_id: &str, rule: Op
         folder.merge = rule.clone();
         folder.over(now?).ok()
     };
-    written(crate::adapters::entity::peers::rewrite_awaited(crate::adapters::entity::writer_handle::WriterHandle::from_dispatch(dispatch), path, derive).await)
+    written(crate::adapters::entity::peers::rewrite_awaited(crate::adapters::entity::dispatch_handle::DispatchHandle::from_dispatch(dispatch), path, derive).await)
 }
 
 /// A person's act on the folder record, as its outcome: written, or already so.
@@ -302,7 +302,7 @@ pub async fn read_peer_file_bytes(
     rel: &str,
     record: &FileRecord,
 ) -> Result<Vec<u8>, String> {
-    file_offer::pull_file(dispatch, peer, &file_path(peer, folder_id, rel), &record.content).await
+    file_offer::pull_file(dispatch, peer, &file_path(peer, folder_id, rel), &record.content).await.map_err(String::from)
 }
 
 /// ⭐⭐⭐ **THE SYNC ROAD'S FIRST LEG, END TO END, BETWEEN TWO PEERS** — and the
@@ -386,7 +386,7 @@ mod two_peer_tests {
             let (reader, pid_reader, h_b) = spawn_peer_on_registry(registry.clone());
             tokio::task::yield_now().await;
 
-            let writer = owner.writer_handle_for(pid_owner).expect("a writer");
+            let writer = owner.dispatch_handle(pid_owner).expect("a writer");
             let share = crate::domain::share::Share::folder(
                 pid_owner,
                 folder_id,
@@ -492,7 +492,7 @@ mod two_peer_tests {
             placed.push((rel, record, raw));
         }
 
-        let writer = owner.writer_handle_for(&pid_owner).expect("a writer");
+        let writer = owner.dispatch_handle(&pid_owner).expect("a writer");
         let share = crate::domain::share::Share::folder(
             &pid_owner,
             &id,
@@ -511,7 +511,7 @@ mod two_peer_tests {
 
         // ⚠ F-6's ledger is one migration: an earlier build's records were bound
         // before it began, and the boot that begins it admits them once.
-        let Some(crate::adapters::entity::writer_handle::WriterHandle::Direct(ctx)) = owner.writer_handle_for(&pid_owner) else {
+        let Some(crate::adapters::entity::dispatch_handle::DispatchHandle::Direct(ctx)) = owner.dispatch_handle(&pid_owner) else {
             panic!("a Direct owner")
         };
         dispatch_a.remove(entity_sdk_files_handler::ledger_begun_path(&pid_owner)).await.expect("the ledger un-begun");
@@ -572,7 +572,7 @@ mod two_peer_tests {
             .expect("the second file is placed");
 
         // ── A shares it with B — the product's share, not a hand-built grant.
-        let writer = owner.writer_handle_for(&pid_owner).expect("a writer");
+        let writer = owner.dispatch_handle(&pid_owner).expect("a writer");
         let share = crate::domain::share::Share::folder(
             &pid_owner,
             &id,
@@ -651,14 +651,14 @@ mod two_peer_tests {
         // before the handler runs — the grant is on the path.
         let private_path = file_path(&pid_owner, &private, "secret.txt");
         let leaked = file_offer::pull_file(&dispatch_b, &pid_owner, &private_path, &secret.content).await;
-        assert!(matches!(&leaked, Err(e) if e.contains("status 403")), "the unshared folder's path: {leaked:?}");
+        assert!(matches!(&leaked, Err(e) if e.is_refused()), "the unshared folder's path: {leaked:?}");
         // (c) Through a path B holds, naming the other folder's blob: the record
         // there names other bytes, so the handler answers it `missing`, exactly
         // as a blob it does not hold (`A-23b-1`).
         let mine_path = file_path(&pid_owner, &id, "notes.md");
         let leaked = file_offer::pull_file(&dispatch_b, &pid_owner, &mine_path, &secret.content).await;
         assert!(
-            matches!(&leaked, Err(e) if file_offer::is_not_served(e) && !e.contains("status 404")),
+            matches!(&leaked, Err(file_offer::HoldError::Missing { .. })),
             "another folder's blob through a shared path: {leaked:?}"
         );
         let asked = crate::adapters::entity::remote_read::remote_execute(
@@ -772,7 +772,7 @@ mod two_peer_tests {
                 .await
                 .expect("placed");
         }
-        let writer = owner.writer_handle_for(&pid_owner).expect("a writer");
+        let writer = owner.dispatch_handle(&pid_owner).expect("a writer");
         let share = crate::domain::share::Share::folder(
             &pid_owner,
             &id,
@@ -846,7 +846,7 @@ mod two_peer_tests {
         let theirs = create_folder(&dispatch_a, "Work").await.expect("a folder").id;
         let _private = create_folder(&dispatch_a, "Private").await.expect("a folder").id;
 
-        let writer = owner.writer_handle_for(&pid_owner).expect("a writer");
+        let writer = owner.dispatch_handle(&pid_owner).expect("a writer");
         for (id, label, grantee) in [(&mine, "Holiday", &pid_reader), (&theirs, "Work", &pid_other)] {
             let share = crate::domain::share::Share::folder(
                 &pid_owner,
@@ -925,7 +925,7 @@ mod two_peer_tests {
         let (reader, pid_reader, h_b) = spawn_peer_on_registry(registry.clone());
         tokio::task::yield_now().await;
         let dispatch_a = owner.dispatch_handle(&pid_owner).expect("the owner is routed");
-        let writer = owner.writer_handle_for(&pid_owner).expect("a writer");
+        let writer = owner.dispatch_handle(&pid_owner).expect("a writer");
         let mut sync = crate::domain::share::ShareSync::new(&owner, &pid_owner);
         let share_one = |id: &str, label: &str| {
             crate::domain::share::Share::folder(
@@ -987,7 +987,7 @@ mod two_peer_tests {
         let (reader, pid_reader, h_b) = spawn_peer_on_registry(registry.clone());
         tokio::task::yield_now().await;
         let dispatch_a = owner.dispatch_handle(&pid_owner).expect("the owner is routed");
-        let writer = owner.writer_handle_for(&pid_owner).expect("a writer");
+        let writer = owner.dispatch_handle(&pid_owner).expect("a writer");
         let mut sync = crate::domain::share::ShareSync::new(&owner, &pid_owner);
 
         // ── Before B connects: the owner's feed goes public (the composer's default).
@@ -1049,7 +1049,7 @@ mod two_peer_tests {
         // ── THEN A makes a folder and shares it with B.
         let dispatch_a = owner.dispatch_handle(&pid_owner).expect("the owner is routed");
         let id = create_folder(&dispatch_a, "Holiday").await.expect("a folder").id;
-        let writer = owner.writer_handle_for(&pid_owner).expect("a writer");
+        let writer = owner.dispatch_handle(&pid_owner).expect("a writer");
         let share = crate::domain::share::Share::folder(
             &pid_owner,
             &id,
@@ -1156,7 +1156,7 @@ mod two_peer_tests {
 
         // ── The share, WITH the versions: F-12's derived grant is what the
         // `fetch` *inside* `handle_pull` is authorized by at the owner.
-        let writer = owner.writer_handle_for(&pid_owner).expect("a writer");
+        let writer = owner.dispatch_handle(&pid_owner).expect("a writer");
         let share = crate::domain::share::Share::folder(
             &pid_owner,
             &made.id,

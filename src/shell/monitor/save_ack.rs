@@ -1,17 +1,17 @@
 //! **"Saved" means on disk** — the app half of `DESIGN-2026-11-16-b` §1b.
 //!
 //! A synchronous save handler takes [`Peers::written_so_far`] — a mark — then
-//! writes (an L0 `seed_write`, a `WriterHandle`), and hands [`Written::again`]
+//! writes (an L0 `seed_write`, a `DispatchHandle`), and hands [`Written::again`]
 //! — everything that peer has queued since, its own writes included — to
 //! [`acknowledge`] with the copy it would have shown. The person reads *Saving…* only while the write is not on disk,
 //! then that copy; or *Not saved yet*, and the copy once the store's retry
 //! lands. **Never the copy before the commit holding the write completed.**
 //!
 //! An awaited dispatched write (`DispatchHandle::put`) is kept before it
-//! answers and needs none of this. A **spawned** one (`WriterHandle`,
+//! answers and needs none of this. A **spawned** one (`DispatchHandle`,
 //! `seed_write`, a sync `rewrite`, `B-178` step 5) has not been polled when the
 //! handler takes [`Written::again`], so the store has queued nothing: the mark
-//! also holds the range of spawned writes (`writer_handle::fence`) and is not
+//! also holds the range of spawned writes (`dispatch_ext::fence`) and is not
 //! on disk while any of them is unanswered, or *refused* if one was. Off wasm, and on the Worker arm (OPFS writes inside
 //! the call; its own barrier is step 6), there is nothing to wait for.
 
@@ -41,7 +41,7 @@ pub struct Written {
     #[cfg(target_arch = "wasm32")]
     refused_end: Option<u64>,
     /// The spawned writes since the mark: `from..to`, `to` read live on an
-    /// open mark (`writer_handle::fence`).
+    /// open mark (`dispatch_ext::fence`).
     #[cfg(target_arch = "wasm32")]
     from: u64,
     #[cfg(target_arch = "wasm32")]
@@ -88,7 +88,7 @@ impl Written {
         {
             let store = self.store.clone();
             let (seq, end) = store.as_ref().map_or((0, self.refused), |s| (s.seq(), s.health().unsaved_refused));
-            let (from, to) = (self.from, Some(crate::adapters::entity::writer_handle::fence::now()));
+            let (from, to) = (self.from, Some(crate::adapters::entity::dispatch_ext::fence::now()));
             Written { store, seq, refused: self.refused, refused_end: Some(end), from, to }
         }
         #[cfg(not(target_arch = "wasm32"))]
@@ -102,7 +102,7 @@ impl Written {
         {
             let store = self.store.clone();
             let (seq, refused) = store.as_ref().map_or((0, 0), |s| (s.seq(), s.health().unsaved_refused));
-            let from = crate::adapters::entity::writer_handle::fence::now();
+            let from = crate::adapters::entity::dispatch_ext::fence::now();
             Written { store, seq, refused, refused_end: None, from, to: None }
         }
         #[cfg(not(target_arch = "wasm32"))]
@@ -113,9 +113,9 @@ impl Written {
     pub fn since(&self) -> Since {
         #[cfg(target_arch = "wasm32")]
         match self.spawned() {
-            crate::adapters::entity::writer_handle::fence::Range::Refused => return Since::Refused,
-            crate::adapters::entity::writer_handle::fence::Range::InFlight => return Since::Queued,
-            crate::adapters::entity::writer_handle::fence::Range::Answered => {}
+            crate::adapters::entity::dispatch_ext::fence::Range::Refused => return Since::Refused,
+            crate::adapters::entity::dispatch_ext::fence::Range::InFlight => return Since::Queued,
+            crate::adapters::entity::dispatch_ext::fence::Range::Answered => {}
         }
         #[cfg(target_arch = "wasm32")]
         if let Some(s) = &self.store {
@@ -127,14 +127,14 @@ impl Written {
     }
 
     #[cfg(target_arch = "wasm32")]
-    fn spawned(&self) -> crate::adapters::entity::writer_handle::fence::Range {
-        crate::adapters::entity::writer_handle::fence::range(self.from, self.to.unwrap_or_else(crate::adapters::entity::writer_handle::fence::now))
+    fn spawned(&self) -> crate::adapters::entity::dispatch_ext::fence::Range {
+        crate::adapters::entity::dispatch_ext::fence::range(self.from, self.to.unwrap_or_else(crate::adapters::entity::dispatch_ext::fence::now))
     }
 
     /// The spawned writes since the mark, once each is answered.
     #[cfg(target_arch = "wasm32")]
-    async fn spawned_settled(&self) -> crate::adapters::entity::writer_handle::fence::Range {
-        crate::adapters::entity::writer_handle::fence::settled(self.from, self.to.unwrap_or_else(crate::adapters::entity::writer_handle::fence::now)).await
+    async fn spawned_settled(&self) -> crate::adapters::entity::dispatch_ext::fence::Range {
+        crate::adapters::entity::dispatch_ext::fence::settled(self.from, self.to.unwrap_or_else(crate::adapters::entity::dispatch_ext::fence::now)).await
     }
 
     /// Nothing to wait for (no IndexedDB store, or already committed). False
@@ -148,7 +148,7 @@ impl Written {
     /// store refused a write outright.
     #[cfg(target_arch = "wasm32")]
     pub async fn durable(&self) -> Result<(), NotSaved> {
-        if self.spawned_settled().await == crate::adapters::entity::writer_handle::fence::Range::Refused {
+        if self.spawned_settled().await == crate::adapters::entity::dispatch_ext::fence::Range::Refused {
             return Err(NotSaved::Refused);
         }
         if self.since() == Since::Refused {
@@ -162,7 +162,7 @@ impl Written {
 
     #[cfg(target_arch = "wasm32")]
     async fn eventually(&self) -> Result<(), String> {
-        if self.spawned_settled().await == crate::adapters::entity::writer_handle::fence::Range::Refused {
+        if self.spawned_settled().await == crate::adapters::entity::dispatch_ext::fence::Range::Refused {
             return Err("a write was refused".into());
         }
         match &self.store {
@@ -183,7 +183,7 @@ impl Peers {
         {
             let store = self.idb_checkpoint_for(peer_id);
             let (seq, refused) = store.as_ref().map_or((0, 0), |s| (s.seq(), s.health().unsaved_refused));
-            let from = crate::adapters::entity::writer_handle::fence::now();
+            let from = crate::adapters::entity::dispatch_ext::fence::now();
             Written { store, seq, refused, refused_end: None, from, to: None }
         }
         #[cfg(not(target_arch = "wasm32"))]
@@ -480,7 +480,7 @@ pub fn track_saved(
     wasm_bindgen_futures::spawn_local(async move {
         match put.await {
             Ok(()) => t.set(Progress::OnDisk, &wake),
-            Err(why) => t.set(Progress::Failed(why), &wake),
+            Err(why) => t.set(Progress::Failed(why.to_string()), &wake),
         }
     });
     tracked

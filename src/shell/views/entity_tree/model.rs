@@ -264,7 +264,7 @@ pub struct EntityTreeModel {
     /// A large selected entity, read off the render (`entity_for_render`): on
     /// the Direct arm its body is on disk, and a synchronous read of it is
     /// `None` (`B-153`). Released once the selection holds its own copy.
-    warm: crate::adapters::entity::writer_handle::WarmClosures,
+    warm: crate::adapters::entity::dispatch_ext::WarmClosures,
     /// Dirties the owning window when a warmed entity lands.
     on_ready: std::cell::RefCell<Option<crate::adapters::entity::window_watch::DirtyFlag>>,
 }
@@ -285,7 +285,7 @@ impl EntityTreeModel {
             peer_id,
             inner: Arc::new(Mutex::new(EntityTreeInner::new())),
             hydrated: Arc::new(AtomicBool::new(false)),
-            warm: crate::adapters::entity::writer_handle::WarmClosures::new(),
+            warm: crate::adapters::entity::dispatch_ext::WarmClosures::new(),
             on_ready: std::cell::RefCell::new(None),
         }
     }
@@ -299,14 +299,14 @@ impl EntityTreeModel {
     /// large body on the Direct arm is on disk, so it is warmed and the window
     /// redrawn when it lands — and a read that FAILED is said, not waited on.
     fn read_selected(&self, peers: &Peers, path: &str) -> (Option<Entity>, bool, bool) {
-        use crate::adapters::entity::writer_handle::ForRender;
+        use crate::adapters::entity::dispatch_ext::ForRender;
         // Whatever is not this path's is not on screen any more — including a
         // failure, so going back to a path that failed reads it again.
         let current = peers.entity_hash(&self.peer_id, path);
         self.warm.retain(|h| Some(*h) == current);
         let inner = self.inner.clone();
         let flag = self.on_ready.borrow().clone();
-        let read = crate::adapters::entity::writer_handle::read_for_render(peers, &self.peer_id, path, &self.warm, move || {
+        let read = crate::adapters::entity::dispatch_ext::read_for_render(peers, &self.peer_id, path, &self.warm, move || {
             if let Ok(mut g) = inner.lock() {
                 g.selected_dirty = true;
             }

@@ -31,7 +31,7 @@ use crate::adapters::entity::peers::Peers;
 // The record's type, its encoder and its `apps` token live in `published-host::origins` (B-324 4f).
 use entity_sdk_published::origins::{origin_record, FOR_APPS};
 #[cfg(test)] // used only by this file's tests, through `use super::*`
-use crate::adapters::entity::writer_handle::WriterExt;
+use crate::adapters::entity::dispatch_ext::DispatchExt;
 #[cfg(test)]
 use entity_sdk_published::origins::ORIGIN_TYPE;
 /// The one lookup and its pure resolve are `published-host`'s, so B answers the same (`B-341` 1b).
@@ -443,7 +443,7 @@ pub const MIRROR_TIMEOUT_MS: u32 = 5_000;
 /// `Peers` is a non-`Clone` router, so a task spawned from a window factory
 /// cannot hold it across an await, and this pass is a *conversation* (list the
 /// source, then read each destination record before deciding to write). The
-/// blessed escape hatches do not fit either — `WriterHandle` is write-only and
+/// blessed escape hatches do not fit either — `DispatchHandle` is write-only and
 /// `DispatchHandle` is single-peer with no read. `boot_load` is an `async fn`
 /// on the app that already awaits `adopt_deployment_origin` in a loop, so it is
 /// the one place the borrow lives long enough.
@@ -1001,7 +1001,7 @@ mod tests {
     fn a_deployed_row_bound_while_a_lookup_is_in_flight_stays_the_deployments() {
         let peers = crate::adapters::entity::peers::Peers::new_direct();
         let me = peers.primary_peer_id().to_string();
-        let other = peers.writer_handle_for(&me).unwrap();
+        let other = peers.dispatch_handle(&me).unwrap();
         let raced = crate::adapters::entity::peers::race::between_read_and_write(move |path| {
             other.put_detached(path.to_string(), origin_entity("https://deployed.example"));
         });
@@ -1409,7 +1409,7 @@ mod tests {
         assert_eq!(adopt(&peers, &me, withdrawn, "http://old.example"), Adoption::Seeded);
         assert_eq!(adopt(&peers, &me, kept, "http://new.example"), Adoption::Seeded);
         peers
-            .writer_handle_for(&me)
+            .dispatch_handle(&me)
             .expect("direct arm always has a writer")
             .put_detached(
                 paths::catalog_path(withdrawn, paths::APPS_SET),

@@ -29545,7 +29545,7 @@ async fn app_republish_scenario(
              ⛔ **IF THIS IS THE `[worker]` ARM: it was `B-72` until 2026-11-19 (f)**, \
              when the Worker arm began reading content through the proxy's v13 verbs \
              (core-rust `8c3b7ce`). Red here now is a NEW failure: start at \
-             `WriterHandle::content_load` and `WarmClosures::absent`, and do not re-walk \
+             `DispatchHandle::content_load` and `WarmClosures::absent`, and do not re-walk \
              `B-54`. The history: since the writer flip (`B-62` increment 6c) an app's \
              own document lives in CONTENT (§2.1 R3, never inline), and the Worker \
              arm held none. Phase `2h.2r` gates the same arm opening a release-read app; \

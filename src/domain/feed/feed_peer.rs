@@ -236,7 +236,7 @@ mod live_tests {
         seed_index(&author, &pid_author, &hashes).await;
 
         // ⭐ The product's act — what the composer runs on the first post.
-        let writer = author.writer_handle_for(&pid_author).expect("the author can write");
+        let writer = author.dispatch_handle(&pid_author).expect("the author can write");
         assert!(
             crate::domain::feed::feed_disclosure::apply_default(&author, &writer, &pid_author, NOW),
             "the disclosure default did not run"
@@ -316,7 +316,7 @@ mod live_tests {
         }
         seed_index(&author, &pid_author, &hashes).await;
 
-        let writer = author.writer_handle_for(&pid_author).expect("the author can write");
+        let writer = author.dispatch_handle(&pid_author).expect("the author can write");
         assert!(crate::domain::feed::feed_disclosure::apply_default(&author, &writer, &pid_author, NOW));
         let mut sync = crate::domain::share::ShareSync::new(&author, &pid_author);
         let mut wrote = 0;
@@ -384,7 +384,7 @@ mod live_tests {
         // Then the author posts — the product's share and the product's reconcile.
         let hashes = seed_three_posts(&author, &pid_author).await;
         seed_index(&author, &pid_author, &hashes).await;
-        let writer = author.writer_handle_for(&pid_author).expect("the author can write");
+        let writer = author.dispatch_handle(&pid_author).expect("the author can write");
         assert!(crate::domain::feed::feed_disclosure::apply_default(&author, &writer, &pid_author, NOW));
         let mut sync = crate::domain::share::ShareSync::new(&author, &pid_author);
         let mut wrote: Vec<(String, u32)> = Vec::new();

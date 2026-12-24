@@ -386,7 +386,7 @@ impl FeedModel {
             ),
         );
         match crate::domain::feed::feed_compose::plan_add_entry(signer, &entry) {
-            Ok(minted) => match peers.writer_handle_for(our_peer_id) {
+            Ok(minted) => match peers.dispatch_handle(our_peer_id) {
                 Some(writer) => {
                     let mark = peers.written_so_far(our_peer_id);
                     crate::domain::feed::feed_compose::apply(&writer, our_peer_id, &minted.plan);
@@ -427,7 +427,7 @@ impl FeedModel {
             return;
         };
         let (plan, meaning) = crate::domain::feed::feed_compose::plan_remove_entry(our_peer_id, &hash);
-        match peers.writer_handle_for(our_peer_id) {
+        match peers.dispatch_handle(our_peer_id) {
             Some(writer) => {
                 let mark = peers.written_so_far(our_peer_id);
                 crate::domain::feed::feed_compose::apply(&writer, our_peer_id, &plan);
@@ -691,7 +691,7 @@ impl FeedModel {
     /// public share of the feed prefix. The grant follows through
     /// `share::ShareSync`; see [`crate::domain::feed::feed_disclosure`].
     pub fn set_feed_public(&mut self, peers: &Peers, our_peer_id: &str, public: bool, now: u64) {
-        match peers.writer_handle_for(our_peer_id) {
+        match peers.dispatch_handle(our_peer_id) {
             Some(writer) => {
                 crate::domain::feed::feed_disclosure::set_public(&writer, our_peer_id, public, now);
                 // The toggle renders from the share set, so there is no local
@@ -850,7 +850,7 @@ mod tests {
     ///
     /// ⚠ **The profile is constructed FROM the seed, and that is not a
     /// convenience.** A `Peers` generates its own primary, and a composer
-    /// pointed at any other peer id has no writer for it (`writer_handle_for`
+    /// pointed at any other peer id has no writer for it (`dispatch_handle`
     /// answers `None`) and no SDK to read it back through — so a test that
     /// signed with a stand-in key would land on `Refused` and look like a
     /// product defect. The same fact `plan_add_entry` refuses on under
@@ -1231,7 +1231,7 @@ mod tests {
         seed_last(&peers, &me, &them, PassOutcome::NoPosts, &[]);
         assert_eq!(m.render_output(&peers, &me, CLOCK).panel, FeedPanel::NoPosts);
 
-        crate::adapters::entity::writer_handle::deferred::spawn_after(|| m.unfollow(&peers, &me, &them));
+        crate::adapters::entity::dispatch_ext::deferred::spawn_after(|| m.unfollow(&peers, &me, &them));
         assert!(
             peers.get_entity(&me, &entity_sdk_feed::current::held_feed_path(&me, &them)).is_none(),
             "the held record left the tree"

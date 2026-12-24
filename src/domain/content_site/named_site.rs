@@ -2046,7 +2046,7 @@ mod tests {
             .expect("v2 emits");
 
         let peers = crate::adapters::entity::peers::Peers::new_direct();
-        let writer = peers.writer_handle_for(peers.primary_peer_id()).expect("a direct writer");
+        let writer = peers.dispatch_handle(peers.primary_peer_id()).expect("a direct writer");
         let web = LocalWeb::new(root.path());
         let withdrawn = |session: &SignedSession| {
             block_on(resolve_name(&web, session, DOMAINS[3].0, now_ms(), &ResolverPolicy::undeclared()))

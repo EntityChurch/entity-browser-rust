@@ -130,14 +130,14 @@ async fn crossimpl_files_read_through_the_folder() {
     // ── (b) The unshared folder's own path: refused at dispatch.
     let private_path = person_files::file_path(&go, &private_id, &env["SECRET_REL"]);
     let leaked = file_offer::pull_file(&dispatch, &go, &private_path, &secret).await;
-    assert!(matches!(&leaked, Err(e) if e.contains("status 403")), "the unshared folder's path: {leaked:?}");
+    assert!(matches!(&leaked, Err(e) if e.is_refused()), "the unshared folder's path: {leaked:?}");
     rows.push(format!("(b) get-request, unshared path    {}", leaked.unwrap_err()));
 
     // ── (c) A shared path, naming the other folder's blob: `missing`, never 404.
     let notes_path = person_files::file_path(&go, &shared_id, &notes.rel);
     let leaked = file_offer::pull_file(&dispatch, &go, &notes_path, &secret).await;
     assert!(
-        matches!(&leaked, Err(e) if file_offer::is_not_served(e) && !e.contains("status 404")),
+        matches!(&leaked, Err(file_offer::HoldError::Missing { .. })),
         "another folder's blob through a shared path: {leaked:?}"
     );
     for (label, blob) in [("(c) shared path, other blob      ", secret), ("(d) shared path, other as chunk  ", notes_hash)] {

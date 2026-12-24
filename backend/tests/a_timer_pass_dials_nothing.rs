@@ -106,6 +106,10 @@ impl HostPeer for StaleCheck {
     fn link_open(&self, _remote: &str) -> bool {
         true
     }
+    /// The same stale reading: the connection the check last saw, which never changes.
+    fn link_epoch(&self, _remote: &str) -> Option<u64> {
+        Some(0)
+    }
     fn arm_dial(&self, remote: &str) {
         self.0.arm_dial(remote)
     }

@@ -50,7 +50,7 @@ use crate::domain::content_site::signed_fetch::{key_in_root, PinnedPublisher, Si
 use crate::domain::content_site::signed_root::TRANSPORT_PROFILE_REL;
 use crate::domain::feed::MirrorSubject;
 use crate::domain::feed::feed_mirror::{plan_mirror, GatherError, MirrorPlan};
-use crate::domain::feed::feed_read::{read_feed, FeedReadError, TreeSource, ReadEntry};
+use crate::domain::feed::feed_read::{read_feed, FeedReadError, ReadEntry, SourceError, TreeSource};
 
 /// How many entries one gather carries.
 ///
@@ -223,7 +223,7 @@ impl TreeSource for PublishedTree {
     fn get(
         &self,
         relative_key: String,
-    ) -> Pin<Box<dyn Future<Output = Result<Option<Entity>, String>>>> {
+    ) -> Pin<Box<dyn Future<Output = Result<Option<Entity>, SourceError>>>> {
         let session = Rc::clone(&self.session);
         let base = self.base.clone();
         let cached = Rc::clone(&self.prefix);
@@ -248,7 +248,7 @@ impl TreeSource for PublishedTree {
             match session.resolve(&DirOrigin(base), &key).await {
                 Ok(e) => Ok(Some(e)),
                 Err(SignedFetchError::Absent) => Ok(None),
-                Err(e) => Err(format!("{e:?}")),
+                Err(e) => Err(format!("{e:?}").into()),
             }
         })
     }

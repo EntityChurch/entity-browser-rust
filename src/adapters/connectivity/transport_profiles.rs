@@ -76,8 +76,8 @@
 use entity_entity::Entity;
 use entity_peer::transport_profile::TcpProfileData;
 
-use crate::adapters::entity::writer_handle::WriterHandle;
-use crate::adapters::entity::writer_handle::WriterExt;
+use crate::adapters::entity::dispatch_handle::DispatchHandle;
+use crate::adapters::entity::dispatch_ext::DispatchExt;
 
 /// The reserved profile-id upstream selects first (`remote::PROFILE_ID_PRIMARY`).
 /// Selection is `(effective_priority asc, profile-id lex)`, and `primary` with no
@@ -134,11 +134,11 @@ pub fn profile_entity(remote_peer_id: &str, address: &str, advertised_at: Option
 ///
 /// Idempotent on the path — a repeat connect overwrites `primary`, so the last
 /// address that worked is the one the ladder will try. Fire-and-forget through
-/// [`WriterHandle`], so both arms are covered by construction and neither can
+/// [`DispatchHandle`], so both arms are covered by construction and neither can
 /// be silently stubbed. A miss is observability-only: it costs a rung-2
 /// resolution later, never the connection in hand.
 pub fn publish_dialed(
-    writer: &WriterHandle,
+    writer: &DispatchHandle,
     local_peer_id: &str,
     remote_peer_id: &str,
     address: &str,
@@ -211,7 +211,7 @@ pub fn address_for(peers: &crate::adapters::entity::peers::Peers, local_peer_id:
 /// Idempotent: removing an absent path is a no-op, which matters because a
 /// metadata-derived row has no profile and a peer may have been reached from
 /// only some local peers.
-pub fn forget(writer: &WriterHandle, local_peer_id: &str, remote_peer_id: &str) {
+pub fn forget(writer: &DispatchHandle, local_peer_id: &str, remote_peer_id: &str) {
     let Some(hex) = remote_hex(remote_peer_id) else {
         return;
     };

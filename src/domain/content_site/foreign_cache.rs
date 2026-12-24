@@ -72,8 +72,8 @@ use super::http_poll::{self, BinSource, PollError};
 use super::cache::PublishedRootFloor;
 use super::session_cache::{load_floor, raise_floor};
 use super::signed_fetch::{prefix_covers, SignedFetchError, SignedSession, Withheld};
-use crate::adapters::entity::writer_handle::WriterHandle;
-use crate::adapters::entity::writer_handle::WriterExt;
+use crate::adapters::entity::dispatch_handle::DispatchHandle;
+use crate::adapters::entity::dispatch_ext::DispatchExt;
 
 /// A foreign artifact we keep a durable copy of: what it is, where it lives on
 /// the origin, and where it lands in our tree.
@@ -355,7 +355,7 @@ impl Currency {
 /// artifact's natural path, only on a real change.
 pub async fn ensure_current(
     src: &dyn BinSource,
-    writer: &WriterHandle,
+    writer: &DispatchHandle,
     held: HeldHash,
     origin: &str,
     what: &ForeignArtifact,
@@ -696,7 +696,7 @@ impl Model for ProfileB {
 
 /// Hold `entity` as the current copy of `what`: no write when it is the copy
 /// already held.
-async fn keep(writer: &WriterHandle, held: HeldHash, what: &ForeignArtifact, entity: Entity) -> Currency {
+async fn keep(writer: &DispatchHandle, held: HeldHash, what: &ForeignArtifact, entity: Entity) -> Currency {
     if held.0 == Some(entity.content_hash) {
         return Currency::Unchanged;
     }
@@ -704,7 +704,7 @@ async fn keep(writer: &WriterHandle, held: HeldHash, what: &ForeignArtifact, ent
     // caller repaints on `Fetched`, so the bytes must be readable by then.
     match writer.put_wait(what.store_path(), entity.clone()).await {
         Ok(()) => Currency::Fetched(entity),
-        Err(e) => Currency::NotKept(e),
+        Err(e) => Currency::NotKept(e.to_string()),
     }
 }
 
@@ -734,7 +734,7 @@ async fn keep(writer: &WriterHandle, held: HeldHash, what: &ForeignArtifact, ent
 /// follows an index fetch that already recorded that fact.
 pub async fn ensure_content(
     src: &dyn BinSource,
-    writer: &WriterHandle,
+    writer: &DispatchHandle,
     origin: &str,
     blob_hash: &Hash,
 ) -> Result<(), PollError> {
@@ -750,7 +750,7 @@ pub async fn ensure_content(
 /// reports the total exactly.
 pub async fn ensure_content_progress(
     src: &dyn BinSource,
-    writer: &WriterHandle,
+    writer: &DispatchHandle,
     origin: &str,
     blob_hash: &Hash,
     progress: &dyn Fn(u64, u64),
@@ -802,7 +802,7 @@ pub async fn ensure_content_progress(
 /// the entity rather than `()`.
 pub async fn ensure_content_entity(
     src: &dyn BinSource,
-    writer: &WriterHandle,
+    writer: &DispatchHandle,
     origin: &str,
     hash: &Hash,
 ) -> Result<Entity, PollError> {
@@ -861,7 +861,7 @@ pub enum HashedEntity {
 /// publisher answers.
 pub async fn ensure_hashed_entity(
     src: &dyn BinSource,
-    writer: &WriterHandle,
+    writer: &DispatchHandle,
     origin: &str,
     hash: &Hash,
     store_path: &str,
@@ -874,7 +874,7 @@ pub async fn ensure_hashed_entity(
     // Awaited, as `ensure_current`'s write: `Stored` is what a caller repaints on.
     match writer.put_wait(store_path.to_string(), entity).await {
         Ok(()) => Ok(HashedEntity::Stored),
-        Err(e) => Ok(HashedEntity::NotKept(e)),
+        Err(e) => Ok(HashedEntity::NotKept(e.to_string())),
     }
 }
 
@@ -894,7 +894,7 @@ pub async fn ensure_hashed_entity(
 /// that does not verify is not stored, and a stored one never goes stale.
 pub async fn ensure_signature(
     src: &dyn BinSource,
-    writer: &WriterHandle,
+    writer: &DispatchHandle,
     origin: &str,
     publisher: &str,
     signature_key: &str,
@@ -907,7 +907,7 @@ pub async fn ensure_signature(
     }
     match writer.put_wait(format!("/{publisher}/{signature_key}"), entity).await {
         Ok(()) => Ok(HashedEntity::Stored),
-        Err(e) => Ok(HashedEntity::NotKept(e)),
+        Err(e) => Ok(HashedEntity::NotKept(e.to_string())),
     }
 }
 
@@ -1085,10 +1085,10 @@ mod tests {
     }
 
     /// A peer whose store we can read and write, plus its writer handle.
-    fn me_with_writer() -> (Peers, String, WriterHandle) {
+    fn me_with_writer() -> (Peers, String, DispatchHandle) {
         let peers = Peers::new_direct();
         let me = peers.primary_peer_id().to_string();
-        let writer = peers.writer_handle_for(&me).expect("direct arm always has a writer");
+        let writer = peers.dispatch_handle(&me).expect("direct arm always has a writer");
         (peers, me, writer)
     }
 

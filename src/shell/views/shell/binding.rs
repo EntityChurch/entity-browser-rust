@@ -85,7 +85,7 @@ impl<'a> PeerBinding for PeersBinding<'a> {
     /// What `cat` awaits when the synchronous read misses (`B-168`): since core
     /// step 5 (e) every body is on disk after a boot, so a small note's first
     /// read is a disk read, and the copy answers *loading*. Both arms through
-    /// [`crate::adapters::entity::writer_handle::WriterHandle::load_at`]. Native keeps the trait's
+    /// [`crate::adapters::entity::dispatch_handle::DispatchHandle::load_at`]. Native keeps the trait's
     /// default: a native store answers the synchronous read at once.
     #[cfg(target_arch = "wasm32")]
     fn load_entity(
@@ -93,7 +93,7 @@ impl<'a> PeerBinding for PeersBinding<'a> {
         peer_id: &str,
         path: &str,
     ) -> entity_shell::runtime::BoxFuture<'static, Result<Option<EntityRead>, String>> {
-        let writer = self.peers.writer_handle_for(peer_id);
+        let writer = self.peers.dispatch_handle(peer_id);
         let path = path.to_string();
         Box::pin(async move {
             let Some(writer) = writer else { return Ok(None) };
@@ -194,7 +194,7 @@ impl<'a> PeerBinding for PeersBinding<'a> {
             return Box::pin(async move { Err(format!("no peer {peer_id} on this page")) }); // i18n-ignore — shell command error (§6)
         };
         let writing = handle.put(path.to_string(), entity);
-        Box::pin(async move { writing.await.map(|()| true) })
+        Box::pin(async move { writing.await.map(|()| true).map_err(String::from) })
     }
 
     fn remove_entity(&self, peer_id: &str, path: &str) {
@@ -215,7 +215,7 @@ impl<'a> PeerBinding for PeersBinding<'a> {
             return Box::pin(async move { Err(format!("no peer {peer_id} on this page")) }); // i18n-ignore — shell command error (§6)
         };
         let removing = handle.remove_reporting(path.to_string());
-        Box::pin(async move { removing.await.map(Some) })
+        Box::pin(async move { removing.await.map(Some).map_err(String::from) })
     }
 
     fn query(

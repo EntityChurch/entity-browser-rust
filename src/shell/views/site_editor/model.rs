@@ -25,7 +25,7 @@ use crate::shell::views::entity_tree::tree::{
 
 use super::output::{Notice, SelectedSite, SiteEditorOutput};
 use super::validate::{self, site_health};
-use crate::adapters::entity::writer_handle::WriterExt;
+use crate::adapters::entity::dispatch_ext::DispatchExt;
 
 /// The landing page slug a new site is seeded with (the browser's default root).
 const INDEX_PAGE: &str = "index";
@@ -160,7 +160,7 @@ impl crate::shell::monitor::save_ack::NoticeSlot for SiteNotice {
 pub struct SiteEditorModel {
     inner: Arc<Mutex<Inner>>,
     /// The selected page's body, when it is large and had to be read from disk.
-    warm: crate::adapters::entity::writer_handle::WarmClosures,
+    warm: crate::adapters::entity::dispatch_ext::WarmClosures,
     /// Dirties the owning window when a warmed page lands.
     on_ready: std::cell::RefCell<Option<crate::adapters::entity::window_watch::DirtyFlag>>,
 }
@@ -169,7 +169,7 @@ impl SiteEditorModel {
     pub fn new() -> Self {
         Self {
             inner: Arc::new(Mutex::new(Inner::default())),
-            warm: crate::adapters::entity::writer_handle::WarmClosures::new(),
+            warm: crate::adapters::entity::dispatch_ext::WarmClosures::new(),
             on_ready: std::cell::RefCell::new(None),
         }
     }
@@ -180,9 +180,9 @@ impl SiteEditorModel {
 
     /// The page at `path` for the editor: read now, or warmed off the render
     /// (`read_for_render`) — and whether it is still loading or could not be read.
-    fn page_for_edit(&self, peers: &Peers, peer_id: &str, path: &str) -> crate::adapters::entity::writer_handle::ForRender {
+    fn page_for_edit(&self, peers: &Peers, peer_id: &str, path: &str) -> crate::adapters::entity::dispatch_ext::ForRender {
         let flag = self.on_ready.borrow().clone();
-        crate::adapters::entity::writer_handle::read_for_render(peers, peer_id, path, &self.warm, move || {
+        crate::adapters::entity::dispatch_ext::read_for_render(peers, peer_id, path, &self.warm, move || {
             if let Some(f) = flag {
                 f.mark();
             }
@@ -379,13 +379,13 @@ impl SiteEditorModel {
         // frontmatter and supersede a page the person has not seen (`B-153`).
         // Say so and wait.
         let existing = match self.page_for_edit(peers, peer_id, &path) {
-            crate::adapters::entity::writer_handle::ForRender::Ready(e) => Some(e),
-            crate::adapters::entity::writer_handle::ForRender::Absent => None,
-            crate::adapters::entity::writer_handle::ForRender::Loading => {
+            crate::adapters::entity::dispatch_ext::ForRender::Ready(e) => Some(e),
+            crate::adapters::entity::dispatch_ext::ForRender::Absent => None,
+            crate::adapters::entity::dispatch_ext::ForRender::Loading => {
                 self.set_notice(crate::i18n::t("state.loading", &[]), true);
                 return;
             }
-            crate::adapters::entity::writer_handle::ForRender::Unreadable => {
+            crate::adapters::entity::dispatch_ext::ForRender::Unreadable => {
                 self.set_notice(crate::i18n::t("state.unreadable", &[]), true);
                 return;
             }
@@ -522,11 +522,11 @@ impl SiteEditorModel {
         // directory is listed in turn rather than dropped.
         // A whole-subtree delete is the intent, so each removal is not bound to
         // the hash listed; the blob reclaim is binding-safe (D9).
-        let (Some(writer), Some(dispatch)) = (peers.writer_handle_for(peer_id), peers.dispatch_handle(peer_id)) else {
+        let (Some(writer), Some(dispatch)) = (peers.dispatch_handle(peer_id), peers.dispatch_handle(peer_id)) else {
             return self.set_notice(crate::i18n::t("siteeditor.select_site", &[]), true);
         };
         let site = site_id.to_string();
-        crate::adapters::entity::writer_handle::fence::spawn_tracked(async move {
+        crate::adapters::entity::dispatch_ext::fence::spawn_tracked(async move {
             let bound = match writer.bound_paths_under(&prefix).await {
                 Ok(b) => b,
                 Err(e) => {
@@ -601,15 +601,15 @@ impl SiteEditorModel {
         }
         let from_path = paths::page_path(peer_id, &site, from);
         let entity = match self.page_for_edit(peers, peer_id, &from_path) {
-            crate::adapters::entity::writer_handle::ForRender::Ready(e) => e,
+            crate::adapters::entity::dispatch_ext::ForRender::Ready(e) => e,
             // Held, still being read from disk: not "no page" — try again.
-            crate::adapters::entity::writer_handle::ForRender::Loading => {
+            crate::adapters::entity::dispatch_ext::ForRender::Loading => {
                 return self.set_notice(crate::i18n::t("state.loading", &[]), true)
             }
-            crate::adapters::entity::writer_handle::ForRender::Unreadable => {
+            crate::adapters::entity::dispatch_ext::ForRender::Unreadable => {
                 return self.set_notice(crate::i18n::t("state.unreadable", &[]), true)
             }
-            crate::adapters::entity::writer_handle::ForRender::Absent => {
+            crate::adapters::entity::dispatch_ext::ForRender::Absent => {
                 return self.set_notice(crate::i18n::t("siteeditor.no_page_to_move", &[("from", from)]), true)
             }
         };
@@ -629,11 +629,11 @@ impl SiteEditorModel {
         // could land first, the blob read as unbound, and the moved page lose
         // its body (`B-178` step 5: a write is kept before it is seen).
         let moved = entity.clone();
-        match (peers.writer_handle_for(peer_id), peers.dispatch_handle(peer_id)) {
+        match (peers.dispatch_handle(peer_id), peers.dispatch_handle(peer_id)) {
             (Some(writer), Some(dispatch)) => {
                 let old_hash = peers.entity_hash(peer_id, &from_path);
                 let (to_path, from_path) = (to_path.clone(), from_path.clone());
-                crate::adapters::entity::writer_handle::fence::spawn_tracked(async move {
+                crate::adapters::entity::dispatch_ext::fence::spawn_tracked(async move {
                     // ⛔ A create at the target (`B-184`): a page that landed there
                     // since the check above is never written over, and then nothing
                     // moves — the original stays where it was.
@@ -752,8 +752,8 @@ impl SiteEditorModel {
                 let selected_page = inner.selected_page.clone();
                 let page_path = selected_page.as_ref().map(|p| paths::page_path(peer_id, site, p));
                 let read = page_path.as_ref().map(|p| self.page_for_edit(peers, peer_id, p));
-                let page_loading = matches!(read, Some(crate::adapters::entity::writer_handle::ForRender::Loading));
-                let page_unreadable = matches!(read, Some(crate::adapters::entity::writer_handle::ForRender::Unreadable));
+                let page_loading = matches!(read, Some(crate::adapters::entity::dispatch_ext::ForRender::Loading));
+                let page_unreadable = matches!(read, Some(crate::adapters::entity::dispatch_ext::ForRender::Unreadable));
                 let page = read.and_then(|r| r.entity()).map(|e| SitePage::from_entity(&e));
                 let page_title = page.as_ref().map(|p| p.title().to_string()).unwrap_or_default();
                 let page_body = page.map(|p| p.body).unwrap_or_default();
@@ -887,7 +887,7 @@ fn nav_for(pages: &NavPages, root: &str, previous: &[NavItem]) -> Vec<NavItem> {
 /// ⭐ **The nav, derived from the page set the STORE holds, and the manifest
 /// written over what it holds NOW** (`B-184`, `B-193` R6).
 ///
-/// The page set is read awaited ([`WriterHandle::bound_paths_under`]), never
+/// The page set is read awaited ([`DispatchHandle::bound_paths_under`]), never
 /// from the mirror: a page another tab added that this tab has not seen yet is
 /// in the nav, where the sync listing republished the nav without it until
 /// the next save. `pending` is this pass's own changes, which the store may not
@@ -902,12 +902,12 @@ fn nav_for(pages: &NavPages, root: &str, previous: &[NavItem]) -> Vec<NavItem> {
 /// site mid-delete). A page set that cannot be listed is no write either: a
 /// nav derived from part of it would drop sections.
 fn spawn_nav(peers: &Peers, peer_id: &str, site_id: &str, pending: &[Pending], repoint: Option<(String, String)>) {
-    let Some(writer) = peers.writer_handle_for(peer_id) else { return };
+    let Some(writer) = peers.dispatch_handle(peer_id) else { return };
     let prefix = paths::pages_prefix(peer_id, site_id);
     let pending: Vec<(String, Option<Entity>)> =
         pending.iter().map(|p| (p.slug.to_string(), p.page.cloned())).collect();
     let (peer_id, site_id) = (peer_id.to_string(), site_id.to_string());
-    crate::adapters::entity::writer_handle::fence::spawn_tracked(async move {
+    crate::adapters::entity::dispatch_ext::fence::spawn_tracked(async move {
         let bound = match writer.bound_paths_under(&prefix).await {
             Ok(b) => b,
             Err(e) => {
@@ -984,7 +984,7 @@ fn title_or_slug(e: &Entity, slug: &str) -> String {
 /// prior entity) is a no-op. Direct/IDB arm only (Worker is a no-op — kernel GC
 /// reclaims there); our target arm is Direct, so this is where the saving lands.
 fn reclaim_blob(peers: &Peers, peer_id: &str, hash: Option<Hash>) {
-    if let (Some(h), Some(handle)) = (hash, peers.writer_handle_for(peer_id)) {
+    if let (Some(h), Some(handle)) = (hash, peers.dispatch_handle(peer_id)) {
         handle.content_remove_detached(h);
     }
 }
@@ -1103,7 +1103,7 @@ mod tests {
         let mpath = paths::manifest_path(&me, "s");
         let mut theirs = SiteManifest::from_entity(&peers.get_entity(&me, &mpath).unwrap());
         theirs.params.insert("root".to_string(), "home".to_string());
-        let other = peers.writer_handle_for(&me).unwrap();
+        let other = peers.dispatch_handle(&me).unwrap();
         let theirs = theirs.to_entity();
         let raced = crate::adapters::entity::peers::race::between_read_and_write(move |path| other.put_detached(path.to_string(), theirs));
 
@@ -1127,7 +1127,7 @@ mod tests {
         let m = SiteEditorModel::new();
         m.create_site(&peers, &me, "s", "S");
         let theirs = SitePage::markdown("Theirs", "their words").to_entity();
-        let other = peers.writer_handle_for(&me).unwrap();
+        let other = peers.dispatch_handle(&me).unwrap();
         let landed = theirs.clone();
         let raced = crate::adapters::entity::peers::race::between_read_and_write(move |path| other.put_detached(path.to_string(), landed));
 
@@ -1150,7 +1150,7 @@ mod tests {
         m.create_site(&peers, &me, "s", "S");
         m.add_page(&peers, &me, "draft");
         let theirs = SitePage::markdown("Theirs", "their words").to_entity();
-        let other = peers.writer_handle_for(&me).unwrap();
+        let other = peers.dispatch_handle(&me).unwrap();
         let landed = theirs.clone();
         let raced = crate::adapters::entity::peers::race::between_read_and_write(move |path| other.put_detached(path.to_string(), landed));
 
@@ -1648,7 +1648,7 @@ mod tests {
     /// A section with no page of its own is walked through, not missed.
     #[test]
     fn a_page_another_tab_added_is_in_the_nav_this_save_writes() {
-        use crate::adapters::entity::writer_handle::deferred::spawn_after;
+        use crate::adapters::entity::dispatch_ext::deferred::spawn_after;
         let peers = Peers::new_direct();
         let me = peers.primary_peer_id().to_string();
         let m = SiteEditorModel::new();
@@ -1675,7 +1675,7 @@ mod tests {
 
     #[test]
     fn a_page_added_saved_or_renamed_reaches_the_nav_while_its_write_is_not_seen() {
-        use crate::adapters::entity::writer_handle::deferred::spawn_after;
+        use crate::adapters::entity::dispatch_ext::deferred::spawn_after;
         let peers = Peers::new_direct();
         let me = peers.primary_peer_id().to_string();
         let m = SiteEditorModel::new();

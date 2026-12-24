@@ -10,7 +10,7 @@
 //! This is **the documented pattern** for an app maintaining its own slice of
 //! the store: keep a small ring of the last `cap` content hashes we've written;
 //! when a new save pushes one out of the window, that evicted hash is eligible
-//! for reclaim via the binding-safe `WriterHandle::content_remove`
+//! for reclaim via the binding-safe `DispatchHandle::content_remove`
 //! (`entity_sdk::content_remove_if_unbound`). Because save-state is single
 //! -version and app-private, "no live path binds it" is sufficient proof it's
 //! safe to drop — the general refs/version reachability case stays the kernel's

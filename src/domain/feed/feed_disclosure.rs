@@ -39,8 +39,8 @@
 //! writes manifests only.
 
 use crate::domain::share::{self, Audience, Share, ShareTarget};
-use crate::adapters::entity::writer_handle::WriterHandle;
-use crate::adapters::entity::writer_handle::WriterExt;
+use crate::adapters::entity::dispatch_handle::DispatchHandle;
+use crate::adapters::entity::dispatch_ext::DispatchExt;
 
 /// `app/state/feed-disclosure` — the one-shot marker. Local state about this
 /// profile, never read by a counterpart.
@@ -80,7 +80,7 @@ fn marker_entity() -> Result<entity_entity::Entity, String> {
 /// Publishing or withdrawing the share is the whole act; the grant follows
 /// through `ShareSync`. Either way the marker is written, so **a person who
 /// turns the feed private is not overruled by the default on their next post.**
-pub fn set_public(writer: &WriterHandle, peer_id: &str, public: bool, now: u64) {
+pub fn set_public(writer: &DispatchHandle, peer_id: &str, public: bool, now: u64) {
     let share = Share::feed(peer_id, now);
     if public {
         if let Err(e) = share::publish_share(writer, peer_id, &share) {
@@ -107,7 +107,7 @@ pub fn set_public(writer: &WriterHandle, peer_id: &str, public: bool, now: u64) 
 /// untouched.
 pub fn apply_default(
     peers: &crate::adapters::entity::peers::Peers,
-    writer: &WriterHandle,
+    writer: &DispatchHandle,
     peer_id: &str,
     now: u64,
 ) -> bool {
@@ -130,7 +130,7 @@ pub fn apply_default(
 }
 
 /// The default's share, once its marker has been claimed.
-fn publish_default(writer: &WriterHandle, peer_id: &str, now: u64) {
+fn publish_default(writer: &DispatchHandle, peer_id: &str, now: u64) {
     let share = Share::feed(peer_id, now);
     if PUBLIC_BY_DEFAULT {
         if let Err(e) = share::publish_share(writer, peer_id, &share) {
@@ -187,7 +187,7 @@ mod tests {
     async fn the_default_is_public_and_a_person_who_turns_it_off_is_not_overruled() {
         let peers = Peers::new_direct();
         let pid = peers.primary_peer_id().to_string();
-        let writer = peers.writer_handle_for(&pid).expect("a local writer");
+        let writer = peers.dispatch_handle(&pid).expect("a local writer");
 
         // Before anything: no share, no marker, so nothing is public and the
         // default has not run.
@@ -217,9 +217,9 @@ mod tests {
     /// it re-published, on their next post, a feed the person had made private.
     #[tokio::test]
     async fn a_marker_still_being_read_is_not_a_default_never_applied() {
-        let store = std::sync::Arc::new(crate::adapters::entity::writer_handle::tests::WaitsOnceStore::default());
+        let store = std::sync::Arc::new(crate::adapters::entity::dispatch_ext::tests::WaitsOnceStore::default());
         let (peers, pid) = Peers::new_direct_over_store(store.clone());
-        let writer = peers.writer_handle_for(&pid).expect("a local writer");
+        let writer = peers.dispatch_handle(&pid).expect("a local writer");
         let marker = marker_entity().unwrap();
         store.keep_on_medium(marker.content_hash);
         peers.seed_write(&pid, marker_path(&pid), marker);
@@ -236,7 +236,7 @@ mod tests {
     async fn a_feed_made_private_while_a_post_applies_the_default_stays_private() {
         let peers = Peers::new_direct();
         let pid = peers.primary_peer_id().to_string();
-        let writer = peers.writer_handle_for(&pid).expect("a local writer");
+        let writer = peers.dispatch_handle(&pid).expect("a local writer");
         let theirs = writer.clone();
         let who = pid.clone();
         let raced = crate::adapters::entity::peers::race::between_read_and_write(move |_| set_public(&theirs, &who, false, NOW));
@@ -252,7 +252,7 @@ mod tests {
     async fn a_feed_shared_with_named_peers_is_not_a_public_feed() {
         let peers = Peers::new_direct();
         let pid = peers.primary_peer_id().to_string();
-        let writer = peers.writer_handle_for(&pid).expect("a local writer");
+        let writer = peers.dispatch_handle(&pid).expect("a local writer");
 
         let named = Share {
             title: "My feed".into(),

@@ -93,7 +93,7 @@ pub async fn share_prefix_with(handle: &DispatchHandle, owner: &str, grantee: &s
 pub async fn write_probe(handle: &DispatchHandle, peer_id: &str, leaf: &str, n: u64) -> String {
     match handle.put(format!("{}{leaf}", probe_prefix(peer_id)), probe_entity(n)).await {
         Ok(()) => "200".into(),
-        Err(e) => e,
+        Err(e) => e.to_string(),
     }
 }
 
@@ -264,7 +264,7 @@ pub async fn run_command(handle: &DispatchHandle, peer_id: &str, cmd: &serde_jso
         }
         "revoke" => match (revoke_params(cmd["token"].as_str().unwrap_or("")), owner_opts(handle)) {
             (Ok(params), Ok(opts)) => {
-                status_of(handle.execute("system/capability".into(), "revoke".into(), params, opts).await)
+                status_of(handle.execute("system/capability".into(), "revoke".into(), params, opts).await.map_err(String::from))
             }
             (Err(e), _) | (_, Err(e)) => e,
         },
@@ -278,7 +278,8 @@ pub async fn run_command(handle: &DispatchHandle, peer_id: &str, cmd: &serde_jso
                         crate::adapters::entity::remote_read::empty_params(),
                         crate::adapters::entity::remote_read::resource_opts(&path),
                     )
-                    .await,
+                    .await
+                    .map_err(String::from),
             )
         }
         other => format!("unknown op {other:?}"),

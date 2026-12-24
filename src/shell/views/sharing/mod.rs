@@ -33,7 +33,7 @@
 //! take something back. The per-file view of the same fact belongs in the Files
 //! window and is the row beside it, not instead of it.
 
-use crate::adapters::entity::writer_handle::WriterExt;
+use crate::adapters::entity::dispatch_ext::DispatchExt;
 
 pub mod output;
 
@@ -217,7 +217,7 @@ impl SharingWindow {
     /// read, which is worse than either state alone and is what a person would
     /// read as a bug in our product rather than as their own act.
     fn take_back(&self, peers: &Peers, share_id: &str) {
-        let Some(writer) = peers.writer_handle_for(&self.peer_id) else {
+        let Some(writer) = peers.dispatch_handle(&self.peer_id) else {
             *self.notice.borrow_mut() = Some(crate::i18n::t("sharing.err_unrouted", &[]));
             return;
         };
@@ -488,7 +488,7 @@ mod tests {
         let taken = crate::domain::files::person_files::create_folder(&d, "Trip").await.expect("a folder").id;
         let kept = crate::domain::files::person_files::create_folder(&d, "Other").await.expect("a folder").id;
         let share = Share::folder(&me, &taken, "Trip", vec![AudienceMember::direct(&them, T)], T).with_versions(true);
-        let writer = peers.writer_handle_for(&me).expect("a writer");
+        let writer = peers.dispatch_handle(&me).expect("a writer");
         crate::domain::share::publish_share(&writer, &me, &share).expect("encodes");
         for folder in [&taken, &kept] {
             d.put(member_path(&me, folder, &them), member_entity()).await.expect("a member record");

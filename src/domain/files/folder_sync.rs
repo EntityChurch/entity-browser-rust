@@ -10,7 +10,7 @@
 pub use entity_sdk_files::folder_sync::*;
 pub use entity_sdk_files::members::{join, stop_syncing, JoinRefused};
 #[cfg(test)] // used only by this file's tests, through `use super::*`
-use crate::adapters::entity::writer_handle::WriterExt;
+use crate::adapters::entity::dispatch_ext::DispatchExt;
 #[cfg(test)] // used only by this file's tests, through `use super::*`
 use entity_sdk_files::members::add_member;
 
@@ -195,7 +195,7 @@ mod two_peer_tests {
             person_files::place_bytes(&dispatch_a, &made.id, rel, &bytes, None, None, None).await.expect("placed");
         }
 
-        let writer_a = owner.writer_handle_for(&pid_a).expect("writer");
+        let writer_a = owner.dispatch_handle(&pid_a).expect("writer");
         // ⭐ Shared as a LIVE VIEW first, and connected under that grant — then
         // the owner allows syncing. That is the order a person meets it in, and
         // it is what makes the renew inside `sync` load-bearing: the
@@ -373,7 +373,7 @@ mod two_peer_tests {
             .put(person_files::folder_record_path(&pid_a, &id), person_files::Folder::labelled("Holiday").to_entity().unwrap())
             .await
             .expect("A's folder record");
-        let writer_a = owner.writer_handle_for(&pid_a).expect("writer");
+        let writer_a = owner.dispatch_handle(&pid_a).expect("writer");
         let share = crate::domain::share::Share::folder(
             &pid_a,
             &id,
@@ -437,7 +437,7 @@ mod two_peer_tests {
             .put(person_files::folder_record_path(&pid_a, &id), person_files::Folder::labelled("Holiday").to_entity().unwrap())
             .await
             .expect("A's folder record");
-        let writer_a = owner.writer_handle_for(&pid_a).expect("writer");
+        let writer_a = owner.dispatch_handle(&pid_a).expect("writer");
         let share = crate::domain::share::Share::folder(
             &pid_a,
             &id,
@@ -507,7 +507,7 @@ mod two_peer_tests {
         // *Let me choose*: this test is about a conflict, which DRAFT 6's default never makes.
         person_files::set_merge_rule(&dispatch_a, &made.id, Some(person_files::MergeRule::choose())).await.expect("rule");
         person_files::place_bytes(&dispatch_a, &made.id, "notes.md", b"base", None, None, None).await.expect("placed");
-        let writer_a = owner.writer_handle_for(&pid_a).expect("writer");
+        let writer_a = owner.dispatch_handle(&pid_a).expect("writer");
         let share = crate::domain::share::Share::folder(&pid_a, &made.id, "P", vec![crate::domain::share::AudienceMember::direct(&pid_b, NOW)], NOW).with_versions(true);
         let mut reconcile = crate::domain::share::ShareSync::new(&owner, &pid_a);
         crate::domain::share::publish_share(&writer_a, &pid_a, &share).expect("share encodes");
@@ -592,7 +592,7 @@ mod two_peer_tests {
         let made = person_files::create_folder(&dispatch, "Notes").await.expect("a folder");
         let (ana, bob) = ("2KAnaPeer", "2KBobPeer");
         let viewing = crate::domain::share::Share::folder(&me, &made.id, "Notes", vec![crate::domain::share::AudienceMember::direct(ana, NOW)], NOW);
-        let writer = peers.writer_handle_for(&me).expect("writer");
+        let writer = peers.dispatch_handle(&me).expect("writer");
         crate::domain::share::publish_share(&writer, &me, &viewing).expect("share");
         for _ in 0..20 {
             if !crate::domain::share::read_own_shares(&peers, &me).is_empty() {
@@ -669,7 +669,7 @@ mod two_peer_tests {
         // *Let me choose*: the hold and the conflict below need it since DRAFT 6.
         person_files::set_merge_rule(&dispatch_a, &made.id, Some(person_files::MergeRule::choose())).await.expect("rule");
         person_files::place_bytes(&dispatch_a, &made.id, "notes.md", b"v1 from A", None, None, None).await.expect("placed");
-        let writer_a = owner.writer_handle_for(&pid_a).expect("writer");
+        let writer_a = owner.dispatch_handle(&pid_a).expect("writer");
         let share = crate::domain::share::Share::folder(&pid_a, &made.id, "Notes", vec![crate::domain::share::AudienceMember::direct(&pid_b, NOW)], NOW)
             .with_versions(true);
         let mut rec_a = crate::domain::share::ShareSync::new(&owner, &pid_a);
@@ -744,7 +744,7 @@ mod two_peer_tests {
         assert!(sb.kept() && sa.kept(), "B<-A {sb:?} | A<-B {sa:?}");
         assert_eq!(bytes_here(&dispatch_b, &follower, &pid_b, &fb, "notes.md").await.as_deref(), Some(b"v3 from A".as_slice()));
         assert_eq!(names(&owner, &pid_a, &made.id), ["notes.md", "todo.md"], "B's new file did not reach A");
-        let writer_b = follower.writer_handle_for(&pid_b).expect("writer");
+        let writer_b = follower.dispatch_handle(&pid_b).expect("writer");
         writer_b.remove_detached(person_files::file_path(&pid_b, &fb, "todo.md"));
         crate::adapters::entity::dispatch_handle::delay_ms(20).await;
         let sa = sync(&dispatch_a, &made.id, &k_a, owner.renew_peer(&pid_a, &pid_b)).await;
@@ -826,7 +826,7 @@ mod two_peer_tests {
         let dispatch_a = owner.dispatch_handle(&pid_a).expect("owner routed");
         let made = person_files::create_folder(&dispatch_a, "Notes").await.expect("a folder");
         person_files::place_bytes(&dispatch_a, &made.id, "notes.md", b"v1 from A", None, None, None).await.expect("placed");
-        let writer_a = owner.writer_handle_for(&pid_a).expect("writer");
+        let writer_a = owner.dispatch_handle(&pid_a).expect("writer");
         let share = crate::domain::share::Share::folder(&pid_a, &made.id, "Notes", vec![crate::domain::share::AudienceMember::direct(&pid_b, NOW)], NOW)
             .with_versions(true);
         let mut rec_a = crate::domain::share::ShareSync::new(&owner, &pid_a);
@@ -871,7 +871,7 @@ mod two_peer_tests {
         let record = FileRecord { content: big.content_hash, size: 1, media_type: None, modified_at: None };
         w.dispatch_a.put(person_files::file_path(&w.pid_a, &w.folder_a, "big.bin"), record.to_entity().unwrap()).await.unwrap();
         person_files::mark_delivered(&w.dispatch_a, &w.folder_a, &big.content_hash).await.unwrap();
-        let writer_b = w.follower.writer_handle_for(&w.pid_b).unwrap();
+        let writer_b = w.follower.dispatch_handle(&w.pid_b).unwrap();
         let _ = real;
         assert!(!writer_b.content_has(&chunk), "fixture: B does not hold the chunk yet");
 
@@ -880,7 +880,7 @@ mod two_peer_tests {
         let err = crate::domain::files::file_offer::hold_into(&w.dispatch_b, source, "", person_files::NAMESPACE, &big.content_hash)
             .await
             .expect_err("over the limit");
-        assert!(err.contains("files up to 16.0 MB are supported"), "{err}");
+        assert!(err.text().contains("files up to 16.0 MB are supported"), "{err}");
         assert!(!writer_b.content_has(&chunk), "no chunk of it was kept");
         assert!(!writer_b.content_has(&big.content_hash), "and no manifest");
 
@@ -893,7 +893,7 @@ mod two_peer_tests {
         let honest = FileRecord { content: ghost.content_hash, size: crate::base::bytes::MAX_OFFER_BYTES + 1, media_type: None, modified_at: None };
         let kept = w.pid_a.clone();
         let err = hold(&w.dispatch_b, std::slice::from_ref(&kept), &w.folder_b, "ghost.bin", &honest).await.expect_err("over the limit");
-        assert!(err.contains("files up to 16.0 MB are supported"), "{err}");
+        assert!(err.text().contains("files up to 16.0 MB are supported"), "{err}");
     }
 
     /// ⛔⛔ **`FILES-BARE-HASH`, F-6's falsifier** (`APP-CONVENTION-FILES` §6): a
@@ -910,7 +910,7 @@ mod two_peer_tests {
         let secret = person_files::create_folder(&w.dispatch_a, "Private").await.expect("a private folder");
         let raw = noise(5000, 0xf6);
         let held = person_files::place_bytes(&w.dispatch_a, &secret.id, "diary.txt", &raw, None, None, None).await.expect("placed");
-        let writer_b = w.follower.writer_handle_for(&w.pid_b).unwrap();
+        let writer_b = w.follower.dispatch_handle(&w.pid_b).unwrap();
         assert!(!writer_b.content_has(&held.content), "fixture: B never held the private file");
 
         // B, a member A pulls from, binds the bare hash in its copy, and a real file beside it.
@@ -952,7 +952,7 @@ mod two_peer_tests {
             .await
             .expect("v2");
         assert_ne!(first.content, second.content, "fixture: two versions");
-        let writer_b = w.follower.writer_handle_for(&w.pid_b).unwrap();
+        let writer_b = w.follower.dispatch_handle(&w.pid_b).unwrap();
         assert!(!writer_b.content_has(&first.content), "fixture: B does not hold v1 yet");
 
         let kept = w.pid_a.clone();
@@ -962,7 +962,7 @@ mod two_peer_tests {
         let why = crate::domain::files::file_offer::hold_into(&w.dispatch_b, direct, "", person_files::NAMESPACE, &first.content)
             .await
             .expect_err("premise: their draft.md no longer serves v1");
-        assert!(crate::domain::files::file_offer::is_not_served(&why), "premise: answered as not held: {why}");
+        assert!(why.is_not_served(), "premise: answered as not held: {why}");
 
         hold(&w.dispatch_b, std::slice::from_ref(&kept), &w.folder_b, "draft.md", &first).await.expect("held through renamed.md");
         assert!(writer_b.content_has(&first.content), "v1's bytes are held here");
@@ -971,7 +971,7 @@ mod two_peer_tests {
         let (ghost, _) = crate::domain::files::file_offer::chunk_bytes(&noise(3000, 0x5a3)).unwrap();
         let nowhere = FileRecord { content: ghost.content_hash, size: 3000, media_type: None, modified_at: None };
         let err = hold(&w.dispatch_b, std::slice::from_ref(&kept), &w.folder_b, "draft.md", &nowhere).await.expect_err("held nowhere");
-        assert!(crate::domain::files::file_offer::is_not_served(&err), "refused as not served: {err}");
+        assert!(err.is_not_served(), "refused as not served: {err}");
     }
 
     /// ⭐ `B-200` 3: **a sync of a folder already held here reads no bytes.**
@@ -1040,9 +1040,9 @@ mod two_peer_tests {
         eprintln!("[away] {took:?} {:?}", away.missing);
         assert_eq!(away.files, 5, "{away:?}");
         assert_eq!(away.held, 1, "notes.md was held before the owner went: {away:?}");
-        let (asked, not_asked): (Vec<_>, Vec<_>) = away.missing.iter().partition(|(_, why)| !why.starts_with("not asked"));
+        let (asked, not_asked): (Vec<_>, Vec<_>) = away.missing.iter().partition(|(_, why)| !why.text().starts_with("not asked"));
         assert_eq!(asked.len(), 1, "more than one file asked an absent holder: {:?}", away.missing);
-        assert!(crate::adapters::entity::remote_read::is_unreachable(&asked[0].1), "the one ask gave up for a path: {}", asked[0].1);
+        assert!(asked[0].1.is_unreachable(), "the one ask gave up for a path: {}", asked[0].1);
         assert_eq!(not_asked.len(), 3, "{:?}", away.missing);
         assert!(took < Duration::from_secs(25), "one ladder is ~10 s; four would be ~40 s: {took:?}");
     }
@@ -1121,7 +1121,7 @@ mod two_peer_tests {
         let dispatch_a = owner.dispatch_handle(&pid_a).expect("owner routed");
         let made = person_files::create_folder(&dispatch_a, "Notes").await.expect("a folder");
         person_files::place_bytes(&dispatch_a, &made.id, "notes.md", b"v1 from A", None, None, None).await.expect("placed");
-        let writer_a = owner.writer_handle_for(&pid_a).expect("writer");
+        let writer_a = owner.dispatch_handle(&pid_a).expect("writer");
         let share = crate::domain::share::Share::folder(&pid_a, &made.id, "Notes", vec![crate::domain::share::AudienceMember::direct(&pid_b, NOW)], NOW)
             .with_versions(true);
         let mut rec_a = crate::domain::share::ShareSync::new(&owner, &pid_a);
@@ -1274,7 +1274,7 @@ mod two_peer_tests {
         let dispatch_a = owner.dispatch_handle(&pid_a).expect("owner routed");
         let made = person_files::create_folder(&dispatch_a, "Notes").await.expect("a folder");
         person_files::place_bytes(&dispatch_a, &made.id, "notes.md", b"v1 from A", None, None, None).await.expect("placed");
-        let writer_a = owner.writer_handle_for(&pid_a).expect("writer");
+        let writer_a = owner.dispatch_handle(&pid_a).expect("writer");
         let share = crate::domain::share::Share::folder(&pid_a, &made.id, "Notes", vec![crate::domain::share::AudienceMember::direct(&pid_b, NOW)], NOW)
             .with_versions(true);
         let mut rec_a = crate::domain::share::ShareSync::new(&owner, &pid_a);
@@ -1407,7 +1407,7 @@ mod two_peer_tests {
         let dispatch_a = owner.dispatch_handle(&pid_a).expect("owner routed");
         let made = person_files::create_folder(&dispatch_a, "Default").await.expect("a folder");
         person_files::place_bytes(&dispatch_a, &made.id, "notes.md", b"v1 from A", None, None, None).await.expect("placed");
-        let writer_a = owner.writer_handle_for(&pid_a).expect("writer");
+        let writer_a = owner.dispatch_handle(&pid_a).expect("writer");
         let share = crate::domain::share::Share::folder(&pid_a, &made.id, "Default", vec![crate::domain::share::AudienceMember::direct(&pid_b, NOW)], NOW)
             .with_versions(true);
         let mut rec_a = crate::domain::share::ShareSync::new(&owner, &pid_a);
@@ -1505,7 +1505,7 @@ mod two_peer_tests {
         let dispatch_a = owner.dispatch_handle(&pid_a).expect("owner routed");
         let made = person_files::create_folder(&dispatch_a, "Soak").await.expect("a folder");
         person_files::place_bytes(&dispatch_a, &made.id, "a-edited.txt", b"round 0", None, None, None).await.expect("placed");
-        let writer_a = owner.writer_handle_for(&pid_a).expect("writer");
+        let writer_a = owner.dispatch_handle(&pid_a).expect("writer");
         let share = crate::domain::share::Share::folder(&pid_a, &made.id, "Soak", vec![crate::domain::share::AudienceMember::direct(&pid_b, NOW)], NOW)
             .with_versions(true);
         let mut rec_a = crate::domain::share::ShareSync::new(&owner, &pid_a);
@@ -1618,7 +1618,7 @@ mod two_peer_tests {
                 .expect("placed");
         }
         eprintln!("[timing] place {n} files on A: {:?}", t.elapsed());
-        let writer_a = owner.writer_handle_for(&pid_a).expect("writer");
+        let writer_a = owner.dispatch_handle(&pid_a).expect("writer");
         let share = crate::domain::share::Share::folder(&pid_a, &made.id, "Many", vec![crate::domain::share::AudienceMember::direct(&pid_b, NOW)], NOW)
             .with_versions(true);
         let mut rec_a = crate::domain::share::ShareSync::new(&owner, &pid_a);
@@ -1694,7 +1694,7 @@ mod two_peer_tests {
         for i in 0..3 {
             person_files::place_bytes(&dispatch_a, &made.id, &format!("f{i}.txt"), &noise(200, i), None, None, None).await.expect("placed");
         }
-        let writer_a = owner.writer_handle_for(&pid_a).expect("writer");
+        let writer_a = owner.dispatch_handle(&pid_a).expect("writer");
         let share = crate::domain::share::Share::folder(&pid_a, &made.id, "Edits", vec![crate::domain::share::AudienceMember::direct(&pid_b, NOW)], NOW)
             .with_versions(true);
         let mut rec_a = crate::domain::share::ShareSync::new(&owner, &pid_a);
@@ -1754,7 +1754,7 @@ mod two_peer_tests {
                 .await
                 .expect("placed");
         }
-        let writer_a = owner.writer_handle_for(&pid_a).expect("writer");
+        let writer_a = owner.dispatch_handle(&pid_a).expect("writer");
         let share = crate::domain::share::Share::folder(&pid_a, &made.id, "Many", vec![crate::domain::share::AudienceMember::direct(&pid_b, NOW)], NOW)
             .with_versions(true);
         let mut rec_a = crate::domain::share::ShareSync::new(&owner, &pid_a);
@@ -1855,7 +1855,7 @@ mod two_peer_tests {
         let dispatch_a = owner.dispatch_handle(&pid_a).expect("owner routed");
         let made = person_files::create_folder(&dispatch_a, "Notes").await.expect("a folder");
         person_files::place_bytes(&dispatch_a, &made.id, "notes.md", b"from A", None, None, None).await.expect("placed");
-        let writer_a = owner.writer_handle_for(&pid_a).expect("writer");
+        let writer_a = owner.dispatch_handle(&pid_a).expect("writer");
         let share = crate::domain::share::Share::folder(
             &pid_a,
             &made.id,

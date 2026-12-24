@@ -84,7 +84,7 @@ use crate::app_paths;
 use crate::adapters::entity::peers::{Peers, Rewrite};
 use crate::base::webrtc::{resolve_webrtc_provisioning, WebRtcProvisioning};
 #[cfg(test)] // used only by this file's tests, through `use super::*`
-use crate::adapters::entity::writer_handle::WriterExt;
+use crate::adapters::entity::dispatch_ext::DispatchExt;
 
 /// Entity type for a persisted connector.
 pub const CONNECTOR_TYPE: &str = "app/state/connector";
@@ -906,7 +906,7 @@ pub fn add_connector_by_address(
         .dispatch_handle(peer_id)
         .ok_or_else(|| "the registry peer has no dispatcher".to_string())?;
     let writer = peers
-        .writer_handle_for(peer_id)
+        .dispatch_handle(peer_id)
         .ok_or_else(|| "the registry peer has no writer".to_string())?; // i18n-ignore — same register as the dispatcher refusal above
     let ctx = add_context(peers, peer_id)?;
     let addr = draft.node_addr.trim().to_string();
@@ -1050,7 +1050,7 @@ fn spawn<F: std::future::Future<Output = ()> + 'static>(f: F) {
 /// visible surfaces (`Check`, `connector check`) report the same round trip
 /// properly when a user asks for it explicitly.
 pub fn learn_node_reflectors(peers: &Peers, peer_id: &str, row: &Connector) {
-    let Some(writer) = peers.writer_handle() else {
+    let Some(writer) = peers.primary_dispatch_handle() else {
         return;
     };
     let reach = reach_node(peers, peer_id, row);
@@ -1223,7 +1223,7 @@ pub fn advertised_update(row: &Connector, advertised: &[String]) -> Option<Conne
 /// Record what a node advertised as its own §9.3 reflectors, on that node's
 /// connector row. The **only** writer of [`Connector::ice_advertised`].
 ///
-/// Takes a [`WriterHandle`] and an already-resolved row rather than `&Peers`,
+/// Takes a [`DispatchHandle`] and an already-resolved row rather than `&Peers`,
 /// because every caller lands in a **spawned future** — `advertise()` is async
 /// and its result arrives off-frame, where no `&Peers` can be held (and where
 /// the Worker arm needs the handle's own transport anyway). Both call sites
@@ -1234,7 +1234,7 @@ pub fn advertised_update(row: &Connector, advertised: &[String]) -> Option<Conne
 /// (a URL-param or build-knob session), there is no row to carry the answer, and
 /// the typed half still provisions that session.
 pub fn record_advertised_reflectors(
-    writer: &crate::adapters::entity::writer_handle::WriterHandle,
+    writer: &crate::adapters::entity::dispatch_handle::DispatchHandle,
     peer_id: &str,
     row: &Connector,
     advertised: &[String],
@@ -1249,7 +1249,7 @@ pub fn record_advertised_reflectors(
     let path = app_paths::connector_path(app_paths::APP_ID, peer_id, &row.node_peer_id);
     let advertised = advertised.to_vec();
     let writer = writer.clone();
-    crate::adapters::entity::writer_handle::write_now(async move {
+    crate::adapters::entity::dispatch_ext::write_now(async move {
         crate::adapters::entity::peers::rewrite_awaited(writer, path, move |now| {
             let fresh = connector_from_entity(now?)?;
             advertised_update(&fresh, &advertised).map(|u| connector_to_entity(&u))
@@ -2440,7 +2440,7 @@ pub(crate) mod tests {
         let me = peers.primary_peer_id().to_string();
         add_connector(&peers, &me, &conn("2KNode", "ws://node:1")).unwrap();
         settle(|| !read_connectors(&peers, &me).is_empty()).await;
-        let other = peers.writer_handle_for(&me).unwrap();
+        let other = peers.dispatch_handle(&me).unwrap();
         let raced = crate::adapters::entity::peers::race::between_read_and_write(move |path| {
             let theirs = Connector { ice_advertised: "stun:node.example:3478".into(), ..conn("2KNode", "ws://node:1") };
             other.put_detached(path.to_string(), connector_to_entity(&theirs));
@@ -2459,7 +2459,7 @@ pub(crate) mod tests {
     async fn a_selection_made_while_a_first_add_is_in_flight_is_kept() {
         let peers = Peers::new_direct();
         let me = peers.primary_peer_id().to_string();
-        let other = peers.writer_handle_for(&me).unwrap();
+        let other = peers.dispatch_handle(&me).unwrap();
         let sel = app_paths::connector_selection_path(app_paths::APP_ID, &me);
         let raced = crate::adapters::entity::peers::race::between_read_and_write(move |_| other.put_detached(sel, selection_to_entity("2KTheirs")));
         add_connector(&peers, &me, &conn("2KMine", "ws://mine:1")).unwrap();
@@ -2477,7 +2477,7 @@ pub(crate) mod tests {
     /// Falsify: resolve with `provisioning_from_registry` (the sync read); the cold selection is `None`.
     #[tokio::test]
     async fn a_selection_still_on_disk_is_read_as_selected_b192() {
-        let store = std::sync::Arc::new(crate::adapters::entity::writer_handle::tests::WaitsOnceStore::default());
+        let store = std::sync::Arc::new(crate::adapters::entity::dispatch_ext::tests::WaitsOnceStore::default());
         let (peers, me) = Peers::new_direct_over_store(store.clone());
         let row = conn("2KColdNode", "ws://cold:1");
         let selection = selection_to_entity(&row.node_peer_id);
@@ -2512,7 +2512,7 @@ pub(crate) mod tests {
         add_connector(&peers, &me, &conn("2KSecond", "ws://second:1")).unwrap();
         settle(|| read_connectors(&peers, &me).len() == 2).await;
         assert_eq!(selection_marker(&peers, &me).as_deref(), Some("2KFirst"));
-        let other = peers.writer_handle_for(&me).unwrap();
+        let other = peers.dispatch_handle(&me).unwrap();
         let sel = app_paths::connector_selection_path(app_paths::APP_ID, &me);
         let raced = crate::adapters::entity::peers::race::between_read_and_write(move |_| other.put_detached(sel, selection_to_entity("2KSecond")));
         remove_connector(&peers, &me, "2KFirst");
@@ -2533,7 +2533,7 @@ pub(crate) mod tests {
         let row = read_connectors(&peers, &me).into_iter().next().unwrap();
         remove_connector(&peers, &me, "2KNode");
         settle(|| read_connectors(&peers, &me).is_empty()).await;
-        let writer = peers.writer_handle().expect("a direct writer");
+        let writer = peers.primary_dispatch_handle().expect("a direct writer");
         record_advertised_reflectors(&writer, &me, &row, &["stun:node.example:3478".to_string()]);
         for _ in 0..16 {
             tokio::task::yield_now().await;
@@ -2552,7 +2552,7 @@ pub(crate) mod tests {
 
         // The node tells us its reflector.
         let row = read_connectors(&peers, &me).into_iter().next().unwrap();
-        let writer = peers.writer_handle().expect("a direct writer");
+        let writer = peers.primary_dispatch_handle().expect("a direct writer");
         assert!(record_advertised_reflectors(
             &writer,
             &me,

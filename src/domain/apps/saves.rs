@@ -32,7 +32,7 @@ use entity_hash::Hash;
 use super::format::{AppSave, APP_SAVE_TYPE};
 use crate::app_paths::{self, APP_ID};
 use crate::adapters::entity::peers::Peers;
-use crate::adapters::entity::writer_handle::WriterExt;
+use crate::adapters::entity::dispatch_ext::DispatchExt;
 
 /// Entity type for a save packaged for another peer. Distinct from
 /// [`APP_SAVE_TYPE`] on purpose: a bundle is a *transfer* envelope, and a
@@ -283,14 +283,14 @@ pub enum BackupOutcome {
 }
 
 /// Snapshot one app's live save under `now_ms`. `copied` runs once the copy
-/// is written (see [`crate::adapters::entity::writer_handle::copy_entity`]) — only for `BackedUp`.
+/// is written (see [`crate::adapters::entity::dispatch_ext::copy_entity`]) — only for `BackedUp`.
 pub fn backup_live(
     peers: &Peers,
-    writer: &crate::adapters::entity::writer_handle::WriterHandle,
+    writer: &crate::adapters::entity::dispatch_handle::DispatchHandle,
     peer_id: &str,
     key: &str,
     now_ms: u64,
-    copied: impl FnOnce(crate::adapters::entity::writer_handle::Copied) + 'static,
+    copied: impl FnOnce(crate::adapters::entity::dispatch_ext::Copied) + 'static,
 ) -> BackupOutcome {
     let live = app_paths::app_save_path(APP_ID, peer_id, key);
     if !peers.has_entity(peer_id, &live) {
@@ -300,7 +300,7 @@ pub fn backup_live(
         return BackupOutcome::Unchanged;
     }
     // Copied with an await: a large save is on disk (`B-153`).
-    crate::adapters::entity::writer_handle::copy_entity(writer, live, app_paths::app_backup_path(APP_ID, peer_id, key, now_ms), copied);
+    crate::adapters::entity::dispatch_ext::copy_entity(writer, live, app_paths::app_backup_path(APP_ID, peer_id, key, now_ms), copied);
     BackupOutcome::BackedUp
 }
 
@@ -309,17 +309,17 @@ pub fn backup_live(
 /// `copied` as for [`backup_live`].
 pub fn restore_backup(
     peers: &Peers,
-    writer: &crate::adapters::entity::writer_handle::WriterHandle,
+    writer: &crate::adapters::entity::dispatch_handle::DispatchHandle,
     peer_id: &str,
     key: &str,
     stamp: u64,
-    copied: impl FnOnce(crate::adapters::entity::writer_handle::Copied) + 'static,
+    copied: impl FnOnce(crate::adapters::entity::dispatch_ext::Copied) + 'static,
 ) -> bool {
     let from = app_paths::app_backup_path(APP_ID, peer_id, key, stamp);
     if !peers.has_entity(peer_id, &from) {
         return false;
     }
-    crate::adapters::entity::writer_handle::copy_entity(writer, from, app_paths::app_save_path(APP_ID, peer_id, key), copied);
+    crate::adapters::entity::dispatch_ext::copy_entity(writer, from, app_paths::app_save_path(APP_ID, peer_id, key), copied);
     true
 }
 
@@ -328,7 +328,7 @@ pub fn restore_backup(
 /// keeps the blob alive.
 pub fn drop_backup(
     peers: &Peers,
-    writer: &crate::adapters::entity::writer_handle::WriterHandle,
+    writer: &crate::adapters::entity::dispatch_handle::DispatchHandle,
     peer_id: &str,
     key: &str,
     stamp: u64,
@@ -395,7 +395,7 @@ impl ImportOutcome {
 /// and a put made beside it replaced the save before it was copied.
 pub fn import_bundle(
     peers: &Peers,
-    writer: &crate::adapters::entity::writer_handle::WriterHandle,
+    writer: &crate::adapters::entity::dispatch_handle::DispatchHandle,
     peer_id: &str,
     bundle: &SaveBundle,
     publishers_of_id: &[String],
@@ -414,7 +414,7 @@ pub fn import_bundle(
     let replaced = peers.has_entity(peer_id, &live);
     let outcome = if replaced { ImportOutcome::ImportedReplacing } else { ImportOutcome::Imported };
     type Pending<W> = std::rc::Rc<
-        std::cell::RefCell<Option<(crate::adapters::entity::writer_handle::WriterHandle, String, entity_entity::Entity, W)>>,
+        std::cell::RefCell<Option<(crate::adapters::entity::dispatch_handle::DispatchHandle, String, entity_entity::Entity, W)>>,
     >;
     // Settled once: by the put (after the backup's copy, when there is one),
     // or by a refusal that writes nothing. ⛔ `B-184` item 6: the put binds on
@@ -428,7 +428,7 @@ pub fn import_bundle(
             written(outcome);
             return;
         }
-        use crate::adapters::entity::writer_handle::{fence, run_local, Over};
+        use crate::adapters::entity::dispatch_ext::{fence, run_local, Over};
         #[cfg(test)]
         crate::adapters::entity::peers::race::fire(&live);
         let id = fence::begin();
@@ -456,10 +456,10 @@ pub fn import_bundle(
     let attempted = outcome.clone();
     let copying = replaced
         && backup_live(peers, writer, peer_id, &key, now_ms, move |copied| match copied {
-            crate::adapters::entity::writer_handle::Copied::Done(was) => settle(&after_copy, attempted, Some(was)),
+            crate::adapters::entity::dispatch_ext::Copied::Done(was) => settle(&after_copy, attempted, Some(was)),
             // Nothing there by the time it was read: nothing is replaced.
-            crate::adapters::entity::writer_handle::Copied::Nothing => settle(&after_copy, ImportOutcome::Imported, None),
-            crate::adapters::entity::writer_handle::Copied::Unreadable => {
+            crate::adapters::entity::dispatch_ext::Copied::Nothing => settle(&after_copy, ImportOutcome::Imported, None),
+            crate::adapters::entity::dispatch_ext::Copied::Unreadable => {
                 settle(&after_copy, ImportOutcome::NotImportedUnreadable, None)
             }
         }) == BackupOutcome::BackedUp;
@@ -480,7 +480,7 @@ pub fn import_bundle(
 /// is what a person importing it later wants to know; a live save's is `now_ms`.
 /// `app_name` is advisory (see [`SaveBundle::app_name`]).
 pub async fn bundle_at(
-    writer: &crate::adapters::entity::writer_handle::WriterHandle,
+    writer: &crate::adapters::entity::dispatch_handle::DispatchHandle,
     peer_id: &str,
     key: &str,
     stamp: Option<u64>,
@@ -558,7 +558,7 @@ impl FileImport {
 #[allow(clippy::too_many_arguments)] // `import_bundle`'s facts, plus the file's
 pub fn import_file(
     peers: &Peers,
-    writer: &crate::adapters::entity::writer_handle::WriterHandle,
+    writer: &crate::adapters::entity::dispatch_handle::DispatchHandle,
     peer_id: &str,
     file_name: &str,
     bytes: &[u8],
@@ -608,7 +608,7 @@ mod tests {
     fn an_import_backs_up_what_it_replaces_not_what_it_imports() {
         let peers = Peers::new_direct();
         let pid = peers.primary_peer_id().to_string();
-        let writer = peers.writer_handle_for(&pid).expect("writer");
+        let writer = peers.dispatch_handle(&pid).expect("writer");
         seed_save(&peers, &pid, &k("chess"), "{\"board\":\"d4\"}");
         let bundle = SaveBundle {
             set: String::new(),
@@ -619,7 +619,7 @@ mod tests {
             saved_at_ms: 1,
         };
         let done = std::rc::Rc::new(std::cell::Cell::new(false));
-        let outcome = crate::adapters::entity::writer_handle::deferred::spawn_after(|| {
+        let outcome = crate::adapters::entity::dispatch_ext::deferred::spawn_after(|| {
             let d = done.clone();
             import_bundle(&peers, &writer, &pid, &bundle, &[], 2_000, move |_| d.set(true))
         });
@@ -645,7 +645,7 @@ mod tests {
     async fn a_large_save_on_disk_is_listed_backed_up_restored_and_bundled() {
         let cold = std::sync::Arc::new(entity_store::testing::ColdBodiesStore::new());
         let (peers, pid) = Peers::new_direct_over_store(cold.clone());
-        let writer = peers.writer_handle_for(&pid).expect("writer");
+        let writer = peers.dispatch_handle(&pid).expect("writer");
         let state = format!("{{\"tape\":\"{}\"}}", "x".repeat(4096));
         cold.make_cold(AppSave::new(&state).to_entity().content_hash);
         let live = app_paths::app_save_path(APP_ID, &pid, &k("emu"));
@@ -679,10 +679,10 @@ mod tests {
     /// would destroy the only copy while saying it was backed up.
     #[tokio::test]
     async fn an_unreadable_save_is_not_no_save_and_an_import_will_not_replace_it() {
-        use crate::adapters::entity::writer_handle::Copied;
+        use crate::adapters::entity::dispatch_ext::Copied;
         let store = std::sync::Arc::new(entity_store::testing::ColdBodiesStore::new());
         let (peers, pid) = Peers::new_direct_over_store(store.clone());
-        let writer = peers.writer_handle_for(&pid).expect("writer");
+        let writer = peers.dispatch_handle(&pid).expect("writer");
         let state = format!("{{\"tape\":\"{}\"}}", "x".repeat(4096));
         store.make_unreadable(AppSave::new(&state).to_entity().content_hash);
         let live = app_paths::app_save_path(APP_ID, &pid, &k("emu"));
@@ -719,7 +719,7 @@ mod tests {
     async fn an_import_never_replaces_a_save_that_landed_after_its_backup() {
         let peers = Peers::new_direct();
         let pid = peers.primary_peer_id().to_string();
-        let writer = peers.writer_handle_for(&pid).expect("writer");
+        let writer = peers.dispatch_handle(&pid).expect("writer");
         seed_save(&peers, &pid, &k("chess"), "{\"board\":\"e4\"}");
         let live = app_paths::app_save_path(APP_ID, &pid, &k("chess"));
         let theirs = AppSave::new("{\"board\":\"d4\"}").to_entity();
@@ -745,7 +745,7 @@ mod tests {
     async fn a_backup_bundles_with_its_own_stamp_and_a_picked_non_save_says_so() {
         let peers = Peers::new_direct();
         let pid = peers.primary_peer_id().to_string();
-        let writer = peers.writer_handle_for(&pid).expect("writer");
+        let writer = peers.dispatch_handle(&pid).expect("writer");
         peers.seed_write(&pid, app_paths::app_backup_path(APP_ID, &pid, &k("chess"), 42), AppSave::new("old").to_entity());
         let b = bundle_at(&writer, &pid, &k("chess"), Some(42), "Chess", 1).await.unwrap().expect("a backup bundles");
         assert_eq!((b.state.as_str(), b.saved_at_ms, b.app_name.as_str()), ("old", 42, "Chess"));
@@ -774,7 +774,7 @@ mod tests {
         let from = Peers::new_direct();
         let from_pid = from.primary_peer_id().to_string();
         seed_save(&from, &from_pid, &k("chess"), "{\"board\":\"e4\"}");
-        let from_writer = from.writer_handle_for(&from_pid).expect("writer");
+        let from_writer = from.dispatch_handle(&from_pid).expect("writer");
         let bytes = bundle_at(&from_writer, &from_pid, &k("chess"), None, "Chess", 7)
             .await
             .unwrap()
@@ -783,7 +783,7 @@ mod tests {
 
         let to = Peers::new_direct();
         let to_pid = to.primary_peer_id().to_string();
-        let writer = to.writer_handle_for(&to_pid).expect("writer");
+        let writer = to.dispatch_handle(&to_pid).expect("writer");
         let bundle = SaveBundle::from_bytes(&bytes).expect("the bytes are a bundle");
 
         assert_eq!(import_bundle(&to, &writer, &to_pid, &bundle, &[], 1_000, |_| {}), ImportOutcome::Imported);
@@ -804,7 +804,7 @@ mod tests {
     async fn a_keyless_save_file_is_filed_only_when_one_publisher_is_a_fact() {
         let peers = Peers::new_direct();
         let pid = peers.primary_peer_id().to_string();
-        let writer = peers.writer_handle_for(&pid).expect("writer");
+        let writer = peers.dispatch_handle(&pid).expect("writer");
         let old = SaveBundle { set: "games".into(), id: "chess".into(), state: "s".into(), ..Default::default() };
         let bytes = old.to_bytes();
         assert_eq!(SaveBundle::from_bytes(&bytes).map(|b| b.key), Some(String::new()), "an old bundle has no key");
@@ -829,7 +829,7 @@ mod tests {
     async fn backup_reports_no_save_and_unchanged_as_their_own_outcomes() {
         let peers = Peers::new_direct();
         let pid = peers.primary_peer_id().to_string();
-        let writer = peers.writer_handle_for(&pid).expect("writer");
+        let writer = peers.dispatch_handle(&pid).expect("writer");
         assert_eq!(backup_live(&peers, &writer, &pid, &k("chess"), 1, |_| {}), BackupOutcome::NoSave);
         seed_save(&peers, &pid, &k("chess"), "s");
         assert_eq!(backup_live(&peers, &writer, &pid, &k("chess"), 2, |_| {}), BackupOutcome::BackedUp);

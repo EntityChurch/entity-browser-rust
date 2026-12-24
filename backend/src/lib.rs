@@ -68,13 +68,8 @@ pub mod port_mapping;
 /// Mounting `system/signaling` so B *is* the rendezvous rather than calling one.
 pub mod signaling_node;
 
-/// B's duty thread: a current-thread runtime + `LocalSet` for `!Send` duty
-/// bodies written for the browser's one thread (`DESIGN-2026-11-27-j` S1).
-mod duty;
 /// ⭐ B runs the roster on its duty thread (`DESIGN-2026-11-27-j` S4.2; `DESIGN-2026-12-08-j`).
 mod folder_loop;
-/// B's roster: the standard duties and kinds, and no extra (`peer-duties`).
-pub use folder_loop::duties_for;
 
 /// ⭐ **B's lifecycle and the host services around it** — [`host::Backend`] is
 /// the value a front end holds. Read its module doc before adding a verb.

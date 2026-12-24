@@ -354,7 +354,7 @@ async fn held_on(d: &DispatchHandle, folder: &str, rels: &[String]) -> usize {
 /// pass).
 ///
 /// ⚠ **The stop is B's clean stop**, which cancels the duty thread's tasks at
-/// their next `.await` (`duty.rs`: cancelled, not drained). A SIGKILL is the
+/// their next `.await` (`entity_sdk_port::runtime`: cancelled, not drained). A SIGKILL is the
 /// harder case and `app_files_on_b.rs` has the child-process rig for it; the
 /// resume path after either is the same boot pass over the same SQLite tree.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

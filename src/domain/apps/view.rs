@@ -233,7 +233,7 @@ impl ReleaseView {
     }
 
     /// [`Self::html`] over any content lookup — a closure already read with an
-    /// await (`WriterHandle::load_closure`), when the chunks are kept on disk.
+    /// await (`DispatchHandle::load_closure`), when the chunks are kept on disk.
     #[allow(clippy::result_large_err)] // as `html`
     pub fn html_from<F>(&self, lookup: F) -> Result<String, PayloadError>
     where

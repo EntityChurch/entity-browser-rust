@@ -27,7 +27,7 @@ use super::output::{
 };
 use crate::shell::session_config::{self, BootSurface};
 #[cfg(test)] // used only by this file's tests, through `use super::*`
-use crate::adapters::entity::writer_handle::WriterExt;
+use crate::adapters::entity::dispatch_ext::DispatchExt;
 
 /// Tree path stem (under `app/{app-id}/settings/`) where the global
 /// settings entity lives.
@@ -947,7 +947,7 @@ mod tests {
     /// wrote the defaults and its one field — one click reset every setting.
     #[tokio::test]
     async fn a_setter_never_writes_the_defaults_over_a_record_still_being_read() {
-        let store = std::sync::Arc::new(crate::adapters::entity::writer_handle::tests::WaitsOnceStore::default());
+        let store = std::sync::Arc::new(crate::adapters::entity::dispatch_ext::tests::WaitsOnceStore::default());
         let (peers, pid) = Peers::new_direct_over_store(store.clone());
         let path = state_path_for(&pid);
         let chosen = SettingsState { theme: "b161-chosen-theme".into(), ..SettingsState::default() };
@@ -1294,7 +1294,7 @@ mod tests {
         let model = SettingsModel::new(1, pid.clone());
         model.ensure_state(&pm);
         flush_writes().await;
-        let other = pm.writer_handle_for(&pid).unwrap();
+        let other = pm.dispatch_handle(&pid).unwrap();
         let raced = crate::adapters::entity::peers::race::between_read_and_write(move |path| {
             other.put_detached(path.to_string(), SettingsState { language: "fr".into(), ..SettingsState::default() }.to_entity());
         });
@@ -1326,7 +1326,7 @@ mod tests {
         pm.seed_write(&pid, path.clone(), homeless.to_entity());
         flush_writes().await;
         assert!(crate::shell::session_config::read(&pm, &pid).home_site.id.is_empty(), "fixture: no home set");
-        let other = pm.writer_handle_for(&pid).unwrap();
+        let other = pm.dispatch_handle(&pid).unwrap();
         let raced = crate::adapters::entity::peers::race::between_read_and_write(move |at| {
             if at == path {
                 let mut cfg = crate::shell::session_config::SessionConfig::default();
@@ -1351,7 +1351,7 @@ mod tests {
         let model = SettingsModel::new(1, pid.clone());
         model.ensure_state(&pm);
         flush_writes().await;
-        let other = pm.writer_handle_for(&pid).unwrap();
+        let other = pm.dispatch_handle(&pid).unwrap();
         let raced = crate::adapters::entity::peers::race::between_read_and_write(move |path| {
             other.put_detached(path.to_string(), SettingsState { show_inspector: false, ..SettingsState::default() }.to_entity());
         });

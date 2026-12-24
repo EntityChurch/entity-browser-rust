@@ -5,7 +5,7 @@
 //! is at first poll) and returns one owning future the caller awaits —
 //! `spawn_local` in the window, plain `.await` in the native oracle test.
 //! Ordering inside a tick is explicit: the state write is awaited
-//! (`WriterHandle::put_wait`) before the projection future is first
+//! (`DispatchHandle::put_wait`) before the projection future is first
 //! polled, so its `lookup/tree` reads the new state on both arms.
 //!
 //! The host stays program-blind: it never decodes program state — it
@@ -21,7 +21,7 @@ use entity_handler::HandlerResult;
 use crate::adapters::entity::peers::Peers;
 
 use super::descriptor::ProgramDescriptor;
-use crate::adapters::entity::writer_handle::WriterExt;
+use crate::adapters::entity::dispatch_ext::DispatchExt;
 
 /// Non-Send owning future — awaited on the main thread (wasm) or a
 /// current-thread test runtime (native).
@@ -151,7 +151,7 @@ pub fn materialize_future(
     entities: Vec<(String, Entity)>,
     on_progress: impl Fn(usize, usize) + 'static,
 ) -> HostFuture<()> {
-    let Some(writer) = peers.writer_handle_for(peer_id) else {
+    let Some(writer) = peers.dispatch_handle(peer_id) else {
         return Box::pin(async { Err("no writer handle (unrouted peer)".to_string()) });
     };
     let ns = ns.to_string();
@@ -170,7 +170,8 @@ pub fn materialize_future(
                 .by_ref()
                 .take(CHUNK)
                 .map(|(path, entity)| {
-                    let fut: HostFuture<()> = writer.put_wait(qualify(&ns, &path), entity);
+                    let put = writer.put_wait(qualify(&ns, &path), entity);
+                    let fut: HostFuture<()> = Box::pin(async move { put.await.map_err(String::from) });
                     (path, fut)
                 })
                 .collect();
@@ -219,7 +220,7 @@ pub fn seed_future(
     ns: &str,
     desc: &ProgramDescriptor,
 ) -> HostFuture<()> {
-    let Some(writer) = peers.writer_handle_for(peer_id) else {
+    let Some(writer) = peers.dispatch_handle(peer_id) else {
         return Box::pin(async { Err("no writer handle (unrouted peer)".to_string()) });
     };
     // (src get-future, dst path, label) triples; gets created eagerly.
@@ -262,7 +263,7 @@ pub fn tick_future(
     ns: &str,
     desc: &ProgramDescriptor,
 ) -> HostFuture<()> {
-    let Some(writer) = peers.writer_handle_for(peer_id) else {
+    let Some(writer) = peers.dispatch_handle(peer_id) else {
         return Box::pin(async { Err("no writer handle (unrouted peer)".to_string()) });
     };
     let step_fut = eval_future(peers, peer_id, ns, &desc.step);
@@ -321,11 +322,11 @@ pub fn input_future(
     port_path: &str,
     entity: Entity,
 ) -> HostFuture<()> {
-    let Some(writer) = peers.writer_handle_for(peer_id) else {
+    let Some(writer) = peers.dispatch_handle(peer_id) else {
         return Box::pin(async { Err("no writer handle (unrouted peer)".to_string()) });
     };
     let path = qualify(ns, port_path);
-    Box::pin(async move { writer.put_wait(path, entity).await })
+    Box::pin(async move { writer.put_wait(path, entity).await.map_err(String::from) })
 }
 
 #[cfg(test)]

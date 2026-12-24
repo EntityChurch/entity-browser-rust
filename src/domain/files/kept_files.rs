@@ -37,7 +37,7 @@ use crate::adapters::entity::dispatch_handle::DispatchHandle;
 use crate::domain::files::file_offer::{self, FileOffer, OfferSource};
 use crate::base::bytes::MAX_OFFER_BYTES;
 use entity_hash::Hash;
-use crate::adapters::entity::writer_handle::WriterExt;
+use crate::adapters::entity::dispatch_ext::DispatchExt;
 
 /// Entity type of a kept file's manifest — our namespace, not an offer's type.
 pub const KEPT_TYPE: &str = "app/entity-browser/app-file";
@@ -77,6 +77,7 @@ async fn write_manifest(dispatch: &DispatchHandle, file: &FileOffer) -> Result<(
             file_offer::manifest_entity_as(file, KEPT_TYPE)?,
         )
         .await
+        .map_err(String::from)
 }
 
 /// The bytes of one of our kept files. Local: no peer, no connection.
@@ -124,7 +125,7 @@ pub fn read_kept(peers: &crate::adapters::entity::peers::Peers, peer_id: &str) -
 /// source: an offer naming an app is, by construction, one nobody chose to make.
 pub async fn take_back_app_offers(
     dispatch: &DispatchHandle,
-    writer: &crate::adapters::entity::writer_handle::WriterHandle,
+    writer: &crate::adapters::entity::dispatch_handle::DispatchHandle,
     offers: Vec<FileOffer>,
 ) -> Result<usize, String> {
     let mut moved = 0;
@@ -155,7 +156,7 @@ pub async fn take_back_app_offers(
 #[allow(clippy::too_many_arguments)]
 pub async fn move_to_app_output(
     dispatch: &DispatchHandle,
-    writer: &crate::adapters::entity::writer_handle::WriterHandle,
+    writer: &crate::adapters::entity::dispatch_handle::DispatchHandle,
     file: &FileOffer,
     root_label: &str,
     output_dir: &str,
@@ -224,7 +225,7 @@ impl MoveOut {
             return;
         }
         let (Some(dispatch), Some(writer)) =
-            (peers.dispatch_handle(&self.peer_id), peers.writer_handle_for(&self.peer_id))
+            (peers.dispatch_handle(&self.peer_id), peers.dispatch_handle(&self.peer_id))
         else {
             return;
         };
@@ -291,7 +292,7 @@ impl TakeBack {
             return;
         }
         let (Some(dispatch), Some(writer)) =
-            (peers.dispatch_handle(&self.peer_id), peers.writer_handle_for(&self.peer_id))
+            (peers.dispatch_handle(&self.peer_id), peers.dispatch_handle(&self.peer_id))
         else {
             return;
         };
