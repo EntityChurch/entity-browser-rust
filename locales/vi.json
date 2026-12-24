@@ -1762,7 +1762,8 @@
   "repos.gone_file": "Tệp này không còn trong kho mã.",
   "repos.all": "Tất cả kho",
   "repos.files": "Tệp",
-  "repos.pick_file": "Chọn một tệp ở bên trái.",
+  "repos.pick_file": "Chọn một tệp.",
+  "repos.wrap": "Ngắt dòng",
   "repos.history_note": "Lịch sử bắt đầu khi peer này ghi nhận thư mục lần đầu. Lịch sử git trước đó của một bản checkout chưa được đưa vào.",
   "builds.step": "{repo} · bước {step}",
   "builds.state_starting": "Đang khởi động",
@@ -2153,5 +2154,14 @@
   "palette.open_in_shell": "Mở trong Shell",
   "guide.task.my_peers": "Xem mạng ngang hàng của bạn",
   "guide.step.my_peers": "Bản đồ mọi peer bạn có và cách chúng liên kết. Nhấp vào một peer để xem nó cung cấp gì và để quản lý nó.",
-  "guide.step.palette_shell": "Những gì bạn chạy ở đó được giữ cùng lịch sử của bạn. {open}, bên dưới kết quả của một lệnh, hiện nó trong một Shell."
+  "guide.step.palette_shell": "Những gì bạn chạy ở đó được giữ cùng lịch sử của bạn. {open}, bên dưới kết quả của một lệnh, hiện nó trong một Shell.",
+  "contentsite.link_malformed": "Liên kết này không phải là địa chỉ thực thể hợp lệ nên không được mở: {href}",
+  "contentsite.link_pinned": "Liên kết này trỏ đến một phiên bản cố định, và không có gì trong ứng dụng này mở riêng một phiên bản: {href}",
+  "contentsite.link_no_viewer": "Không có gì trong ứng dụng này hiển thị loại địa chỉ đó nên liên kết không được mở: {href}",
+  "contentsite.link_locked": "Trang này chỉ hiển thị các trang của chính nó nên liên kết không được mở: {href}",
+  "contentsite.link_way_back": "Đã mở trong ứng dụng. ⛶ đưa bạn trở lại trang.",
+  "repos.no_road": "không có cách nào để tới {peer} từ đây: nó không được kết nối, và không có tên miền nào mà ứng dụng này biết xuất bản nó.",
+  "builds.no_road_to": "không có cách nào để tới {peer} từ đây: nó không được kết nối, và không có tên miền nào mà ứng dụng này biết xuất bản nó.",
+  "apps.no_road": "Không có cách nào để tới {peer} từ đây: nó không được kết nối, và không có tên miền nào mà ứng dụng này biết xuất bản nó.",
+  "contentsite.err_home_peer_no_site": "Nhà xuất bản của {origin} không xuất bản trang nào tên '{site}'. Các trang của họ có trong Trình duyệt trang."
 }

@@ -218,6 +218,95 @@ struct LinkCtx<'a> {
     /// single site has no set to be outside of, and its cross-site links are
     /// deliberately namespaced outbound hrefs (see [`Layout::BareRoot`]).
     audit: Option<&'a LinkAudit>,
+    /// Where an `entity+ref://` link projects to (`B-472`).
+    refs: RefCtx<'a>,
+}
+
+/// ⭐ **Where a reference projects** (`B-472`; arch SITE link Am. 1 LR-6, `-23-d` BR-23d-1/2). One the page's own
+/// publisher names: a page of its own site is that page's projection path; any other address is
+/// `{app}/?open={ref}`, the reference unchanged. One another peer names, page or not: that peer's own front door,
+/// `{its origin}/?open={ref}`, the origin from `origins` (the deployment's) or the reference's `via` `origin` hint.
+/// No road, a pin, or a reference that does not parse: the link's words, with no link (LR-6 (b)).
+#[derive(Clone, Copy, Default)]
+pub struct RefCtx<'a> {
+    /// `peer → origin`, as the deployment document's `origins` (`--register-origin`).
+    pub origins: Option<&'a std::collections::BTreeMap<String, String>>,
+    /// Where this domain's app is (`live_base`); `None` is this domain's root.
+    pub app: Option<&'a str>,
+}
+
+pub use crate::domain::open_target::is_reference;
+
+/// What a reference is written as in the static copy.
+enum RefHref {
+    Href(String),
+    /// The link's words, no link.
+    Text,
+}
+
+/// Project a reference ([`RefCtx`]). A page of the publisher's own site goes through [`static_href`] and the
+/// audit like any cross-peer page link, so a reference to a page not in the export is still reported.
+fn ref_href(raw: &str, current: &location::Location, ctx: LinkCtx) -> RefHref {
+    use crate::base::entity_ref::{EntityRef, HintTag};
+    let raw = raw.trim();
+    let Ok(r) = EntityRef::parse_uri(raw) else { return RefHref::Text };
+    let EntityRef::Live { peer, path, .. } = &r else { return RefHref::Text };
+    let open = |base: &str| format!("{}/?open={}", base.trim_end_matches('/'), open_value(raw));
+    if current.peer_id.as_deref() == Some(peer.as_str()) {
+        if let Some(rest) = path.strip_prefix("/sites/").filter(|r| !r.is_empty()) {
+            let (site_id, tail) = rest.split_once('/').unwrap_or((rest, ""));
+            let page = tail.strip_prefix("pages/").unwrap_or("").to_string();
+            let target = LinkTarget::CrossPeer { peer_id: peer.clone(), site_id: site_id.to_string(), page };
+            let href = static_href(&target, current, ctx);
+            if let Some(audit) = ctx.audit {
+                audit.note(&target, current, raw, &href);
+            }
+            return RefHref::Href(href);
+        }
+        return RefHref::Href(open(ctx.refs.app.unwrap_or("")));
+    }
+    let origin = ctx.refs.origins.and_then(|o| o.get(peer)).cloned().or_else(|| {
+        r.hints().iter().find(|h| matches!(h.tag, HintTag::Origin)).map(|h| h.value.clone())
+    });
+    match origin.as_deref().map(str::trim) {
+        // On this domain (`""`, `self`, `/prefix`): its app is this domain's.
+        Some(o) if o.is_empty() || o == "self" || o.starts_with('/') => RefHref::Href(open(ctx.refs.app.unwrap_or(""))),
+        // Elsewhere: that domain's root, where its app is, whatever path its tree is under.
+        Some(o) if o.contains("://") => {
+            let (scheme, rest) = o.split_once("://").unwrap_or(("https", o));
+            RefHref::Href(open(&format!("{scheme}://{}", rest.split('/').next().unwrap_or(rest))))
+        }
+        _ => RefHref::Text,
+    }
+}
+
+/// The reference as an `open=` value: unchanged but for what would end the value or the URL (`%`, `&`, `#`,
+/// space), so the app's `open_link::steps_from_query` reads back the same reference.
+fn open_value(raw: &str) -> String {
+    raw.replace('%', "%25").replace('&', "%26").replace('#', "%23").replace(' ', "%20")
+}
+
+/// The marker [`rewrite_hrefs`] writes for [`RefHref::Text`], unwrapped by [`unlink_marked`].
+const NO_LINK: &str = "\u{1}nolink";
+
+/// `<a href="{NO_LINK}" …>words</a>` → `words`.
+fn unlink_marked(html: String) -> String {
+    let needle = format!("href=\"{NO_LINK}\"");
+    if !html.contains(&needle) {
+        return html;
+    }
+    let mut out = String::with_capacity(html.len());
+    let mut rest = html.as_str();
+    while let Some(i) = rest.find(&needle) {
+        let Some(open) = rest[..i].rfind("<a ") else { break };
+        let Some(gt) = rest[i..].find('>') else { break };
+        let Some(close) = rest[i + gt..].find("</a>") else { break };
+        out.push_str(&rest[..open]);
+        out.push_str(&rest[i + gt + 1..i + gt + close]);
+        rest = &rest[i + gt + close + 4..];
+    }
+    out.push_str(rest);
+    out
 }
 
 /// How a site projects onto the output tree + link space.
@@ -257,7 +346,7 @@ pub fn export_site_set(
     prefix: &str,
     live_base: Option<&str>,
 ) -> std::io::Result<ExportReport> {
-    export_site_set_looks(out_dir, sites, &[], prefix, live_base)
+    export_site_set_looks(out_dir, sites, &[], prefix, live_base, None)
 }
 
 /// [`export_site_set`], each site in its own look (`looks[i]` is `sites[i]`'s; missing is none).
@@ -267,9 +356,11 @@ pub fn export_site_set_looks(
     looks: &[Option<ExportLook>],
     prefix: &str,
     live_base: Option<&str>,
+    origins: Option<&std::collections::BTreeMap<String, String>>,
 ) -> std::io::Result<ExportReport> {
     let audit = LinkAudit::new(sites);
-    let ctx = LinkCtx { layout: Layout::Projection, prefix, audit: Some(&audit) };
+    let refs = RefCtx { origins, app: live_base };
+    let ctx = LinkCtx { layout: Layout::Projection, prefix, audit: Some(&audit), refs };
     let mut written = 0;
     for (i, site) in sites.iter().enumerate() {
         let look = looks.get(i).and_then(Option::as_ref);
@@ -356,6 +447,7 @@ pub fn export_owned_sites(
     sites: &[OwnedSite],
     prefix: &str,
     live_base: Option<&str>,
+    origins: Option<&std::collections::BTreeMap<String, String>>,
 ) -> std::io::Result<ExportReport> {
     // Materialize borrowed `(slug, page)` views first; `page_vecs` must
     // outlive the `ExportSite`s that borrow it (hence the separate binding).
@@ -378,7 +470,7 @@ pub fn export_owned_sites(
         })
         .collect();
     let looks: Vec<Option<ExportLook>> = sites.iter().zip(&asset_vecs).map(|(s, av)| ExportLook::of(s, av)).collect();
-    export_site_set_looks(out_dir, &borrowed, &looks, prefix, live_base)
+    export_site_set_looks(out_dir, &borrowed, &looks, prefix, live_base, origins)
 }
 
 /// Resolve a site's assets to bytes for the static surface.
@@ -419,6 +511,7 @@ pub fn export_bare_root(
     out_dir: &Path,
     site: &OwnedSite,
     live_base: Option<&str>,
+    origins: Option<&std::collections::BTreeMap<String, String>>,
 ) -> std::io::Result<usize> {
     let pages: Vec<(&str, SitePage)> =
         site.pages.iter().map(|(slug, page)| (slug.as_str(), page.clone())).collect();
@@ -435,7 +528,7 @@ pub fn export_bare_root(
     // links are deliberately namespaced outbound hrefs (see [`Layout::BareRoot`]).
     // Auditing here would report every one of them as dangling, which is the
     // cry-wolf failure — the guard would be routed around within a day.
-    let ctx = LinkCtx { layout: Layout::BareRoot, prefix: "", audit: None };
+    let ctx = LinkCtx { layout: Layout::BareRoot, prefix: "", audit: None, refs: RefCtx { origins, app: live_base } };
     let look = ExportLook::of(site, &assets);
     for (slug, page) in es.pages {
         // Bare-root is the domain root itself — no hosting prefix applies.
@@ -761,6 +854,12 @@ fn render_nav_items(
         if item.target.is_empty() {
             // A section header — no link.
             out.push_str(&format!("<span class=\"nav-section\">{}</span>", esc(&item.label)));
+        } else if is_reference(&item.target) {
+            // A nav target is a link like any other (SITE §4 `link-ref`; `B-472`).
+            match ref_href(&item.target, current, ctx) {
+                RefHref::Href(h) => out.push_str(&format!("<a href=\"{}\">{}</a>", esc(&h), esc(&item.label))),
+                RefHref::Text => out.push_str(&format!("<span class=\"nav-section\">{}</span>", esc(&item.label))),
+            }
         } else {
             let target = location::classify_link(&item.target, current);
             let href = static_href(&target, current, ctx);
@@ -857,6 +956,15 @@ fn rewrite_hrefs(html: &str, current: &location::Location, ctx: LinkCtx) -> Stri
                     rest = &after[end..];
                     continue;
                 }
+                // ⛔ Before `classify_link`, which reads a reference as an in-site page (`B-472`, BR-23d-1).
+                if is_reference(raw) {
+                    match ref_href(raw, current, ctx) {
+                        RefHref::Href(h) => out.push_str(&esc(&h)),
+                        RefHref::Text => out.push_str(NO_LINK),
+                    }
+                    rest = &after[end..];
+                    continue;
+                }
                 let target = location::classify_link(raw, current);
                 let href = static_href(&target, current, ctx);
                 if let Some(audit) = ctx.audit {
@@ -868,12 +976,12 @@ fn rewrite_hrefs(html: &str, current: &location::Location, ctx: LinkCtx) -> Stri
             None => {
                 // Malformed (no closing quote) — emit the remainder verbatim.
                 out.push_str(after);
-                return out;
+                return unlink_marked(out);
             }
         }
     }
     out.push_str(rest);
-    out
+    unlink_marked(out)
 }
 
 /// Rewrite site-relative image `src="assets/…"` refs to a root-absolute static
@@ -1401,6 +1509,49 @@ mod nav_layout_tests {
         assert!(css.contains("main.page img{max-width:100%;height:auto;}"), "{css}");
     }
 
+    /// ⭐ A reference projects (`B-472`, LR-6 as amended): the publisher's own page to its path, its own
+    /// other address to `{app}/?open=`, another peer's to that peer's own domain, no road / a pin / malformed to
+    /// the words. Red before: every one came out as an in-site page path, `…/entity+ref:/….html`.
+    #[test]
+    fn a_reference_projects_to_its_page_its_front_door_or_its_words() {
+        let (me, other, far) = ("2KMeMeMe", "2KOther", "2KFar");
+        let pin = crate::base::entity_ref::EntityRef::pin(me, entity_hash::Hash::compute("t/n", b"x")).to_uri().unwrap();
+        let html = format!(
+            "<a href=\"entity+ref://{me}/app/repos\">src</a>\
+             <a href=\"ENTITY+REF://{me}/sites/s/pages/guides/x\">page</a>\
+             <a href=\"entity+ref://{other}/app/builds\">theirs</a>\
+             <a href=\"entity+ref://{far}/sites/t/pages/p?via=origin:https://far.example/pre\">far</a>\
+             <a href=\"entity+ref://2KNobody/app/repos\">noroad</a>\
+             <a href=\"entity+ref:broken\">bad</a><a href=\"{pin}\">pinned</a><a href=\"about\">plain</a>"
+        );
+        let current = location::Location { peer_id: Some(me.into()), site_id: "s".into(), page: "index".into() };
+        let origins: std::collections::BTreeMap<String, String> = [(other.to_string(), "https://other.example".to_string())].into();
+        let ctx = LinkCtx {
+            layout: Layout::Projection,
+            prefix: "",
+            audit: None,
+            refs: RefCtx { origins: Some(&origins), app: None },
+        };
+        let out = rewrite_hrefs(&html, &current, ctx);
+        assert!(out.contains(&format!("href=\"/?open=entity+ref://{me}/app/repos\">src")), "{out}");
+        assert!(out.contains(&format!("href=\"/sites/{me}/s/guides/x.html\">page")), "{out}");
+        assert!(out.contains(&format!("href=\"https://other.example/?open=entity+ref://{other}/app/builds\">theirs")), "{out}");
+        assert!(out.contains(&format!("href=\"https://far.example/?open=entity+ref://{far}/sites/t/pages/p?via=origin:https://far.example/pre\">far")), "{out}");
+        for words in ["noroad", "bad", "pinned"] {
+            assert!(out.contains(words) && !out.contains(&format!("\">{words}</a>")), "{words} must be words, not a link: {out}");
+        }
+        assert!(!out.contains('\u{1}'), "the no-link marker leaked: {out}");
+        assert!(!out.contains("entity+ref:broken.html") && !out.contains("/entity+ref"), "a reference became a page path: {out}");
+        assert!(out.contains(".html\">plain"), "a plain page link is untouched: {out}");
+        // The app reads the projection back as the same reference.
+        let back = crate::domain::open_link::steps_from_query(&format!("open={}", open_value(&format!("entity+ref://{me}/a?x=1&y=2#f"))));
+        assert_eq!(back, vec![crate::domain::open_link::Step::Open(format!("entity+ref://{me}/a?x=1&y=2#f"))]);
+        // A live app elsewhere is the base for the publisher's own form.
+        let ctx = LinkCtx { refs: RefCtx { origins: None, app: Some("https://live.example/") }, ..ctx };
+        assert!(rewrite_hrefs(&format!("<a href=\"entity+ref://{me}/app/repos\">x</a>"), &current, ctx)
+            .contains(&format!("href=\"https://live.example/?open=entity+ref://{me}/app/repos\"")));
+    }
+
     /// A link that names an asset resolves to the asset, as its `src=` would.
     #[test]
     fn a_link_that_names_an_asset_is_the_assets_address_and_never_a_page() {
@@ -1411,7 +1562,7 @@ mod nav_layout_tests {
             "<a href=\"./assets/doc.pdf\">a pdf</a><a href=\"about\">a page</a>"
         );
         let current = location::Location { peer_id: Some("p".into()), site_id: "s".into(), page: "gallery".into() };
-        let ctx = LinkCtx { layout: Layout::Projection, prefix: "", audit: None };
+        let ctx = LinkCtx { layout: Layout::Projection, prefix: "", audit: None, refs: RefCtx::default() };
         let out = rewrite_img_srcs(&rewrite_hrefs(html, &current, ctx), "p", "s", ctx.layout, ctx.prefix);
         assert!(out.contains("href=\"/sites/p/s/assets/figures/full.png\""), "{out}");
         assert!(out.contains("src=\"/sites/p/s/assets/figures/thumb.png\""), "{out}");
@@ -1529,7 +1680,7 @@ mod nav_layout_tests {
             ),
         ];
         let loc = location::Location::site_root("demo");
-        let ctx = LinkCtx { layout: Layout::BareRoot, prefix: "", audit: None };
+        let ctx = LinkCtx { layout: Layout::BareRoot, prefix: "", audit: None, refs: RefCtx::default() };
         let html = render_nav(&nav, &loc, "index", ctx);
 
         // The child list is INSIDE its parent's <li> — the tree, not a sibling.
@@ -1604,7 +1755,7 @@ mod nav_layout_tests {
             ),
         ];
         let loc = location::Location::site_root("demo");
-        let ctx = LinkCtx { layout: Layout::BareRoot, prefix: "", audit: None };
+        let ctx = LinkCtx { layout: Layout::BareRoot, prefix: "", audit: None, refs: RefCtx::default() };
         let html = render_nav(&nav, &loc, "guides/start", ctx);
 
         assert!(
@@ -1758,7 +1909,7 @@ mod tests {
 
         let dir = Path::new("dist/static-demo");
         let _ = fs::remove_dir_all(dir);
-        let n = export_owned_sites(dir, &sites, "", None).expect("live-tree export");
+        let n = export_owned_sites(dir, &sites, "", None, None).expect("live-tree export");
         eprintln!("emitted {} static pages → {} (peer {pid})", n.pages, dir.display());
     }
 
@@ -1895,7 +2046,7 @@ mod tests {
 
         let dir = std::env::temp_dir().join("entity-browser-bare-root-test");
         let _ = fs::remove_dir_all(&dir);
-        let n = export_bare_root(&dir, &site, None).expect("bare-root export");
+        let n = export_bare_root(&dir, &site, None, None).expect("bare-root export");
         assert_eq!(n, 2);
 
         // Files land at the ROOT — no sites/{peer}/{site}/ prefix.
@@ -2208,7 +2359,7 @@ mod tests {
         let dir = std::env::temp_dir().join("entity-browser-static-export-bareroot-audit-test");
         let _ = fs::remove_dir_all(&dir);
         // Returns a plain count — there is no set, so there is nothing to report.
-        let n = export_bare_root(&dir, &site, None).unwrap();
+        let n = export_bare_root(&dir, &site, None, None).unwrap();
         assert_eq!(n, 1);
         let _ = fs::remove_dir_all(&dir);
     }
@@ -2258,7 +2409,7 @@ mod nav_depth_f5 {
             site_id: "site".into(),
             page: "index".into(),
         };
-        let ctx = LinkCtx { layout: Layout::BareRoot, prefix: "", audit: None };
+        let ctx = LinkCtx { layout: Layout::BareRoot, prefix: "", audit: None, refs: RefCtx::default() };
         render_nav(&nav, &current, "index", ctx)
     }
 

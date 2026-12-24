@@ -270,6 +270,14 @@ pub enum Action {
     /// links never reach here.
     SiteOverlayNavigate { target: String },
 
+    /// **A page link that names an address, not a page** (`B-472`,
+    /// `content_site::page_link`): `entity+ref://…`, or this app's own
+    /// `{base}/?open=…` form. The click only spots it; the app decides with the
+    /// origin registry in hand — navigate the surface, open the window in
+    /// front, hand it to the browser, or say why not. `window_id` is the
+    /// Site Browser window that was clicked; `None` is the overlay.
+    FollowPageLink { window_id: Option<WindowId>, href: String },
+
     /// Go back to the previous location in a Content Site **window**'s
     /// in-session navigation history (the back affordance). No-op at the
     /// start of history.

@@ -10,6 +10,7 @@
 //! swaps.
 
 pub mod model;
+pub mod page_link;
 pub mod output;
 
 #[allow(unused_imports)]

@@ -664,6 +664,7 @@ impl BuildsWindow {
             return;
         }
         let origin = origin_of(peers, &self.peer_id, host);
+        let no_road = origin.is_none() && !hosts(peers, &self.peer_id).iter().any(|(p, w)| p == host && *w != Whose::Published);
         {
             let mut s = self.state.borrow_mut();
             s.host = host.to_string();
@@ -674,6 +675,16 @@ impl BuildsWindow {
             s.partial = false;
             s.build_at = None;
             s.build = None;
+            // ⛔ No road is said at once, never *Loading…* (arch `-23-b` BR-23b-2; the Repositories window's rule).
+            if no_road {
+                let why = crate::i18n::t("builds.no_road_to", &[("peer", &crate::shell::views::display_name(peers, host))]);
+                s.runner = Load::Failed(why.clone());
+                s.runs = Load::Failed(why);
+            }
+        }
+        if no_road {
+            self.watch.mark_dirty();
+            return;
         }
         self.load(peers);
     }

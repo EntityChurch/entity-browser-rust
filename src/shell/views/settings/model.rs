@@ -239,6 +239,18 @@ pub struct SettingsState {
     pub new_window_at: String,
 }
 
+/// Running in the desktop app's window (Tauri) — the one host fact the windowing default reads.
+fn desktop_app() -> bool {
+    #[cfg(target_arch = "wasm32")]
+    {
+        crate::adapters::desktop::tauri_ipc::is_tauri()
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        false
+    }
+}
+
 impl Default for SettingsState {
     fn default() -> Self {
         Self {
@@ -256,8 +268,8 @@ impl Default for SettingsState {
             // behaviour while every other bool here defaults to the old.
             restore_windows: true,
             status_gauges: true,
-            // Today's surface. Opting into a new arrangement is a choice.
-            windowing_mode: crate::shell::windowing::windowing_mode::WindowingMode::default().key().into(),
+            // Today's surface in a browser; the desktop app opens on Desks (`B-474`). Either is then the person's.
+            windowing_mode: crate::shell::windowing::windowing_mode::WindowingMode::default_for(desktop_app()).key().into(),
             tile_preset: crate::shell::windowing::tiling::TilePreset::default().key().into(),
             // The shipped behaviour of the one surface that had an opinion —
             // the scrolling column put the newest window at the top.

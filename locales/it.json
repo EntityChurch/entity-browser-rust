@@ -1773,7 +1773,8 @@
   "repos.gone_file": "Questo file non è più nel repository.",
   "repos.all": "Tutti i repository",
   "repos.files": "File",
-  "repos.pick_file": "Scegli un file a sinistra.",
+  "repos.pick_file": "Scegli un file.",
+  "repos.wrap": "A capo automatico",
   "repos.history_note": "La cronologia inizia quando questo peer ha registrato la cartella per la prima volta. La cronologia git precedente di una copia di lavoro non viene ancora importata.",
   "builds.step": "{repo} · passo {step}",
   "builds.state_starting": "In avvio",
@@ -2164,5 +2165,14 @@
   "palette.open_in_shell": "Apri nella Shell",
   "guide.task.my_peers": "Vedi la tua rete di peer",
   "guide.step.my_peers": "Una mappa di tutti i tuoi peer e di come sono collegati. Fai clic su uno per vedere cosa offre e per gestirlo.",
-  "guide.step.palette_shell": "Ciò che esegui lì resta, con la tua cronologia. {open}, sotto ciò che un comando ha stampato, lo mostra in una Shell."
+  "guide.step.palette_shell": "Ciò che esegui lì resta, con la tua cronologia. {open}, sotto ciò che un comando ha stampato, lo mostra in una Shell.",
+  "contentsite.link_malformed": "Questo link non è un indirizzo di entità valido, quindi non è stato seguito: {href}",
+  "contentsite.link_pinned": "Questo link indica una versione fissa, e niente in questa app apre una versione da sola: {href}",
+  "contentsite.link_no_viewer": "Niente in questa app mostra quel tipo di indirizzo, quindi il link non è stato seguito: {href}",
+  "contentsite.link_locked": "Questo sito mostra solo le proprie pagine, quindi il link non è stato aperto: {href}",
+  "contentsite.link_way_back": "Aperto nell'app. ⛶ ti riporta al sito.",
+  "repos.no_road": "non c'è modo di raggiungere {peer} da qui: non è connesso e nessun dominio noto a questa app lo pubblica.",
+  "builds.no_road_to": "non c'è modo di raggiungere {peer} da qui: non è connesso e nessun dominio noto a questa app lo pubblica.",
+  "apps.no_road": "Non c'è modo di raggiungere {peer} da qui: non è connesso e nessun dominio noto a questa app lo pubblica.",
+  "contentsite.err_home_peer_no_site": "L'editore di {origin} non pubblica alcun sito chiamato '{site}'. I suoi siti sono elencati nel Browser dei siti."
 }

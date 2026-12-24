@@ -254,6 +254,18 @@ impl WindowingMode {
         }
     }
 
+    /// ⭐ **The mode a profile that never chose one gets, by host** (`B-474`, the operator 12-23: *"desktop apps
+    /// default to the desk interface"*): the desktop app (Tauri) opens on [`Desks`](Self::Desks) — taskbar, start
+    /// menu, desks of slots — and a browser on [`Stack`](Self::Stack). Still a preference: [`effective`] narrows
+    /// either on a small screen, and a stored choice always wins.
+    pub fn default_for(desktop_app: bool) -> WindowingMode {
+        if desktop_app {
+            WindowingMode::Desks
+        } else {
+            WindowingMode::Stack
+        }
+    }
+
     /// Every mode, in the order the settings control offers them.
     pub const ALL: [WindowingMode; 5] = [
         WindowingMode::Stack,
@@ -493,6 +505,14 @@ pub fn effective_now(stored: WindowingMode) -> WindowingMode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_desktop_app_defaults_to_desks_and_a_browser_to_the_column() {
+        assert_eq!(WindowingMode::default_for(true), WindowingMode::Desks);
+        assert_eq!(WindowingMode::default_for(false), WindowingMode::Stack);
+        assert_eq!(WindowingMode::default_for(false), WindowingMode::default(), "a browser keeps today's surface");
+        assert_eq!(effective(WindowingMode::default_for(true), Some(NARROW_MAX_PX)), WindowingMode::Stack, "narrow still wins");
+    }
 
     #[test]
     fn a_narrow_viewport_overrides_any_stored_mode() {

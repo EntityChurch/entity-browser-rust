@@ -1234,6 +1234,19 @@ impl ContentSiteModel {
     /// session named this soft spot and left it; it closes here because
     /// `hydrate_durable` finally gives it something true to fall back to.)
     fn is_configured_home(&self, peers: &Peers, loc: &Location) -> bool {
+        self.home_match(peers, loc) == (true, true)
+    }
+
+    /// **Is this location on the domain's own home PUBLISHER**, whatever the site (arch `-23-b` BR-23b-1; `B-475`)?
+    /// The rule `SiteAbsence` states is per peer: the peer this deployment is built around, whose origin the reader
+    /// is on. A site it does not publish is *this domain's publisher does not publish it*, never *another peer's,
+    /// go to its own domain* — which is what a stale `demo` on entitysystem.org's own peer read as.
+    fn is_home_peer(&self, peers: &Peers, loc: &Location) -> bool {
+        self.home_match(peers, loc).0
+    }
+
+    /// `(same peer as the home, same site id as the home)`.
+    fn home_match(&self, peers: &Peers, loc: &Location) -> (bool, bool) {
         let home = crate::shell::session_config::read_opt(peers, &self.peer_id)
             .map(|cfg| (cfg.home_site.peer_id, cfg.home_site.id))
             .unwrap_or_else(|| {
@@ -1245,12 +1258,12 @@ impl ContentSiteModel {
             });
         let (home_peer, home_id) = (home.0.as_str(), home.1.as_str());
         let loc_peer = loc.peer_id.as_deref().unwrap_or("");
-        home_id == loc.site_id
-            && (home_peer == loc_peer
-                // The empty peer is the system-peer sentinel; a home recorded
-                // that way and a location naming us explicitly are one place.
-                || (home_peer.is_empty() && loc_peer == self.peer_id)
-                || (loc_peer.is_empty() && home_peer == self.peer_id))
+        let same_peer = home_peer == loc_peer
+            // The empty peer is the system-peer sentinel; a home recorded
+            // that way and a location naming us explicitly are one place.
+            || (home_peer.is_empty() && loc_peer == self.peer_id)
+            || (loc_peer.is_empty() && home_peer == self.peer_id);
+        (same_peer, same_peer && home_id == loc.site_id)
     }
 
     /// The successor if this location names a **retired** publisher.
@@ -1300,6 +1313,7 @@ impl ContentSiteModel {
                     }
                 };
                 let retired = Self::retired_successor(loc);
+                let home_peer = self.is_home_peer(peers, loc);
                 match super::output::classify_site_absence(
                     &self.peer_id,
                     loc.peer_id.as_deref(),
@@ -1345,6 +1359,10 @@ impl ContentSiteModel {
                         // stays: it names the site and the origin we asked, and
                         // its advice — go look for that peer's own domain — is
                         // right for (b) and harmless for (a).
+                        Some(o) if home_peer => crate::i18n::t(
+                            "contentsite.err_home_peer_no_site",
+                            &[("site", &loc.site_id), ("origin", &o)],
+                        ),
                         Some(o) => crate::i18n::t(
                             "contentsite.err_no_manifest_foreign",
                             &[("site", &loc.site_id), ("peer", peer), ("origin", &o)],
@@ -1362,6 +1380,10 @@ impl ContentSiteModel {
                         // wrong host"), and this string has always said the
                         // right thing for it. Keep it exactly where it was
                         // earned, and nowhere else.
+                        Some(o) if never_asked && home_peer => crate::i18n::t(
+                            "contentsite.err_home_peer_no_site",
+                            &[("site", &loc.site_id), ("origin", &o)],
+                        ),
                         Some(o) if never_asked => crate::i18n::t(
                             "contentsite.err_no_manifest_foreign",
                             &[("site", &loc.site_id), ("peer", peer), ("origin", &o)],
@@ -2709,6 +2731,30 @@ mod tests {
             "naming the origin we asked is what turns an apparently-deleted site into an \
              obviously-wrong lookup: {msg}"
         );
+    }
+
+    /// ⛔ `B-475` / arch `-23-b` BR-23b-1: entitysystem.org's own publisher, asked for a site it does not publish
+    /// (`demo`, from a profile that saw the domain's 12-22 home). The message named the domain's own peer as
+    /// *"another peer … hosted on its own domain"*. Red before: `err_no_manifest_foreign`.
+    #[test]
+    fn an_unknown_site_on_the_domains_own_publisher_is_not_called_another_peers() {
+        let peers = pm();
+        let m = model(&peers);
+        let me = peers.primary_peer_id().to_string();
+        let home = "2K5PncAA2v6koAJ7DGrqMYf34qYqc7Gi9sxxoM7FCXrGEE";
+        crate::domain::content_site::origins::set_origin(&peers, &me, home, "https://entitysystem.org");
+        crate::shell::session_config::set_home_site(&peers, &me, home, "the-entity-system-main");
+        let loc = Location { peer_id: Some(home.to_string()), site_id: "demo".into(), page: String::new() };
+        for err in [ResolveError::SiteWithdrawn, ResolveError::ManifestMissing] {
+            let msg = m.error_output(&peers, &loc, err).error.expect("an absent site reports").replace(['\u{2068}', '\u{2069}'], "");
+            assert!(msg.contains("publisher does not publish a site called 'demo'"), "{msg}");
+            assert!(!msg.contains("another peer") && !msg.contains("its own domain"), "{msg}");
+        }
+        // Another publisher's unknown site keeps its sentence.
+        let loc = Location { peer_id: Some("2KSomebodyElsesPublisherIdentity".into()), site_id: "demo".into(), page: String::new() };
+        crate::domain::content_site::origins::set_origin(&peers, &me, "2KSomebodyElsesPublisherIdentity", "https://entitysystem.org");
+        let msg = m.error_output(&peers, &loc, ResolveError::SiteWithdrawn).error.expect("reports");
+        assert!(msg.contains("another peer"), "{msg}");
     }
 
     #[test]

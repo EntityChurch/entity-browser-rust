@@ -1407,8 +1407,8 @@ fn dangling_nav_targets(site: &read::OwnedSite) -> Vec<(String, String)> {
     let mut stack: Vec<&crate::domain::content_site::NavItem> = site.manifest.nav.iter().collect();
     while let Some(item) = stack.pop() {
         stack.extend(item.children.iter());
-        if item.target.is_empty() {
-            continue; // section header — no link to resolve
+        if item.target.is_empty() || static_export::is_reference(&item.target) {
+            continue; // a section header, or a reference — no page of this site to find (`B-472`)
         }
         if let LinkTarget::InSite { page } = classify_link(&item.target, &root) {
             if !has_page(&page) {
@@ -3455,7 +3455,9 @@ fn run_projection(
     }
 
     // [B1] Legacy-web `.html` projection.
-    let report = match static_export::export_owned_sites(out_dir, sites, prefix, live_base) {
+    // A reference to another peer goes to that peer's own domain, from the document's `origins` (`B-472`, BR-23d-2).
+    let origins = deploy_spec.as_ref().map(|d| &d.registered_origins);
+    let report = match static_export::export_owned_sites(out_dir, sites, prefix, live_base, origins) {
         Ok(r) => r,
         Err(e) => {
             eprintln!("publish: HTML export failed: {e}");
@@ -3955,7 +3957,7 @@ fn run_bare_root(
         eprintln!("publish: could not create {}: {e}", out_dir.display());
         return ExitCode::FAILURE;
     }
-    match static_export::export_bare_root(out_dir, site, live_base) {
+    match static_export::export_bare_root(out_dir, site, live_base, None) {
         Ok(pages) => {
             report_bare_root(out_dir, site, pages);
             ExitCode::SUCCESS

@@ -1773,7 +1773,8 @@
   "repos.gone_file": "Ez a fájl már nincs a tárolóban.",
   "repos.all": "Minden tároló",
   "repos.files": "Fájlok",
-  "repos.pick_file": "Válasszon egy fájlt a bal oldalon.",
+  "repos.pick_file": "Válasszon egy fájlt.",
+  "repos.wrap": "Sortörés",
   "repos.history_note": "Az előzmények attól kezdődnek, amikor ez a peer először rögzítette a mappát. Egy munkapéldány korábbi git-előzményei még nem kerülnek át.",
   "builds.step": "{repo} · {step} lépés",
   "builds.state_starting": "Indul",
@@ -2164,5 +2165,14 @@
   "palette.open_in_shell": "Megnyitás a Shellben",
   "guide.task.my_peers": "A peer-hálózatod megtekintése",
   "guide.step.my_peers": "Térkép minden peeredről és arról, hogyan kapcsolódnak. Kattints egyre, hogy lásd, mit kínál, és kezeld.",
-  "guide.step.palette_shell": "Amit ott futtatsz, az előzményeiddel együtt megmarad. A(z) {open} egy parancs kimenete alatt egy Shellben mutatja meg."
+  "guide.step.palette_shell": "Amit ott futtatsz, az előzményeiddel együtt megmarad. A(z) {open} egy parancs kimenete alatt egy Shellben mutatja meg.",
+  "contentsite.link_malformed": "Ez a hivatkozás nem érvényes entitáscím, ezért nem nyílt meg: {href}",
+  "contentsite.link_pinned": "Ez a hivatkozás egy rögzített változatra mutat, és ebben az alkalmazásban semmi sem nyit meg önmagában egy változatot: {href}",
+  "contentsite.link_no_viewer": "Ebben az alkalmazásban semmi sem jeleníti meg ezt a fajta címet, ezért a hivatkozás nem nyílt meg: {href}",
+  "contentsite.link_locked": "Ez a webhely csak a saját oldalait mutatja, ezért a hivatkozás nem nyílt meg: {href}",
+  "contentsite.link_way_back": "Megnyitva az alkalmazásban. A ⛶ visszavisz a webhelyre.",
+  "repos.no_road": "innen nem lehet elérni {peer} társat: nincs csatlakoztatva, és egyetlen, az alkalmazás által ismert domain sem teszi közzé.",
+  "builds.no_road_to": "innen nem lehet elérni {peer} társat: nincs csatlakoztatva, és egyetlen, az alkalmazás által ismert domain sem teszi közzé.",
+  "apps.no_road": "Innen nem lehet elérni {peer} társat: nincs csatlakoztatva, és egyetlen, az alkalmazás által ismert domain sem teszi közzé.",
+  "contentsite.err_home_peer_no_site": "A(z) {origin} kiadója nem tesz közzé '{site}' nevű webhelyet. A webhelyei a Webhelyböngészőben láthatók."
 }

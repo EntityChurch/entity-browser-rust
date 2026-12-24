@@ -2396,6 +2396,8 @@ pub const EN: &[(&str, Message)] = &[
     ("repos.older_not_served", Message::Simple("This version of the file is not available live: a connected peer serves only the files in its current version. A published copy of the repository can show it.")),
     ("repos.current_below", Message::Simple("Below: the file as it is now.")),
     ("repos.unreadable", Message::Simple("Could not read it: {why}")),
+    // ⛔ No road is not *none* (arch `-23-b` BR-23b-2): the clause after *Could not read …:*, said at once.
+    ("repos.no_road", Message::Simple("there is no way to reach {peer} from here: it is not connected, and no domain this app knows publishes it.")),
     ("repos.none", Message::Simple("No repositories here yet. A folder becomes one with `repo create <id> <folder>`, run on the peer that holds the folder.")),
     ("repos.listed_twice", Message::Simple("Broken: listed twice by its publisher")),
     ("repos.row_unreadable", Message::Simple("Broken: a row that could not be read")),
@@ -2411,7 +2413,8 @@ pub const EN: &[(&str, Message)] = &[
     ("repos.all", Message::Simple("All repositories")),
     ("repos.history_note", Message::Simple("History starts when this peer first recorded the folder. A checkout's earlier git history is not brought in yet.")),
     ("repos.files", Message::Simple("Files")),
-    ("repos.pick_file", Message::Simple("Pick a file on the left.")),
+    ("repos.pick_file", Message::Simple("Pick a file.")),
+    ("repos.wrap", Message::Simple("Wrap lines")),
     ("repos.gone_file", Message::Simple("This file is no longer in the repository.")),
     ("repos.viewer_failed", Message::Simple("The viewer did not start: {why}")),
     ("repos.build", Message::Simple("Build")),
@@ -2444,6 +2447,7 @@ pub const EN: &[(&str, Message)] = &[
     ("builds.refused", Message::Simple("{host} does not let this device read its builds.")),
     ("builds.unreadable", Message::Simple("Could not read {host}'s builds: {why}")),
     ("builds.no_road", Message::Simple("This device's peer is not ready to read anything yet.")),
+    ("builds.no_road_to", Message::Simple("there is no way to reach {peer} from here: it is not connected, and no domain this app knows publishes it.")),
     ("builds.col_instance", Message::Simple("Job")),
     ("builds.col_run", Message::Simple("Run")),
     ("builds.col_state", Message::Simple("State")),
@@ -2579,6 +2583,8 @@ pub const EN: &[(&str, Message)] = &[
     // short fingerprint — never the publisher's own name for itself, which is
     // a claim (R15).
     ("apps.browsing", Message::Simple("Apps published by {publisher}")),
+    ("apps.no_road", Message::Simple(
+        "There is no way to reach {peer} from here: it is not connected, and no domain this app knows publishes it.")),
     ("apps.browse_empty", Message::Simple(
         "Nothing from this publisher is here yet \u{2014} they may publish no apps, or their \
          origin may not have answered.")),
@@ -3077,6 +3083,12 @@ pub const EN: &[(&str, Message)] = &[
     // 2026-08-24, a shared link to a live site on another domain produced it.
     // Naming the origin we asked is the whole fix: it turns an apparently
     // deleted site into an obviously wrong lookup.
+    // ⛔ The domain's OWN publisher, a site it does not publish (arch `-23-b` BR-23b-1, `B-475`): never "another
+    // peer … its own domain". The reader is on that domain already.
+    (
+        "contentsite.err_home_peer_no_site",
+        Message::Simple("{origin}'s publisher does not publish a site called '{site}'. Its sites are listed in the Site Browser."),
+    ),
     (
         "contentsite.err_no_manifest_foreign",
         Message::Simple(
@@ -4140,6 +4152,31 @@ pub const EN: &[(&str, Message)] = &[
     // The caret is part of the affordance, so it lives in the value — that
     // also lets an RTL locale put it on the correct side.
     ("contentsite.more", Message::Simple("More \u{25be} ({n})")),
+    // -- A page link that names an address, not a page (`B-472`, LR-3) --
+    // Three refusals, three facts: a person must be able to tell *not an address*
+    // from *nothing shows it* from *a version, not a place*. The link is quoted,
+    // so the author can find it.
+    (
+        "contentsite.link_malformed",
+        Message::Simple("This link is not a valid entity address, so it was not followed: {href}"),
+    ),
+    (
+        "contentsite.link_pinned",
+        Message::Simple("This link names one fixed version, and nothing in this app opens a version on its own: {href}"),
+    ),
+    (
+        "contentsite.link_no_viewer",
+        Message::Simple("Nothing in this app shows that kind of address, so the link was not followed: {href}"),
+    ),
+    (
+        "contentsite.link_locked",
+        Message::Simple("This site shows only its own pages, so the link was not opened: {href}"),
+    ),
+    // ⛶ is the site toggle's own face (`#site-toggle`), named as it is drawn.
+    (
+        "contentsite.link_way_back",
+        Message::Simple("Opened in the app. \u{26f6} takes you back to the site."),
+    ),
     ("windows.open_windows", Message::Simple("Open Windows")),
     ("windows.menu", Message::Simple("Menu")),
     (

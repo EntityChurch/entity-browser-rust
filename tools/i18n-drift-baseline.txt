@@ -131,6 +131,7 @@ apps.maturity.debug 3ac9fbd334960004 translated
 apps.maturity.labs f1080965baa5a082 translated
 apps.no_registry f0ab498a1ed3d52f translated
 apps.no_results 898d8bda707043dc translated
+apps.no_road d93c0a1e28fa7517 translated
 apps.open 20d9a5c696082e57 translated
 apps.opening 723c92fdfb2f2742 translated
 apps.pub_fp f6805aab43a81da9 translated
@@ -261,6 +262,7 @@ builds.no_outputs c557f240d3961f0c translated
 builds.no_published_runs fbd12b9e658b9c6f translated
 builds.no_records ccc622fa6e2ac15f translated
 builds.no_road 6477d932f94276bc translated
+builds.no_road_to f40af2304dd71232 translated
 builds.no_runs b3d724bee7f581b5 translated
 builds.not_stated 6b0b07f76bfaf1a2 translated
 builds.not_text 7d01283fd6ebc392 translated
@@ -358,6 +360,7 @@ connector.this_desktop e53db3bba125e1f8 translated
 contentsite.contents_menu 90dcbcfaae8a22cd translated
 contentsite.document_empty f560ecc3306660f1 translated
 contentsite.enter_peer cdf7e88b67d8e7d8 translated
+contentsite.err_home_peer_no_site fa0501fd80ccb6ae translated
 contentsite.err_home_site_withdrawn 51d7df70e482704f translated
 contentsite.err_no_manifest faab941de119f36f translated
 contentsite.err_no_manifest_foreign 97a4c33351958bd9 translated
@@ -365,6 +368,11 @@ contentsite.err_origin_unreachable 2f17f2c490c5380f translated
 contentsite.err_page_not_found e822280b575f56e5 translated
 contentsite.err_peer_retired 91edb19de497c3d9 translated
 contentsite.err_unreachable 4a9a989004e40e4e translated
+contentsite.link_locked e2ee1f3a9b2bf7ba translated
+contentsite.link_malformed 70824333ef2d65bd translated
+contentsite.link_no_viewer 8eb5048f3045112f translated
+contentsite.link_pinned 9771dbd1fe580790 translated
+contentsite.link_way_back a5204a2981af19b1 translated
 contentsite.loading_page d4be9777065ab8d7 translated
 contentsite.more 5681642f7754c3ca translated
 contentsite.offline_page_missing 7e8215a82b572243 translated
@@ -1572,10 +1580,11 @@ repos.listed_twice 9d8368485f14f16e translated
 repos.no_changes d5b4ccf926f08301 translated
 repos.no_files 894a10a4a09e69bb translated
 repos.no_record 89796697d98b2494 translated
+repos.no_road f40af2304dd71232 translated
 repos.none c1914879187e7f61 translated
 repos.older_not_served b99f8d079e88f8b9 translated
 repos.open_builds 03db20f9f9cb072c translated
-repos.pick_file ddbad0797a28af51 translated
+repos.pick_file b0132ada0bb9cdda translated
 repos.published_peer 4d9f55a22ec7b740 translated
 repos.read_from bc08137a929f4822 translated
 repos.refused b05e99bd85bd2e67 translated
@@ -1588,6 +1597,7 @@ repos.viewer_failed b201c846e0486b28 translated
 repos.whose 6a88b77dc24c246e translated
 repos.whose_count ab85ed54cdd09410 translated
 repos.whose_none 972fbe4b0d1ae9c6 translated
+repos.wrap ddf883306f5bfe28 translated
 save.not_yet 0d9c4e638e4b15c5 translated
 save.refused a4a1e367831cf09a translated
 save.saving 2bf17aa5aece7e30 translated

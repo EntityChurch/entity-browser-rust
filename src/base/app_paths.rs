@@ -77,6 +77,13 @@ pub fn shell_zero_state_path(app_id: &str, peer_id: &str) -> String {
     workspace_path(app_id, peer_id, "shell/0/state")
 }
 
+/// ⭐ **The Repositories file viewer's kept state** — whether long lines wrap
+/// (`views::repos::code_view_entity`). Beside the windows' states, not among them, as the default shell
+/// session's is: every Repositories window shows it, and closing one forgets none of it.
+pub fn repos_viewer_state_path(app_id: &str, peer_id: &str) -> String {
+    workspace_path(app_id, peer_id, "repos/viewer/state")
+}
+
 /// ⭐ **The app's state key** (`S-1`, APPLICATION **R12**): every piece of an
 /// app's private state hangs off `{id}-{h}`, `h` from the PUBLISHER — never the
 /// app-set, never the version (`domain::apps::identity::state_key_segment` (the app)).

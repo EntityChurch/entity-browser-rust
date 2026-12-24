@@ -1773,7 +1773,8 @@
   "repos.gone_file": "Den här filen finns inte längre i repositoriet.",
   "repos.all": "Alla repositorier",
   "repos.files": "Filer",
-  "repos.pick_file": "Välj en fil till vänster.",
+  "repos.pick_file": "Välj en fil.",
+  "repos.wrap": "Radbryt",
   "repos.history_note": "Historiken börjar när den här peeren först registrerade mappen. En utcheckningens tidigare git-historik tas inte med ännu.",
   "builds.step": "{repo} · steg {step}",
   "builds.state_starting": "Startar",
@@ -2164,5 +2165,14 @@
   "palette.open_in_shell": "Öppna i Shell",
   "guide.task.my_peers": "Se ditt peernätverk",
   "guide.step.my_peers": "En karta över alla dina peers och hur de hänger ihop. Klicka på en för att se vad den erbjuder och för att hantera den.",
-  "guide.step.palette_shell": "Det du kör där sparas med din historik. {open} under det ett kommando skrev ut visar det i ett Shell."
+  "guide.step.palette_shell": "Det du kör där sparas med din historik. {open} under det ett kommando skrev ut visar det i ett Shell.",
+  "contentsite.link_malformed": "Den här länken är inte en giltig entitetsadress, så den följdes inte: {href}",
+  "contentsite.link_pinned": "Den här länken pekar på en fast version, och inget i den här appen öppnar en version för sig: {href}",
+  "contentsite.link_no_viewer": "Inget i den här appen visar den sortens adress, så länken följdes inte: {href}",
+  "contentsite.link_locked": "Den här webbplatsen visar bara sina egna sidor, så länken öppnades inte: {href}",
+  "contentsite.link_way_back": "Öppnat i appen. ⛶ tar dig tillbaka till webbplatsen.",
+  "repos.no_road": "det finns inget sätt att nå {peer} härifrån: den är inte ansluten, och ingen domän som den här appen känner till publicerar den.",
+  "builds.no_road_to": "det finns inget sätt att nå {peer} härifrån: den är inte ansluten, och ingen domän som den här appen känner till publicerar den.",
+  "apps.no_road": "Det finns inget sätt att nå {peer} härifrån: den är inte ansluten, och ingen domän som den här appen känner till publicerar den.",
+  "contentsite.err_home_peer_no_site": "Utgivaren av {origin} publicerar ingen webbplats som heter '{site}'. Dess webbplatser listas i webbplatsläsaren."
 }

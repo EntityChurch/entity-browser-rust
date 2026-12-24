@@ -930,7 +930,18 @@ impl EntityApp {
                              and is not adopted from it"
                         );
                     }
-                    crate::shell::session_config::HomeDecision::Unchanged => {}
+                    crate::shell::session_config::HomeDecision::Unchanged => {
+                        // The same publisher, a different home site (`B-475`): a routing fact, adopted.
+                        let declared_home = deployment.as_ref().and_then(|dc| dc.home_site.as_ref());
+                        if let Some(home) = crate::shell::session_config::home_site_moved(&cfg, declared_home).cloned() {
+                            tracing::warn!(
+                                held = %cfg.home_site.id,
+                                declared = %home.id,
+                                "boot_load: warm boot — the domain moved its home site on the same publisher; adopting it"
+                            );
+                            cfg.home_site = home;
+                        }
+                    }
                 }
             }
             // REFRESH the remaining deployer-owned ROUTING knobs from the

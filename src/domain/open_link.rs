@@ -20,8 +20,8 @@
 //!
 //! ⛔ **A link shapes what this visit shows and nothing else** (design §5): it
 //! never mints a grant, adds a publisher, follows anybody, changes a setting or
-//! runs a command. It is read at boot and never written anywhere — `?site=`'s
-//! stance.
+//! runs a command. It is read when followed (boot, or a page link, `B-472`) and
+//! never written anywhere — `?site=`'s stance.
 //!
 //! Pure, so `make test` reaches every arm on the native target (`AP79`).
 

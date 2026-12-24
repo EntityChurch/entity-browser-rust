@@ -95,8 +95,24 @@ profile is stored in one IndexedDB database, which is a one-way conversion.
   open it shows *reconnecting* after about 30 seconds; with nothing being sent, possibly not
   until something is. When the other device comes back the link is checked, and it reconnects
   within about a second if it has to.
-- **Folder sync** has the limits listed under *Known limits — folder sync* in the 0.11.0 section
-  of [`CHANGELOG.md`](../CHANGELOG.md).
+- **Folder sync**, as of this version (each line checked against the code; two of 0.11.0's limits are
+  gone, below):
+  - **Folders sync only while a browser tab or the desktop window is open.** The desktop's background
+    peer can keep a folder current, but nothing in this version asks it to.
+  - **A file over 16 MiB never arrives**, so a folder holding one never reads as fully kept.
+  - **Deleting a file does not free its space** on the devices that already held it.
+  - **A device that keeps someone else's shared folder syncs it from that one device**, not from the
+    other devices that keep it too.
+  - **A sync that never finishes gives up after 10 minutes**, so the next one can run. The cause of the
+    rare sync that never finishes has not been found.
+  - **Folder sync has been checked only between copies of this app.** Another program that reads the
+    same files convention has not been tested against it.
+  - *Not checked for this version:* whether the experimental `?worker=1` mode still notices a change on
+    a 30-second timer rather than at once.
+  - **No longer limits:** many saves while two devices are apart no longer turn every changed file into
+    a conflict (0.11.0 stopped looking for shared history after 1,000 versions; this version reads all
+    of it), and an open conflict no longer holds up the rest of the folder — it travels to every device
+    that keeps the folder, with both versions kept, until somebody resolves it.
 - **In the experimental `?worker=1` mode, a saved Knowledge Base article can
   be lost on a reload.** The default storage mode is not affected.
 - **A resolver that trusts the hosting server's index will serve a revoked registry binding if

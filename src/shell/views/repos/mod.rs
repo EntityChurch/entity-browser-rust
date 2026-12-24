@@ -75,6 +75,40 @@ pub const KEEP_EVENT: &str = "repos_keep";
 /// Draw more of a list in the tree (12-21: *"almost anything that's not paged needs to be paged"*):
 /// `value` is a folder's key (`""`, or ending in `/`) or [`CHANGES_LIST`].
 pub const MORE_EVENT: &str = "repos_more";
+/// Wrap long lines in the file viewer, or let them scroll sideways. `value`: `"on"` or `"off"`.
+pub const WRAP_EVENT: &str = "repos_wrap";
+
+/// ⭐ **The file viewer's kept state** (operator 12-23: wrapping *"should be up to the user"*): one
+/// record, `{ "wrap": bool }`, read on every draw and written when the person presses the toggle. No
+/// field holds it (D29): absent, lines scroll sideways. It is view state, so it lives in the
+/// workspace, beside the windows' own (`app_paths::repos_viewer_state_path`).
+pub const CODE_VIEW_TYPE: &str = "app/entity-browser/code-view"; // i18n-ignore — a type tag
+
+pub fn viewer_state_path(me: &str) -> String {
+    crate::app_paths::repos_viewer_state_path(crate::app_paths::APP_ID, me)
+}
+
+/// Does the person have long lines wrap. Absent or unreadable: no.
+pub fn wraps(peers: &Peers, me: &str) -> bool {
+    peers.get_entity(me, &viewer_state_path(me)).map(|e| wrap_of(&e)).unwrap_or(false)
+}
+
+pub fn wrap_of(entity: &entity_entity::Entity) -> bool {
+    if entity.entity_type != CODE_VIEW_TYPE {
+        return false;
+    }
+    let Ok(value) = ciborium::from_reader::<entity_ecf::Value, _>(entity.data.as_slice()) else { return false };
+    value
+        .as_map()
+        .and_then(|m| m.iter().find(|(k, _)| k.as_text() == Some("wrap")).and_then(|(_, v)| v.as_bool()))
+        .unwrap_or(false)
+}
+
+pub fn code_view_entity(wrap: bool) -> Result<entity_entity::Entity, String> {
+    let data = entity_ecf::to_ecf(&entity_ecf::Value::Map(vec![(entity_ecf::text("wrap"), entity_ecf::Value::Bool(wrap))]));
+    entity_entity::Entity::new(CODE_VIEW_TYPE, data).map_err(|e| e.to_string())
+}
+
 /// The changed paths' list name in [`Opened::pages`]: neither `""` nor ending in `/`, so it is no
 /// folder's.
 pub const CHANGES_LIST: &str = "changes";
@@ -471,6 +505,8 @@ impl ReposWindow {
                 // come and go by their ledger. Another peer's repositories change with no signal
                 // here: Refresh reads them again.
                 pm.watch_prefix(&mut window.watch, &sys, format!("/{sys}/app/repos/"));
+                // The viewer's settings: primed, so a draw reads them on the Worker arm too (`D27`).
+                pm.watch_prefix(&mut window.watch, &sys, viewer_state_path(&sys));
                 pm.watch_prefix(
                     &mut window.watch,
                     &sys,
@@ -618,11 +654,23 @@ impl ReposWindow {
         self.seen_grant = crate::adapters::connectivity::grant_follower::held_token(peers, &self.peer_id, whose);
         let live = publishers(peers, &self.peer_id).iter().any(|(p, w)| p == whose && *w != Whose::Published);
         let origin = (!live).then(|| crate::domain::content_site::origins::get_origin(peers, &self.peer_id, whose)).flatten();
+        let no_road = !live && origin.is_none();
         {
             let mut s = self.state.borrow_mut();
             s.whose = whose.to_string();
             s.origin = origin;
             s.opened = None;
+            // ⛔ **No road is not *none*, and not *Loading…* either** (arch `-23-b` BR-23b-2): not live here and
+            // published at no origin this app knows, the live read waits on a peer nothing can reach. Said at
+            // once, with whom; a connection or a registry lookup later is a new pick.
+            if no_road {
+                let peer = crate::shell::views::display_name(peers, whose);
+                s.catalog = Load::Failed(crate::i18n::t("repos.no_road", &[("peer", &peer)]));
+            }
+        }
+        if no_road {
+            self.watch.mark_dirty();
+            return;
         }
         self.load_catalog(peers);
     }
@@ -1476,6 +1524,13 @@ impl WindowView for ReposWindow {
             FOLDER_EVENT => self.toggle_folder(peers, value.clone()),
             FILE_EVENT => self.show_file(peers, value.clone()),
             COMPARE_EVENT => self.compare(peers, hash_of(value)),
+            WRAP_EVENT => {
+                let wrap = value == "on";
+                let _ = peers.rewrite_act(&self.peer_id, viewer_state_path(&self.peer_id), move |_| {
+                    code_view_entity(wrap).map_err(|e| tracing::warn!(error = %e, "repos: the wrap setting would not encode")).ok()
+                });
+                self.watch.mark_dirty();
+            }
             BUILD_EVENT => self.build(peers),
             KEEP_EVENT => self.keep(peers),
             MORE_EVENT => {
@@ -1507,7 +1562,7 @@ impl WindowView for ReposWindow {
         let state = self.state.borrow();
         let whose = ordered(publishers(peers, &self.peer_id), &state.counts, served_here(peers, &self.peer_id).as_deref());
         let name = |pid: &str| crate::shell::views::display_name(peers, pid);
-        crate::shell::dom::repos::render(container, ctx, &state, &whose, &name, &self.view);
+        crate::shell::dom::repos::render(container, ctx, &state, &whose, &name, &self.view, wraps(peers, &self.peer_id));
     }
 }
 
@@ -1620,6 +1675,15 @@ mod tests {
         let peers = Peers::new_direct();
         let sys = peers.system_peer_id().to_string();
         assert_eq!(publishers(&peers, &sys).first(), Some(&(sys.clone(), Whose::ThisDevice)));
+    }
+
+    #[test]
+    fn the_wrap_setting_round_trips_and_its_absence_is_no_wrap() {
+        assert!(wrap_of(&code_view_entity(true).unwrap()));
+        assert!(!wrap_of(&code_view_entity(false).unwrap()));
+        let other = entity_entity::Entity::new("app/entity-browser/open-with", code_view_entity(true).unwrap().data).unwrap();
+        assert!(!wrap_of(&other), "another record's bytes are not this setting");
+        assert!(viewer_state_path("p1").starts_with("/p1/"));
     }
 
     #[test]

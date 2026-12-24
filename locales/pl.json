@@ -1784,7 +1784,8 @@
   "repos.gone_file": "Tego pliku nie ma już w repozytorium.",
   "repos.all": "Wszystkie repozytoria",
   "repos.files": "Pliki",
-  "repos.pick_file": "Wybierz plik po lewej.",
+  "repos.pick_file": "Wybierz plik.",
+  "repos.wrap": "Zawijaj wiersze",
   "repos.history_note": "Historia zaczyna się, gdy ten peer po raz pierwszy zapisał folder. Wcześniejsza historia git kopii roboczej nie jest jeszcze przenoszona.",
   "builds.step": "{repo} · krok {step}",
   "builds.state_starting": "Uruchamianie",
@@ -2175,5 +2176,14 @@
   "palette.open_in_shell": "Otwórz w Powłoce",
   "guide.task.my_peers": "Zobacz swoją sieć peerów",
   "guide.step.my_peers": "Mapa wszystkich Twoich peerów i ich połączeń. Kliknij jeden, aby zobaczyć, co oferuje, i nim zarządzać.",
-  "guide.step.palette_shell": "To, co tam uruchomisz, zostaje zachowane razem z historią. {open} pod wynikiem polecenia pokazuje to w powłoce."
+  "guide.step.palette_shell": "To, co tam uruchomisz, zostaje zachowane razem z historią. {open} pod wynikiem polecenia pokazuje to w powłoce.",
+  "contentsite.link_malformed": "Ten link nie jest prawidłowym adresem encji, więc nie został otwarty: {href}",
+  "contentsite.link_pinned": "Ten link wskazuje jedną stałą wersję, a nic w tej aplikacji nie otwiera samej wersji: {href}",
+  "contentsite.link_no_viewer": "Nic w tej aplikacji nie pokazuje tego rodzaju adresu, więc link nie został otwarty: {href}",
+  "contentsite.link_locked": "Ta witryna pokazuje tylko własne strony, więc link nie został otwarty: {href}",
+  "contentsite.link_way_back": "Otwarto w aplikacji. ⛶ zabiera z powrotem do witryny.",
+  "repos.no_road": "nie ma stąd jak dotrzeć do {peer}: nie jest połączony i żadna domena znana tej aplikacji go nie publikuje.",
+  "builds.no_road_to": "nie ma stąd jak dotrzeć do {peer}: nie jest połączony i żadna domena znana tej aplikacji go nie publikuje.",
+  "apps.no_road": "Nie ma stąd jak dotrzeć do {peer}: nie jest połączony i żadna domena znana tej aplikacji go nie publikuje.",
+  "contentsite.err_home_peer_no_site": "Wydawca {origin} nie publikuje witryny o nazwie '{site}'. Jego witryny są wymienione w przeglądarce witryn."
 }

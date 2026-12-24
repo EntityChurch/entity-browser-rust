@@ -321,8 +321,8 @@ impl EntityApp {
         }
     }
 
-    /// **Open what the steps name** — `startup`'s or a link's, already read
-    /// by [`crate::domain::open_link::expand`]; `carrier` says which, for the log.
+    /// **Open what the steps name** — `startup`'s, a link's query, or a page link
+    /// ([`Self::follow_page_link`]), already read; `carrier` says which, for the log.
     ///
     /// ⛔ **A window already open is re-aimed, not stacked on** (`SpawnWindow`'s
     /// *an aim is a navigation*): a link stays in the address bar, so a reload
@@ -387,6 +387,69 @@ impl EntityApp {
             }
         }
         opened
+    }
+
+    /// **Follow a page link that names an address** (`B-472`, `Action::FollowPageLink`): decided here, where the
+    /// origin registry is (`content_site::page_link::decide`), because the click that spotted it holds no peers.
+    ///
+    /// - **A page**: the surface that was clicked navigates, as any cross-peer page link does.
+    /// - **A window**: [`Self::apply_open_links`] opens it in front, the same road a boot link takes. From the
+    ///   overlay, site mode is left first, by the set-aside a boot link uses, and a toast names ⛶ as the way back
+    ///   (the operator, 12-23: *"it's got to drop me out of site mode and open the window"*). A locked
+    ///   deployment keeps the person on its pages and says so.
+    /// - **Not ours**: handed to the browser as a link leaving the system, as before. Still inside the click's
+    ///   user activation (one frame later), so it is not a blocked popup.
+    /// - **Refused**: a toast quoting the link (LR-3).
+    pub(super) fn follow_page_link(&mut self, window_id: Option<crate::shell::windowing::window::WindowId>, href: &str) {
+        use crate::shell::views::content_site::page_link::{self, Follow};
+        let sys = self.peer_manager.system_peer_id().to_string();
+        let location = web_sys::window().map(|w| w.location());
+        let origin = location.as_ref().and_then(|l| l.origin().ok()).unwrap_or_default();
+        let path = location.as_ref().and_then(|l| l.pathname().ok()).unwrap_or_default();
+        let here = page_link::Here { base: format!("{origin}{}", path.strip_suffix("index.html").unwrap_or(&path)), origin };
+        let pm = &self.peer_manager;
+        let base_of = |peer: &str| {
+            crate::domain::content_site::origins::get_origin(pm, &sys, peer)
+                .and_then(|o| crate::shell::deployment_config::expand_origin(&o))
+        };
+        let follow = page_link::decide(href, &here, &base_of);
+        tracing::info!(%href, ?window_id, ?follow, "page link: followed");
+        let toast = |key: &str| {
+            crate::adapters::browser::toast::show("page-link", &crate::i18n::t(key, &[("href", href)])); // i18n-ignore — a DOM id
+        };
+        match follow {
+            Follow::Page(link) => match window_id {
+                Some(id) => {
+                    if let Some(win) = self.window_manager.get_mut(id) {
+                        win.view.handle_action(&crate::shell::action::Action::SiteNavigate { window_id: id, target: link }, &self.peer_manager);
+                    }
+                }
+                None => {
+                    if let Some(overlay) = self.site.overlay.as_ref() {
+                        overlay.navigate(&link, &self.peer_manager);
+                    }
+                }
+            },
+            Follow::Open(links) => {
+                let site_mode = crate::shell::session_config::read(&self.peer_manager, &sys).site_mode;
+                if window_id.is_none() && site_mode.locked && !self.site.chrome_override() {
+                    toast("contentsite.link_locked");
+                    return;
+                }
+                if self.apply_open_links(links, &sys, "page link") && window_id.is_none() { // i18n-ignore — a log field
+                    self.site.set_aside_for_link();
+                    if site_mode.show_toggle {
+                        toast("contentsite.link_way_back");
+                    }
+                }
+            }
+            Follow::Out => {
+                if let Some(w) = web_sys::window() {
+                    let _ = w.open_with_url_and_target_and_features(href, "_blank", "noopener,noreferrer");
+                }
+            }
+            Follow::Refused(why) => toast(why.message_key()),
+        }
     }
 
     /// Read the single-instance-windows preference from the global settings

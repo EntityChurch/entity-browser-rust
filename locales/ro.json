@@ -1784,7 +1784,8 @@
   "repos.gone_file": "Acest fișier nu mai este în depozit.",
   "repos.all": "Toate depozitele",
   "repos.files": "Fișiere",
-  "repos.pick_file": "Alegeți un fișier din stânga.",
+  "repos.pick_file": "Alegeți un fișier.",
+  "repos.wrap": "Încadrează rândurile",
   "repos.history_note": "Istoricul începe când acest peer a înregistrat prima dată dosarul. Istoricul git anterior al unei copii de lucru nu este încă adus.",
   "builds.step": "{repo} · pasul {step}",
   "builds.state_starting": "Pornește",
@@ -2175,5 +2176,14 @@
   "palette.open_in_shell": "Deschide în Shell",
   "guide.task.my_peers": "Vezi rețeaua ta de peeri",
   "guide.step.my_peers": "O hartă a tuturor peerilor tăi și a legăturilor dintre ei. Fă clic pe unul ca să vezi ce oferă și să-l gestionezi.",
-  "guide.step.palette_shell": "Ce rulezi acolo se păstrează, cu istoricul tău. {open}, sub ce a afișat o comandă, îl arată într-un Shell."
+  "guide.step.palette_shell": "Ce rulezi acolo se păstrează, cu istoricul tău. {open}, sub ce a afișat o comandă, îl arată într-un Shell.",
+  "contentsite.link_malformed": "Acest link nu este o adresă de entitate validă, așa că nu a fost urmat: {href}",
+  "contentsite.link_pinned": "Acest link indică o singură versiune fixă, iar nimic din această aplicație nu deschide o versiune separat: {href}",
+  "contentsite.link_no_viewer": "Nimic din această aplicație nu afișează acest tip de adresă, așa că linkul nu a fost urmat: {href}",
+  "contentsite.link_locked": "Acest site afișează doar propriile pagini, așa că linkul nu a fost deschis: {href}",
+  "contentsite.link_way_back": "Deschis în aplicație. ⛶ te duce înapoi la site.",
+  "repos.no_road": "nu există nicio cale de a ajunge la {peer} de aici: nu este conectat și niciun domeniu cunoscut de această aplicație nu îl publică.",
+  "builds.no_road_to": "nu există nicio cale de a ajunge la {peer} de aici: nu este conectat și niciun domeniu cunoscut de această aplicație nu îl publică.",
+  "apps.no_road": "Nu există nicio cale de a ajunge la {peer} de aici: nu este conectat și niciun domeniu cunoscut de această aplicație nu îl publică.",
+  "contentsite.err_home_peer_no_site": "Editorul {origin} nu publică un site numit '{site}'. Site-urile sale sunt listate în Browserul de site-uri."
 }

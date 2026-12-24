@@ -430,6 +430,22 @@ pub fn decide_home(
     }
 }
 
+/// ⛔ **The domain moved its home SITE on the same publisher** (`B-475`; meta `-23-c` MB-23c-1). [`decide_home`]
+/// compares peers only, so `demo` → `the-entity-system-main` on entitysystem.org's own peer (12-22 → 12-23) was
+/// *Unchanged* for every profile that had read the first document, and its Site Browser asked for `demo` from then on.
+/// The site id is the deployment's when the home is (`HomeSource::Deployment`) and the peer is the one held: adopt
+/// it, as a routing fact — no supersession, nobody re-keyed. A home the person chose (`User`) is theirs, whatever site.
+/// Returns the declared home to adopt, whole (its start page with it).
+pub fn home_site_moved<'a>(cfg: &SessionConfig, declared: Option<&'a SiteRef>) -> Option<&'a SiteRef> {
+    let d = declared?;
+    (cfg.home_site_source == HomeSource::Deployment
+        && !d.peer_id.is_empty()
+        && d.peer_id == cfg.home_site.peer_id
+        && !d.id.is_empty()
+        && d.id != cfg.home_site.id)
+        .then_some(d)
+}
+
 /// What a warm boot should do with a **deployer-owned routing knob** the
 /// deployment document declares.
 ///
@@ -1411,6 +1427,25 @@ mod tests {
         let kept = read(&peers, &pid);
         assert_eq!(kept.boot_surface, BootSurface::Site, "a mutator reset the config it could not read yet");
         assert!(!kept.fast_paint);
+    }
+
+    #[test]
+    fn a_home_site_the_domain_moved_on_the_same_publisher_is_adopted_and_a_chosen_one_is_kept() {
+        let mut cfg = SessionConfig {
+            home_site: SiteRef { peer_id: "2K5P".into(), id: "demo".into(), loc: String::new() },
+            home_site_source: HomeSource::Deployment,
+            ..SessionConfig::default()
+        };
+        let moved = SiteRef { peer_id: "2K5P".into(), id: "the-entity-system-main".into(), loc: String::new() };
+        // Red before (B-475): there was no rule, and `decide_home` says Unchanged for the same peer.
+        assert_eq!(decide_home(&cfg, "2KSystem", Some("2K5P")), HomeDecision::Unchanged);
+        assert_eq!(home_site_moved(&cfg, Some(&moved)).map(|h| h.id.as_str()), Some("the-entity-system-main"));
+        assert_eq!(home_site_moved(&cfg, Some(&cfg.home_site.clone())), None, "the same site is nothing to adopt");
+        assert_eq!(home_site_moved(&cfg, None), None, "a silent document changes nothing");
+        let elsewhere = SiteRef { peer_id: "2KOther".into(), id: "x".into(), loc: String::new() };
+        assert_eq!(home_site_moved(&cfg, Some(&elsewhere)), None, "another publisher is decide_home's case");
+        cfg.home_site_source = HomeSource::User;
+        assert_eq!(home_site_moved(&cfg, Some(&moved)), None, "a home the person chose is theirs");
     }
 
     #[test]

@@ -1773,7 +1773,8 @@
   "repos.gone_file": "Denne filen er ikke lenger i repositoriet.",
   "repos.all": "Alle repositorier",
   "repos.files": "Filer",
-  "repos.pick_file": "Velg en fil til venstre.",
+  "repos.pick_file": "Velg en fil.",
+  "repos.wrap": "Bryt linjer",
   "repos.history_note": "Historikken begynner da denne peeren første gang registrerte mappen. En utsjekkings tidligere git-historikk tas ikke med ennå.",
   "builds.step": "{repo} · trinn {step}",
   "builds.state_starting": "Starter",
@@ -2164,5 +2165,14 @@
   "palette.open_in_shell": "Åpne i Shell",
   "guide.task.my_peers": "Se peernettverket ditt",
   "guide.step.my_peers": "Et kart over alle peerene dine og hvordan de henger sammen. Klikk på en for å se hva den tilbyr og for å administrere den.",
-  "guide.step.palette_shell": "Det du kjører der, tas vare på sammen med historikken din. {open} under det en kommando skrev ut, viser det i et Shell."
+  "guide.step.palette_shell": "Det du kjører der, tas vare på sammen med historikken din. {open} under det en kommando skrev ut, viser det i et Shell.",
+  "contentsite.link_malformed": "Denne lenken er ikke en gyldig entitetsadresse, så den ble ikke fulgt: {href}",
+  "contentsite.link_pinned": "Denne lenken peker på én fast versjon, og ingenting i denne appen åpner en versjon alene: {href}",
+  "contentsite.link_no_viewer": "Ingenting i denne appen viser den typen adresse, så lenken ble ikke fulgt: {href}",
+  "contentsite.link_locked": "Dette nettstedet viser bare sine egne sider, så lenken ble ikke åpnet: {href}",
+  "contentsite.link_way_back": "Åpnet i appen. ⛶ tar deg tilbake til nettstedet.",
+  "repos.no_road": "det finnes ingen måte å nå {peer} herfra: den er ikke tilkoblet, og ingen domener denne appen kjenner publiserer den.",
+  "builds.no_road_to": "det finnes ingen måte å nå {peer} herfra: den er ikke tilkoblet, og ingen domener denne appen kjenner publiserer den.",
+  "apps.no_road": "Det finnes ingen måte å nå {peer} herfra: den er ikke tilkoblet, og ingen domener denne appen kjenner publiserer den.",
+  "contentsite.err_home_peer_no_site": "Utgiveren av {origin} publiserer ikke et nettsted kalt '{site}'. Nettstedene står i nettstedsleseren."
 }

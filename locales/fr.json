@@ -1773,7 +1773,8 @@
   "repos.gone_file": "Ce fichier n’est plus dans le dépôt.",
   "repos.all": "Tous les dépôts",
   "repos.files": "Fichiers",
-  "repos.pick_file": "Choisissez un fichier à gauche.",
+  "repos.pick_file": "Choisissez un fichier.",
+  "repos.wrap": "Retour à la ligne",
   "repos.history_note": "L'historique commence lorsque ce pair a enregistré le dossier pour la première fois. L'historique git antérieur d'une copie de travail n'est pas encore importé.",
   "builds.step": "{repo} · étape {step}",
   "builds.state_starting": "Démarrage",
@@ -2164,5 +2165,14 @@
   "palette.open_in_shell": "Ouvrir dans le Shell",
   "guide.task.my_peers": "Voir votre réseau de pairs",
   "guide.step.my_peers": "Une carte de tous vos pairs et de leurs liens. Cliquez sur l'un d'eux pour voir ce qu'il offre et le gérer.",
-  "guide.step.palette_shell": "Ce que vous y lancez est conservé, avec votre historique. {open}, sous ce qu'une commande a affiché, le montre dans un Shell."
+  "guide.step.palette_shell": "Ce que vous y lancez est conservé, avec votre historique. {open}, sous ce qu'une commande a affiché, le montre dans un Shell.",
+  "contentsite.link_malformed": "Ce lien n'est pas une adresse d'entité valide, il n'a donc pas été suivi : {href}",
+  "contentsite.link_pinned": "Ce lien désigne une version figée, et rien dans cette application n'ouvre une version seule : {href}",
+  "contentsite.link_no_viewer": "Rien dans cette application n'affiche ce type d'adresse, le lien n'a donc pas été suivi : {href}",
+  "contentsite.link_locked": "Ce site n'affiche que ses propres pages, le lien n'a donc pas été ouvert : {href}",
+  "contentsite.link_way_back": "Ouvert dans l'application. ⛶ vous ramène au site.",
+  "repos.no_road": "impossible d'atteindre {peer} d'ici : il n'est pas connecté, et aucun domaine connu de cette application ne le publie.",
+  "builds.no_road_to": "impossible d'atteindre {peer} d'ici : il n'est pas connecté, et aucun domaine connu de cette application ne le publie.",
+  "apps.no_road": "Impossible d'atteindre {peer} d'ici : il n'est pas connecté, et aucun domaine connu de cette application ne le publie.",
+  "contentsite.err_home_peer_no_site": "L'éditeur de {origin} ne publie aucun site nommé '{site}'. Ses sites sont listés dans le navigateur de sites."
 }

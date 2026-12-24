@@ -10,6 +10,9 @@
 //! - **In-page `<a>` links** are rewritten after mount: in-system links
 //!   `preventDefault` + dispatch `SiteNavigate`; external links are
 //!   left as real `target="_blank"` anchors (they leave the system).
+//! - **A link that names an address** (`entity+ref://…`, or our own
+//!   `?open=` form; `page_link::candidate`) dispatches
+//!   [`Action::FollowPageLink`], and the app decides (`B-472`).
 //!
 //! The container is host-agnostic — a window section in P1, the
 //! full-screen `#site-layer` overlay in P2. This renderer is identical
@@ -21,6 +24,7 @@ use web_sys::Element;
 
 use crate::shell::action::Action;
 use crate::domain::content_site::{classify_link, paths, LinkTarget, Location, PageRender};
+use crate::shell::views::content_site::page_link;
 use crate::shell::dom::{morph, util, DomCtx};
 use crate::shell::views::content_site::output::{NavLink, SectionLink, SiteRenderOutput};
 use crate::shell::windowing::window::WindowId;
@@ -1079,7 +1083,10 @@ fn render_content(
             PageRender::Markup(html) => {
                 let body = util::create_element_with_class("div", "cs-doc");
                 body.set_inner_html(html);
-                rewrite_links(&body, output, ctx, host);
+                if let Ok(anchors) = body.query_selector_all("a[href]") {
+                    bind_zoom_links(&anchors, resolve_asset);
+                }
+                rewrite_links(&body, output, ctx, host, zoom);
                 rewrite_images(&body, resolve_asset, ctx, zoom);
                 util::append(&pane, &body);
             }
@@ -1089,7 +1096,7 @@ fn render_content(
             PageRender::Document(doc) => render_document_frame(&pane, doc, &output.page_title, host),
             // A page in its site's theme: its own document, in the same frame — but every element in it
             // is ours, so its figures are bound and its links route in-app.
-            PageRender::Themed(doc) => render_themed_frame(&pane, doc, output, ctx, host, resolve_asset),
+            PageRender::Themed(doc) => render_themed_frame(&pane, doc, output, ctx, host, resolve_asset, zoom),
         }
     }
 
@@ -1388,7 +1395,11 @@ fn render_document_frame(pane: &Element, doc: &str, title: &str, host: SiteNavHo
 /// ⚠ **The frame outlives a redraw** (`mount_document_blob`: the same document keeps its URL, and
 /// the morph keeps the frame), so a `load` listener alone would leave a kept frame holding the
 /// previous pass's handler — freed with that pass's closures. So each pass also attaches its own
-/// handler to an already-loaded document, and removes the one before it ([`THEMED_LINKS`]).
+/// handler to an already-loaded document, and removes the one before it ([`THEMED_LINKS`]) — **on the
+/// live frame, after the morph** (`B-470`): the fresh one this pass builds has no document.
+///
+/// ⛔ **Every object the handler is handed is the frame's**, so no `dyn_into`/`dyn_ref` on one:
+/// `instanceof` against this window's classes is false across realms.
 fn render_themed_frame(
     pane: &Element,
     doc: &str,
@@ -1396,6 +1407,7 @@ fn render_themed_frame(
     ctx: &DomCtx,
     host: SiteNavHost,
     resolve_asset: &AssetResolver,
+    zoom: &Element,
 ) {
     let doc = bind_figures(doc, resolve_asset).unwrap_or_else(|| doc.to_string());
     let frame = util::create_element_with_class("iframe", "cs-docframe");
@@ -1409,11 +1421,16 @@ fn render_themed_frame(
         site_id: output.site_id.clone(),
         page: output.current_page.clone(),
     };
-    let (actions, rp) = (ctx.actions.clone(), ctx.repaint.clone());
+    let (actions, rp, zoom) = (ctx.actions.clone(), ctx.repaint.clone(), zoom.clone());
     let click = Closure::wrap(Box::new(move |evt: web_sys::Event| {
+        // ⛔ **Not `dyn_into::<Element>()`** (`B-470`): the target lives in the FRAME's realm, and
+        // `dyn_into` is `instanceof` against this window's `Element`, false for every one of them — so
+        // the handler returned before `prevent_default` on every click, and no link in a themed page
+        // ever worked. Ask the object for `closest` instead.
         let Some(a) = evt
             .target()
-            .and_then(|t| t.dyn_into::<Element>().ok())
+            .filter(|t| js_sys::Reflect::has(t, &"closest".into()).unwrap_or(false))
+            .map(|t| t.unchecked_into::<Element>())
             .and_then(|e| e.closest("a[href]").ok().flatten())
         else {
             return;
@@ -1423,6 +1440,17 @@ fn render_themed_frame(
             return; // the page's own anchor: the document scrolls itself
         }
         evt.prevent_default();
+        // A link to one of the site's pictures opens it in the zoom viewer, in OUR document over the frame (`B-471`).
+        if let Some(src) = a.get_attribute(ZOOM_SRC) {
+            open_zoom(&morph::live(&zoom), &src, &a.get_attribute(ZOOM_ALT).unwrap_or_default());
+            return;
+        }
+        // An address, or our own `?open=` form (`B-472`): the app decides, with the origin registry in hand.
+        if page_link::candidate(&href) {
+            actions.push(Action::FollowPageLink { window_id: host_key(host), href });
+            rp();
+            return;
+        }
         match classify_link(&href, &current) {
             LinkTarget::External { .. } => {
                 if let Some(w) = web_sys::window() {
@@ -1438,7 +1466,19 @@ fn render_themed_frame(
     let handler: js_sys::Function = click.as_ref().unchecked_ref::<js_sys::Function>().clone();
     ctx.closures.borrow_mut().push(Box::new(click));
     let key = host_key(host);
-    attach_themed_links(&frame, &handler, key);
+    // ⛔ **After the morph, on the LIVE frame** (`B-470`). This pass's `frame` is fresh: when the morph keeps
+    // the frame on screen it discards this one, and the kept frame fires no `load`. Attaching here reached a
+    // detached element with no document, so the live document kept the PREVIOUS pass's handler, whose closure
+    // this pass's rebuild had just freed: every link in a themed page was dead after the first redraw, raising
+    // *"closure invoked recursively or after being dropped"* before `prevent_default`, so an external link
+    // navigated the frame itself into the page's `frame-src` refusal (the operator on entitysystem.org, 12-23).
+    // A microtask runs once this synchronous pass and its morph are done, and before any event.
+    let (f, h) = (frame.clone(), handler.clone());
+    // One-shot: `once_into_js` frees the closure when it runs.
+    let after_morph = Closure::once_into_js(move || attach_themed_links(&morph::live(&f), &h, key));
+    if let Some(win) = web_sys::window() {
+        win.queue_microtask(after_morph.unchecked_ref());
+    }
     let f = frame.clone();
     ctx.listen(&frame, "load", move |_| attach_themed_links(&morph::live(&f), &handler, key));
 }
@@ -1447,6 +1487,7 @@ fn render_themed_frame(
 /// not resolve loses its `src` (the browser never fetches it — and the policy would refuse it).
 fn bind_figures(doc: &str, resolve_asset: &AssetResolver) -> Option<String> {
     let parsed = web_sys::DomParser::new().ok()?.parse_from_string(doc, web_sys::SupportedType::TextHtml).ok()?;
+    bind_zoom_links(&parsed.query_selector_all("a[href]").ok()?, resolve_asset);
     let imgs = parsed.query_selector_all("img[src]").ok()?;
     for i in 0..imgs.length() {
         let Some(img) = imgs.item(i).and_then(|n| n.dyn_into::<Element>().ok()) else { continue };
@@ -1460,6 +1501,36 @@ fn bind_figures(doc: &str, resolve_asset: &AssetResolver) -> Option<String> {
         }
     }
     Some(format!("<!DOCTYPE html>\n{}", parsed.document_element()?.outer_html()))
+}
+
+/// The attributes a link to one of the site's pictures carries once bound ([`bind_zoom_links`]).
+const ZOOM_SRC: &str = "data-zoom-src";
+const ZOOM_ALT: &str = "data-zoom-alt";
+
+/// ⭐ **A link to one of the site's own pictures opens it in the zoom viewer** (`B-471`, papers PB-23b-1: a gallery
+/// thumbnail links its whole page picture, `[![…](assets/figures/a.png)](assets/figures/b.png)`). `classify_link` has
+/// no asset case, so such a link went to a page that does not exist. Bound here, as figures are, through the same
+/// resolver — only what this page links, and only an `image/*` asset; anything else keeps its road.
+fn bind_zoom_links(anchors: &web_sys::NodeList, resolve_asset: &AssetResolver) {
+    for i in 0..anchors.length() {
+        let Some(a) = anchors.item(i).map(|n| n.unchecked_into::<Element>()) else { continue };
+        let href = a.get_attribute("href").unwrap_or_default();
+        if crate::domain::content_site::paths::asset_name_from_ref(&href).is_none() {
+            continue;
+        }
+        let Some((media_type, bytes)) = resolve_asset(&href) else { continue };
+        if !media_type.starts_with("image/") {
+            continue;
+        }
+        let alt = a
+            .query_selector("img[alt]")
+            .ok()
+            .flatten()
+            .and_then(|img| img.get_attribute("alt"))
+            .unwrap_or_else(|| a.text_content().unwrap_or_default().trim().to_string());
+        a.set_attribute(ZOOM_SRC, &data_url(&media_type, &bytes)).ok();
+        a.set_attribute(ZOOM_ALT, &alt).ok();
+    }
 }
 
 /// Put `handler` on the frame's loaded document as its click handler, replacing the one an
@@ -1489,7 +1560,7 @@ thread_local! {
 
 /// Rewrite the mounted markdown's `<a href>` links: in-system links
 /// become in-app navigation; external links open in a new tab.
-fn rewrite_links(body: &Element, output: &SiteRenderOutput, ctx: &DomCtx, host: SiteNavHost) {
+fn rewrite_links(body: &Element, output: &SiteRenderOutput, ctx: &DomCtx, host: SiteNavHost, zoom: &Element) {
     let current = Location {
         peer_id: output.peer.clone(),
         site_id: output.site_id.clone(),
@@ -1504,6 +1575,21 @@ fn rewrite_links(body: &Element, output: &SiteRenderOutput, ctx: &DomCtx, host: 
         let Some(node) = anchors.item(i) else { continue };
         let Ok(a) = node.dyn_into::<Element>() else { continue };
         let href = a.get_attribute("href").unwrap_or_default();
+        // A link to one of the site's pictures (`bind_zoom_links`) opens the zoom viewer (`B-471`).
+        if let Some(src) = a.get_attribute(ZOOM_SRC) {
+            let (z, alt) = (zoom.clone(), a.get_attribute(ZOOM_ALT).unwrap_or_default());
+            ctx.listen(&a, "click", move |evt: web_sys::Event| {
+                evt.prevent_default();
+                open_zoom(&morph::live(&z), &src, &alt);
+            });
+            continue;
+        }
+        // Before `classify_link`, which reads `entity+ref://…` as a page path and our `?open=` form as leaving
+        // (`B-472`): no `target=_blank` on either, `wire_nav` hands them to the app.
+        if page_link::candidate(&href) {
+            wire_nav(ctx, &a, href, host);
+            continue;
+        }
         match classify_link(&href, &current) {
             LinkTarget::External { .. } => {
                 a.set_attribute("target", "_blank").ok();
@@ -1579,13 +1665,20 @@ fn data_url(media_type: &str, bytes: &[u8]) -> String {
 
 /// Attach a click handler that suppresses default navigation and
 /// dispatches the host's navigation action ([`Action::SiteNavigate`] for
-/// a window, [`Action::SiteOverlayNavigate`] for the overlay).
+/// a window, [`Action::SiteOverlayNavigate`] for the overlay) — or, for a
+/// link that names an address (`page_link::candidate`, `B-472`; body, top nav
+/// and sidebar alike), [`Action::FollowPageLink`].
 fn wire_nav(ctx: &DomCtx, el: &Element, target: String, host: SiteNavHost) {
     let actions = ctx.actions.clone();
     let rp = ctx.repaint.clone();
+    let follow = page_link::candidate(&target);
     ctx.listen(el, "click", move |evt: web_sys::Event| {
         evt.prevent_default();
-        actions.push(host.nav_action(target.clone()));
+        actions.push(if follow {
+            Action::FollowPageLink { window_id: host_key(host), href: target.clone() }
+        } else {
+            host.nav_action(target.clone())
+        });
         rp();
     });
 }

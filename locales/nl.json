@@ -1773,7 +1773,8 @@
   "repos.gone_file": "Dit bestand staat niet meer in de repository.",
   "repos.all": "Alle repository's",
   "repos.files": "Bestanden",
-  "repos.pick_file": "Kies links een bestand.",
+  "repos.pick_file": "Kies een bestand.",
+  "repos.wrap": "Regels omlopen",
   "repos.history_note": "De geschiedenis begint toen deze peer de map voor het eerst vastlegde. De eerdere git-geschiedenis van een checkout wordt nog niet meegenomen.",
   "builds.step": "{repo} · stap {step}",
   "builds.state_starting": "Bezig met starten",
@@ -2164,5 +2165,14 @@
   "palette.open_in_shell": "Openen in Shell",
   "guide.task.my_peers": "Je peernetwerk bekijken",
   "guide.step.my_peers": "Een kaart van al je peers en hoe ze verbonden zijn. Klik op een peer om te zien wat hij biedt en om hem te beheren.",
-  "guide.step.palette_shell": "Wat je daar uitvoert, wordt bewaard met je geschiedenis. {open}, onder wat een opdracht afdrukte, toont het in een Shell."
+  "guide.step.palette_shell": "Wat je daar uitvoert, wordt bewaard met je geschiedenis. {open}, onder wat een opdracht afdrukte, toont het in een Shell.",
+  "contentsite.link_malformed": "Deze link is geen geldig entiteitsadres en is daarom niet gevolgd: {href}",
+  "contentsite.link_pinned": "Deze link wijst naar één vaste versie, en niets in deze app opent een versie op zichzelf: {href}",
+  "contentsite.link_no_viewer": "Niets in deze app toont dat soort adres, dus de link is niet gevolgd: {href}",
+  "contentsite.link_locked": "Deze site toont alleen zijn eigen pagina's, dus de link is niet geopend: {href}",
+  "contentsite.link_way_back": "Geopend in de app. ⛶ brengt je terug naar de site.",
+  "repos.no_road": "er is geen manier om {peer} vanaf hier te bereiken: het is niet verbonden en geen domein dat deze app kent publiceert het.",
+  "builds.no_road_to": "er is geen manier om {peer} vanaf hier te bereiken: het is niet verbonden en geen domein dat deze app kent publiceert het.",
+  "apps.no_road": "Er is geen manier om {peer} vanaf hier te bereiken: het is niet verbonden en geen domein dat deze app kent publiceert het.",
+  "contentsite.err_home_peer_no_site": "De uitgever van {origin} publiceert geen site met de naam '{site}'. Zijn sites staan in de sitebrowser."
 }

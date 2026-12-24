@@ -129,6 +129,9 @@ select optgroup {
 .fm-tree-mark { display: inline-block; width: 10px; flex: 0 0 auto; color: var(--text-dim, #888); }
 .fm-tree-name { overflow: hidden; text-overflow: ellipsis; }
 .fm-pane { display: flex; flex-direction: column; gap: 6px; min-width: 0; min-height: 0; }
+.fm-pane-head { display: flex; align-items: center; gap: 8px; }
+.fm-pane-head .fm-pane-path { flex: 1 1 auto; min-width: 0; }
+.fm-pane-head > button { flex: 0 0 auto; }
 .fm-pane-path { font-size: 12px; color: var(--text-muted, #aaa); overflow-wrap: anywhere; }
 .fm-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 .fm-toolbar .fm-spacer { flex: 1 1 auto; }

@@ -12,6 +12,14 @@ downloading the artifact.
 
 ## [Unreleased]
 
+### Fixed
+
+- **Reading code in Repositories on a phone.** Line numbers no longer jump while you
+  scroll sideways on a touch screen or a narrow window, and a new **Wrap lines**
+  button beside the file's name wraps long lines instead, remembered for every
+  Repositories window. The hint before a file is open no longer says the files are
+  on the left.
+
 ## [0.12.0] — 2026-12-22
 
 ### ⚠ Changed in ways that can break an existing profile
@@ -26,6 +34,24 @@ key was removed.
 
 ### Added
 
+- **A link in a site page can open a repository, a build or an app in the app you are
+  reading it in.** A link written as an entity address (`entity+ref://…`) opens the window
+  that shows it, in front: a page of a site opens in the Site Browser as any page link does,
+  and anything else in its own window. A link in this app's own `?open=` form is followed
+  the same way when the reader already knows the domain it names, which is also true when
+  you are reading that site from another domain. In site mode the click leaves site mode
+  and says how to get back. A link that cannot be followed says why: not an address, a
+  fixed version, or nothing here that shows it. Following a link changes nothing: it adds
+  no publisher, follows nobody and asks for no permission.
+- **The static copy of a site carries those links too.** A link to another of the
+  publisher's own addresses becomes a link into this app at the same domain; one to
+  another publisher goes to that publisher's own domain when the deployment or the link
+  says where that is, and is left as plain words when nothing does.
+- **A link to one of a site's pictures opens it in the zoom viewer**, in the plain look
+  and in a site's own theme, instead of going to a page that does not exist.
+- **The desktop app opens on Desks** — the taskbar, the start menu and desks of slots —
+  for a profile that has not chosen a layout. A browser still opens on the scrolling
+  column. A layout you have chosen is kept.
 - **Peer Network.** One window for every peer you have, drawn as a map read left to
   right: this device, the computers it reaches, and who is on each. Click a peer
   to see what it is, whether you manage it, how it is connected, and to
@@ -189,6 +215,15 @@ key was removed.
 
 ### Fixed
 
+- **Links in a site drawn in its own theme work.** No link in a themed page could be
+  followed: the click was dropped before it was handled, from the first draw.
+- **A site's domain that changes its home site reaches people who visited before.** A
+  browser that had read the earlier home kept asking for it, and showed *nothing is
+  published* for a site the domain no longer has. That message now says the domain's own
+  publisher does not publish it, instead of calling the domain's publisher *another peer*.
+- **Repositories, Builds and Apps say when a peer cannot be reached** — not connected, and
+  published at no domain the app knows — instead of showing *Loading…* indefinitely, or
+  an empty list.
 - **Moving from one site to another no longer flashes the default look.** While a
   site the browser has not visited yet loads, the Site Browser keeps the colours of
   the site it was showing, and changes once, to the new site's, when it arrives.

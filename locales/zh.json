@@ -1762,7 +1762,8 @@
   "repos.gone_file": "该文件已不在代码库中。",
   "repos.all": "所有仓库",
   "repos.files": "文件",
-  "repos.pick_file": "从左侧选择一个文件。",
+  "repos.pick_file": "选择一个文件。",
+  "repos.wrap": "自动换行",
   "repos.history_note": "历史从此对等方首次记录该文件夹时开始。检出副本以前的 git 历史尚未导入。",
   "builds.step": "{repo} · 步骤 {step}",
   "builds.state_starting": "正在启动",
@@ -2153,5 +2154,14 @@
   "palette.open_in_shell": "在命令行中打开",
   "guide.task.my_peers": "查看你的节点网络",
   "guide.step.my_peers": "你所有对等节点及其连接方式的地图。点击其中一个，查看它提供什么并管理它。",
-  "guide.step.palette_shell": "你在那里运行的内容会连同历史记录一起保存。命令输出下方的 {open} 会在命令行中显示它。"
+  "guide.step.palette_shell": "你在那里运行的内容会连同历史记录一起保存。命令输出下方的 {open} 会在命令行中显示它。",
+  "contentsite.link_malformed": "此链接不是有效的实体地址，因此未打开：{href}",
+  "contentsite.link_pinned": "此链接指向一个固定版本，而此应用中没有任何功能能单独打开某个版本：{href}",
+  "contentsite.link_no_viewer": "此应用中没有任何内容显示这类地址，因此未打开链接：{href}",
+  "contentsite.link_locked": "此网站只显示它自己的页面，因此未打开链接：{href}",
+  "contentsite.link_way_back": "已在应用中打开。⛶ 可返回网站。",
+  "repos.no_road": "从这里无法到达 {peer}：它未连接，且此应用所知的任何域名都不发布它。",
+  "builds.no_road_to": "从这里无法到达 {peer}：它未连接，且此应用所知的任何域名都不发布它。",
+  "apps.no_road": "从这里无法到达 {peer}：它未连接，且此应用所知的任何域名都不发布它。",
+  "contentsite.err_home_peer_no_site": "{origin} 的发布者没有发布名为 '{site}' 的网站。它的网站列在网站浏览器中。"
 }

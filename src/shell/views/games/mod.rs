@@ -4154,7 +4154,16 @@ impl WindowView for AppWindow {
                     "apps.browsing",
                     &[("publisher", &publisher_label(peers, &self.peer_id, who))],
                 ),
-                crate::i18n::t("apps.browse_empty", &[]),
+                // ⛔ No road is not *none* (arch `-23-b` BR-23b-2): published at no origin this app knows and not
+                // connected, so the catalog was never asked for. Said, rather than *they may publish no apps*.
+                if crate::domain::content_site::origins::get_origin(peers, &self.peer_id, who).is_none()
+                    && !crate::adapters::connectivity::connections::read_connected(peers).iter().any(|p| p == who)
+                    && who != &self.peer_id
+                {
+                    crate::i18n::t("apps.no_road", &[("peer", &publisher_label(peers, &self.peer_id, who))])
+                } else {
+                    crate::i18n::t("apps.browse_empty", &[])
+                },
             ),
             // ⚠ *Apps from publishers in {registry}*, never *all apps*
             // (`EXTENSION-REGISTRY` §6a.3a): the scope is the registry's.

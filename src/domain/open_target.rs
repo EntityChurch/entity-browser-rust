@@ -428,6 +428,13 @@ pub fn parse(s: &str) -> Option<EntityRef> {
     }
 }
 
+/// Is `href` written as a reference — `entity+ref:` in any case (REF-R11)? One answer for the app's click paths
+/// (`content_site::page_link`) and the static export (`B-472`).
+pub fn is_reference(href: &str) -> bool {
+    let h = href.trim();
+    h.len() >= 11 && h[..11].eq_ignore_ascii_case("entity+ref:")
+}
+
 /// Write a target down. `None` → the empty string, which every reader treats as
 /// *no target declared* rather than as a malformed one.
 pub fn write(target: Option<&EntityRef>) -> String {

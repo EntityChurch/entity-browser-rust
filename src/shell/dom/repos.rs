@@ -21,7 +21,7 @@ use crate::shell::dom::components::{self, ButtonKind};
 use crate::shell::dom::{theme, util, DomCtx};
 use crate::shell::views::repos::{
     Building, Keeping, Load, Opened, Shown, State, Whose, BUILD_EVENT, KEEP_EVENT, COMPARE_EVENT, FILE_EVENT, FOLDER_EVENT, OPEN_EVENT,
-    CHANGES_LIST, MORE_EVENT, REFRESH_EVENT, VERSION_EVENT, WHOSE_EVENT,
+    CHANGES_LIST, MORE_EVENT, REFRESH_EVENT, VERSION_EVENT, WHOSE_EVENT, WRAP_EVENT,
 };
 
 /// The key the viewer's kept frame carries: one viewer per window, whatever it shows.
@@ -80,6 +80,7 @@ pub fn render(
     whose: &[(String, Whose)],
     name: &dyn Fn(&str) -> String,
     viewer: &Rc<RefCell<Option<Viewer>>>,
+    wrap: bool,
 ) {
     util::clear_children(container);
     let body = util::create_element_with_class("div", "fm-wrap");
@@ -140,7 +141,7 @@ pub fn render(
             if let Some(b) = &o.build {
                 util::append(&body, &building(ctx, b, &name(kept_on.unwrap_or(&state.whose))));
             }
-            opened(&body, ctx, o, viewer);
+            opened(&body, ctx, o, viewer, wrap);
         }
     }
     util::append(container, &body);
@@ -293,7 +294,7 @@ fn catalog(body: &Element, ctx: &DomCtx, state: &State) {
 }
 
 /// The open repository: the tree beside the file.
-fn opened(body: &Element, ctx: &DomCtx, o: &Opened, viewer: &Rc<RefCell<Option<Viewer>>>) {
+fn opened(body: &Element, ctx: &DomCtx, o: &Opened, viewer: &Rc<RefCell<Option<Viewer>>>, wrap: bool) {
     match &o.repo {
         Load::Failed(why) if why.is_empty() => return util::append(body, &components::empty(&t("repos.gone", &[]))),
         Load::Failed(why) => return util::append(body, &components::error(&t("repos.unreadable", &[("why", why)]))),
@@ -324,10 +325,19 @@ fn opened(body: &Element, ctx: &DomCtx, o: &Opened, viewer: &Rc<RefCell<Option<V
     match &o.file {
         None => util::append(&pane, &components::hint_line(&t("repos.pick_file", &[]))),
         Some((rel, shown)) => {
+            // The file's path, and beside it, when it is shown as text, whether long lines wrap.
+            let head = util::create_element_with_class("div", "fm-pane-head");
             let path = util::create_element_with_class("div", "fm-pane-path");
             util::set_text(&path, rel);
             util::set_attr(&path, "data-field", "repos-path");
-            util::append(&pane, &path);
+            util::append(&head, &path);
+            if shows_text(shown) {
+                let chip = components::toggle_chip(ctx, &t("repos.wrap", &[]), wrap, WRAP_EVENT, if wrap { "off" } else { "on" });
+                util::set_attr(&chip, "data-field", "repos-wrap");
+                util::set_attr(&chip, "aria-pressed", if wrap { "true" } else { "false" });
+                util::append(&head, &chip);
+            }
+            util::append(&pane, &head);
             // A change is shown as its diff, coloured by CodeMirror's `diff` mode.
             let (key, name) = match &o.compare {
                 None => (format!("{}:{rel}", o.version.map(|h| h.to_hex()).unwrap_or_default()), rel.clone()),
@@ -337,7 +347,7 @@ fn opened(body: &Element, ctx: &DomCtx, o: &Opened, viewer: &Rc<RefCell<Option<V
                 }
                 Some(c) => (format!("{}..{}:{rel}", c.against.to_hex(), o.version.map(|h| h.to_hex()).unwrap_or_default()), format!("{rel}.diff")),
             };
-            file(&pane, &key, &name, shown, viewer);
+            file(&pane, &key, &name, shown, viewer, wrap);
         }
     }
     util::append(&split, &pane);
@@ -476,8 +486,14 @@ fn changes(tree: &Element, ctx: &DomCtx, o: &Opened, open_file: Option<&str>) {
     more_row(tree, ctx, left, CHANGES_LIST, 0);
 }
 
+/// Will [`file`] put the viewer up: text, or the current side of a change whose older one is not
+/// served.
+fn shows_text(shown: &Load<Shown>) -> bool {
+    matches!(shown, Load::Ready(Shown::Text(_) | Shown::OlderNotServed(Some(_))))
+}
+
 /// The file open: its words when it is not text, else the viewer.
-fn file(main: &Element, key: &str, rel: &str, shown: &Load<Shown>, viewer: &Rc<RefCell<Option<Viewer>>>) {
+fn file(main: &Element, key: &str, rel: &str, shown: &Load<Shown>, viewer: &Rc<RefCell<Option<Viewer>>>, wrap: bool) {
     let text = match shown {
         Load::Loading => return util::append(main, &components::loading(&t("status.loading", &[]))),
         Load::Failed(why) if why.is_empty() => return util::append(main, &components::empty(&t("repos.gone_file", &[]))),
@@ -514,6 +530,7 @@ fn file(main: &Element, key: &str, rel: &str, shown: &Load<Shown>, viewer: &Rc<R
     let v = held.as_mut().expect("just set");
     let name = rel.rsplit('/').next().unwrap_or(rel);
     v.code.show(key, name, text);
+    v.code.set_wrap(wrap);
     if v.frame.is_connected() {
         // On the page already: an empty kept twin, which the redraw leaves as the live one is.
         let twin = util::create_element("div");

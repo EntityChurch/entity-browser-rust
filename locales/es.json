@@ -1773,7 +1773,8 @@
   "repos.gone_file": "Este archivo ya no está en el repositorio.",
   "repos.all": "Todos los repositorios",
   "repos.files": "Archivos",
-  "repos.pick_file": "Elige un archivo a la izquierda.",
+  "repos.pick_file": "Elige un archivo.",
+  "repos.wrap": "Ajustar líneas",
   "repos.history_note": "El historial empieza cuando este par registró la carpeta por primera vez. El historial de git anterior de una copia de trabajo aún no se importa.",
   "builds.step": "{repo} · paso {step}",
   "builds.state_starting": "Iniciando",
@@ -2164,5 +2165,14 @@
   "palette.open_in_shell": "Abrir en el Shell",
   "guide.task.my_peers": "Ver tu red de pares",
   "guide.step.my_peers": "Un mapa de todos tus pares y de cómo están enlazados. Haz clic en uno para ver lo que ofrece y gestionarlo.",
-  "guide.step.palette_shell": "Lo que ejecutas allí se guarda con tu historial. {open}, bajo lo que imprimió un comando, lo muestra en un Shell."
+  "guide.step.palette_shell": "Lo que ejecutas allí se guarda con tu historial. {open}, bajo lo que imprimió un comando, lo muestra en un Shell.",
+  "contentsite.link_malformed": "Este enlace no es una dirección de entidad válida, así que no se siguió: {href}",
+  "contentsite.link_pinned": "Este enlace señala una versión fija, y nada en esta aplicación abre una versión por sí sola: {href}",
+  "contentsite.link_no_viewer": "Nada en esta aplicación muestra ese tipo de dirección, así que el enlace no se siguió: {href}",
+  "contentsite.link_locked": "Este sitio solo muestra sus propias páginas, así que el enlace no se abrió: {href}",
+  "contentsite.link_way_back": "Abierto en la aplicación. ⛶ te devuelve al sitio.",
+  "repos.no_road": "no hay forma de llegar a {peer} desde aquí: no está conectado y ningún dominio que conozca esta aplicación lo publica.",
+  "builds.no_road_to": "no hay forma de llegar a {peer} desde aquí: no está conectado y ningún dominio que conozca esta aplicación lo publica.",
+  "apps.no_road": "No hay forma de llegar a {peer} desde aquí: no está conectado y ningún dominio que conozca esta aplicación lo publica.",
+  "contentsite.err_home_peer_no_site": "El editor de {origin} no publica ningún sitio llamado '{site}'. Sus sitios aparecen en el Navegador de sitios."
 }

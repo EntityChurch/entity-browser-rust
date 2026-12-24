@@ -1773,7 +1773,8 @@
   "repos.gone_file": "Tätä tiedostoa ei enää ole tietovarastossa.",
   "repos.all": "Kaikki repositoriot",
   "repos.files": "Tiedostot",
-  "repos.pick_file": "Valitse tiedosto vasemmalta.",
+  "repos.pick_file": "Valitse tiedosto.",
+  "repos.wrap": "Rivitä",
   "repos.history_note": "Historia alkaa siitä, kun tämä vertainen tallensi kansion ensimmäisen kerran. Työkopion aiempaa git-historiaa ei vielä tuoda.",
   "builds.step": "{repo} · vaihe {step}",
   "builds.state_starting": "Käynnistyy",
@@ -2164,5 +2165,14 @@
   "palette.open_in_shell": "Avaa komentotulkissa",
   "guide.task.my_peers": "Näytä vertaisverkkosi",
   "guide.step.my_peers": "Kartta kaikista vertaisistasi ja niiden yhteyksistä. Napsauta yhtä nähdäksesi, mitä se tarjoaa, ja hallitaksesi sitä.",
-  "guide.step.palette_shell": "Mitä siellä suoritat, säilyy historiasi kanssa. {open} komennon tulosteen alla näyttää sen komentotulkissa."
+  "guide.step.palette_shell": "Mitä siellä suoritat, säilyy historiasi kanssa. {open} komennon tulosteen alla näyttää sen komentotulkissa.",
+  "contentsite.link_malformed": "Tämä linkki ei ole kelvollinen entiteettiosoite, joten sitä ei seurattu: {href}",
+  "contentsite.link_pinned": "Tämä linkki osoittaa yhteen kiinteään versioon, eikä mikään tässä sovelluksessa avaa versiota yksinään: {href}",
+  "contentsite.link_no_viewer": "Mikään tässä sovelluksessa ei näytä tällaista osoitetta, joten linkkiä ei seurattu: {href}",
+  "contentsite.link_locked": "Tämä sivusto näyttää vain omat sivunsa, joten linkkiä ei avattu: {href}",
+  "contentsite.link_way_back": "Avattu sovelluksessa. ⛶ vie takaisin sivustolle.",
+  "repos.no_road": "{peer} ei ole tavoitettavissa täältä: se ei ole yhdistetty, eikä mikään tämän sovelluksen tuntema verkkotunnus julkaise sitä.",
+  "builds.no_road_to": "{peer} ei ole tavoitettavissa täältä: se ei ole yhdistetty, eikä mikään tämän sovelluksen tuntema verkkotunnus julkaise sitä.",
+  "apps.no_road": "{peer} ei ole tavoitettavissa täältä: se ei ole yhdistetty, eikä mikään tämän sovelluksen tuntema verkkotunnus julkaise sitä.",
+  "contentsite.err_home_peer_no_site": "Sivuston {origin} julkaisija ei julkaise sivustoa nimeltä '{site}'. Sen sivustot näkyvät sivustoselaimessa."
 }

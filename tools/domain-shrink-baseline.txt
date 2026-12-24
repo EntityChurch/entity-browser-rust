@@ -65,7 +65,8 @@ src/domain/content_site/prefs.rs 253
 #   raised 2026-12-21: B-436/BR-21o-2 (meta -21-o, release blocker): resolver — a pointer sheet resolves for the look (the SDK half, site_look taking a content lookup, is B-437, after core-rust's 0.12.0 cut); publish — --app-theme beside --startup, until publish moves (B-345)
 #   raised 2026-12-21: B-407 BR-18d-2: the builds publish axis (BuildsAxis, --builds=) joins the publish projection, which is app-side (RootProjector, the clean); its planning is in entity-sdk-builds-handler::publish
 #   raised 2026-12-22: meta -21-y §2: a test pins the plan's destructive exit when published builds would be removed (PUBLISH_BUILDS omitted), the red line meta's runsheet D5 gates on with PLAN=1; test lines only, the plan's code is unchanged
-src/domain/content_site/publish.rs 9446
+#   raised 2026-12-23: B-472 / arch -23-d BR-23d-1/2: the static export recognises and projects entity+ref (LR-6 as amended) in the 0.12.0 cycle, which arch asked for without a pin move; it moves to sdk-conventions/site with the classifier's Reference arm after the release (DESIGN-2026-12-23-c §7)
+src/domain/content_site/publish.rs 9448
 #   raised 2026-12-19: B-416: a site carries its look — the theme record's ingest/read/publish/resolve/export plumbing, its warm-sweep currency (ForeignArtifact::SiteTheme), and the new ResolvedPage.look / manifest.theme fields in fixtures (one line each in 10 files). The logic is entity_sdk_site::{blocks,theme,web}; what grew is the app tier's content_site, which moves under B-345
 src/domain/content_site/publish_writer.rs 1079
 #   raised 2026-12-19: B-416: a site carries its look — the theme record's ingest/read/publish/resolve/export plumbing, its warm-sweep currency (ForeignArtifact::SiteTheme), and the new ResolvedPage.look / manifest.theme fields in fixtures (one line each in 10 files). The logic is entity_sdk_site::{blocks,theme,web}; what grew is the app tier's content_site, which moves under B-345
@@ -87,7 +88,8 @@ src/domain/content_site/signed_root.rs 1127
 #   raised 2026-12-19: B-416: a site carries its look — the theme record's ingest/read/publish/resolve/export plumbing, its warm-sweep currency (ForeignArtifact::SiteTheme), and the new ResolvedPage.look / manifest.theme fields in fixtures (one line each in 10 files). The logic is entity_sdk_site::{blocks,theme,web}; what grew is the app tier's content_site, which moves under B-345
 #   raised 2026-12-21: meta -21-v BR-21v-1: a link naming a site asset resolves to the asset in the static export (the export renders app-side; no SDK home)
 #   raised 2026-12-22: the operator's 12-22 walk, two in-place theme fixes and their pins: the loading shell takes the site's held look (resolver), the static frame draws every rule in the site's palette (static_export). Both files move to entity-sdk-site with the renderer, not in release week
-src/domain/content_site/static_export.rs 2429
+#   raised 2026-12-23: B-472 / arch -23-d BR-23d-1/2: the static export recognises and projects entity+ref (LR-6 as amended) in the 0.12.0 cycle, which arch asked for without a pin move; it moves to sdk-conventions/site with the classifier's Reference arm after the release (DESIGN-2026-12-23-c §7)
+src/domain/content_site/static_export.rs 2580
 src/domain/feed/feed_body.rs 384
 src/domain/feed/feed_compose.rs 1119
 src/domain/feed/feed_current_tests.rs 431
@@ -125,7 +127,8 @@ src/domain/mod.rs 37
 src/domain/open_link.rs 373
 #   raised 2026-12-15: B-374: the fifth publish axis (repositories) — the --repo/--repo-store flags, their --plan term, the axis row and the viewer row, and their gates. The logic is entity_sdk_repos::publish (core-rust 820177ba) and adapters::storage::publisher_repos; what grew is the table rows and the CLI glue the publish pipeline has no SDK home for yet (its signed root is ours)
 #   raised 2026-12-21: BLD-3 (B-407 BR-18d-4, meta -21-m): the viewer row for /app/builds, so a link to a release's build opens the Builds window, and its pins against the SDK's BUILDS_KEY and the window's TYPE_NAME. The table is this app's own (which window shows an address); the reading moved to entity_sdk_builds_handler::published.
-src/domain/open_target.rs 758
+#   raised 2026-12-23: B-472: one is_reference for the app's click paths and the static export (static_export is native-only, so the shared test sits where both builds compile); moves to sdk-conventions/site with the classifier's Reference arm after 0.12.0
+src/domain/open_target.rs 765
 src/domain/peer_duties.rs 135
 #   raised 2026-12-19: B-416: a site carries its look — the theme record's ingest/read/publish/resolve/export plumbing, its warm-sweep currency (ForeignArtifact::SiteTheme), and the new ResolvedPage.look / manifest.theme fields in fixtures (one line each in 10 files). The logic is entity_sdk_site::{blocks,theme,web}; what grew is the app tier's content_site, which moves under B-345
 src/domain/publication_probe.rs 1073

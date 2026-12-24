@@ -1773,7 +1773,8 @@
   "repos.gone_file": "Diese Datei ist nicht mehr im Repository.",
   "repos.all": "Alle Repositorys",
   "repos.files": "Dateien",
-  "repos.pick_file": "Wähle links eine Datei.",
+  "repos.pick_file": "Wähle eine Datei.",
+  "repos.wrap": "Zeilen umbrechen",
   "repos.history_note": "Der Verlauf beginnt, als dieser Peer den Ordner zum ersten Mal erfasst hat. Der frühere Git-Verlauf eines Checkouts wird noch nicht übernommen.",
   "builds.step": "{repo} · Schritt {step}",
   "builds.state_starting": "Startet",
@@ -2164,5 +2165,14 @@
   "palette.open_in_shell": "In der Shell öffnen",
   "guide.task.my_peers": "Dein Peer-Netzwerk ansehen",
   "guide.step.my_peers": "Eine Karte aller deiner Peers und wie sie verbunden sind. Klick einen an, um zu sehen, was er anbietet, und um ihn zu verwalten.",
-  "guide.step.palette_shell": "Was du dort ausführst, bleibt mit deinem Verlauf erhalten. {open} unter der Ausgabe eines Befehls zeigt es in einer Shell."
+  "guide.step.palette_shell": "Was du dort ausführst, bleibt mit deinem Verlauf erhalten. {open} unter der Ausgabe eines Befehls zeigt es in einer Shell.",
+  "contentsite.link_malformed": "Dieser Link ist keine gültige Entitätsadresse und wurde daher nicht geöffnet: {href}",
+  "contentsite.link_pinned": "Dieser Link verweist auf eine feste Version, und nichts in dieser App öffnet eine Version für sich allein: {href}",
+  "contentsite.link_no_viewer": "Nichts in dieser App zeigt diese Art von Adresse, daher wurde der Link nicht geöffnet: {href}",
+  "contentsite.link_locked": "Diese Website zeigt nur ihre eigenen Seiten, daher wurde der Link nicht geöffnet: {href}",
+  "contentsite.link_way_back": "In der App geöffnet. ⛶ bringt dich zurück zur Website.",
+  "repos.no_road": "{peer} ist von hier aus nicht erreichbar: Er ist nicht verbunden, und keine Domain, die diese App kennt, veröffentlicht ihn.",
+  "builds.no_road_to": "{peer} ist von hier aus nicht erreichbar: Er ist nicht verbunden, und keine Domain, die diese App kennt, veröffentlicht ihn.",
+  "apps.no_road": "{peer} ist von hier aus nicht erreichbar: Er ist nicht verbunden, und keine Domain, die diese App kennt, veröffentlicht ihn.",
+  "contentsite.err_home_peer_no_site": "Der Herausgeber von {origin} veröffentlicht keine Website namens '{site}'. Seine Websites stehen im Site-Browser."
 }

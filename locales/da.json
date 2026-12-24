@@ -1773,7 +1773,8 @@
   "repos.gone_file": "Denne fil er ikke længere i repositoriet.",
   "repos.all": "Alle repositories",
   "repos.files": "Filer",
-  "repos.pick_file": "Vælg en fil til venstre.",
+  "repos.pick_file": "Vælg en fil.",
+  "repos.wrap": "Ombryd linjer",
   "repos.history_note": "Historikken begynder, da denne peer første gang registrerede mappen. Et checkouts tidligere git-historik hentes ikke med endnu.",
   "builds.step": "{repo} · trin {step}",
   "builds.state_starting": "Starter",
@@ -2164,5 +2165,14 @@
   "palette.open_in_shell": "Åbn i Shell",
   "guide.task.my_peers": "Se dit peer-netværk",
   "guide.step.my_peers": "Et kort over alle dine peers, og hvordan de er forbundet. Klik på en for at se, hvad den tilbyder, og for at administrere den.",
-  "guide.step.palette_shell": "Det, du kører der, gemmes med din historik. {open} under det, en kommando udskrev, viser det i en Shell."
+  "guide.step.palette_shell": "Det, du kører der, gemmes med din historik. {open} under det, en kommando udskrev, viser det i en Shell.",
+  "contentsite.link_malformed": "Dette link er ikke en gyldig entitetsadresse, så det blev ikke fulgt: {href}",
+  "contentsite.link_pinned": "Dette link peger på én fast version, og intet i denne app åbner en version alene: {href}",
+  "contentsite.link_no_viewer": "Intet i denne app viser den slags adresse, så linket blev ikke fulgt: {href}",
+  "contentsite.link_locked": "Dette websted viser kun sine egne sider, så linket blev ikke åbnet: {href}",
+  "contentsite.link_way_back": "Åbnet i appen. ⛶ fører dig tilbage til webstedet.",
+  "repos.no_road": "der er ingen måde at nå {peer} herfra: den er ikke forbundet, og intet domæne, som denne app kender, udgiver den.",
+  "builds.no_road_to": "der er ingen måde at nå {peer} herfra: den er ikke forbundet, og intet domæne, som denne app kender, udgiver den.",
+  "apps.no_road": "Der er ingen måde at nå {peer} herfra: den er ikke forbundet, og intet domæne, som denne app kender, udgiver den.",
+  "contentsite.err_home_peer_no_site": "Udgiveren af {origin} udgiver ikke et websted ved navn '{site}'. Dens websteder står i webstedsbrowseren."
 }

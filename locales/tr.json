@@ -1773,7 +1773,8 @@
   "repos.gone_file": "Bu dosya artık depoda değil.",
   "repos.all": "Tüm depolar",
   "repos.files": "Dosyalar",
-  "repos.pick_file": "Soldan bir dosya seçin.",
+  "repos.pick_file": "Bir dosya seçin.",
+  "repos.wrap": "Satırları kaydır",
   "repos.history_note": "Geçmiş, bu eşin klasörü ilk kez kaydettiği anda başlar. Bir çalışma kopyasının önceki git geçmişi henüz aktarılmıyor.",
   "builds.step": "{repo} · {step} adımı",
   "builds.state_starting": "Başlıyor",
@@ -2164,5 +2165,14 @@
   "palette.open_in_shell": "Kabukta aç",
   "guide.task.my_peers": "Eş ağını gör",
   "guide.step.my_peers": "Sahip olduğun her eşin ve nasıl bağlandıklarının haritası. Ne sunduğunu görmek ve yönetmek için birine tıkla.",
-  "guide.step.palette_shell": "Orada çalıştırdıkların geçmişinle birlikte tutulur. Bir komutun çıktısının altındaki {open} bunu bir kabukta gösterir."
+  "guide.step.palette_shell": "Orada çalıştırdıkların geçmişinle birlikte tutulur. Bir komutun çıktısının altındaki {open} bunu bir kabukta gösterir.",
+  "contentsite.link_malformed": "Bu bağlantı geçerli bir varlık adresi değil, bu yüzden izlenmedi: {href}",
+  "contentsite.link_pinned": "Bu bağlantı sabit bir sürümü gösteriyor ve bu uygulamada hiçbir şey bir sürümü tek başına açmıyor: {href}",
+  "contentsite.link_no_viewer": "Bu uygulamada bu tür bir adresi gösteren bir şey yok, bu yüzden bağlantı izlenmedi: {href}",
+  "contentsite.link_locked": "Bu site yalnızca kendi sayfalarını gösterir, bu yüzden bağlantı açılmadı: {href}",
+  "contentsite.link_way_back": "Uygulamada açıldı. ⛶ sizi siteye geri götürür.",
+  "repos.no_road": "buradan {peer} eşine ulaşmanın yolu yok: bağlı değil ve bu uygulamanın bildiği hiçbir alan adı onu yayımlamıyor.",
+  "builds.no_road_to": "buradan {peer} eşine ulaşmanın yolu yok: bağlı değil ve bu uygulamanın bildiği hiçbir alan adı onu yayımlamıyor.",
+  "apps.no_road": "Buradan {peer} eşine ulaşmanın yolu yok: bağlı değil ve bu uygulamanın bildiği hiçbir alan adı onu yayımlamıyor.",
+  "contentsite.err_home_peer_no_site": "{origin} yayıncısı '{site}' adlı bir site yayımlamıyor. Siteleri Site Tarayıcısı'nda listelenir."
 }

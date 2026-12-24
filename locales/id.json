@@ -1762,7 +1762,8 @@
   "repos.gone_file": "File ini sudah tidak ada di repositori.",
   "repos.all": "Semua repositori",
   "repos.files": "Berkas",
-  "repos.pick_file": "Pilih berkas di sebelah kiri.",
+  "repos.pick_file": "Pilih berkas.",
+  "repos.wrap": "Bungkus baris",
   "repos.history_note": "Riwayat dimulai saat peer ini pertama kali mencatat folder tersebut. Riwayat git sebelumnya dari sebuah checkout belum dibawa.",
   "builds.step": "{repo} · langkah {step}",
   "builds.state_starting": "Memulai",
@@ -2153,5 +2154,14 @@
   "palette.open_in_shell": "Buka di Shell",
   "guide.task.my_peers": "Lihat jaringan peer Anda",
   "guide.step.my_peers": "Peta setiap peer yang Anda miliki dan cara mereka terhubung. Klik salah satu untuk melihat apa yang ditawarkannya dan mengelolanya.",
-  "guide.step.palette_shell": "Yang Anda jalankan di sana disimpan beserta riwayat Anda. {open}, di bawah keluaran sebuah perintah, menampilkannya di Shell."
+  "guide.step.palette_shell": "Yang Anda jalankan di sana disimpan beserta riwayat Anda. {open}, di bawah keluaran sebuah perintah, menampilkannya di Shell.",
+  "contentsite.link_malformed": "Tautan ini bukan alamat entitas yang valid, jadi tidak diikuti: {href}",
+  "contentsite.link_pinned": "Tautan ini menunjuk satu versi tetap, dan tidak ada di aplikasi ini yang membuka sebuah versi secara terpisah: {href}",
+  "contentsite.link_no_viewer": "Tidak ada di aplikasi ini yang menampilkan jenis alamat itu, jadi tautan tidak diikuti: {href}",
+  "contentsite.link_locked": "Situs ini hanya menampilkan halamannya sendiri, jadi tautan tidak dibuka: {href}",
+  "contentsite.link_way_back": "Dibuka di aplikasi. ⛶ membawa Anda kembali ke situs.",
+  "repos.no_road": "tidak ada cara menjangkau {peer} dari sini: ia tidak terhubung, dan tidak ada domain yang dikenal aplikasi ini yang menerbitkannya.",
+  "builds.no_road_to": "tidak ada cara menjangkau {peer} dari sini: ia tidak terhubung, dan tidak ada domain yang dikenal aplikasi ini yang menerbitkannya.",
+  "apps.no_road": "Tidak ada cara menjangkau {peer} dari sini: ia tidak terhubung, dan tidak ada domain yang dikenal aplikasi ini yang menerbitkannya.",
+  "contentsite.err_home_peer_no_site": "Penerbit {origin} tidak menerbitkan situs bernama '{site}'. Situs-situsnya tercantum di Penjelajah Situs."
 }

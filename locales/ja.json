@@ -1762,7 +1762,8 @@
   "repos.gone_file": "このファイルはもうリポジトリにありません。",
   "repos.all": "すべてのリポジトリ",
   "repos.files": "ファイル",
-  "repos.pick_file": "左からファイルを選んでください。",
+  "repos.pick_file": "ファイルを選んでください。",
+  "repos.wrap": "行を折り返す",
   "repos.history_note": "履歴は、このピアが最初にフォルダーを記録した時点から始まります。チェックアウトの以前の git 履歴はまだ取り込まれません。",
   "builds.step": "{repo} · ステップ {step}",
   "builds.state_starting": "開始中",
@@ -2153,5 +2154,14 @@
   "palette.open_in_shell": "シェルで開く",
   "guide.task.my_peers": "ピアネットワークを見る",
   "guide.step.my_peers": "あなたのすべてのピアと、そのつながりの地図です。1つをクリックすると、それが提供するものを見て管理できます。",
-  "guide.step.palette_shell": "そこで実行したものは履歴とともに残ります。コマンドの出力の下にある {open} で、シェルに表示されます。"
+  "guide.step.palette_shell": "そこで実行したものは履歴とともに残ります。コマンドの出力の下にある {open} で、シェルに表示されます。",
+  "contentsite.link_malformed": "このリンクは有効なエンティティアドレスではないため、開きませんでした: {href}",
+  "contentsite.link_pinned": "このリンクは固定された一つのバージョンを指しており、このアプリにはバージョン単体を開くものがありません: {href}",
+  "contentsite.link_no_viewer": "この種類のアドレスを表示するものがこのアプリにはないため、リンクを開きませんでした: {href}",
+  "contentsite.link_locked": "このサイトは自分のページだけを表示するため、リンクを開きませんでした: {href}",
+  "contentsite.link_way_back": "アプリで開きました。⛶ でサイトに戻れます。",
+  "repos.no_road": "ここから {peer} に到達する方法がありません。接続されておらず、このアプリが知っているどのドメインも公開していません。",
+  "builds.no_road_to": "ここから {peer} に到達する方法がありません。接続されておらず、このアプリが知っているどのドメインも公開していません。",
+  "apps.no_road": "ここから {peer} に到達する方法がありません。接続されておらず、このアプリが知っているどのドメインも公開していません。",
+  "contentsite.err_home_peer_no_site": "{origin} の発行者は '{site}' という名前のサイトを公開していません。そのサイトはサイトブラウザに一覧表示されています。"
 }

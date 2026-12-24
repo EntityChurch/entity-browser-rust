@@ -1784,7 +1784,8 @@
   "repos.gone_file": "Tento soubor už v repozitáři není.",
   "repos.all": "Všechny repozitáře",
   "repos.files": "Soubory",
-  "repos.pick_file": "Vyberte soubor vlevo.",
+  "repos.pick_file": "Vyberte soubor.",
+  "repos.wrap": "Zalamovat řádky",
   "repos.history_note": "Historie začíná okamžikem, kdy tento peer složku poprvé zaznamenal. Dřívější historie gitu z pracovní kopie se zatím nepřenáší.",
   "builds.step": "{repo} · krok {step}",
   "builds.state_starting": "Spouští se",
@@ -2175,5 +2176,14 @@
   "palette.open_in_shell": "Otevřít v Shellu",
   "guide.task.my_peers": "Zobrazit vaši síť peerů",
   "guide.step.my_peers": "Mapa všech vašich peerů a jejich propojení. Klikněte na jeden a uvidíte, co nabízí, a můžete ho spravovat.",
-  "guide.step.palette_shell": "Co tam spustíte, se uchová i s historií. {open} pod výstupem příkazu to ukáže v Shellu."
+  "guide.step.palette_shell": "Co tam spustíte, se uchová i s historií. {open} pod výstupem příkazu to ukáže v Shellu.",
+  "contentsite.link_malformed": "Tento odkaz není platná adresa entity, proto nebyl otevřen: {href}",
+  "contentsite.link_pinned": "Tento odkaz označuje jednu pevnou verzi a nic v této aplikaci samotnou verzi neotevírá: {href}",
+  "contentsite.link_no_viewer": "Nic v této aplikaci tento druh adresy nezobrazuje, proto odkaz nebyl otevřen: {href}",
+  "contentsite.link_locked": "Tento web zobrazuje jen své vlastní stránky, proto odkaz nebyl otevřen: {href}",
+  "contentsite.link_way_back": "Otevřeno v aplikaci. ⛶ vás vrátí na web.",
+  "repos.no_road": "odsud není jak se k {peer} dostat: není připojen a žádná doména, kterou tato aplikace zná, jej nepublikuje.",
+  "builds.no_road_to": "odsud není jak se k {peer} dostat: není připojen a žádná doména, kterou tato aplikace zná, jej nepublikuje.",
+  "apps.no_road": "Odsud není jak se k {peer} dostat: není připojen a žádná doména, kterou tato aplikace zná, jej nepublikuje.",
+  "contentsite.err_home_peer_no_site": "Vydavatel {origin} nepublikuje web s názvem '{site}'. Jeho weby jsou uvedeny v Prohlížeči webů."
 }

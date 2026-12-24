@@ -490,6 +490,9 @@ impl EntityApp {
                     #[cfg(not(target_arch = "wasm32"))]
                     let _ = target;
                 }
+                Action::FollowPageLink { window_id, href } => {
+                    self.follow_page_link(*window_id, href);
+                }
                 Action::SiteOverlayBack => {
                     #[cfg(target_arch = "wasm32")]
                     if let Some(overlay) = self.site.overlay.as_ref() {

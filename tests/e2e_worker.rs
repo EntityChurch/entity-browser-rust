@@ -3247,6 +3247,395 @@ async fn a_document_in_a_site_browser_redrawn_in_place_is_not_reloaded() -> Resu
     Ok(())
 }
 
+/// ⛔ A LINK IN A THEMED PAGE STILL WORKS AFTER A REDRAW (`B-470`).
+///
+/// The themed document's click handler was attached to the pass's FRESH frame, which a morph that keeps the
+/// frame discards with no document; the live document kept the previous pass's handler, freed by this pass's
+/// rebuild. Every link in a themed page was dead after the first redraw, with *"closure invoked recursively or
+/// after being dropped"* in the console (the operator, entitysystem.org's guides, 12-23). Staged on the demo site
+/// drawn in a site theme the reader chose (*Show sites in*), so every page is a themed document; two redraws of
+/// every window; a link to another page of the site, clicked inside the document, must navigate. Red with the
+/// attach back on the fresh frame.
+#[tokio::test(flavor = "current_thread")]
+async fn a_link_in_a_themed_page_still_works_after_a_redraw() -> Result<(), Box<dyn std::error::Error>> {
+    const READ: &str = r#"
+        const root = document.getElementById('dom-layer').shadowRoot;
+        const sec = root.querySelector('section.window[data-window-type="Site Browser"]');
+        if (!sec) return { why: 'no-window' };
+        const f = sec.querySelector('iframe.cs-docframe');
+        const doc = f && f.contentDocument;
+        const links = doc ? [...doc.querySelectorAll('a[href]')].map(a => a.getAttribute('href'))
+            .filter(h => h && !h.startsWith('#') && !/^[a-z]+:\/\//i.test(h)) : [];
+        const sel = sec.querySelector("select[data-field='site-appearance']");
+        return { frame: !!f, loaded: !!(doc && doc.body && doc.body.textContent.trim()),
+                 text: doc && doc.body ? doc.body.textContent.replace(/\s+/g, ' ').trim().slice(0, 80) : '',
+                 links, options: sel ? [...sel.options].map(o => o.value) : [] };
+    "#;
+    let (client, _server) = setup().await?;
+    let url = format!("http://localhost:{}/?worker=0&log=trace", http_server_port());
+    client.goto(&url).await?;
+    wipe_all_storage(&client).await?;
+    client.goto(&url).await?;
+    wait_for_boot(&client, BOOT_BUDGET_MS).await?;
+    // Settings carries the language control `rebuild_every_window` drives.
+    spawn_window_labeled(&client, "+ Settings").await?;
+    spawn_window_labeled(&client, "+ Site Browser").await?;
+    let p = poll_json(&client, READ, ASYNC_ROUND_TRIP_BUDGET, |v| v["options"].as_array().is_some_and(|o| o.iter().any(|x| x == "style-rubric"))).await?;
+    assert!(p["options"].as_array().is_some_and(|o| o.iter().any(|x| x == "style-rubric")), "staging: no Rubric under Show sites in: {p}");
+    client
+        .execute(
+            r#"const sel = document.getElementById('dom-layer').shadowRoot
+                   .querySelector("section.window[data-window-type='Site Browser'] select[data-field='site-appearance']");
+               sel.value = 'style-rubric'; sel.dispatchEvent(new Event('change', { bubbles: true }));"#,
+            vec![],
+        )
+        .await?;
+    let shown = poll_json(&client, READ, ASYNC_ROUND_TRIP_BUDGET, |v| v["loaded"] == true && v["links"].as_array().is_some_and(|l| !l.is_empty())).await?;
+    assert_eq!(shown["loaded"], true, "staging: the demo page was not drawn as a themed document: {shown}");
+    let target = shown["links"][0].as_str().unwrap_or_default().to_string();
+    assert!(!target.is_empty(), "staging: the themed page has no link to another page: {shown}");
+
+    rebuild_every_window(&client, "es").await?;
+    rebuild_every_window(&client, "en").await?;
+    let kept = poll_json(&client, READ, ASYNC_ROUND_TRIP_BUDGET, |v| v["loaded"] == true).await?;
+    assert_eq!(kept["text"], shown["text"], "staging: the redraw changed the page before the click: {shown} -> {kept}");
+
+    // A cancelable click, so the gate sees whether OUR handler took it: it alone calls `prevent_default`. Its
+    // target is the frame's element, and the handler must not test it against this window's classes.
+    let clicked = client
+        .execute(
+            r#"const [href] = arguments;
+               const f = document.getElementById('dom-layer').shadowRoot
+                   .querySelector("section.window[data-window-type='Site Browser'] iframe.cs-docframe");
+               const a = [...f.contentDocument.querySelectorAll('a[href]')].find(a => a.getAttribute('href') === href);
+               const e = new MouseEvent('click', { bubbles: true, cancelable: true });
+               a.dispatchEvent(e);
+               return { prevented: e.defaultPrevented };"#,
+            vec![target.clone().into()],
+        )
+        .await?;
+    let after = poll_json(&client, READ, ASYNC_ROUND_TRIP_BUDGET, |v| v["loaded"] == true && v["text"] != shown["text"]).await?;
+    let dropped = capture_log(&client).await?.iter().filter(|l| l.contains("closure invoked recursively or after being dropped")).count();
+    assert_eq!(dropped, 0, "a link in the themed page ran a freed handler ({dropped}×) — the live document kept the previous pass's: {after}");
+    assert_eq!(clicked["prevented"], true, "no handler of ours took the click on {target:?} in the themed page: {clicked}");
+    assert_ne!(after["text"], shown["text"], "clicking {target:?} in the themed page after a redraw did nothing: {shown} -> {after}");
+    assert_no_discarded_writes(&client).await?;
+    client.close().await.ok();
+    Ok(())
+}
+
+/// ⭐ A PAGE LINK TO AN ADDRESS OPENS IT IN THE RUNNING APP (`B-472`; arch SITE link draft 1, SITE-LINK-2/3/6;
+/// `DESIGN-2026-12-23-c` §1.3).
+///
+/// One page, authored in the Site Editor at run time so it can carry the gate's own port and the remote
+/// fixture's peer, which `?remote_fixture` registers at `/remote-fixture` — the shape of the operator's walk
+/// (a second peer's site, reached through an origin-registry row). Read twice: drawn plain (`rewrite_links`)
+/// and drawn as a themed document (the frame's click handler). Every click is a cancelable event, so the gate
+/// asserts OUR handler took it, and `window.open` is stubbed, so *a new tab* is observable:
+///
+/// - a reference to a repository opens Repositories, and the page stays where it was, with no new tab;
+/// - our own `?open=` form at the second peer's base opens Builds (the reader knows that base for that peer);
+/// - the same form at a base nobody registered leaves, in a new tab, as before;
+/// - an address no window shows, and a malformed reference, each say so in a toast;
+/// - a reference to a page of the second peer's site navigates the Site Browser to it.
+///
+/// Falsified: with `page_link::candidate` answering `false`, every case but the unknown base goes red.
+#[tokio::test(flavor = "current_thread")]
+async fn a_page_link_to_an_address_opens_it_in_the_running_app() -> Result<(), Box<dyn std::error::Error>> {
+    const REMOTE: &str = "2KFAQwKL6XzdwLkoHkxZ9WE7kvBtS59piFA2AkdBBiQUt5"; // `app::REMOTE_FIXTURE_PEER`
+    // A real peer (entitychurch.org's builder) this page's domain has no road to: no `origins` row, never connected.
+    const NOROAD: &str = "2KGQXaFXhx2XojVr7ZGr6Pme1LiiTceLjFV1TUWyeXEXLQ";
+    match fixture_cmd("emit_e2e_fixture", &["--ignored"]).output() {
+        Ok(o) if o.status.success() => {}
+        Ok(o) => panic!("fixture emit failed:\n{}\n{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr)),
+        Err(e) => panic!("fixture emit failed to spawn: {e}"),
+    }
+    let port = http_server_port();
+    let (client, _server) = setup().await?;
+    let boot = format!("http://localhost:{port}/?worker=0&remote_fixture=1&log=trace");
+    client.goto(&boot).await?;
+    wipe_all_storage(&client).await?;
+    client.goto(&boot).await?;
+    wait_for_boot(&client, BOOT_BUDGET_MS).await?;
+
+    // -- Author the page -------------------------------------------------------------------------------------
+    spawn_window_labeled(&client, "+ Site Creator").await?;
+    const EDITOR: &str = r#"
+        const [op, a, b] = arguments;
+        const root = document.getElementById('dom-layer').shadowRoot;
+        const sec = [...root.querySelectorAll('section.window')].find(s => s.querySelector('.site-editor'));
+        if (!sec) return { why: 'no-editor' };
+        const press = t => { const x = [...sec.querySelectorAll('button')].find(b => b.textContent.trim().replace(/^[\u25b8\u25be] /, '') === t); if (x) x.click(); return !!x; };
+        const type = (sel, v) => { const e = sec.querySelector(sel); if (!e) return false; e.value = v; e.dispatchEvent(new Event('input', { bubbles: true })); return true; };
+        if (op === 'open') return { done: !!sec.querySelector('input[data-field="new_site_id"]') || press('New site') };
+        if (op === 'create') return { done: type('input[data-field="new_site_id"]', a) && type('input[data-field="new_site_title"]', b) && press('Create site') };
+        if (op === 'body') return { done: type(`textarea[data-field="body::${a}::index"]`, b) && press('Save page') };
+        return { me: sec.getAttribute('data-peer-id'), body: sec.querySelector(`textarea[data-field="body::${a}::index"]`)?.value ?? null };
+    "#;
+    let ed = |op: &'static str, a: &str, b: &str| {
+        let (c, a, b) = (client.clone(), a.to_string(), b.to_string());
+        async move { c.execute(EDITOR, vec![op.into(), a.into(), b.into()]).await }
+    };
+    assert_eq!(ed("open", "", "").await?["done"], true, "staging: no New site control");
+    sleep(Duration::from_millis(600)).await;
+    assert_eq!(ed("create", "e2e-links", "Links").await?["done"], true, "staging: could not create the site");
+    let made = poll_json(&client, &EDITOR.replace("const [op, a, b] = arguments;", "const [op, a, b] = ['read', 'e2e-links', ''];"),
+        ASYNC_ROUND_TRIP_BUDGET, |v| v["body"].is_string()).await?;
+    let me = made["me"].as_str().unwrap_or_default().to_string();
+    assert!(!me.is_empty() && made["body"].is_string(), "staging: the new site's index is not in the editor: {made}");
+    let body = format!(
+        "# Links\n\n\
+         - [repos](entity+ref://{REMOTE}/app/repos)\n\
+         - [builds-known](http://localhost:{port}/remote-fixture/?open=entity+ref://{REMOTE}/app/builds)\n\
+         - [builds-unknown](http://localhost:{port}/elsewhere/?open=entity+ref://{REMOTE}/app/builds)\n\
+         - [noviewer](entity+ref://{REMOTE}/no/such/kind)\n\
+         - [malformed](entity+ref:broken)\n\
+         - [page](entity+ref://{REMOTE}/sites/labs/pages/guide/intro)\n\
+         - [repos-noroad](entity+ref://{NOROAD}/app/repos)\n\
+         - [builds-noroad](entity+ref://{NOROAD}/app/builds)\n\
+         - [apps-noroad](entity+ref://{NOROAD}/app/application/catalog)\n"
+    );
+    assert_eq!(ed("body", "e2e-links", &body).await?["done"], true, "staging: could not save the page");
+    sleep(Duration::from_millis(1200)).await;
+
+    // -- Read it, plain and themed ----------------------------------------------------------------------------
+    const PAGE: &str = r#"
+        const [op, text] = arguments;
+        const root = document.getElementById('dom-layer').shadowRoot;
+        const secs = [...root.querySelectorAll('section.window[data-window-type="Site Browser"]')];
+        const docOf = s => { const f = s.querySelector('iframe.cs-docframe'); return f ? f.contentDocument : null; };
+        const textOf = s => { const d = docOf(s); return ((d && d.body) ? d.body.textContent : (s.querySelector('.cs-doc')?.textContent || '')).replace(/\s+/g, ' ').trim(); };
+        const sec = secs.find(s => /Links|nested remote page/.test(textOf(s))) || secs[0];
+        if (!sec) return { why: 'no-site-browser' };
+        const d = docOf(sec);
+        const scope = d || sec.querySelector('.cs-doc');
+        const anchors = scope ? [...scope.querySelectorAll('a[href]')] : [];
+        if (op === 'appearance') {
+            const sel = sec.querySelector("select[data-field='site-appearance']");
+            if (!sel) return { why: 'no-appearance' };
+            sel.value = text; sel.dispatchEvent(new Event('change', { bubbles: true }));
+            return { done: true };
+        }
+        if (op === 'stub') { window.__opened = []; window.open = (u) => { window.__opened.push(String(u)); return null; }; return { done: true }; }
+        if (op === 'click') {
+            const a = anchors.find(a => a.textContent.trim() === text);
+            if (!a) return { why: 'no-link', links: anchors.map(a => a.textContent.trim()) };
+            const e = new MouseEvent('click', { bubbles: true, cancelable: true });
+            a.dispatchEvent(e);
+            return { prevented: e.defaultPrevented };
+        }
+        const count = t => root.querySelectorAll(`section.window[data-window-type="${t}"]`).length;
+        const win = t => [...root.querySelectorAll(`section.window[data-window-type="${t}"] .window-content`)].map(w => w.textContent.replace(/\s+/g, ' ').trim().slice(0, 300));
+        return { themed: !!d, text: textOf(sec).slice(0, 120), links: anchors.map(a => a.textContent.trim()),
+                 repos: count('Repositories'), builds: count('Builds'), repos_text: win('Repositories'), builds_text: win('Builds'), apps_text: win('Apps'),
+                 opened: window.__opened || [], toast: document.getElementById('page-link')?.textContent || '' };
+    "#;
+    let page = |op: &'static str, text: &str| {
+        let (c, t) = (client.clone(), text.to_string());
+        async move { c.execute(PAGE, vec![op.into(), t.into()]).await }
+    };
+    let read = PAGE.replace("const [op, text] = arguments;", "const [op, text] = ['read', ''];");
+    for themed in [false, true] {
+        client.goto(&format!("{boot}&open=entity+ref://{me}/sites/e2e-links")).await?;
+        wait_for_boot(&client, BOOT_BUDGET_MS).await?;
+        if themed {
+            let p = poll_json(&client, &PAGE.replace("const [op, text] = arguments;", "const [op, text] = ['appearance', 'style-rubric'];"),
+                ASYNC_ROUND_TRIP_BUDGET, |v| v["done"] == true).await?;
+            assert_eq!(p["done"], true, "staging: no Show sites in control: {p}");
+        }
+        let shown = poll_json(&client, &read, ASYNC_ROUND_TRIP_BUDGET,
+            |v| v["themed"] == themed && v["links"].as_array().is_some_and(|l| l.len() == 9)).await?;
+        assert_eq!(shown["themed"], themed, "staging: the page was not drawn {}: {shown}", if themed { "themed" } else { "plain" });
+        assert_eq!(shown["links"].as_array().map(Vec::len), Some(9), "staging: the nine links are not in the page (themed={themed}): {shown}");
+        page("stub", "").await?;
+        let (repos0, builds0) = (shown["repos"].as_u64().unwrap_or(0), shown["builds"].as_u64().unwrap_or(0));
+        let click = |text: &'static str| {
+            let page = &page;
+            async move {
+                let c = page("click", text).await?;
+                assert_eq!(c["prevented"], true, "no handler of ours took {text:?} (themed={themed}): {c}");
+                Ok::<_, Box<dyn std::error::Error>>(())
+            }
+        };
+
+        // Counted off the road's own log line, since a window restored from the first pass is re-aimed, not stacked on.
+        let opened_by_link = |kind: &'static str| {
+            let c = client.clone();
+            async move {
+                Ok::<_, Box<dyn std::error::Error>>(capture_log(&c).await?.iter()
+                    .filter(|l| l.contains("a step opened a window") && l.contains("page link") && l.contains(kind)).count())
+            }
+        };
+        let until_opened = |kind: &'static str| {
+            let opened_by_link = &opened_by_link;
+            async move {
+                let deadline = Instant::now() + ASYNC_ROUND_TRIP_BUDGET;
+                loop {
+                    let n = opened_by_link(kind).await?;
+                    if n > 0 || Instant::now() >= deadline {
+                        return Ok::<_, Box<dyn std::error::Error>>(n);
+                    }
+                    sleep(Duration::from_millis(100)).await;
+                }
+            }
+        };
+        click("repos").await?;
+        let n = until_opened("Repositories").await?;
+        let v = page("read", "").await?;
+        assert_eq!(n, 1, "the page-link road did not open Repositories once (themed={themed}): {v}");
+        assert!(v["repos"].as_u64() >= Some(repos0.max(1)), "no Repositories window on screen (themed={themed}): {v}");
+        assert!(v["text"].as_str().is_some_and(|t| t.starts_with("Links")), "the page left the Site Browser (themed={themed}): {v}");
+        assert_eq!(v["opened"], serde_json::json!([]), "a repository reference opened a new tab (themed={themed}): {v}");
+
+        click("builds-known").await?;
+        let n = until_opened("Builds").await?;
+        let v = page("read", "").await?;
+        assert_eq!(n, 1, "our ?open= form at the second peer's registered base opened no Builds window (themed={themed}): {v}");
+        assert!(v["builds"].as_u64() >= Some(builds0.max(1)), "no Builds window on screen (themed={themed}): {v}");
+        assert_eq!(v["opened"], serde_json::json!([]), "our ?open= form at a known base went to a new tab (themed={themed}): {v}");
+
+        click("builds-unknown").await?;
+        let v = poll_json(&client, &read, ASYNC_ROUND_TRIP_BUDGET, |v| v["opened"].as_array().is_some_and(|o| !o.is_empty())).await?;
+        assert_eq!(v["opened"].as_array().map(Vec::len), Some(1), "our ?open= form at an unregistered base did not leave (themed={themed}): {v}");
+        assert!(v["opened"][0].as_str().is_some_and(|u| u.contains("/elsewhere/")), "the wrong link left: {v}");
+
+        click("noviewer").await?;
+        let v = poll_json(&client, &read, ASYNC_ROUND_TRIP_BUDGET, |v| v["toast"].as_str().is_some_and(|t| t.contains("Nothing in this app"))).await?;
+        assert!(v["toast"].as_str().is_some_and(|t| t.contains("Nothing in this app")), "an address no window shows was not said (themed={themed}): {v}");
+
+        click("malformed").await?;
+        let v = poll_json(&client, &read, ASYNC_ROUND_TRIP_BUDGET, |v| v["toast"].as_str().is_some_and(|t| t.contains("not a valid entity address"))).await?;
+        assert!(v["toast"].as_str().is_some_and(|t| t.contains("not a valid entity address")), "a malformed reference was not said (themed={themed}): {v}");
+        assert!(v["text"].as_str().is_some_and(|t| t.starts_with("Links")), "a malformed reference navigated the page (themed={themed}): {v}");
+
+        click("page").await?;
+        let v = poll_json(&client, &read, ASYNC_ROUND_TRIP_BUDGET, |v| v["text"].as_str().is_some_and(|t| t.contains("nested remote page"))).await?;
+        assert!(v["text"].as_str().is_some_and(|t| t.contains("nested remote page")), "a page reference did not navigate the Site Browser (themed={themed}): {v}");
+        assert_eq!(v["opened"].as_array().map(Vec::len), Some(1), "a page reference went to a new tab (themed={themed}): {v}");
+
+        // BR-23b-2 (arch -23-b): aimed at a peer with no road, a window says it cannot reach it — never an empty list.
+        // The Site Browser is on the remote page now; go back to the links.
+        client.goto(&format!("{boot}&open=entity+ref://{me}/sites/e2e-links")).await?;
+        wait_for_boot(&client, BOOT_BUDGET_MS).await?;
+        if themed {
+            page("appearance", "style-rubric").await?;
+        }
+        poll_json(&client, &read, ASYNC_ROUND_TRIP_BUDGET, |v| v["links"].as_array().is_some_and(|l| l.len() == 9)).await?;
+        page("stub", "").await?;
+        click("repos-noroad").await?;
+        click("builds-noroad").await?;
+        let said = |v: &serde_json::Value, k: &str| v[k].as_array().is_some_and(|w| w.iter().any(|t| t.as_str().is_some_and(|t| t.contains("no way to reach"))));
+        let v = poll_json(&client, &read, ASYNC_ROUND_TRIP_BUDGET, |v| said(v, "repos_text") && said(v, "builds_text")).await?;
+        // Red before: both sat on *Loading…*, waiting on a live read of a peer nothing can reach.
+        assert!(said(&v, "repos_text"), "Repositories aimed at a peer with no road did not say so (themed={themed}): {v}");
+        assert!(said(&v, "builds_text"), "Builds aimed at a peer with no road did not say so (themed={themed}): {v}");
+        click("apps-noroad").await?;
+        let v = poll_json(&client, &read, ASYNC_ROUND_TRIP_BUDGET, |v| said(v, "apps_text")).await?;
+        // Red before: *Nothing from this publisher is here yet — they may publish no apps, or their origin may not have answered.*
+        assert!(said(&v, "apps_text"), "Apps aimed at a publisher with no road did not say so (themed={themed}): {v}");
+
+        let log = capture_log(&client).await?;
+        assert!(log.iter().any(|l| l.contains("a step opened a window") && l.contains("page link")), "no window was opened by the page-link road (themed={themed})");
+        assert_no_discarded_writes(&client).await?;
+    }
+    client.close().await.ok();
+    Ok(())
+}
+
+/// ⭐ A LINK TO A SITE PICTURE OPENS THE ZOOM VIEWER (`B-471`, papers PB-23b-1).
+///
+/// Papers' gallery links each thumbnail to its whole picture (`[![…](assets/figures/a.png)](assets/figures/b.png)`);
+/// `classify_link` has no asset case, so the click went to a page that does not exist. Staged on the demo site, whose
+/// index is given a link to its own figure in the Site Creator; read plain and themed. A cancelable click must be ours,
+/// the zoom viewer must open in OUR document with the picture, and the page must stay. Red before: the click navigated
+/// the Site Browser to `assets/figures/demo.svg` as a page.
+#[tokio::test(flavor = "current_thread")]
+async fn a_link_to_a_site_picture_opens_the_zoom_viewer() -> Result<(), Box<dyn std::error::Error>> {
+    let (client, _server) = setup().await?;
+    let boot = format!("http://localhost:{}/?worker=0&log=trace", http_server_port());
+    client.goto(&boot).await?;
+    wipe_all_storage(&client).await?;
+    client.goto(&boot).await?;
+    wait_for_boot(&client, BOOT_BUDGET_MS).await?;
+    spawn_window_labeled(&client, "+ Site Creator").await?;
+    const EDITOR: &str = r#"
+        const [op] = arguments;
+        const root = document.getElementById('dom-layer').shadowRoot;
+        const sec = [...root.querySelectorAll('section.window')].find(s => s.querySelector('.site-editor'));
+        if (!sec) return { why: 'no-editor' };
+        const press = t => { const x = [...sec.querySelectorAll('button')].find(b => b.textContent.trim() === t); if (x) x.click(); return !!x; };
+        const ta = sec.querySelector('textarea[data-field="body::demo::index"]');
+        if (op === 'select') return { done: !!ta || press('demo') };
+        if (op === 'link') {
+            if (!ta) return { why: 'no-body' };
+            ta.value = ta.value + '\n\nThe figure, whole: [pic](assets/figures/demo.svg)\n';
+            ta.dispatchEvent(new Event('input', { bubbles: true }));
+            return { done: press('Save page') };
+        }
+        return { body: ta ? ta.value.length : null };
+    "#;
+    let ed = |op: &'static str| {
+        let c = client.clone();
+        async move { c.execute(EDITOR, vec![op.into()]).await }
+    };
+    assert_eq!(ed("select").await?["done"], true, "staging: no demo site in the Site Creator");
+    let has = poll_json(&client, &EDITOR.replace("const [op] = arguments;", "const op = 'read';"), ASYNC_ROUND_TRIP_BUDGET, |v| v["body"].is_number()).await?;
+    assert!(has["body"].is_number(), "staging: the demo index is not in the editor: {has}");
+    assert_eq!(ed("link").await?["done"], true, "staging: could not save the demo index");
+    sleep(Duration::from_millis(1200)).await;
+    spawn_window_labeled(&client, "+ Site Browser").await?;
+
+    const PAGE: &str = r#"
+        const [op, arg] = arguments;
+        const root = document.getElementById('dom-layer').shadowRoot;
+        const sec = root.querySelector('section.window[data-window-type="Site Browser"]');
+        if (!sec) return { why: 'no-window' };
+        const f = sec.querySelector('iframe.cs-docframe');
+        const d = f ? f.contentDocument : null;
+        const scope = d || sec.querySelector('.cs-doc');
+        const a = scope ? [...scope.querySelectorAll('a[href]')].find(a => a.textContent.trim() === 'pic') : null;
+        const z = sec.querySelector('.cs-zoom');
+        if (op === 'appearance') {
+            const sel = sec.querySelector("select[data-field='site-appearance']");
+            if (!sel) return { why: 'no-appearance' };
+            sel.value = arg; sel.dispatchEvent(new Event('change', { bubbles: true }));
+            return { done: true };
+        }
+        if (op === 'click') {
+            if (!a) return { why: 'no-link' };
+            const e = new MouseEvent('click', { bubbles: true, cancelable: true });
+            a.dispatchEvent(e);
+            return { prevented: e.defaultPrevented };
+        }
+        if (op === 'close') { sec.querySelector('.cs-zoom-close')?.click(); return { done: true }; }
+        const text = ((d && d.body) ? d.body.textContent : (sec.querySelector('.cs-doc')?.textContent || '')).replace(/\s+/g, ' ').trim();
+        return { themed: !!d, link: !!a, open: !!z && z.classList.contains('cs-open'),
+                 src: (z?.querySelector('.cs-zoom-pane img')?.getAttribute('src') || '').slice(0, 24),
+                 text: text.slice(0, 60) };
+    "#;
+    let read = PAGE.replace("const [op, arg] = arguments;", "const [op, arg] = ['read', ''];");
+    for themed in [false, true] {
+        if themed {
+            let p = client.execute(PAGE, vec!["appearance".into(), "style-rubric".into()]).await?;
+            assert_eq!(p["done"], true, "staging: no Show sites in control: {p}");
+        }
+        let shown = poll_json(&client, &read, ASYNC_ROUND_TRIP_BUDGET, |v| v["themed"] == themed && v["link"] == true).await?;
+        assert!(shown["themed"] == themed && shown["link"] == true, "staging: the picture link is not on the page (themed={themed}): {shown}");
+        assert_eq!(shown["open"], false, "staging: the zoom viewer is already open: {shown}");
+        let c = client.execute(PAGE, vec!["click".into(), "".into()]).await?;
+        assert_eq!(c["prevented"], true, "no handler of ours took the picture link (themed={themed}): {c}");
+        let v = poll_json(&client, &read, ASYNC_ROUND_TRIP_BUDGET, |v| v["open"] == true).await?;
+        assert_eq!(v["open"], true, "a link to a site picture did not open the zoom viewer (themed={themed}): {v}");
+        assert!(v["src"].as_str().is_some_and(|s| s.starts_with("data:image/svg")), "the viewer does not show the picture (themed={themed}): {v}");
+        assert_eq!(v["text"], shown["text"], "the page moved under the viewer (themed={themed}): {shown} -> {v}");
+        client.execute(PAGE, vec!["close".into(), "".into()]).await?;
+        sleep(Duration::from_millis(300)).await;
+    }
+    assert_no_discarded_writes(&client).await?;
+    client.close().await.ok();
+    Ok(())
+}
+
 /// The other half of keeping a scroll position: a window that NAVIGATES opens
 /// the new place at its top (`WindowView::scroll_scope`). Site Browser
 /// maximized on the demo site, scrolled down, a page link clicked: the new page

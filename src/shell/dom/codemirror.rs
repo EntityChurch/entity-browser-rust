@@ -151,11 +151,30 @@ impl CodeView {
         self.shown = key.to_string();
     }
 
+    /// ⭐ **Long lines wrap, or scroll sideways** — the person's choice, which the window keeps
+    /// (operator 12-23: *"should be up to the user"*). Asked again with the same answer, nothing
+    /// happens (CodeMirror's `setOption` returns early), so a redraw keeps the reader's place.
+    pub fn set_wrap(&self, on: bool) {
+        self.cm.set_option("lineWrapping", &JsValue::from_bool(on));
+    }
+
     /// Re-measure, for its frame's owner to call when the frame changes size (CodeMirror measures
     /// its viewport only when told; a window resized by the person tells it nothing).
+    ///
+    /// ⭐ **Narrow, or under a finger, the line numbers scroll with the code** (operator 12-23: *"when
+    /// you scroll left and right, the numbers of the lines flip and flop"*). CodeMirror 5 holds its
+    /// gutter still by moving every line's number in script on each `scroll` event
+    /// (`alignHorizontally`); a touch scroll runs on the compositor ahead of those events, so the
+    /// numbers lag and snap back. Unpinned (`fixedGutter: false`) they are plain content and cannot
+    /// lag. A wide window under a mouse keeps them pinned.
     pub fn refresher(&self) -> impl Fn() + 'static {
         let cm = self.cm.clone();
-        move || cm.refresh()
+        move || {
+            let width = cm.wrapper().client_width();
+            let pinned = width >= crate::shell::windowing::windowing_mode::NARROW_CONTENT_PX as i32 && !coarse_pointer();
+            cm.set_option("fixedGutter", &JsValue::from_bool(pinned));
+            cm.refresh()
+        }
     }
 
     /// The editor's element, to put into the window's frame.
@@ -219,6 +238,14 @@ fn mode_for(name: &str) -> JsValue {
     }
 }
 
+/// Is the page driven by a finger (`(pointer: coarse)`): a phone or a tablet, whatever its width.
+fn coarse_pointer() -> bool {
+    web_sys::window()
+        .and_then(|w| w.match_media("(pointer: coarse)").ok().flatten()) // i18n-ignore — a media query
+        .map(|m| m.matches())
+        .unwrap_or(false)
+}
+
 fn options() -> JsValue {
     let o = js_sys::Object::new();
     let set = |k: &str, v: JsValue| {
@@ -230,6 +257,8 @@ fn options() -> JsValue {
     set("matchBrackets", JsValue::TRUE);
     set("styleActiveLine", JsValue::TRUE);
     set("foldGutter", JsValue::TRUE);
+    // Before the first measure: a phone never draws one frame with the numbers pinned.
+    set("fixedGutter", JsValue::from_bool(!coarse_pointer()));
     let gutters = js_sys::Array::of2(
         &JsValue::from_str("CodeMirror-linenumbers"),
         &JsValue::from_str("CodeMirror-foldgutter"),
