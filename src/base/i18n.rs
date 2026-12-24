@@ -2482,6 +2482,7 @@ pub const EN: &[(&str, Message)] = &[
     ("builds.from_step", Message::Simple("The output of step {step}, run {run}")),
     ("builds.from_step_unknown", Message::Simple("The output of step {step} ({input}); no run kept here made it")),
     ("builds.files_none", Message::Simple("{host} does not hold this output's files.")),
+    ("builds.files_digest_only", Message::Simple("Published by its hash only: another step was built from it, and its files stay with {host}.")),
     ("builds.files_empty", Message::Simple("This output is empty.")),
     ("builds.col_path", Message::Simple("Path")),
     ("builds.col_kind", Message::Simple("Kind")),

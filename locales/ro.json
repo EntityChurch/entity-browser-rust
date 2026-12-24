@@ -968,6 +968,7 @@
   "builds.from_step_unknown": "Ieșirea pasului {step} ({input}); nicio rulare păstrată aici nu a produs-o",
   "builds.from_step": "Ieșirea pasului {step}, rularea {run}",
   "builds.files_none": "{host} nu păstrează fișierele acestei ieșiri.",
+  "builds.files_digest_only": "Publicat doar prin hash-ul său: un alt pas a fost construit din el, iar fișierele lui rămân la {host}.",
   "builds.files_empty": "Această ieșire este goală.",
   "builds.col_path": "Cale",
   "builds.col_kind": "Tip",

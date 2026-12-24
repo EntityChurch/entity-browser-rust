@@ -232,7 +232,10 @@ impl SystemOverviewWindow {
         let Some(dispatch) = peers.dispatch_handle(&self.peer_id) else { return };
         let writer = crate::adapters::desktop::backend_auth::BackendAuthWriter::new(peers);
         let (model, dirty) = (self.model.clone(), self.watch.flag());
+        // The name is a field, not a switch: no row reads *turning on/off*, so it says *Saving…* itself.
+        let naming = matches!(setting, entity_browser_host_settings::Setting::Name(_));
         self.model.set_settings_notice(None);
+        self.model.set_name_notice(naming.then(|| (crate::i18n::t("save.saving", &[]), false)));
         self.model.set_applying(Some(setting.clone()));
         self.watch.mark_dirty();
         #[cfg(target_arch = "wasm32")]
@@ -253,7 +256,14 @@ impl SystemOverviewWindow {
                 if !applied {
                     model.set_applying(None);
                 }
-                model.set_settings_notice(match done {
+                if naming {
+                    model.set_name_notice(Some(match &done {
+                        Ok(c) if c.applied => (crate::i18n::t("statusbar.saved", &[]), false),
+                        Ok(_) => (crate::i18n::t("sysoverview.settings_unconfirmed", &[]), false),
+                        Err(why) => (crate::i18n::t("sysoverview.settings_refused", &[("why", why)]), true),
+                    }));
+                }
+                let notice = match done {
                     Ok(confirmation) => {
                         if let Some(entity) = confirmation.record.as_ref().and_then(|r| r.to_entity().ok()) {
                             writer.record_settings(&host, Some(entity));
@@ -261,7 +271,9 @@ impl SystemOverviewWindow {
                         (!confirmation.applied).then(|| crate::i18n::t("sysoverview.settings_unconfirmed", &[]))
                     }
                     Err(why) => Some(crate::i18n::t("sysoverview.settings_refused", &[("why", &why)])),
-                });
+                };
+                // A name's answer is said beside its field, once.
+                model.set_settings_notice(notice.filter(|_| !naming));
                 dirty.mark();
             },
         );
@@ -367,7 +379,7 @@ impl WindowView for SystemOverviewWindow {
                 self.watch.mark_dirty();
             }
             NAME_SAVE_EVENT => {
-                self.model.save_name(peers, value);
+                self.model.save_name(peers, value, self.watch.flag());
                 self.watch.mark_dirty();
             }
             SHARE_OPEN_EVENT => {

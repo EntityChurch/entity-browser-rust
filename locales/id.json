@@ -954,6 +954,7 @@
   "builds.from_step_unknown": "Keluaran langkah {step} ({input}); tidak ada jalankan yang disimpan di sini yang membuatnya",
   "builds.from_step": "Keluaran langkah {step}, jalankan {run}",
   "builds.files_none": "{host} tidak menyimpan file keluaran ini.",
+  "builds.files_digest_only": "Hanya diterbitkan lewat hash-nya: langkah lain dibangun darinya, dan berkasnya tetap di {host}.",
   "builds.files_empty": "Keluaran ini kosong.",
   "builds.col_path": "Jalur",
   "builds.col_kind": "Jenis",

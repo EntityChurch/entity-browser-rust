@@ -968,6 +968,7 @@
   "builds.from_step_unknown": "הפלט של שלב {step} ({input}); אף הרצה השמורה כאן לא יצרה אותו",
   "builds.from_step": "הפלט של שלב {step}, הרצה {run}",
   "builds.files_none": "{host} אינו מחזיק בקבצים של פלט זה.",
+  "builds.files_digest_only": "פורסם לפי הגיבוב שלו בלבד: שלב אחר נבנה ממנו, והקבצים שלו נשארים אצל {host}.",
   "builds.files_empty": "הפלט הזה ריק.",
   "builds.col_path": "נתיב",
   "builds.col_kind": "סוג",

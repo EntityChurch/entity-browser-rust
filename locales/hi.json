@@ -961,6 +961,7 @@
   "builds.from_step_unknown": "चरण {step} का आउटपुट ({input}); यहाँ रखे किसी रन ने इसे नहीं बनाया",
   "builds.from_step": "चरण {step} का आउटपुट, रन {run}",
   "builds.files_none": "{host} इस आउटपुट की फ़ाइलें नहीं रखता।",
+  "builds.files_digest_only": "केवल इसके हैश से प्रकाशित: एक और चरण इससे बनाया गया, और इसकी फ़ाइलें {host} के पास रहती हैं।",
   "builds.files_empty": "यह आउटपुट खाली है।",
   "builds.col_path": "पथ",
   "builds.col_kind": "प्रकार",

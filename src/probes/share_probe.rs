@@ -72,6 +72,11 @@ pub struct ShareProbeReport {
     /// The same read after the share is withdrawn and the reconcile runs again.
     pub read_status_after: u32,
     pub grants_after: usize,
+    /// How many grants the standing floor is (`share::policy::standing_grants`: the `get` on the peer's alias
+    /// for itself, `B-441`). Revocation leaves exactly these, never an empty entry.
+    pub floor: usize,
+    /// After the withdrawal, does any grant still name the offers prefix? It must not.
+    pub names_offers_after: bool,
     pub notes: Vec<String>,
 }
 
@@ -100,15 +105,18 @@ impl ShareProbeReport {
                 self.grants
             );
         }
-        if self.grants_after != 0 {
+        if self.grants_after != self.floor || self.names_offers_after {
             return format!(
-                "authored and read back ({} grants), but the withdrawal left {} grant(s)",
-                self.grants, self.grants_after
+                "authored and read back ({} grants), but the withdrawal left {} grant(s) (the floor is {}){}",
+                self.grants,
+                self.grants_after,
+                self.floor,
+                if self.names_offers_after { ", still naming the offers prefix" } else { "" }
             );
         }
         format!(
             "authored {} grant(s) naming the offers prefix, read back by dispatch, and the \
-             withdrawal wrote the entry EMPTY",
+             withdrawal wrote the entry down to the standing floor",
             self.grants
         )
     }
@@ -276,19 +284,30 @@ pub async fn run(peers: &Peers, peer_id: &str) -> ShareProbeReport {
         }
     }
 
-    // ── 2. Run the reconcile the frame loop runs — awaited.
+    // ── 2. Run the reconcile the frame loop runs — awaited, until the entry names the share.
     //
-    // Since `B-164` the pass reads the shares BY DISPATCH, not from the Worker
-    // arm's cache mirror, so the first pass is expected to write: there is no
-    // seeding to converge with. The loop stays, and the report still says how
-    // many passes it took — a second pass being needed is now a finding.
+    // Since `B-164` the pass reads the shares BY DISPATCH. Since `B-441` a pass writes the standing floor
+    // (one `get` on the peer's alias for itself) into `default` even with no share, so a pass that runs
+    // before the new share is visible WRITES — the floor alone — and stopping at the first write read that
+    // as the share's grant missing (12-22 (y), the Worker arm). So the loop reads the entry after each pass
+    // and stops when it names the offers prefix; the report says how many passes it took.
     let mut sync = crate::domain::share::ShareSync::new(peers, peer_id);
-    for attempt in 1..=3u32 {
+    let offers = crate::app_paths::offers_prefix(crate::app_paths::APP_ID, peer_id);
+    let names_offers = |e: &Entity| String::from_utf8_lossy(&e.data).contains(offers.trim_end_matches('/'));
+    for attempt in 1..=6u32 {
         let wrote = sync.sync_awaited(peers).await.wrote;
         if !wrote.is_empty() {
             report.notes.push(format!("reconcile pass {attempt} wrote {wrote:?}"));
             report.authored = wrote;
+        }
+        let (_, held) = get_by_dispatch(peers, peer_id, &policy_path).await;
+        if held.as_ref().is_some_and(&names_offers) {
             break;
+        }
+        if !report.authored.is_empty() {
+            report.notes.push(format!("pass {attempt}: the entry does not name the share yet"));
+            crate::adapters::entity::dispatch_handle::delay_ms(250).await;
+            continue;
         }
         report
             .notes
@@ -327,7 +346,7 @@ pub async fn run(peers: &Peers, peer_id: &str) -> ShareProbeReport {
             .push(format!("policy read by DISPATCH: status {status}, no entity"));
     }
 
-    // ── 4. Withdraw, reconcile, read again. Revocation is an EMPTY entry.
+    // ── 4. Withdraw, reconcile, read again. Revocation is the standing floor alone (`B-441`).
     crate::domain::share::withdraw_share(&writer, peer_id, &share_id);
     report.notes.push("withdrew the offer-list share".into());
     for attempt in 1..=3u32 {
@@ -346,6 +365,8 @@ pub async fn run(peers: &Peers, peer_id: &str) -> ShareProbeReport {
     let (status_after, entity_after) = get_by_dispatch(peers, peer_id, &policy_path).await;
     report.read_status_after = status_after;
     report.grants_after = entity_after.as_ref().map(|e| read_grants(e).0).unwrap_or(0);
+    report.floor = entity_sdk_files::share::policy::standing_grants(peer_id).len();
+    report.names_offers_after = entity_after.as_ref().is_some_and(&names_offers);
     report.notes.push(format!(
         "policy read by DISPATCH after withdrawal: status {status_after}, {} grant(s)",
         report.grants_after
@@ -394,7 +415,7 @@ pub fn report_to_json(r: &ShareProbeReport) -> String {
          \"key\":\"{}\",\"authored\":[{}],\"read_status\":{},\"entry_type\":\"{}\",\
          \"grants\":{},\"handlers\":[{}],\"names_offers_prefix\":{},\
          \"names_universal_handler\":{},\"read_status_after\":{},\"grants_after\":{},\
-         \"verdict\":\"{}\",\"notes\":[{}]}}",
+         \"floor\":{},\"names_offers_after\":{},\"verdict\":\"{}\",\"notes\":[{}]}}",
         esc(&r.arm),
         esc(&r.peer_id),
         r.control_status,
@@ -409,6 +430,8 @@ pub fn report_to_json(r: &ShareProbeReport) -> String {
         r.names_universal_handler,
         r.read_status_after,
         r.grants_after,
+        r.floor,
+        r.names_offers_after,
         esc(&r.verdict()),
         strings(&r.notes),
     )
@@ -474,9 +497,12 @@ mod tests {
             grants: 3,
             names_offers_prefix: true,
             grants_after: 3,
+            floor: 1,
             ..Default::default()
         };
         assert!(r.verdict().contains("withdrawal left"), "{}", r.verdict());
+        let still = ShareProbeReport { grants_after: 1, names_offers_after: true, ..r };
+        assert!(still.verdict().contains("still naming the offers prefix"), "{}", still.verdict());
     }
 
     #[test]
@@ -487,11 +513,12 @@ mod tests {
             read_status: 200,
             grants: 3,
             names_offers_prefix: true,
-            grants_after: 0,
+            grants_after: 1,
+            floor: 1,
             ..Default::default()
         };
         let v = r.verdict();
-        assert!(v.contains("read back by dispatch") && v.contains("EMPTY"), "{v}");
+        assert!(v.contains("read back by dispatch") && v.contains("standing floor"), "{v}");
     }
 
     /// The JSON is the contract with `tests/e2e_worker.rs` and nothing checks
@@ -524,6 +551,8 @@ mod tests {
             "\"names_offers_prefix\"",
             "\"names_universal_handler\"",
             "\"grants_after\"",
+            "\"floor\"",
+            "\"names_offers_after\"",
             "\"verdict\"",
             "\"notes\"",
         ] {

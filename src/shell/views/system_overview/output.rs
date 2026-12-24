@@ -126,6 +126,8 @@ pub struct SystemOverviewOutput {
     /// What the last settings change answered, when there is something to say (refused, or B is
     /// restarting to apply it).
     pub settings_notice: Option<String>,
+    /// What the last *Save* of the computer's own name said: *Saving…*, *Saved*, or why not.
+    pub name_notice: Option<(String, bool)>,
     /// The setting asked for and not yet in effect by B's record: its row reads *turning on/off*
     /// and offers no button until it is.
     pub applying: Option<entity_browser_host_settings::Setting>,
@@ -170,6 +172,8 @@ pub struct HereCard {
     pub name_form: Option<crate::shell::views::peer_connections::output::NameForm>,
     /// This peer's id, what *Name…* names.
     pub peer_id: String,
+    /// What the last *Save* of its name said: *Saving…*, *Saved* or *Not saved* (and whether it failed).
+    pub notice: Option<(String, bool)>,
 }
 
 /// The "serve the app from here" row.

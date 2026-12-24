@@ -519,6 +519,11 @@ impl EntityApp {
                     // the known-devices list; the kernel liveness surface deletes
                     // on its own convergence (the read-model needs no app write).
                     self.writers.connections.remove(remote_pid);
+                    // And stop managing it: a computer this page once managed stays on
+                    // `managed_peers` (read every few seconds, its failure shown under Requests)
+                    // until its observation goes, and nothing else removes it while it is gone
+                    // (operator 12-22: a dead desktop's *Couldn't read…* that never went away).
+                    self.writers.backend_auth.forget(remote_pid);
                     // Drop the published route too, or Forget doesn't forget:
                     // the registry row goes while a durable transport profile
                     // keeps telling the ladder how to dial the peer the user

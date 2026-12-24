@@ -961,6 +961,7 @@
   "builds.from_step_unknown": "{step} adımının çıktısı ({input}); burada tutulan hiçbir çalıştırma onu üretmedi",
   "builds.from_step": "{step} adımının çıktısı, çalıştırma {run}",
   "builds.files_none": "{host} bu çıktının dosyalarını tutmuyor.",
+  "builds.files_digest_only": "Yalnızca karmasıyla yayımlandı: başka bir adım bundan derlendi ve dosyaları {host} üzerinde kalıyor.",
   "builds.files_empty": "Bu çıktı boş.",
   "builds.col_path": "Yol",
   "builds.col_kind": "Tür",

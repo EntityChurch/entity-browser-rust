@@ -91,8 +91,9 @@ key was removed.
   you name it yourself, and *Name…* offers that name for you to keep. Every peer
   you connect to may read your name, and nothing else of yours that you have not
   shared. A desktop names itself under *Its name* on its Status card in Peer
-  Network. The name is stored as the peer's alias for itself, at
-  `system/peer/self/alias` in its own tree.
+  Network. Saving either name says *Saving…*, then *Saved*, or why it was not
+  saved, and the name can be changed again the same way. The name is stored as
+  the peer's alias for itself, at `system/peer/self/alias` in its own tree.
 - **Three kinds of name, told apart.** A name you gave is shown alone (*laptop*).
   A name from the site's name registry is shown with a check mark
   (*entitychurch.org ✓*) and comes before the name a peer gives itself, which is
@@ -188,10 +189,30 @@ key was removed.
 
 ### Fixed
 
+- **An older desktop no longer opens data a newer one saved.** A desktop updates
+  by installing another installer over it, so installing an older one again is an
+  ordinary thing to do. The desktop now records the format of its data in its data
+  folder, and a version that finds data saved by a newer one refuses to start, says
+  so, and leaves the data untouched, as the browser already does. The first
+  release that converts the desktop's data will raise that format.
+- **A published build no longer carries the downloaded dependencies of its first
+  step.** A build of several steps publishes every step's record, each naming its
+  output by hash, and the files of its final output only. An output another step
+  was built from is published as its hash alone (the Builds window says so), so a
+  build whose first step vendors its crates no longer publishes them.
+- **Forgetting a computer stops this browser managing it.** A desktop this browser
+  once managed and that no longer runs stayed managed after *Forget…*: it was
+  still dialled every few seconds, and *Requests* kept saying it could not read
+  who is connected to it. *Forget…* now removes it from the computers this
+  browser manages.
 - **`make dist DIST_OS=windows` builds the Windows installer from Linux again.** It had
   stopped at the installer step with *could not find "Win\RestartManager.nsh"*: the build
   image's NSIS is older than the installer template expects. The build now supplies that
-  one file. The installer has not been run on Windows.
+  one file.
+- **The Windows app starts on a Windows that has no Visual C++ runtime.** It installed and
+  then stopped with *VCRUNTIME140_1.dll was not found*; the C runtime is now built into the
+  program. Measured on a clean Windows 11: it installs for the current user with no
+  administrator prompt, the window opens, and another peer can connect to it.
 
 - **Repositories and Builds open on the peer that has something to show.** The
   list of peers says how many repositories each one has, and the ones with

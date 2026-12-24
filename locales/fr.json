@@ -961,6 +961,7 @@
   "builds.from_step_unknown": "La sortie de l’étape {step} ({input}) ; aucune exécution conservée ici ne l’a produite",
   "builds.from_step": "La sortie de l’étape {step}, exécution {run}",
   "builds.files_none": "{host} ne détient pas les fichiers de cette sortie.",
+  "builds.files_digest_only": "Publié par son empreinte seulement : une autre étape a été construite à partir de lui, et ses fichiers restent chez {host}.",
   "builds.files_empty": "Cette sortie est vide.",
   "builds.col_path": "Chemin",
   "builds.col_kind": "Type",

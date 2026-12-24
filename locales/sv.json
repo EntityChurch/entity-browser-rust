@@ -961,6 +961,7 @@
   "builds.from_step_unknown": "Utdata från steg {step} ({input}); ingen körning som sparats här skapade det",
   "builds.from_step": "Utdata från steg {step}, körning {run}",
   "builds.files_none": "{host} har inte filerna för det här resultatet.",
+  "builds.files_digest_only": "Bara publicerad med sin hash: ett annat steg byggdes från den, och dess filer stannar hos {host}.",
   "builds.files_empty": "Det här resultatet är tomt.",
   "builds.col_path": "Sökväg",
   "builds.col_kind": "Typ",

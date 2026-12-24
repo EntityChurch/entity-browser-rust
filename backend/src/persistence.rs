@@ -49,6 +49,60 @@ pub(crate) fn own_state(store: Option<&Path>) -> entity_peer::local_files::OwnSt
     )
 }
 
+/// ⭐ **The format of the desktop's data, and the floor that keeps an older desktop off newer data**
+/// (`B-460`). A desktop updates by installing another installer over this one, so running an OLDER
+/// build against data a newer one converted is ordinary (`memory/desktop-tauri`, rollback exposure):
+/// with no floor it opened that data blind. The browser has the same floor (`profile.newer.*`).
+///
+/// **Raise it** in the release whose desktop converts what it stores, in the same commit as the
+/// conversion; a lower number on disk is an upgrade and is rewritten, a higher one refuses the run.
+/// `1`: 0.12.0, the first desktop release (its files and kept conversations converted once).
+const DATA_FORMAT: u32 = 1;
+
+/// The marker, in the data root: this app's own, beside a store other tools share.
+const FORMAT_FILE: &str = "entity-browser-desktop.format";
+
+/// ⛔ **Run before any peer starts.** `Ok` records this version's format when none, or an older one,
+/// is there; `Err` is a newer desktop's data, or a marker this version cannot read, and nothing has
+/// been opened or changed.
+pub fn check_data_format() -> Result<(), crate::Fatal> {
+    check_data_format_in(folders().root())
+}
+
+fn check_data_format_in(root: &Path) -> Result<(), crate::Fatal> {
+    let file = root.join(FORMAT_FILE);
+    let record = || {
+        if let Err(e) = std::fs::create_dir_all(root).and_then(|()| std::fs::write(&file, format!("{DATA_FORMAT}\n"))) {
+            log::warn!("could not record the data format at {}: {e}", file.display());
+        }
+    };
+    let refuse = |what: String| crate::Fatal {
+        message: format!(
+            "The data in {} was {what}. Nothing has been opened or changed, and your data is safe. \
+             Install the newest version of Entity Browser to continue.",
+            root.display()
+        ),
+    };
+    match std::fs::read_to_string(&file) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            record();
+            Ok(())
+        }
+        Err(e) => Err(crate::Fatal { message: format!("cannot read {}: {e}", file.display()) }),
+        Ok(text) => match text.trim().parse::<u32>() {
+            Ok(found) if found == DATA_FORMAT => Ok(()),
+            Ok(found) if found < DATA_FORMAT => {
+                record();
+                Ok(())
+            }
+            Ok(found) => Err(refuse(format!(
+                "saved by a newer version of Entity Browser (data format {found}; this version reads up to {DATA_FORMAT})"
+            ))),
+            Err(_) => Err(refuse(format!("marked with a data format this version cannot read ({})", file.display()))),
+        },
+    }
+}
+
 fn legacy_backend_peers_dir() -> PathBuf {
     folders().root().join("backend-peers")
 }
@@ -511,6 +565,31 @@ mod tests {
     use super::*;
 
     static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    /// `B-460`: no marker or an older one is recorded and runs; a newer or unreadable one refuses and
+    /// leaves the marker as it was. Falsify: the `found > DATA_FORMAT` arm returning `Ok` ⇒ RED.
+    #[test]
+    fn an_older_desktop_refuses_data_a_newer_one_saved() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("entity");
+        let file = root.join(super::FORMAT_FILE);
+
+        assert!(super::check_data_format_in(&root).is_ok(), "first run");
+        assert_eq!(std::fs::read_to_string(&file).unwrap().trim(), super::DATA_FORMAT.to_string());
+
+        std::fs::write(&file, "0\n").unwrap();
+        assert!(super::check_data_format_in(&root).is_ok(), "an upgrade");
+        assert_eq!(std::fs::read_to_string(&file).unwrap().trim(), super::DATA_FORMAT.to_string());
+
+        let newer = (super::DATA_FORMAT + 1).to_string();
+        std::fs::write(&file, &newer).unwrap();
+        let fatal = super::check_data_format_in(&root).expect_err("newer data refuses the run");
+        assert!(fatal.message.contains("newer version") && fatal.message.contains("Nothing has been opened"), "{}", fatal.message);
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), newer, "the marker is left as it was");
+
+        std::fs::write(&file, "not a number").unwrap();
+        assert!(super::check_data_format_in(&root).is_err(), "an unreadable marker refuses too");
+    }
 
     /// ⛔ L-10: B's keys, stores and the legacy key folders are its declared state; the share beside
     /// them is not. Falsify: declare `folders().root()` (red: the share is inside it, so it would

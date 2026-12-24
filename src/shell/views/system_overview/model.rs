@@ -71,6 +71,8 @@ struct Inner {
     settings_host: Option<String>,
     /// What the last settings change answered, when it was refused or B is restarting for it.
     settings_notice: Option<String>,
+    /// What the last *Save* of the computer's own name said, beside that field (and whether it failed).
+    name_notice: Option<(String, bool)>,
     /// ⭐ **The setting asked for and not yet shown in effect by B's record**: its row says so at
     /// once and offers no second press (operator's desktop, 12-13: a row that did not move read as
     /// a dead button, and the second press restarted B again).
@@ -294,6 +296,7 @@ impl SystemOverviewModel {
             tauri: is_tauri_runtime() && local,
             app_server,
             settings_notice: inner.settings_notice.clone(),
+            name_notice: inner.name_notice.clone(),
             applying: inner.applying.clone(),
             log_open: inner.log_open,
             my_peers,
@@ -316,6 +319,7 @@ impl SystemOverviewModel {
                     _ => None,
                 },
                 peer_id: here_id.clone(),
+                notice: inner.act_notice.clone().filter(|_| here_selected),
             },
             map,
             map_narrow,
@@ -346,11 +350,11 @@ impl SystemOverviewModel {
     }
 
     /// Save the name the form collected (`"{peer}\x1f{name}"`), by Connections' rule (`save_name_step`).
-    pub fn save_name(&self, peers: &Peers, value: &str) {
+    pub fn save_name(&self, peers: &Peers, value: &str, dirty: crate::adapters::entity::window_watch::DirtyFlag) {
         use crate::shell::views::peer_connections::model::{save_name_step, NameStep};
         let Some((peer, name)) = value.split_once('\u{1f}') else { return };
         if peer == peers.system_peer_id() {
-            return self.name_self(peers, name);
+            return self.name_self(peers, name, dirty);
         }
         let mut inner = self.inner.lock().unwrap();
         let then_share = matches!(&inner.panel, Some(PanelForm::Name { peer: p, then_share: true, .. }) if p == peer);
@@ -375,7 +379,10 @@ impl SystemOverviewModel {
 
     /// ⭐ **This peer names itself** (`B-441`): its alias for itself at `/{me}/system/peer/self/alias`, which the peers
     /// that can read it show beside its key. An empty name is refused in the form, as Connections'.
-    fn name_self(&self, peers: &Peers, name: &str) {
+    /// ⛔ **Said, both ways** (operator 12-22: *"hit save. Did it work?"*): *Saving…*, then *Saved* or
+    /// *Not saved*, in the card the form was in (`act_notice`).
+    fn name_self(&self, peers: &Peers, name: &str, dirty: crate::adapters::entity::window_watch::DirtyFlag) {
+        use entity_sdk_port::write::Rewrite;
         let mut inner = self.inner.lock().unwrap();
         if name.trim().is_empty() {
             if let Some(PanelForm::Name { refused, .. }) = inner.panel.as_mut() {
@@ -384,13 +391,26 @@ impl SystemOverviewModel {
             return;
         }
         inner.panel = None;
-        drop(inner);
         let me = peers.system_peer_id().to_string();
-        let Some(writer) = crate::adapters::connectivity::self_names::own_writer(peers) else { return };
+        let Some(writer) = crate::adapters::connectivity::self_names::own_writer(peers) else {
+            inner.act_notice = Some((crate::i18n::t("statusbar.not_saved", &[]), true));
+            return;
+        };
+        inner.act_notice = Some((crate::i18n::t("save.saving", &[]), false));
+        drop(inner);
         let (name, now) = (name.trim().to_string(), crate::base::clock::now_ms() as u64);
+        let inner = self.inner.clone();
         crate::shell::windowing::act::act(
             async move { entity_sdk_feed::profile::name_self(writer, &me, &name, now).await },
-            |r| tracing::info!(written = ?r, "this peer named itself"),
+            move |r| {
+                tracing::info!(written = ?r, "this peer named itself");
+                let said = match r {
+                    Rewrite::Wrote | Rewrite::Sent | Rewrite::Left => (crate::i18n::t("statusbar.saved", &[]), false),
+                    _ => (crate::i18n::t("statusbar.not_saved", &[]), true),
+                };
+                inner.lock().unwrap().act_notice = Some(said);
+                dirty.mark();
+            },
         );
     }
 
@@ -493,6 +513,11 @@ impl SystemOverviewModel {
     /// What a settings change answered, shown under the settings until the next one.
     pub fn set_settings_notice(&self, notice: Option<String>) {
         self.inner.lock().unwrap().settings_notice = notice;
+    }
+
+    /// What the computer's own-name field says under it (`Setting::Name`).
+    pub fn set_name_notice(&self, notice: Option<(String, bool)>) {
+        self.inner.lock().unwrap().name_notice = notice;
     }
 
     /// A setting was asked for: its row shows it being applied until B's record shows it, or the
@@ -1235,12 +1260,14 @@ mod tests {
         model.open_name(&me);
         let form = model.render_output(&peers, &dials).here.name_form.expect("the form is open on *You*");
         assert!(form.own && form.current.is_empty());
-        model.save_name(&peers, &format!("{me}\u{1f}  "));
+        let watch = crate::adapters::entity::window_watch::WindowWatch::new();
+        model.save_name(&peers, &format!("{me}\u{1f}  "), watch.flag());
         assert!(model.render_output(&peers, &dials).here.name_form.expect("still open").refused, "an empty name is refused");
 
-        model.save_name(&peers, &format!("{me}\u{1f}laptop"));
+        model.save_name(&peers, &format!("{me}\u{1f}laptop"), watch.flag());
         let out = model.render_output(&peers, &dials);
         assert!(out.here.name_form.is_none(), "saved: the form closes");
+        assert_eq!(out.here.notice, Some((crate::i18n::t("statusbar.saved", &[]), false)), "and says it saved");
         assert_eq!(out.here.self_name.as_deref(), Some("laptop"));
         assert_eq!(crate::adapters::connectivity::connections::read_name(&peers, &me), None, "a self-name is not a name kept for a peer");
     }

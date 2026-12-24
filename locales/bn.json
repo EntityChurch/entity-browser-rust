@@ -961,6 +961,7 @@
   "builds.from_step_unknown": "ধাপ {step}-এর আউটপুট ({input}); এখানে রাখা কোনো রান এটি তৈরি করেনি",
   "builds.from_step": "ধাপ {step}-এর আউটপুট, রান {run}",
   "builds.files_none": "{host} এই আউটপুটের ফাইলগুলি রাখে না।",
+  "builds.files_digest_only": "শুধু এর হ্যাশ দিয়ে প্রকাশিত: আরেকটি ধাপ এটি থেকে তৈরি হয়েছে, এবং এর ফাইলগুলো {host}-এর কাছে থাকে।",
   "builds.files_empty": "এই আউটপুট খালি।",
   "builds.col_path": "পাথ",
   "builds.col_kind": "ধরন",

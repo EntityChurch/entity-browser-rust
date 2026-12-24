@@ -929,6 +929,12 @@ fn open_published(p: &Published, host: &str, at: String, state: &Rc<RefCell<Stat
     }
 }
 
+/// ⭐ **Another run in the list took `made` as an input**: an intermediate output, which a publication
+/// carries by its hash only (meta `-22-u` MB-22u-2), so its files not being served is that, not a fault.
+pub fn taken_by_another(runs: &[RunRow], made: &Hash) -> bool {
+    runs.iter().any(|row| row.run.inputs.values().any(|h| h == made))
+}
+
 /// The name a saved file takes: its own, or the output's for an output that is one file.
 pub fn saved_name(output: &str, rel: &str) -> String {
     rel.rsplit('/').next().filter(|n| !n.is_empty()).unwrap_or(output).to_string()
@@ -1576,6 +1582,20 @@ mod tests {
         assert_eq!(step_of("greeting/build", &repos), None, "a group no repository is");
     }
 
+    /// An output another run took is the publication's digest-only kind; one nobody took is final.
+    #[test]
+    fn an_output_another_run_takes_is_an_intermediate() {
+        let (deps, app) = (Hash::compute("test", b"deps out"), Hash::compute("test", b"app out"));
+        let mut fetch = run_row("fetch", "ended", 1);
+        fetch.run.outputs.insert("out".into(), deps);
+        let mut build = run_row("app", "ended", 2);
+        build.run.inputs.insert("deps".into(), deps);
+        build.run.outputs.insert("out".into(), app);
+        let runs = vec![fetch, build];
+        assert!(taken_by_another(&runs, &deps), "`deps`' output is `app`'s input");
+        assert!(!taken_by_another(&runs, &app), "the AppImage is the final output");
+    }
+
     fn run_row(at: &str, state: &str, started_at: u64) -> RunRow {
         use entity_sdk_workload::records::{Isolation, Resources, Run};
         let run = Run {
@@ -1826,7 +1846,7 @@ mod tests {
             let planned = entity_sdk_builds_handler::publish::Publication {
                 keyed: BTreeMap::from([(run_key.clone(), run.clone()), (record_key.clone(), record.clone())]),
                 by_hash: by_hash.clone(),
-                groups: vec![entity_sdk_builds_handler::publish::Group { h: h.into(), runs: 1, outputs: 1, records: 1 }],
+                groups: vec![entity_sdk_builds_handler::publish::Group { h: h.into(), runs: 1, outputs: 1, digest_only: 0, records: 1 }],
             };
             let mut root = RootProjector::new(kp).unwrap().with_published_at(Some(3_000));
             BuildsAxis { publication: Some(&planned) }.project(&out, &peer, "", &mut root).expect("the axis projects");

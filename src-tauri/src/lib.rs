@@ -577,6 +577,12 @@ pub fn run() {
             #[cfg(unix)]
             stop_on_signal(app.handle().clone());
 
+            // ⛔ `B-460`: before any peer starts, an older desktop refuses data a newer one saved.
+            if let Err(fatal) = persistence::check_data_format() {
+                refuse_the_run(app.handle(), &fatal);
+                return Ok(());
+            }
+
             // Report the shared store from HERE, not from `load_all_peers`.
             //
             // `.manage({ … })` is an argument expression evaluated while the

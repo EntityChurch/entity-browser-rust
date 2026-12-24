@@ -954,6 +954,7 @@
   "builds.from_step_unknown": "ステップ {step} の出力({input})。ここに保存されたどの実行も作っていません",
   "builds.from_step": "ステップ {step} の出力(実行 {run})",
   "builds.files_none": "{host} はこの出力のファイルを保持していません。",
+  "builds.files_digest_only": "ハッシュだけが公開されています。別のステップがこれを元にビルドされ、ファイルは {host} に残ります。",
   "builds.files_empty": "この出力は空です。",
   "builds.col_path": "パス",
   "builds.col_kind": "種類",

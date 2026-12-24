@@ -428,7 +428,7 @@ fn render_status_card(
         add_row(&card, &crate::i18n::t("sysoverview.shared_folder", &[]), path, Some(path), None);
     }
     if let Some(current) = &b.own_name {
-        render_own_name(&card, &b.peer_id, current, ctx);
+        render_own_name(&card, &b.peer_id, current, output.name_notice.as_ref(), ctx);
     }
     util::append(parent, &card);
 }
@@ -437,7 +437,7 @@ fn render_status_card(
 /// applies by writing its own feed profile, so every peer that connects shows the name beside its key.
 /// Inline, as the other settings are; the picked peer's *Name…* is the person's own name for it, and
 /// stays a different act.
-fn render_own_name(card: &Element, peer: &str, current: &str, ctx: &DomCtx) {
+fn render_own_name(card: &Element, peer: &str, current: &str, notice: Option<&(String, bool)>, ctx: &DomCtx) {
     let wrap = util::create_element("div");
     wrap.set_attribute("data-field", "own-name").ok();
     let field_id = format!("own_name:{peer}");
@@ -466,6 +466,11 @@ fn render_own_name(card: &Element, peer: &str, current: &str, ctx: &DomCtx) {
     row.set_attribute("style", theme::BTN_ROW).ok();
     util::append(&row, &save);
     util::append(&wrap, &row);
+    if let Some((said, failed)) = notice {
+        let el = if *failed { components::error(said) } else { components::success(said) };
+        el.set_attribute("data-field", "own-name-notice").ok();
+        util::append(&wrap, &el);
+    }
     util::append(card, &wrap);
 }
 
@@ -1059,6 +1064,11 @@ fn render_self_name(parent: &Element, here: &crate::shell::views::system_overvie
         None => crate::i18n::t("mypeers.self_unnamed", &[("id", &short)]),
     };
     util::append(&wrap, &components::hint_line(&line));
+    if let Some((said, failed)) = &here.notice {
+        let el = if *failed { components::error(said) } else { components::success(said) };
+        el.set_attribute("data-field", "self-name-notice").ok();
+        util::append(&wrap, &el);
+    }
     if let Some(form) = &here.name_form {
         let panel = components::card(&crate::i18n::t("mypeers.self_name_title", &[]));
         pc::name_form_body(&panel, form, ctx.window_id, ctx, so::NAME_SAVE_EVENT, so::PANEL_CLOSE_EVENT);

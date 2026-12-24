@@ -961,6 +961,7 @@
   "builds.from_step_unknown": "Vaiheen {step} tuotos ({input}); mikään täällä säilytetty ajo ei tuottanut sitä",
   "builds.from_step": "Vaiheen {step} tuotos, ajo {run}",
   "builds.files_none": "{host} ei säilytä tämän tulosteen tiedostoja.",
+  "builds.files_digest_only": "Julkaistu vain tiivisteenään: toinen vaihe koottiin siitä, ja sen tiedostot jäävät {host}-koneelle.",
   "builds.files_empty": "Tämä tuloste on tyhjä.",
   "builds.col_path": "Polku",
   "builds.col_kind": "Tyyppi",

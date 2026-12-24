@@ -968,6 +968,7 @@
   "builds.from_step_unknown": "Результат шага {step} ({input}); ни один хранящийся здесь запуск его не создал",
   "builds.from_step": "Результат шага {step}, запуск {run}",
   "builds.files_none": "{host} не хранит файлы этого результата.",
+  "builds.files_digest_only": "Опубликован только своим хешем: из него собран другой шаг, а его файлы остаются у {host}.",
   "builds.files_empty": "Этот результат пуст.",
   "builds.col_path": "Путь",
   "builds.col_kind": "Тип",

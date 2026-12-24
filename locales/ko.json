@@ -954,6 +954,7 @@
   "builds.from_step_unknown": "단계 {step}의 출력({input}). 여기 보관된 어떤 실행도 만들지 않았습니다",
   "builds.from_step": "단계 {step}의 출력, 실행 {run}",
   "builds.files_none": "{host}에 이 출력의 파일이 없습니다.",
+  "builds.files_digest_only": "해시로만 게시되었습니다. 다른 단계가 이것으로 빌드되었고, 파일은 {host}에 남아 있습니다.",
   "builds.files_empty": "이 출력은 비어 있습니다.",
   "builds.col_path": "경로",
   "builds.col_kind": "종류",

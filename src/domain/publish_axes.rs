@@ -689,11 +689,11 @@ impl PublishAxis for BuildsAxis<'_> {
             root.put_only(entity);
         }
         let mut line = format!(
-            "builds: {} run(s), {} output(s), {} record(s), {} bodies by hash → {peer_id}/app/builds/",
+            "builds: {} run(s), {} output(s) ({} another step took, by hash only), {} record(s), {} bodies by hash → {peer_id}/app/builds/",
             p.groups.iter().map(|g| g.runs).sum::<usize>(),
             p.groups.iter().map(|g| g.outputs).sum::<usize>(),
-            p.groups.iter().map(|g| g.records).sum::<usize>(),
-            p.by_hash.len()
+            p.groups.iter().map(|g| g.digest_only).sum::<usize>(),
+            p.groups.iter().map(|g| g.records).sum::<usize>(), p.by_hash.len()
         );
         for g in &p.groups {
             line.push_str(&format!("\n  builds: {} — {} run(s)", g.h, g.runs));
@@ -910,7 +910,7 @@ mod tests {
         entity_sdk_builds_handler::publish::Publication {
             keyed,
             by_hash: vec![body],
-            groups: vec![entity_sdk_builds_handler::publish::Group { h: "00aa".into(), runs: 1, outputs: 1, records: 1 }],
+            groups: vec![entity_sdk_builds_handler::publish::Group { h: "00aa".into(), runs: 1, outputs: 1, digest_only: 0, records: 1 }],
         }
     }
 

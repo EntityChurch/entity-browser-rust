@@ -187,7 +187,7 @@ pub fn keep_and_plan(
             .await
             .map_err(|e| format!("the builds: {e}"))?;
         for (g, b) in builds.groups.iter().zip(builds_named.iter()) {
-            report.push(format!("builds of {b}: {} run(s), {} output(s), {} record(s)", g.runs, g.outputs, g.records));
+            report.push(format!("builds of {b}: {} run(s), {} output(s) ({} by hash only), {} record(s)", g.runs, g.outputs, g.digest_only, g.records));
         }
         Ok(Kept { publication, builds, report })
     })

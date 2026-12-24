@@ -968,6 +968,7 @@
   "builds.from_step_unknown": "Wynik kroku {step} ({input}); żaden przechowywany tu przebieg go nie utworzył",
   "builds.from_step": "Wynik kroku {step}, przebieg {run}",
   "builds.files_none": "{host} nie przechowuje plików tego wyniku.",
+  "builds.files_digest_only": "Opublikowano tylko jego skrót: z tego wyniku zbudowano kolejny krok, a jego pliki zostają na {host}.",
   "builds.files_empty": "Ten wynik jest pusty.",
   "builds.col_path": "Ścieżka",
   "builds.col_kind": "Rodzaj",

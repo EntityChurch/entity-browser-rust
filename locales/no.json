@@ -961,6 +961,7 @@
   "builds.from_step_unknown": "Utdata fra steg {step} ({input}); ingen kjøring lagret her laget det",
   "builds.from_step": "Utdata fra steg {step}, kjøring {run}",
   "builds.files_none": "{host} har ikke filene til dette resultatet.",
+  "builds.files_digest_only": "Bare publisert med sin hash: et annet trinn ble bygget fra det, og filene blir værende hos {host}.",
   "builds.files_empty": "Dette resultatet er tomt.",
   "builds.col_path": "Sti",
   "builds.col_kind": "Type",

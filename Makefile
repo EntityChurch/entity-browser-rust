@@ -4133,6 +4133,10 @@ endif
 # *could not find "Win\RestartManager.nsh"* after the compile succeeded (12-22 (y); `B-451`). Tauri runs
 # `makensis` from PATH and strips NSISDIR, so a cross build puts `tools/nsis/makensis` first on PATH: the image's
 # makensis with NSIS 3.11's header as an include path. Only when cross-building, only while the image lacks it.
+# `STATIC_VCRUNTIME=true` on the `cargo tauri build` below: `tauri-build`'s `msvc` arm links the C runtime
+# statically only when it is set, and without it the `.exe` imports `VCRUNTIME140{,_1}.dll`, which a clean
+# Windows 11 does not have — the installer installed and the app did not start (meta `-22-m`, measured on
+# Windows 11 26H2; fixed and re-measured `-22-n`; `B-451`). Inert for the Linux targets (`gnu`).
 DIST_NSIS_PREP := $(if $(DIST_CROSS),{ [ -e /usr/share/nsis/Include/Win/RestartManager.nsh ] || export PATH=$$PWD/../tools/nsis:$$PATH; } &&,)
 
 # cargo puts a cross build under target/<triple>/, a host build directly under
@@ -4240,7 +4244,7 @@ dist: dist-preflight $(DIST_IMAGE_DEP)
 	$(check_native_toolchain)
 	@echo "==> dist $(DIST_NAME) $(DIST_VERSION) — $(DIST_OS)/$(DIST_ARCH) [$(DIST_BUNDLES)]$(if $(DIST_TARGET), cross → $(DIST_TARGET),)$(if $(NATIVE), (native runner),)"
 	$(call DIST_RUN,$(WASM_RELEASE_CMD))
-	$(call DIST_RUN,touch src-tauri/src/lib.rs && cd src-tauri && $(DIST_NSIS_PREP) APPIMAGE_EXTRACT_AND_RUN=1 NO_STRIP=1 XWIN_ACCEPT_LICENSE=$(XWIN_ACCEPT_LICENSE) cargo tauri build $(DIST_CROSS) --bundles $(DIST_BUNDLES))
+	$(call DIST_RUN,touch src-tauri/src/lib.rs && cd src-tauri && $(DIST_NSIS_PREP) APPIMAGE_EXTRACT_AND_RUN=1 NO_STRIP=1 XWIN_ACCEPT_LICENSE=$(XWIN_ACCEPT_LICENSE) STATIC_VCRUNTIME=true cargo tauri build $(DIST_CROSS) --bundles $(DIST_BUNDLES))
 	$(if $(filter appimage,$(subst $(comma), ,$(DIST_BUNDLES))),$(call DIST_RUN,./tools/appimage-repack.sh $(DIST_BUNDLE_ROOT) $(DIST_VERSION)))
 	@./tools/dist-stage.sh "$(DIST_NAME)" "$(DIST_VERSION)" "$(DIST_OS)" "$(DIST_ARCH)" "$(DIST_BUNDLE_ROOT)" "$(ARTIFACTS)"
 

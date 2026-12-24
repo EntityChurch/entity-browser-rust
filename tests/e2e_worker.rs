@@ -1399,12 +1399,15 @@ async fn capture_log(client: &Client) -> Result<Vec<String>, Box<dyn std::error:
         .collect())
 }
 
-/// Read the most recent `system/query count → N` integer from the
-/// (shared) event-log `<pre>`s. The request line is
-/// `→ system/query count` (no trailing number); only the result line
-/// has ` → <digits>`, so the regex is unambiguous. Returns -1 if no
-/// result line is present. Used by the Phase 13.5 peer-scoping gate.
-async fn read_last_query_count(client: &Client) -> Result<i64, Box<dyn std::error::Error>> {
+/// Read every `system/query count → N` result line in the (shared)
+/// event-log `<pre>`s: how many there are, and the most recent one's
+/// integer (-1 if none). The request line is `→ system/query count`
+/// (no trailing number); only the result line has ` → <digits>`, so the
+/// regex is unambiguous. The line does not name its peer, so a caller
+/// must take the count BEFORE its click and wait for a new line
+/// ([`await_new_query_count`]) — reading "the last line" after a fixed
+/// sleep reads Phase 9's primary count whenever this one is late (B-453).
+async fn read_query_counts(client: &Client) -> Result<(i64, i64), Box<dyn std::error::Error>> {
     let v = client
         .execute(
             r#"
@@ -1418,14 +1421,37 @@ async fn read_last_query_count(client: &Client) -> Result<i64, Box<dyn std::erro
                 for (const p of pres) txt += p.textContent + '\n';
             }
             const re = /system\/query count → (\d+)/g;
-            let m, last = null;
-            while ((m = re.exec(txt)) !== null) last = m[1];
-            return last === null ? -1 : parseInt(last, 10);
+            let m, last = null, n = 0;
+            while ((m = re.exec(txt)) !== null) { last = m[1]; n += 1; }
+            return [n, last === null ? -1 : parseInt(last, 10)];
             "#,
             vec![],
         )
         .await?;
-    Ok(v.as_i64().unwrap_or(-1))
+    let n = v.get(0).and_then(|x| x.as_i64()).unwrap_or(0);
+    let last = v.get(1).and_then(|x| x.as_i64()).unwrap_or(-1);
+    Ok((n, last))
+}
+
+/// Wait (up to `budget`) for a `system/query count → N` line beyond the
+/// `before` already on the page, and return the newest one's N; -1 if
+/// none arrived in time.
+async fn await_new_query_count(
+    client: &Client,
+    before: i64,
+    budget: Duration,
+) -> Result<i64, Box<dyn std::error::Error>> {
+    let start = std::time::Instant::now();
+    loop {
+        let (n, last) = read_query_counts(client).await?;
+        if n > before {
+            return Ok(last);
+        }
+        if start.elapsed() >= budget {
+            return Ok(-1);
+        }
+        sleep(Duration::from_millis(150)).await;
+    }
 }
 
 // =========================================================================
@@ -9347,6 +9373,7 @@ async fn worker_boots_and_opens_all_windows() -> Result<(), Box<dyn std::error::
     );
 
     // Click Count in the non-primary Query Console.
+    let (counts_before_np, _) = read_query_counts(&client).await?;
     let npq_count_click = client
         .execute(
             &format!(
@@ -9369,12 +9396,12 @@ async fn worker_boots_and_opens_all_windows() -> Result<(), Box<dyn std::error::
         npq_count_click.as_bool().unwrap_or(false),
         "Could not click Count in the non-primary Query Console."
     );
-    sleep(Duration::from_millis(900)).await;
-    let np_count = read_last_query_count(&client).await?;
+    let np_count = await_new_query_count(&client, counts_before_np, Duration::from_secs(10)).await?;
     println!("  np count:              {np_count}");
 
     // Click Count in the primary-bound Query Console (the Phase-2 one;
     // its badge does NOT contain the non-primary short_pid).
+    let (counts_before_primary, _) = read_query_counts(&client).await?;
     let pq_count_click = client
         .execute(
             &format!(
@@ -9403,14 +9430,15 @@ async fn worker_boots_and_opens_all_windows() -> Result<(), Box<dyn std::error::
         pq_count_click.as_bool().unwrap_or(false),
         "Could not click Count in the primary-bound Query Console."
     );
-    sleep(Duration::from_millis(900)).await;
-    let primary_count = read_last_query_count(&client).await?;
+    let primary_count =
+        await_new_query_count(&client, counts_before_primary, Duration::from_secs(10)).await?;
     println!("  primary count:         {primary_count}");
 
     assert!(
         np_count >= 0 && primary_count >= 0,
-        "Could not parse a `system/query count → N` result line for one \
-         or both Query Consoles (np={np_count}, primary={primary_count}). \
+        "No new `system/query count → N` result line within 10 s of a \
+         Count click, for one or both Query Consoles (np={np_count}, \
+         primary={primary_count}; -1 is the one that never answered). \
          The worker count pipeline may be broken."
     );
     assert!(
@@ -24685,11 +24713,40 @@ async fn the_recovery_console_resets_the_program_and_keeps_the_tree(
         |v| v.as_bool().unwrap_or(false),
     )
     .await?;
+    // When it is not controlled, say what the registration was doing: B-452
+    // fails this 2 runs in 5 and no red has yet said whether `load` (which the
+    // app registers on) fired, or which state the worker stuck in.
+    let sw_state = if controlled.as_bool().unwrap_or(false) {
+        serde_json::Value::Null
+    } else {
+        client
+            .execute_async(
+                r#"
+                const cb = arguments[arguments.length - 1];
+                (async () => {
+                    const st = (w) => w ? w.state : null;
+                    let regs = [];
+                    try {
+                        regs = (await navigator.serviceWorker.getRegistrations()).map((r) => ({
+                            scope: r.scope,
+                            installing: st(r.installing),
+                            waiting: st(r.waiting),
+                            active: st(r.active),
+                        }));
+                    } catch (e) { regs = String(e); }
+                    cb({ readyState: document.readyState, regs });
+                })();
+                "#,
+                vec![],
+            )
+            .await
+            .unwrap_or(serde_json::Value::Null)
+    };
     assert!(
         controlled.as_bool().unwrap_or(false),
         "VACUOUS STAGING: no service worker took control of the staged app at {app_url}. \
          The reset below would then have nothing to remove and this gate would pass on a \
-         technicality. A secure context is required; `localhost` is one."
+         technicality. A secure context is required; `localhost` is one. State: {sw_state}"
     );
 
     let (sw_before, caches_before, dbs_before, ls_before) = origin_contents(&client).await?;
@@ -40262,15 +40319,22 @@ async fn share_probe_scenario(
     );
 
     // 5: ⛔⛔ **REVOCATION IS THE HALF THAT FAILS SILENTLY.** A key whose last
-    // share went must be written EMPTY; if the pass skipped it, the old entry
-    // would still grant access to a thing that is no longer shared — and every
-    // assertion above would still pass.
+    // share went must be written down to the STANDING FLOOR (`B-441`: one `get`
+    // on the peer's alias for itself, never an empty entry); if the pass skipped
+    // it, the old entry would still grant access to a thing that is no longer
+    // shared — and every assertion above would still pass.
     assert_eq!(
         r["grants_after"].as_u64(),
-        Some(0),
-        "[{label}] after withdrawing the share, the policy entry still carries \
-         grants. An empty grants array IS the revocation; a stale entry is a \
+        r["floor"].as_u64(),
+        "[{label}] after withdrawing the share, the policy entry carries more than \
+         the standing floor. The floor IS the revocation; anything else is a \
          standing grant over something the person stopped sharing: {text}"
+    );
+    assert_eq!(
+        r["names_offers_after"].as_bool(),
+        Some(false),
+        "[{label}] after withdrawing the share, the policy entry still names the \
+         offers prefix: {text}"
     );
 
     client.close().await.ok();

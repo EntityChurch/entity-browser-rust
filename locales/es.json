@@ -961,6 +961,7 @@
   "builds.from_step_unknown": "La salida del paso {step} ({input}); ninguna ejecución guardada aquí la produjo",
   "builds.from_step": "La salida del paso {step}, ejecución {run}",
   "builds.files_none": "{host} no guarda los archivos de esta salida.",
+  "builds.files_digest_only": "Publicado solo por su hash: otro paso se construyó a partir de él, y sus archivos se quedan en {host}.",
   "builds.files_empty": "Esta salida está vacía.",
   "builds.col_path": "Ruta",
   "builds.col_kind": "Tipo",

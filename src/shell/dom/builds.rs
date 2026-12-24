@@ -333,7 +333,12 @@ fn opened(ctx: &DomCtx, state: &State, open: &OpenRun, host: &str) -> Element {
     for (n, h) in &r.outputs {
         util::append(&card, &components::subheading(&t("builds.output", &[("name", n), ("output", &short(h))])));
         let read = open.files.get(n).cloned().unwrap_or(Load::Loading);
-        files(ctx, &card, open, &read, n, host);
+        // A publication carries an output another step took by its hash only (meta `-22-u`).
+        let intermediate = match &state.runs {
+            Load::Ready(rows) => crate::shell::views::builds::taken_by_another(rows, h),
+            _ => false,
+        };
+        files(ctx, &card, open, &read, n, host, intermediate);
     }
 
     // Model-held (`State::details_open`), so it holds under a teardown (`?morph=0`) too. The window
@@ -487,12 +492,15 @@ fn text_box(read: &Load<Text>, host: &str, empty: &str) -> Element {
 
 /// The files one output holds, as a table: each path, what it is, and for a file *Show* and *Save*
 /// (S7). The whole output when it is one file or link. The file shown is drawn under the table.
-fn files(ctx: &DomCtx, card: &Element, open: &OpenRun, read: &Load<Files>, output: &str, host: &str) {
+fn files(ctx: &DomCtx, card: &Element, open: &OpenRun, read: &Load<Files>, output: &str, host: &str, intermediate: bool) {
     let entries = match read {
         Load::Loading => return util::append(card, &components::loading(&t("status.loading", &[]))),
         Load::Refused => return util::append(card, &components::error(&t("builds.refused", &[("host", host)]))),
         Load::Failed(why) => {
             return util::append(card, &components::error(&t("builds.unreadable", &[("host", host), ("why", why)])))
+        }
+        Load::Ready(None) if intermediate => {
+            return util::append(card, &components::empty(&t("builds.files_digest_only", &[("host", host)])))
         }
         Load::Ready(None) => return util::append(card, &components::empty(&t("builds.files_none", &[("host", host)]))),
         Load::Ready(Some(e)) if e.is_empty() => return util::append(card, &components::empty(&t("builds.files_empty", &[]))),

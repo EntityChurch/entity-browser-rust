@@ -954,6 +954,7 @@
   "builds.from_step_unknown": "ผลลัพธ์ของขั้นตอน {step} ({input}); ไม่มีการรันที่เก็บไว้ที่นี่สร้างมันขึ้น",
   "builds.from_step": "ผลลัพธ์ของขั้นตอน {step} การรัน {run}",
   "builds.files_none": "{host} ไม่ได้เก็บไฟล์ของผลลัพธ์นี้",
+  "builds.files_digest_only": "เผยแพร่เพียงแฮชเท่านั้น: มีอีกขั้นตอนหนึ่งสร้างจากสิ่งนี้ และไฟล์ยังอยู่ที่ {host}",
   "builds.files_empty": "ผลลัพธ์นี้ว่างเปล่า",
   "builds.col_path": "เส้นทาง",
   "builds.col_kind": "ชนิด",

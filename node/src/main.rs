@@ -104,6 +104,10 @@ fn main() -> ExitCode {
 
 async fn run() -> ExitCode {
     log::info!("entity-browser-node {} starting", env!("CARGO_PKG_VERSION"));
+    // ⛔ `B-460`: before anything is read or started, an older desktop refuses data a newer one saved.
+    if let Err(fatal) = persistence::check_data_format() {
+        return refuse(&fatal);
+    }
     let backend = Backend::load();
 
     let unmanaged = persistence::count_unmanaged_identities();
