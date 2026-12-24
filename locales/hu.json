@@ -961,7 +961,7 @@
   "builds.from_step_unknown": "A(z) {step} lépés kimenete ({input}); egyetlen itt őrzött futás sem állította elő",
   "builds.from_step": "A(z) {step} lépés kimenete, {run} futás",
   "builds.files_none": "{host} nem tárolja ennek a kimenetnek a fájljait.",
-  "builds.files_digest_only": "Csak a hash-ével közzétéve: egy másik lépés ebből épült, és a fájljai a(z) {host} gépen maradnak.",
+  "builds.files_digest_only": "Csak a hashével közzétéve: a build nem szállítja, ezért a fájljai a(z) {host} gépen maradnak.",
   "builds.files_empty": "Ez a kimenet üres.",
   "builds.col_path": "Útvonal",
   "builds.col_kind": "Fajta",

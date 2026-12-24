@@ -961,7 +961,7 @@
   "builds.from_step_unknown": "A saída do passo {step} ({input}); nenhuma execução guardada aqui a produziu",
   "builds.from_step": "A saída do passo {step}, execução {run}",
   "builds.files_none": "{host} não guarda os arquivos desta saída.",
-  "builds.files_digest_only": "Publicado apenas pelo seu hash: outra etapa foi construída a partir dele, e os seus arquivos ficam em {host}.",
+  "builds.files_digest_only": "Publicado apenas pelo seu hash: a compilação não o entrega, então os arquivos ficam com {host}.",
   "builds.files_empty": "Esta saída está vazia.",
   "builds.col_path": "Caminho",
   "builds.col_kind": "Tipo",

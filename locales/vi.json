@@ -954,7 +954,7 @@
   "builds.from_step_unknown": "Đầu ra của bước {step} ({input}); không lần chạy nào được giữ ở đây tạo ra nó",
   "builds.from_step": "Đầu ra của bước {step}, lần chạy {run}",
   "builds.files_none": "{host} không giữ các tệp của đầu ra này.",
-  "builds.files_digest_only": "Chỉ được công bố bằng hash của nó: một bước khác được dựng từ nó, và các tệp của nó vẫn ở {host}.",
+  "builds.files_digest_only": "Chỉ được công bố bằng mã băm: bản dựng không phân phối nó, nên các tệp của nó vẫn ở {host}.",
   "builds.files_empty": "Đầu ra này trống.",
   "builds.col_path": "Đường dẫn",
   "builds.col_kind": "Loại",

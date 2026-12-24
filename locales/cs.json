@@ -968,7 +968,7 @@
   "builds.from_step_unknown": "Výstup kroku {step} ({input}); žádný zde uložený běh jej nevytvořil",
   "builds.from_step": "Výstup kroku {step}, běh {run}",
   "builds.files_none": "{host} nemá soubory tohoto výstupu.",
-  "builds.files_digest_only": "Zveřejněno jen svým otiskem: z tohoto výstupu se sestavil další krok a jeho soubory zůstávají u {host}.",
+  "builds.files_digest_only": "Zveřejněno jen svým otiskem: sestavení tento výstup nedodává, a jeho soubory proto zůstávají u {host}.",
   "builds.files_empty": "Tento výstup je prázdný.",
   "builds.col_path": "Cesta",
   "builds.col_kind": "Druh",

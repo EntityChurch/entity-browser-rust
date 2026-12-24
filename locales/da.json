@@ -961,7 +961,7 @@
   "builds.from_step_unknown": "Output fra trin {step} ({input}); ingen kørsel gemt her lavede det",
   "builds.from_step": "Output fra trin {step}, kørsel {run}",
   "builds.files_none": "{host} har ikke dette outputs filer.",
-  "builds.files_digest_only": "Kun offentliggjort ved sin hash: et andet trin blev bygget ud fra det, og dets filer bliver hos {host}.",
+  "builds.files_digest_only": "Kun udgivet med sin hash: bygget leverer det ikke, så dets filer bliver hos {host}.",
   "builds.files_empty": "Dette output er tomt.",
   "builds.col_path": "Sti",
   "builds.col_kind": "Type",

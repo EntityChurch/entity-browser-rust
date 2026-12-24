@@ -651,9 +651,9 @@ impl PublishAxis for ReposAxis<'_> {
 }
 
 /// ⭐ **A builder's builds** (`B-407` BR-18d-2): for each repository `--builds=` names, its kept runs and
-/// inputs index under `app/builds/{H}/`, the `build-provenance` records about each output under
-/// `app/builds/provenance/`, each with its signature at the kernel's pointer, and by hash each run's log
-/// and output closure (`entity_sdk_builds_handler::publish::plan`). What the Builds window reads back
+/// inputs index under `app/builds/{H}/`, the `build-provenance` records about each output under `app/builds/provenance/`,
+/// each signed at the kernel's pointer, by hash each run's log and each `[deliver]`ed output's closure, and every other
+/// output by its hash alone (meta `-24-a`; `entity_sdk_builds_handler::publish::plan`). What the Builds window reads back
 /// from a publication (`published`). A build's own record, which names who asked, is not carried.
 pub struct BuildsAxis<'a> {
     pub publication: Option<&'a entity_sdk_builds_handler::publish::Publication>,
@@ -689,7 +689,7 @@ impl PublishAxis for BuildsAxis<'_> {
             root.put_only(entity);
         }
         let mut line = format!(
-            "builds: {} run(s), {} output(s) ({} another step took, by hash only), {} record(s), {} bodies by hash → {peer_id}/app/builds/",
+            "builds: {} run(s), {} output(s) ({} not delivered, by hash only), {} record(s), {} bodies by hash → {peer_id}/app/builds/",
             p.groups.iter().map(|g| g.runs).sum::<usize>(),
             p.groups.iter().map(|g| g.outputs).sum::<usize>(),
             p.groups.iter().map(|g| g.digest_only).sum::<usize>(),

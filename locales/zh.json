@@ -954,7 +954,7 @@
   "builds.from_step_unknown": "步骤 {step} 的输出({input});此处保存的运行都没有生成它",
   "builds.from_step": "步骤 {step} 的输出,运行 {run}",
   "builds.files_none": "{host} 未保存此输出的文件。",
-  "builds.files_digest_only": "仅以其哈希发布：另一个步骤由它构建，其文件保留在 {host}。",
+  "builds.files_digest_only": "仅以哈希发布：此构建不交付它，因此其文件保留在 {host}。",
   "builds.files_empty": "此输出为空。",
   "builds.col_path": "路径",
   "builds.col_kind": "类型",

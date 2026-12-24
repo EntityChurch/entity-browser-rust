@@ -70,7 +70,7 @@ at = "/out"
 
 [steps.deps.inputs.core]
 repository = "entity-core-rust"
-tree = "0014639cd0608d42d3120cefc4cd207d8a42b92b975a95018825778d3d8ef7dcd2"
+tree = "0046b75919fbf0b609799e369e9a11b14a37d32948f13eab787ddb951e5b8e640a"
 paths = ["Cargo.toml", "bindings", "core", "extensions"]
 
 [steps.app]
@@ -98,7 +98,7 @@ at = "/out"
 
 [steps.app.inputs.core]
 repository = "entity-core-rust"
-tree = "0014639cd0608d42d3120cefc4cd207d8a42b92b975a95018825778d3d8ef7dcd2"
+tree = "0046b75919fbf0b609799e369e9a11b14a37d32948f13eab787ddb951e5b8e640a"
 paths = ["Cargo.toml", "bindings", "core", "extensions"]
 
 [steps.app.inputs.deps]
@@ -126,7 +126,7 @@ at = "/out"
 
 [steps.deps-windows.inputs.core]
 repository = "entity-core-rust"
-tree = "0014639cd0608d42d3120cefc4cd207d8a42b92b975a95018825778d3d8ef7dcd2"
+tree = "0046b75919fbf0b609799e369e9a11b14a37d32948f13eab787ddb951e5b8e640a"
 paths = ["Cargo.toml", "bindings", "core", "extensions"]
 
 [steps.windows]
@@ -154,7 +154,7 @@ at = "/out"
 
 [steps.windows.inputs.core]
 repository = "entity-core-rust"
-tree = "0014639cd0608d42d3120cefc4cd207d8a42b92b975a95018825778d3d8ef7dcd2"
+tree = "0046b75919fbf0b609799e369e9a11b14a37d32948f13eab787ddb951e5b8e640a"
 paths = ["Cargo.toml", "bindings", "core", "extensions"]
 
 [steps.windows.inputs.deps]

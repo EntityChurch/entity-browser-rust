@@ -961,7 +961,7 @@
   "builds.from_step_unknown": "Die Ausgabe von Schritt {step} ({input}); kein hier gespeicherter Lauf hat sie erzeugt",
   "builds.from_step": "Die Ausgabe von Schritt {step}, Lauf {run}",
   "builds.files_none": "{host} hält die Dateien dieser Ausgabe nicht.",
-  "builds.files_digest_only": "Nur über seinen Hash veröffentlicht: Ein weiterer Schritt wurde daraus gebaut, und seine Dateien bleiben bei {host}.",
+  "builds.files_digest_only": "Nur mit seinem Hash veröffentlicht: Der Build liefert es nicht aus, daher bleiben seine Dateien bei {host}.",
   "builds.files_empty": "Diese Ausgabe ist leer.",
   "builds.col_path": "Pfad",
   "builds.col_kind": "Art",

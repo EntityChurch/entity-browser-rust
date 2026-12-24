@@ -961,7 +961,7 @@
   "builds.from_step_unknown": "L’output del passo {step} ({input}); nessuna esecuzione conservata qui lo ha prodotto",
   "builds.from_step": "L’output del passo {step}, esecuzione {run}",
   "builds.files_none": "{host} non conserva i file di questo output.",
-  "builds.files_digest_only": "Pubblicato solo tramite il suo hash: un altro passo è stato costruito a partire da esso, e i suoi file restano su {host}.",
+  "builds.files_digest_only": "Pubblicato solo con il suo hash: la build non lo consegna, quindi i suoi file restano su {host}.",
   "builds.files_empty": "Questo output è vuoto.",
   "builds.col_path": "Percorso",
   "builds.col_kind": "Tipo",

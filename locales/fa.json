@@ -961,7 +961,7 @@
   "builds.from_step_unknown": "خروجی گام {step} ({input})؛ هیچ اجرای نگه‌داشته‌شده‌ای در اینجا آن را نساخت",
   "builds.from_step": "خروجی گام {step}، اجرای {run}",
   "builds.files_none": "{host} فایل‌های این خروجی را نگه نمی‌دارد.",
-  "builds.files_digest_only": "فقط با هش آن منتشر شده است: گام دیگری از آن ساخته شد و فایل‌هایش نزد {host} می‌مانند.",
+  "builds.files_digest_only": "فقط با هش آن منتشر شده است: ساخت آن را تحویل نمی‌دهد، پس فایل‌هایش نزد {host} می‌مانند.",
   "builds.files_empty": "این خروجی خالی است.",
   "builds.col_path": "مسیر",
   "builds.col_kind": "نوع",

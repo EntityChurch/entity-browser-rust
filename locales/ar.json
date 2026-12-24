@@ -989,7 +989,7 @@
   "builds.from_step_unknown": "مخرَج الخطوة {step} ({input})؛ لم يُنتجه أي تشغيل محفوظ هنا",
   "builds.from_step": "مخرَج الخطوة {step}، التشغيل {run}",
   "builds.files_none": "لا يحتفظ {host} بملفات هذا المُخرَج.",
-  "builds.files_digest_only": "نُشر بتجزئته فقط: بُنيت منه خطوة أخرى، وتبقى ملفاته لدى {host}.",
+  "builds.files_digest_only": "منشور ببصمته فقط: البناء لا يسلّمه، فتبقى ملفاته لدى {host}.",
   "builds.files_empty": "هذا المُخرَج فارغ.",
   "builds.col_path": "المسار",
   "builds.col_kind": "النوع",

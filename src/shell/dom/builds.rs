@@ -333,12 +333,9 @@ fn opened(ctx: &DomCtx, state: &State, open: &OpenRun, host: &str) -> Element {
     for (n, h) in &r.outputs {
         util::append(&card, &components::subheading(&t("builds.output", &[("name", n), ("output", &short(h))])));
         let read = open.files.get(n).cloned().unwrap_or(Load::Loading);
-        // A publication carries an output another step took by its hash only (meta `-22-u`).
-        let intermediate = match &state.runs {
-            Load::Ready(rows) => crate::shell::views::builds::taken_by_another(rows, h),
-            _ => false,
-        };
-        files(ctx, &card, open, &read, n, host, intermediate);
+        // A publication carries only what the build delivers whole, every other output by its hash
+        // (meta `-22-u`, `-24-a`): read from one, an output whose files are not served is that, not a fault.
+        files(ctx, &card, open, &read, n, host, state.origin.is_some());
     }
 
     // Model-held (`State::details_open`), so it holds under a teardown (`?morph=0`) too. The window

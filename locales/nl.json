@@ -961,7 +961,7 @@
   "builds.from_step_unknown": "De uitvoer van stap {step} ({input}); geen hier bewaarde run heeft die gemaakt",
   "builds.from_step": "De uitvoer van stap {step}, run {run}",
   "builds.files_none": "{host} bewaart de bestanden van deze uitvoer niet.",
-  "builds.files_digest_only": "Alleen via de hash gepubliceerd: een andere stap is ervan gebouwd, en de bestanden blijven bij {host}.",
+  "builds.files_digest_only": "Alleen met zijn hash gepubliceerd: de build levert het niet, dus de bestanden blijven bij {host}.",
   "builds.files_empty": "Deze uitvoer is leeg.",
   "builds.col_path": "Pad",
   "builds.col_kind": "Soort",

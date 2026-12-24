@@ -961,7 +961,7 @@
   "builds.from_step_unknown": "مرحلہ {step} کا آؤٹ پٹ ({input})؛ یہاں رکھے کسی رن نے اسے نہیں بنایا",
   "builds.from_step": "مرحلہ {step} کا آؤٹ پٹ، رن {run}",
   "builds.files_none": "{host} اس آؤٹ پٹ کی فائلیں نہیں رکھتا۔",
-  "builds.files_digest_only": "صرف اس کے ہیش سے شائع کیا گیا: ایک اور مرحلہ اس سے بنایا گیا، اور اس کی فائلیں {host} کے پاس رہتی ہیں۔",
+  "builds.files_digest_only": "صرف اس کے ہیش سے شائع: بلڈ اسے فراہم نہیں کرتا، اس لیے اس کی فائلیں {host} کے پاس رہتی ہیں۔",
   "builds.files_empty": "یہ آؤٹ پٹ خالی ہے۔",
   "builds.col_path": "راستہ",
   "builds.col_kind": "قسم",
