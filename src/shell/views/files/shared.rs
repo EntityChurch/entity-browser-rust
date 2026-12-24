@@ -50,6 +50,9 @@ pub const RESOLVE_EVENT: &str = "files_resolve";
 /// Compare both versions of one conflict (`value` = `"{folder_id}|{path}"`), or
 /// close the comparison (`value` = `""`) — `B-136`.
 pub const COMPARE_EVENT: &str = "files_compare";
+/// From a file's row to its open conflict (`value` = `"{folder_id}|{path}"`) — `B-372`: the folder's
+/// top, where the conflict and its choices are, with the comparison open.
+pub const ROW_CONFLICT_EVENT: &str = "files_row_conflict";
 /// Turn the open folder's *keep both* rule on or off (`value` =
 /// `"on|{folder_id}"` / `"off|{folder_id}"`) — the person's act (F-13).
 pub const KEEP_BOTH_RULE_EVENT: &str = "files_keep_both_rule";

@@ -1445,6 +1445,7 @@
   "sharing.caveat_bytes": "Å slutte fjerner oppføringen og tillatelsen. En fil noen allerede har kopiert, blir på enheten deres.",
   "sharing.caveat_handshake": "Noen som allerede er tilkoblet, må kanskje koble til på nytt før en endring her kommer fram.",
   "files.conflict_compare": "Sammenlign",
+  "files.row_conflict": "Changed on both peers",
   "files.conflict_keep_both": "Behold begge",
   "files.conflict_copy_label": "konfliktkopi",
   "files.conflict_kept_both": "Begge versjoner av {name} er beholdt. Den andre heter nå {copy}.",

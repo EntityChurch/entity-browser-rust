@@ -78,6 +78,8 @@ entity-sdk-feed-handler = { path = "../../entity-core-rust/bindings/sdk-conventi
 # (`KeptSync`, `ShareSync`) over `port::DirectPeer` (`folder_loop.rs`).
 entity-sdk-port = { path = "../../entity-core-rust/bindings/sdk-conventions/port" }
 entity-sdk-files = { path = "../../entity-core-rust/bindings/sdk-conventions/files" }
+# The handle `rechunk_pre_v3_9` takes (`B-373` half 2, `host.rs`).
+entity-sdk-dispatch = { path = "../../entity-core-rust/bindings/sdk-conventions/dispatch" }
 # The app's tree addresses: the manager grant names the keep and status prefixes
 # (S4.3) from the one place they are spelled, not a copy.
 entity-sdk-convention = { path = "../../entity-core-rust/bindings/sdk-conventions/convention" }

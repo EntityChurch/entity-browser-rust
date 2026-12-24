@@ -1445,6 +1445,7 @@
   "sharing.caveat_bytes": "Stoppen haalt de vermelding en de toestemming weg. Een bestand dat iemand al heeft gekopieerd, blijft op hun apparaat staan.",
   "sharing.caveat_handshake": "Iemand die al verbonden is, moet misschien opnieuw verbinden voordat een wijziging hier hem bereikt.",
   "files.conflict_compare": "Vergelijken",
+  "files.row_conflict": "Changed on both peers",
   "files.conflict_keep_both": "Beide houden",
   "files.conflict_copy_label": "conflictkopie",
   "files.conflict_kept_both": "Beide versies van {name} gehouden. De andere heet nu {copy}.",

@@ -1485,6 +1485,7 @@
   "sharing.caveat_bytes": "الإيقاف يسحب الإدراج والإذن. أما الملف الذي نسخه شخص ما بالفعل فيبقى على جهازه.",
   "sharing.caveat_handshake": "قد يحتاج شخص متصل بالفعل إلى إعادة الاتصال قبل أن يصل إليه تغيير هنا.",
   "files.conflict_compare": "قارن",
+  "files.row_conflict": "Changed on both peers",
   "files.conflict_keep_both": "احتفظ بالاثنين",
   "files.conflict_copy_label": "نسخة متعارضة",
   "files.conflict_kept_both": "تم الاحتفاظ بنسختي {name}. النسخة الأخرى الآن هي {copy}.",

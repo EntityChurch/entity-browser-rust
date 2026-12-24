@@ -1445,6 +1445,7 @@
   "sharing.caveat_bytes": "Das Beenden nimmt die Auflistung und die Berechtigung weg. Eine Datei, die jemand schon kopiert hat, bleibt auf dessen Gerät.",
   "sharing.caveat_handshake": "Wer bereits verbunden ist, muss sich eventuell neu verbinden, bevor eine Änderung hier bei ihm ankommt.",
   "files.conflict_compare": "Vergleichen",
+  "files.row_conflict": "Changed on both peers",
   "files.conflict_keep_both": "Beide behalten",
   "files.conflict_copy_label": "Konfliktkopie",
   "files.conflict_kept_both": "Beide Versionen von {name} behalten. Die andere heißt jetzt {copy}.",

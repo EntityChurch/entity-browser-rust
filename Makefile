@@ -1792,13 +1792,14 @@ endif
 # printed: an unpinned or dirty pair is not a number to quote.
 #   make crossimpl-wb-folder                       # WB_REPO defaults to the sibling
 XI_WB_REPO ?= $(abspath ../entity-workbench-go)
+XI_WB_GOWORK ?=
 XI_WB_BIN  := target/xi-folder/entity-shell
 crossimpl-wb-folder: image
 	@command -v go >/dev/null 2>&1 || { echo ">>> crossimpl-wb-folder INCONCLUSIVE: no go on the host to build their shell"; exit 2; }
 	@test -d $(XI_WB_REPO)/shell/cmd/entity-shell || { echo ">>> crossimpl-wb-folder INCONCLUSIVE: no entity-workbench-go at $(XI_WB_REPO)"; exit 2; }
 	@mkdir -p $(dir $(XI_WB_BIN))
 	@echo ">>> building entity-workbench-go's entity-shell @ $$(git -C $(XI_WB_REPO) describe --always --dirty)"
-	cd $(XI_WB_REPO) && CGO_ENABLED=0 go build -o $(abspath $(XI_WB_BIN)) ./shell/cmd/entity-shell
+	cd $(XI_WB_REPO) && GOWORK=$(XI_WB_GOWORK) CGO_ENABLED=0 go build -o $(abspath $(XI_WB_BIN)) ./shell/cmd/entity-shell
 	$(call RUN,cargo test -p entity-browser-backend --test crossimpl_workbench_folder -- --ignored --nocapture $(or $(XI_WB_TEST),crossimpl_one_folder_between),$(if $(RUST_LOG),-e RUST_LOG=$(RUST_LOG),) -e XI_WB_SHELL=$(CONTAINER_SRC_ROOT)/$(notdir $(CURDIR))/$(XI_WB_BIN) -e XI_PAIR="ours $$(git describe --always --dirty) / workbench-go $$(git -C $(XI_WB_REPO) describe --always --dirty)")
 
 # Increment 1's shape, natively: our peer only DIALS IN (a browser cannot
@@ -1807,6 +1808,13 @@ crossimpl-wb-folder: image
 # which names it by short alias or full id. Pins their fix.
 crossimpl-wb-folder-dial-in:
 	@$(MAKE) --no-print-directory crossimpl-wb-folder XI_WB_TEST=crossimpl_a_peer_that_only_dials_in
+
+# What a front end that is not our window reaches on B, ungranted and as its
+# manager (arch -13-b §1.4, AD-19; B-376). A measurement: it prints each answer.
+# XI_WB_GOWORK=<file> builds their shell in a workspace of your choosing (empty:
+# Go's own lookup), for when their tip does not build against core-go's.
+crossimpl-wb-admin:
+	@$(MAKE) --no-print-directory crossimpl-wb-folder XI_WB_TEST=crossimpl_what_workbench_go_reaches_on_b
 
 # === crossimpl-wb-folder-live — FILES increment 1 with the PAGE (A-28h-3) =====
 # The page ↔ workbench leg arch calls "the one cell of the operator's goal that

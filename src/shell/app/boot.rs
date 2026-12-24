@@ -1427,10 +1427,13 @@ impl EntityApp {
             // kept gets its own keep, so taking a share back no longer stops
             // reading. Spawned, and read awaited inside: nothing here waits on it,
             // and a cold store cannot pass for *no conversations*.
+            //
+            // `B-373` half 2, in the same task, after it: once per local peer, the person's
+            // files stored before CONTENT v3.9 are placed again (B runs it at every start-up).
             for pid in self.peer_manager.peer_ids() {
                 let Some(writer) = self.peer_manager.dispatch_handle(&pid) else { continue };
                 crate::adapters::entity::dispatch_ext::fence::spawn_tracked(async move {
-                    match crate::domain::kept::seed_conversation_keeps(writer, pid.clone()).await {
+                    let seeded = match crate::domain::kept::seed_conversation_keeps(writer.clone(), pid.clone()).await {
                         crate::domain::kept::Seeded::Already => true,
                         crate::domain::kept::Seeded::Done(n) => {
                             tracing::info!(peer = %pid, keeps = n, "conversation keeps seeded from the shares that kept them (B-333)");
@@ -1440,7 +1443,8 @@ impl EntityApp {
                             tracing::warn!(peer = %pid, why = %why, "conversation keeps not seeded yet; the next start-up tries again (B-333)");
                             false
                         }
-                    }
+                    };
+                    crate::domain::files::person_files::rechunk_once_logged(writer, pid).await && seeded
                 });
             }
             // (1.4) Provision the home site — thin-lens, not eager warehouse

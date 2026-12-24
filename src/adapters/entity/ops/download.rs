@@ -15,11 +15,10 @@
 
 #![cfg(target_arch = "wasm32")]
 
-use std::sync::Arc;
-
-use entity_content::blob_chunk_hashes_async;
 use entity_handler::HandlerResult;
-use entity_store::{ContentStore, MemoryContentStore};
+use entity_store::MemoryContentStore;
+
+use crate::adapters::storage::blob;
 
 /// Reassemble the file bytes from a `local/files:read` result, without saving
 /// them anywhere: the caller downloads them ([`save_bytes`]) or keeps them in My
@@ -28,33 +27,28 @@ pub fn materialize(result: &HandlerResult) -> Result<Vec<u8>, String> {
     // Rebuild a content store from the response's included entities so the
     // shared reassembler can resolve the blob → chunks. Keyed by content
     // hash, matching the `included` map keys.
-    let store: Arc<dyn ContentStore> = Arc::new(MemoryContentStore::new());
+    let store = MemoryContentStore::new();
     // Only bodies that re-hash to their key (`B-337`): one that does not stays
     // unresolved, which reassemble() reports loudly below.
-    entity_sdk_files::file_offer::keep_included(store.as_ref(), &result.included);
+    entity_sdk_files::file_offer::keep_included(&store, &result.included);
+    let held = |h: &entity_hash::Hash| blob::held_now(&store, h);
 
-    // Identify the blob: it's the one included entity that decodes as a
-    // blob manifest. Chunks are raw payloads and fail this decode, so this
-    // is robust without decoding the file entity's wrapped `content` field.
+    // Identify the blob: it's the one included entity that reads as a blob
+    // manifest, in either shape (`B-373`: one stored before CONTENT v3.9 has no
+    // `sizes`, and the kernel's decode refused it here). Chunks are not blobs.
     let blob_hash = result
         .included
         .keys()
-        .find(|h| {
-            crate::adapters::storage::blob::poll_now(blob_chunk_hashes_async(&store, h)).is_some_and(|r| r.is_ok())
-        })
+        .find(|h| held(h).is_some_and(|e| blob::layout(&e).is_ok()))
         .copied()
         .ok_or_else(|| "no content blob in read response".to_string())?;
 
-    // A scratch memory store: the awaited reassembly answers at once (K-57).
-    let bytes = crate::adapters::storage::blob::poll_now(entity_content::reassemble_async(&store, &blob_hash))
-        .ok_or_else(|| "reassembly over a scratch store would wait".to_string())?
-        .map_err(|e| {
+    blob::reassemble_blob(blob_hash, held).map_err(|e| {
         format!(
-            "reassemble failed ({e}) — the file's chunks may not be inlined \
+            "reassemble failed ({e:?}) — the file's chunks may not be inlined \
              (large-file transfer is a follow-up)"
         )
-    })?;
-    Ok(bytes)
+    })
 }
 
 /// Hand already-reassembled `bytes` to the browser as a download. The public

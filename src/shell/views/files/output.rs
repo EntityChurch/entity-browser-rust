@@ -437,6 +437,10 @@ pub struct Item {
     /// as text (lossy UTF-8). ⛔ **Never followed** — the row has no open, no
     /// download and no size, because a link has no bytes of its own.
     pub link: Option<String>,
+    /// ⭐ `B-372`: the file was changed on both peers and the conflict is open here. Its row links
+    /// to the conflict, so a person who finds the file not as they left it is told why, and where
+    /// the choice is (operator, 12-12 (b)). `false` for anything not in a synced folder.
+    pub conflict: bool,
 }
 
 /// The inline form at the foot of the list — never `prompt()` / `confirm()`.

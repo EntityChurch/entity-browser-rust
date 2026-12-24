@@ -1435,6 +1435,7 @@
   "sharing.caveat_bytes": "Ngừng sẽ lấy lại phần liệt kê và quyền. Tệp mà ai đó đã sao chép vẫn ở trên thiết bị của họ.",
   "sharing.caveat_handshake": "Người đã kết nối có thể cần kết nối lại trước khi một thay đổi ở đây đến được với họ.",
   "files.conflict_compare": "So sánh",
+  "files.row_conflict": "Changed on both peers",
   "files.conflict_keep_both": "Giữ cả hai",
   "files.conflict_copy_label": "bản sao xung đột",
   "files.conflict_kept_both": "Đã giữ cả hai phiên bản của {name}. Bản còn lại giờ là {copy}.",

@@ -604,6 +604,7 @@ files.role_edit_set 28f4172057fa23c3 stale
 files.role_view 8a13d0adaadd0ad8 stale
 files.role_view_set 1daa66770e04ad9e stale
 files.roles_note 0f690be458bb960e stale
+files.row_conflict 4637b4ad32d95e9c translated
 files.save_copy 00d9f95bc01d00e8 stale
 files.save_copy_note 568a10cf0670c6f2 stale
 files.search_placeholder 16cfa9cba129ba1c translated

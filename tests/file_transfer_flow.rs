@@ -83,6 +83,7 @@ async fn build_backend(
         .config(PeerConfig { debug_open_grants: debug_open, ..PeerConfig::default() })
         .sqlite(db_dir.path().join("backend.sqlite"))
         .expect("open sqlite store")
+        .own_state(entity_peer::local_files::OwnState::at([db_dir.path()])) // L-10: undeclared, no root mounts
         .build()
         .expect("peer B builds");
     let shared_b = peer_b.shared();

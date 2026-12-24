@@ -1455,6 +1455,7 @@
   "sharing.caveat_bytes": "Закриття прибирає запис у списку і дозвіл. Файл, який хтось уже скопіював, залишається на його пристрої.",
   "sharing.caveat_handshake": "Тому, хто вже під’єднаний, можливо, доведеться під’єднатися знову, перш ніж зміна звідси до нього дійде.",
   "files.conflict_compare": "Порівняти",
+  "files.row_conflict": "Changed on both peers",
   "files.conflict_keep_both": "Залишити обидві",
   "files.conflict_copy_label": "конфліктна копія",
   "files.conflict_kept_both": "Обидві версії {name} збережено. Інша тепер називається {copy}.",

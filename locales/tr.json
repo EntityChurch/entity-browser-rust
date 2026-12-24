@@ -1445,6 +1445,7 @@
   "sharing.caveat_bytes": "Durdurmak listelemeyi ve izni geri alır. Birinin zaten kopyaladığı bir dosya onun cihazında kalır.",
   "sharing.caveat_handshake": "Hâlihazırda bağlı olan birinin, burada yapılan bir değişikliğin ona ulaşması için yeniden bağlanması gerekebilir.",
   "files.conflict_compare": "Karşılaştır",
+  "files.row_conflict": "Changed on both peers",
   "files.conflict_keep_both": "İkisini de tut",
   "files.conflict_copy_label": "çakışan kopya",
   "files.conflict_kept_both": "{name} dosyasının iki sürümü de tutuldu. Diğeri artık {copy}.",

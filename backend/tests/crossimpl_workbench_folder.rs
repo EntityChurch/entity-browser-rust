@@ -42,6 +42,9 @@ struct Shell {
     child: Child,
     stdin: ChildStdin,
     out: Arc<Mutex<String>>,
+    /// What ends a command: their REPL names its working peer in the prompt, so a `cd` changes it. Set it BEFORE
+    /// sending the `cd`, whose own reply ends with the new one.
+    prompt: &'static str,
 }
 
 impl Shell {
@@ -70,7 +73,7 @@ impl Shell {
             });
         }
         let stdin = child.stdin.take().unwrap();
-        Shell { child, stdin, out }
+        Shell { child, stdin, out, prompt: PROMPT }
     }
 
     fn log(&self) -> String {
@@ -92,14 +95,14 @@ impl Shell {
     async fn say(&mut self, cmd: &str) -> String {
         let (mark, prompts) = {
             let log = self.log();
-            (log.len(), log.matches(PROMPT).count())
+            (log.len(), log.matches(self.prompt).count())
         };
         writeln!(self.stdin, "{cmd}").expect("their REPL takes a line");
         self.stdin.flush().expect("flushed");
         let start = Instant::now();
         while start.elapsed() < Duration::from_secs(30) {
             let log = self.log();
-            if log.matches(PROMPT).count() > prompts {
+            if log.matches(self.prompt).count() > prompts {
                 let said = log[mark..].to_string();
                 eprintln!("[w] {cmd}\n{}", said.trim_end());
                 return said;
@@ -494,4 +497,79 @@ async fn crossimpl_chain_a_b_c_with_workbench_go_at_c() {
     for pid in [a_pid, b_pid] {
         backend.stop_backend_peer(pid).expect("stop");
     }
+}
+
+/// 📏 **What a front end that is not our window reaches on B** (arch `-13-b` §1.4, AD-19: *administering B is a
+/// caller holding grants*; `B-376` items 2–3). Their shell W connects to R twice: ungranted, then as R's manager
+/// (the grant our window holds, `manager_grant.rs`). Each read is one administration screen's question, and what
+/// it answers says which screen can move from the shell's IPC onto an operation. A measurement: the asserts are
+/// only the two facts the design rests on, and every answer is printed.
+///
+/// ⚠ Text, not `-json`: their `-json` is one-shot only, and a one-shot cannot `connect` first.
+/// ⚠ Not `count`/`query`: theirs run on their own peer (`cmdCount`'s `sh.Local`), and `count /{R}/` answers 0 there.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "needs entity-workbench-go's entity-shell: run `make crossimpl-wb-admin`"]
+async fn crossimpl_what_workbench_go_reaches_on_b_ungranted_and_as_its_manager() {
+    let bin = std::env::var("XI_WB_SHELL").expect("XI_WB_SHELL names their entity-shell binary");
+    eprintln!("[pair] {}", std::env::var("XI_PAIR").unwrap_or_else(|_| "unrecorded".into()));
+    let tmp = tempfile::tempdir().expect("tempdir");
+    std::env::set_var("ENTITY_DATA_DIR", tmp.path().join("peers"));
+    std::env::set_var("HOME", tmp.path());
+    std::env::set_var("ENTITY_BROWSER_PEER_PORT", "0");
+    std::env::set_var("ENTITY_BROWSER_LOOPBACK_ONLY", "1");
+    std::env::remove_var("ENTITY_BROWSER_OPEN_GRANTS");
+    std::env::remove_var("ENTITY_BROWSER_SIGNALING_NODE");
+
+    let wdir = tmp.path().join("w");
+    std::fs::create_dir_all(&wdir).unwrap();
+    let mut w = Shell::spawn(&bin, &wdir, free_port());
+    assert!(w.wait_for(PROMPT, Duration::from_secs(30)).await, "their shell never prompted; log:\n{}", tail(&w.log()));
+    let w_pid = after(&w.say("info").await, "PeerID:").expect("their `info` prints a PeerID");
+
+    let backend = Backend::load();
+    let r_pid = field(&backend.create_backend_peer(Some("R".into())).expect("create"), "peer_id");
+
+    // Each screen's question, as a read their shell already has.
+    // Each screen's question, as a read their shell already has. `cd @r` first, so `count` and `exec` run ON R.
+    let questions: [(&str, String); 7] = [
+        ("what R offers (handler discovery)", "ls @r/system/handler".into()),
+        ("who is connected now", "ls @r/system/peer/status".into()),
+        ("who holds a grant", "ls @r/system/capability/policy".into()),
+        ("what R configures", "ls @r/system/config".into()),
+        ("the host track", "ls @r/host".into()),
+        ("the shared folder, as tree paths", "ls @r/local/files/shared".into()),
+        ("the shared folder, by its own handler", format!("exec local/files list /{r_pid}/local/files/shared/")),
+    ];
+    let mut answers: Vec<(&str, &str, String)> = Vec::new();
+    for (posture, manager) in [("ungranted", String::new()), ("manager", w_pid.clone())] {
+        let started = backend.start_backend_peer(r_pid.clone(), manager).await.expect("starts");
+        let r_ws = field(&started, "ws_addr");
+        let connected = w.say(&format!("connect r {r_ws}")).await;
+        eprintln!("[measure] {posture}: connect r: {}", connected.trim_end());
+        w.prompt = "entity:r:/ >";
+        w.say("cd @r").await;
+        for (q, cmd) in &questions {
+            let said = w.say(cmd).await;
+            // A reply can share a line with the prompt before it (`entity:/ > error: …`): strip the prompt, never
+            // drop the line — the first run of this read a 403 as an empty listing that way.
+            let lines: Vec<&str> =
+                said.lines().map(|l| l.rsplit_once("> ").map_or(l, |(_, rest)| rest).trim()).filter(|l| !l.is_empty()).collect();
+            let summary = if lines.len() > 6 { format!("{} lines; first: {}", lines.len(), lines[..3].join(" | ")) } else { lines.join(" | ") };
+            eprintln!("[measure] {posture}: {q}: `{cmd}` → {summary}");
+            answers.push((posture, q, summary));
+        }
+        w.prompt = PROMPT;
+        w.say("cd /").await;
+        w.say("disconnect r").await;
+        backend.stop_backend_peer(r_pid.clone()).expect("stop");
+    }
+
+    let answer = |posture: &str, q: &str| answers.iter().find(|a| a.0 == posture && a.1 == q).map(|a| a.2.clone()).unwrap();
+    // The two facts the design rests on: discovery is anyone's (the kernel's seed policy), and the grant ledger is
+    // the manager's alone.
+    let offered = answer("ungranted", "what R offers (handler discovery)");
+    assert!(offered.contains("local") || offered.contains("system") || offered.contains("app"), "an ungranted caller cannot see what R offers: {offered}");
+    let ledger_ungranted = answer("ungranted", "who holds a grant");
+    let ledger_manager = answer("manager", "who holds a grant");
+    assert_ne!(ledger_ungranted, ledger_manager, "the manager's grant changed nothing about the grant ledger");
 }

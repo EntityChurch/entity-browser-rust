@@ -63,6 +63,7 @@ async fn write_persists_with_engines_running() {
             debug_open_grants: true,
             ..PeerConfig::default()
         })
+        .own_state(entity_peer::local_files::OwnState::nothing_on_disk()) // L-10: undeclared, no root mounts
         .build()
         .expect("peer builds");
     let shared = peer.shared();
@@ -145,6 +146,7 @@ async fn write_then_watcher_debounce_does_not_delete() {
     let peer = PeerBuilder::new()
         .keypair(kp)
         .config(PeerConfig { debug_open_grants: true, ..PeerConfig::default() })
+        .own_state(entity_peer::local_files::OwnState::nothing_on_disk()) // L-10: undeclared, no root mounts
         .build()
         .expect("peer builds");
     let shared = peer.shared();
@@ -266,7 +268,11 @@ async fn run_cross_peer_write(backend_sqlite: bool, real_ws: bool) {
             .sqlite(db_dir.path().join("backend.sqlite"))
             .expect("open sqlite store");
     }
-    let peer_b = builder_b.build().expect("peer B builds");
+    // L-10: undeclared, no root mounts; the store, when there is one, is under `db_dir`.
+    let peer_b = builder_b
+        .own_state(entity_peer::local_files::OwnState::at([db_dir.path()]))
+        .build()
+        .expect("peer B builds");
     let shared_b = peer_b.shared();
     peer_b.start_engines(&shared_b);
     peer_b

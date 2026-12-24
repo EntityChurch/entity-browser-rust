@@ -100,6 +100,7 @@ async fn build_backend_with_hooks() -> (
         .with_dispatch_hook("test/access-log", move |ev| {
             corr_disp.lock().unwrap().on_dispatch(ev);
         })
+        .own_state(entity_peer::local_files::OwnState::nothing_on_disk()) // L-10: undeclared, no root mounts
         .build()
         .expect("peer B builds");
     let shared_b = peer_b.shared();

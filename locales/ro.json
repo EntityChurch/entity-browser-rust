@@ -1455,6 +1455,7 @@
   "sharing.caveat_bytes": "Oprirea retrage listarea și permisiunea. Un fișier pe care cineva l-a copiat deja rămâne pe dispozitivul lui.",
   "sharing.caveat_handshake": "Cineva deja conectat ar putea avea nevoie să se reconecteze înainte ca o schimbare de aici să ajungă la el.",
   "files.conflict_compare": "Compară",
+  "files.row_conflict": "Changed on both peers",
   "files.conflict_keep_both": "Păstrează-le pe amândouă",
   "files.conflict_copy_label": "copie în conflict",
   "files.conflict_kept_both": "Ambele versiuni ale {name} au fost păstrate. Cealaltă este acum {copy}.",

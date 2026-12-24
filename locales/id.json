@@ -1435,6 +1435,7 @@
   "sharing.caveat_bytes": "Berhenti akan menghapus pencantuman dan izinnya. File yang sudah disalin seseorang tetap ada di perangkat mereka.",
   "sharing.caveat_handshake": "Seseorang yang sudah terhubung mungkin perlu menyambung ulang sebelum perubahan di sini sampai kepadanya.",
   "files.conflict_compare": "Bandingkan",
+  "files.row_conflict": "Changed on both peers",
   "files.conflict_keep_both": "Simpan keduanya",
   "files.conflict_copy_label": "salinan konflik",
   "files.conflict_kept_both": "Kedua versi {name} disimpan. Versi lainnya sekarang {copy}.",

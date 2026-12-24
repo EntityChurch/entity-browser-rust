@@ -1435,6 +1435,7 @@
   "sharing.caveat_bytes": "การหยุดจะเอารายการและสิทธิ์ออก ไฟล์ที่มีคนคัดลอกไปแล้วยังอยู่บนเครื่องของเขา",
   "sharing.caveat_handshake": "คนที่เชื่อมต่ออยู่แล้วอาจต้องเชื่อมต่อใหม่ก่อนที่การเปลี่ยนแปลงที่นี่จะไปถึงเขา",
   "files.conflict_compare": "เปรียบเทียบ",
+  "files.row_conflict": "Changed on both peers",
   "files.conflict_keep_both": "เก็บไว้ทั้งสอง",
   "files.conflict_copy_label": "สำเนาที่ขัดแย้ง",
   "files.conflict_kept_both": "เก็บ {name} ไว้ทั้งสองเวอร์ชันแล้ว อีกเวอร์ชันหนึ่งตอนนี้คือ {copy}",

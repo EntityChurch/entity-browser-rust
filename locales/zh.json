@@ -1435,6 +1435,7 @@
   "sharing.caveat_bytes": "停止会收回列出和权限。别人已经复制的文件仍留在他们的设备上。",
   "sharing.caveat_handshake": "已经连接的人可能需要重新连接，这里的更改才会到达他们。",
   "files.conflict_compare": "比较",
+  "files.row_conflict": "Changed on both peers",
   "files.conflict_keep_both": "两者都保留",
   "files.conflict_copy_label": "冲突副本",
   "files.conflict_kept_both": "已保留 {name} 的两个版本。另一个现在是 {copy}。",

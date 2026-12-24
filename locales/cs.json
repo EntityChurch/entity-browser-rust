@@ -1455,6 +1455,7 @@
   "sharing.caveat_bytes": "Ukončení odebere výpis i oprávnění. Soubor, který si už někdo zkopíroval, zůstává na jeho zařízení.",
   "sharing.caveat_handshake": "Někdo, kdo je už připojený, se možná bude muset připojit znovu, než k němu změna dorazí.",
   "files.conflict_compare": "Porovnat",
+  "files.row_conflict": "Changed on both peers",
   "files.conflict_keep_both": "Ponechat obě",
   "files.conflict_copy_label": "konfliktní kopie",
   "files.conflict_kept_both": "Obě verze souboru {name} ponechány. Ta druhá je teď {copy}.",

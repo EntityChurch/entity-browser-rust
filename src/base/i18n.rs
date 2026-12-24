@@ -883,6 +883,7 @@ pub const EN: &[(&str, Message)] = &[
     ("files.take_anyway", Message::Simple("Take {name}’s version anyway")),
     ("files.conflict_holds_them", Message::Simple("{name} won’t take your changes to this folder until these are settled.")),
     ("files.conflict_compare", Message::Simple("Compare")),
+    ("files.row_conflict", Message::Simple("Changed on both peers")),
     ("files.conflict_keep_both", Message::Simple("Keep both")),
     ("files.conflict_copy_label", Message::Simple("conflict copy")),
     ("files.conflict_kept_both", Message::Simple("Kept both versions of {name}. The other one is now {copy}.")),

@@ -1455,6 +1455,7 @@
   "sharing.caveat_bytes": "Zakończenie odbiera wpis na liście i uprawnienie. Plik, który ktoś już skopiował, zostaje na jego urządzeniu.",
   "sharing.caveat_handshake": "Ktoś już połączony może musieć połączyć się ponownie, aby zmiana z tego miejsca do niego dotarła.",
   "files.conflict_compare": "Porównaj",
+  "files.row_conflict": "Changed on both peers",
   "files.conflict_keep_both": "Zachowaj obie",
   "files.conflict_copy_label": "kopia konfliktowa",
   "files.conflict_kept_both": "Zachowano obie wersje pliku {name}. Druga to teraz {copy}.",

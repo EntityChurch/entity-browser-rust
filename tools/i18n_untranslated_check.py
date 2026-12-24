@@ -179,6 +179,7 @@ ALLOWLIST: dict[str, str] = {
     "files.read_failed": "English-only until release (operator ruling 2026-11-11, B-122 keep; B-228)",
     "files.sync_conflicts": "English-only until release (operator ruling 2026-11-11, B-122 keep)",
     "files.conflict_row": "English-only until release (operator ruling 2026-11-11, B-122 keep)",
+    "files.row_conflict": "English-only until release (operator ruling 2026-11-11, B-122 keep; B-372)",
     "files.conflict_keep_ours": "English-only until release (operator ruling 2026-11-11, B-122 keep)",
     "files.conflict_keep_theirs": "English-only until release (operator ruling 2026-11-11, B-122 keep)",
     "files.conflict_settled": "English-only until release (operator ruling 2026-11-11, B-122 keep)",

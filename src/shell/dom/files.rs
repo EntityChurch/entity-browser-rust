@@ -1350,6 +1350,16 @@ fn render_actions(item: &crate::shell::views::files::output::Item, output: &File
             details.remove_attribute("open").ok();
         }
     });
+    // ⭐ `B-372`: the file's open conflict, first and in sight — the row says why it is not as the
+    // person left it, and the press goes to the choice (operator, 12-12 (b)).
+    if let (true, Some(crate::shell::views::files::output::Entry::File(FileRef::InFolder { folder, rel }))) =
+        (item.conflict, &item.entry)
+    {
+        let b = components::button_el(&crate::i18n::t("files.row_conflict", &[]), ButtonKind::Plain);
+        b.set_attribute("data-field", "files-row-conflict").ok();
+        ctx.on_window_event(&b, "click", files::shared::ROW_CONFLICT_EVENT, &format!("{folder}|{rel}"));
+        util::append(&acts, &b);
+    }
     let mut has_more = false;
     if let Some(row) = &item.row {
         for action in row.file.actions() {

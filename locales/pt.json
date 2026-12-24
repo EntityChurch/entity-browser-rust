@@ -1445,6 +1445,7 @@
   "sharing.caveat_bytes": "Parar retira a listagem e a permissão. Um arquivo que alguém já copiou fica no dispositivo dessa pessoa.",
   "sharing.caveat_handshake": "Quem já está conectado pode precisar de reconectar antes de uma alteração feita aqui chegar.",
   "files.conflict_compare": "Comparar",
+  "files.row_conflict": "Changed on both peers",
   "files.conflict_keep_both": "Manter ambas",
   "files.conflict_copy_label": "cópia em conflito",
   "files.conflict_kept_both": "Ambas as versões de {name} foram mantidas. A outra agora é {copy}.",

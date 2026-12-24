@@ -23,6 +23,105 @@ use crate::base::bytes::MAX_OFFER_BYTES;
 /// The handler that serves a folder's bytes through the folder (`B-189`).
 pub mod handler;
 
+/// `B-373` half 2 on the page, once per peer. Compiled where it runs: the page's boot (wasm) and the tests.
+#[cfg(any(test, target_arch = "wasm32"))]
+pub use rechunk::*;
+
+#[cfg(any(test, target_arch = "wasm32"))]
+mod rechunk {
+    use crate::adapters::entity::dispatch_handle::DispatchHandle;
+    use crate::adapters::entity::peers::{rewrite_awaited, Rewrite};
+
+    /// The one-shot marker: this peer's own files stored before CONTENT v3.9 were
+    /// placed again. Local state, never read by a counterpart.
+    pub fn rechunked_path(me: &str) -> String {
+        crate::app_paths::settings_path(crate::app_paths::APP_ID, me, "migrations/files-rechunked-v3-9")
+    }
+
+    /// What [`rechunk_once`] did.
+    #[derive(Debug, PartialEq, Eq)]
+    pub enum Rechunk {
+        /// It ran before on this peer: nothing read, nothing written.
+        Already,
+        /// It ran, and the marker is written.
+        Done(entity_sdk_files::person_files::Rechunked),
+        /// ⛔ A listing or a write did not complete: **no marker**, so the next
+        /// start-up runs it again. What was placed so far stays placed.
+        NotYet(String),
+    }
+
+    /// ⭐⭐ **`B-373` half 2, once per peer: the person's files stored before
+    /// CONTENT v3.9 are placed again** (`rechunk_pre_v3_9`, the SDK's; B runs the
+    /// same call at every start-up). The operator, 12-13 (c): it ships in the
+    /// next release, the reader is held about two releases, then removed.
+    ///
+    /// The marker is written last, and only after a run that completed: a file
+    /// whose bytes are not here is reported in [`Rechunk::Done`] and left to the
+    /// reader, never retried, so a missing chunk cannot make every boot walk
+    /// every folder.
+    pub async fn rechunk_once(writer: DispatchHandle, me: String) -> Rechunk {
+        let marker = rechunked_path(&me);
+        match writer.load_at(&marker).await {
+            Ok(Some(_)) => return Rechunk::Already,
+            Ok(None) => {}
+            Err(e) => return Rechunk::NotYet(format!("the marker could not be read: {e}")),
+        }
+        let done = match entity_sdk_files::person_files::rechunk_pre_v3_9(&writer).await {
+            Ok(done) => done,
+            Err(why) => return Rechunk::NotYet(why),
+        };
+        let Ok(mark) = entity_entity::Entity::new(
+            "app/state/migration",
+            entity_ecf::to_ecf(&entity_ecf::Value::Map(vec![])),
+        ) else {
+            return Rechunk::NotYet("the marker would not encode".into());
+        };
+        match rewrite_awaited(writer, marker, move |now| now.is_none().then(|| mark.clone())).await {
+            Rewrite::NotYet | Rewrite::Refused => Rechunk::NotYet("the marker was refused".into()),
+            _ => Rechunk::Done(done),
+        }
+    }
+
+    /// [`rechunk_once`] at boot, logged: `false` when it did not complete (the
+    /// next start-up tries again). Nothing waits on it; the reader answers until
+    /// it lands.
+    pub async fn rechunk_once_logged(writer: DispatchHandle, pid: String) -> bool {
+        match rechunk_once(writer, pid.clone()).await {
+            Rechunk::Already => true,
+            Rechunk::Done(done) => {
+                tracing::info!(peer = %pid, placed = done.converted, unreadable = ?done.unreadable, "pre-v3.9 files placed again (B-373)");
+                true
+            }
+            Rechunk::NotYet(why) => {
+                tracing::warn!(peer = %pid, why = %why, "pre-v3.9 files not placed again yet; the next start-up tries again (B-373)");
+                false
+            }
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        use crate::adapters::entity::peers::memory_transport_tests::spawn_peer_on_registry;
+        use entity_peer::transport::MemoryTransportRegistry;
+        use entity_sdk_files::person_files::Rechunked;
+
+        /// ⭐ Once per peer: the first start-up runs the SDK's pass and writes the
+        /// marker; the next reads the marker and nothing else. The pass itself is
+        /// the SDK's rows (`a_pre_v3_9_file_is_placed_again`). Falsify: drop the
+        /// marker read (red: the second start-up is `Done` again).
+        #[tokio::test]
+        async fn the_page_places_its_pre_v3_9_files_again_once() {
+            let (peers, me, _h) = spawn_peer_on_registry(MemoryTransportRegistry::new());
+            tokio::task::yield_now().await;
+            let writer = peers.dispatch_handle(&me).expect("a local writer");
+            entity_sdk_files::person_files::create_folder(&writer, "Notes").await.expect("a folder");
+            assert_eq!(rechunk_once(writer.clone(), me.clone()).await, Rechunk::Done(Rechunked::default()));
+            assert_eq!(rechunk_once(writer, me).await, Rechunk::Already, "once per peer");
+        }
+    }
+}
+
 /// F-2's record (the read view of either generation) lives in the files handler's
 /// package, which reads it on both arms (`entity_sdk_files_handler`). `FILE_TYPE`
 /// arrives with the glob above.

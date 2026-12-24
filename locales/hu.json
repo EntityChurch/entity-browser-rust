@@ -1445,6 +1445,7 @@
   "sharing.caveat_bytes": "A leállítás elveszi a listázást és az engedélyt. Egy fájl, amit valaki már lemásolt, az ő eszközén marad.",
   "sharing.caveat_handshake": "Akik már kapcsolódtak, lehet, hogy újra kell kapcsolódniuk, hogy az itteni változás elérje őket.",
   "files.conflict_compare": "Összehasonlítás",
+  "files.row_conflict": "Changed on both peers",
   "files.conflict_keep_both": "Mindkettő megtartása",
   "files.conflict_copy_label": "ütköző másolat",
   "files.conflict_kept_both": "A(z) {name} mindkét változata megmaradt. A másik most {copy}.",

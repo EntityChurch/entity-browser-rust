@@ -32,6 +32,23 @@ fn folders() -> PeerFolders {
     PeerFolders::resolve(None)
 }
 
+/// ⛔ **Where B's own state lives on disk**, declared to the kernel so no `local/files` root
+/// reaches it (DOMAIN-LOCAL-FILES §11c, L-10; core-rust `-13-f` `CR-13f-1`): every peer folder
+/// (keys, `config.toml`, stores, `b.lock`), the CLI's `identities/` — another peer this host runs is
+/// ours to keep out too — and the two legacy key folders, plus the store when it sits elsewhere.
+///
+/// ⛔ **Not the whole data root**: the share is `tori-share/` beside these (`ensure_share_root`),
+/// and declaring the root would refuse every path in it — a share that mounts and serves nothing.
+/// The same cut as core-rust's CLI peer (`cmd/entity-peer` `own_state`).
+pub(crate) fn own_state(store: Option<&Path>) -> entity_peer::local_files::OwnState {
+    let f = folders();
+    entity_peer::local_files::OwnState::at(
+        [f.peers_dir(), f.root().join("identities"), legacy_backend_peers_dir(), f.root().join("keys")]
+            .into_iter()
+            .chain(store.map(Path::to_path_buf)),
+    )
+}
+
 fn legacy_backend_peers_dir() -> PathBuf {
     folders().root().join("backend-peers")
 }
@@ -457,6 +474,35 @@ mod tests {
     use super::*;
 
     static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    /// ⛔ L-10: B's keys, stores and the legacy key folders are its declared state; the share beside
+    /// them is not. Falsify: declare `folders().root()` (red: the share is inside it, so it would
+    /// mount and serve nothing), or drop `peers_dir()` (red: the keypair is outside it).
+    #[test]
+    fn own_state_holds_every_key_and_store_and_not_the_share_beside_them() {
+        let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let tmp = tempfile::tempdir().unwrap();
+        std::env::set_var("ENTITY_DATA_DIR", tmp.path());
+
+        let store = save_peer(&Keypair::generate(), Some("B")).expect("saved");
+        let elsewhere = tmp.path().join("elsewhere/store.db");
+        let own = own_state(Some(&elsewhere));
+        for held in [
+            store.parent().unwrap().join(peer_folders::KEYPAIR),
+            store.clone(),
+            tmp.path().join("identities/main.key"),
+            tmp.path().join("backend-peers/abc"),
+            tmp.path().join("keys/abc"),
+            elsewhere.clone(),
+        ] {
+            assert!(own.contains(&held), "{held:?} is B's own state");
+        }
+        for served in [tmp.path().join("tori-share/welcome.txt"), tmp.path().join("elsewhere/notes.txt")] {
+            assert!(!own.contains(&served), "{served:?} is not B's state");
+        }
+
+        std::env::remove_var("ENTITY_DATA_DIR");
+    }
 
     #[test]
     fn save_load_round_trip() {

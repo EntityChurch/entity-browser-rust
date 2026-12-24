@@ -1445,6 +1445,7 @@
   "sharing.caveat_bytes": "Η διακοπή αφαιρεί την καταχώριση και την άδεια. Ένα αρχείο που κάποιος έχει ήδη αντιγράψει παραμένει στη συσκευή του.",
   "sharing.caveat_handshake": "Κάποιος που είναι ήδη συνδεδεμένος μπορεί να χρειαστεί να επανασυνδεθεί για να τον φτάσει μια αλλαγή εδώ.",
   "files.conflict_compare": "Σύγκριση",
+  "files.row_conflict": "Changed on both peers",
   "files.conflict_keep_both": "Κράτησε και τα δύο",
   "files.conflict_copy_label": "αντίγραφο σύγκρουσης",
   "files.conflict_kept_both": "Κρατήθηκαν και οι δύο εκδόσεις του {name}. Η άλλη είναι τώρα {copy}.",

@@ -755,6 +755,7 @@ impl FilesWindow {
                         row: None,
                         apps: 0,
                         link: Some(String::from_utf8_lossy(target).into_owned()),
+                        conflict: false,
                     })
                 }));
             }
@@ -763,6 +764,28 @@ impl FilesWindow {
             if let Some((_, names)) = synced_with.iter().find(|(id, _)| Some(id.as_str()) == item.open_path.as_deref()) {
                 item.detail = Some(crate::i18n::t("files.synced_with", &[("names", &names.join(", "))])); // i18n-ignore — a separator between names
             }
+        }
+        // ⭐ `B-372`: a file whose conflict is open here links to it (operator, 12-12 (b)). Both members
+        // of a synced folder can hold one on the same path, and the one whose own edit the merge
+        // displaced otherwise sees only the other side's bytes. One read per synced folder the rows
+        // come from.
+        let mut open_conflicts: Vec<(String, Vec<String>)> = Vec::new();
+        for item in browse.items.iter_mut() {
+            let (folder, rel) = match &item.entry {
+                Some(output::Entry::File(FileRef::InFolder { folder, rel })) => (folder.clone(), rel.clone()),
+                _ => continue,
+            };
+            if !kept.iter().any(|(id, _)| *id == folder) {
+                continue;
+            }
+            if !open_conflicts.iter().any(|(f, _)| *f == folder) {
+                let paths = crate::domain::files::folder_sync::conflicts(peers, &self.peer_id, &folder)
+                    .into_iter()
+                    .map(|c| c.path)
+                    .collect();
+                open_conflicts.push((folder.clone(), paths));
+            }
+            item.conflict = open_conflicts.iter().any(|(f, paths)| *f == folder && paths.contains(&rel));
         }
         if let Some(output::Form::OpenWith { name, .. }) = &browse.form {
             browse.open_with = Some(self.open_with_choices(peers, name));
@@ -1123,6 +1146,7 @@ impl FilesWindow {
             row: Some(row.clone()),
             apps: 0,
             link: None,
+            conflict: false,
         };
         let owner_detail = |row: &crate::domain::files::file_kinds::FileRow| -> Option<String> {
             let mut parts = Vec::new();
@@ -1181,6 +1205,7 @@ impl FilesWindow {
                     row: None,
                     apps: 0,
                     link: None,
+                    conflict: false,
                 })
                 .collect();
             out.extend(folder.files.iter().map(|r| file_item(r, owner_detail(r))));
@@ -3086,6 +3111,20 @@ impl WindowView for FilesWindow {
             shared::STOP_KEEP_EVENT => self.stop_syncing(peers, value),
             shared::RESOLVE_EVENT => self.resolve_conflict(peers, value),
             shared::COMPARE_EVENT => self.compare_conflict(peers, value),
+            shared::ROW_CONFLICT_EVENT => {
+                // The conflict's card is at the folder's top: `{folder_id}`, or `""` for the root
+                // folder, whose paths carry no id (`open_folder`).
+                if let Some((folder_id, _)) = value.split_once('|') {
+                    let root = crate::domain::files::person_files::root_folder_id(peers, &self.peer_id);
+                    *self.cwd.borrow_mut() =
+                        if root.as_deref() == Some(folder_id) { String::new() } else { folder_id.to_string() };
+                    self.search.borrow_mut().clear();
+                    self.find.set(None);
+                    *self.form.borrow_mut() = None;
+                }
+                self.compare_conflict(peers, value);
+                self.watch.mark_dirty();
+            }
             shared::KEEP_BOTH_RULE_EVENT => self.set_keep_both(peers, value),
             shared::KEEP_COPY_EVENT => self.keep_copy(peers, value),
             shared::COMPARE_COPY_EVENT => self.compare_copy(peers, value),
@@ -4347,6 +4386,64 @@ mod tests {
         let out = w.output(&peers);
         assert_eq!(out.folder_sharing.expect("inside").shared_by, None, "a folder made here has a sharer");
         assert!(out.kept.expect("synced").made_here, "a folder made here offers Leave");
+    }
+
+    /// ⭐ **`B-372`: a file with an open conflict links to it from its row** (operator, 12-12 (b)).
+    /// Both members' merges can bind the same side, so the person whose own edit was displaced
+    /// sees the other side's bytes on the row; the row now says why, and its press opens the
+    /// folder's top with that conflict being compared. ⛔ The control: a file in the same folder
+    /// with no conflict has no link, and none is drawn for a folder nobody syncs.
+    #[tokio::test]
+    async fn a_file_with_an_open_conflict_links_to_it_from_its_row() {
+        use entity_ecf::{bytes, text, to_ecf, Value};
+        let peers = Peers::new_direct();
+        let pid = peers.primary_peer_id().to_string();
+        let folder = seed_person_folder(&peers, &pid, "Work", &[("notes.txt", b"ours"), ("docs/plan.md", b"p"), ("other.txt", b"o")]);
+        let alone = seed_person_folder(&peers, &pid, "Alone", &[("notes.txt", b"x")]);
+        let writer = peers.dispatch_handle(&pid).expect("a local writer");
+        apply_folder_share(&writer, &pid, &folder, "Work", "add-edit", "2KPeerA", Ok(None), 10).await;
+        let h = |s: &str| entity_hash::Hash::sha256_over_bytes(s.as_bytes());
+        let conflict = |path: &str| {
+            Entity::new(
+                "system/revision/conflict",
+                to_ecf(&Value::Map(vec![
+                    (text("path"), text(path)),
+                    (text("strategy"), text("manual")),
+                    (text("local"), bytes(h("mine").to_bytes())),
+                    (text("remote"), bytes(h("theirs").to_bytes())),
+                    (text("version_local"), bytes(h("vl").to_bytes())),
+                    (text("version_remote"), bytes(h("vr").to_bytes())),
+                ])),
+            )
+            .unwrap()
+        };
+        for (f, path) in [(&folder, "notes.txt"), (&folder, "docs/plan.md"), (&alone, "notes.txt")] {
+            let at = format!("{}{path}", crate::domain::files::folder_sync::conflicts_prefix(&pid, f));
+            peers.seed_write(&pid, at, conflict(path));
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+
+        let mut w = FilesWindow::new(1, pid.clone());
+        w.handle_action(&event(PLACE_EVENT, Place::MyFiles.key()), &peers);
+        w.handle_action(&event(FOLDER_EVENT, &folder), &peers);
+        let out = w.output(&peers);
+        let linked = |out: &output::FilesOutput, name: &str| out.browse.items.iter().find(|i| i.name == name).map(|i| i.conflict);
+        assert_eq!(linked(&out, "notes.txt"), Some(true), "the conflicted file links to its conflict");
+        assert_eq!(linked(&out, "other.txt"), Some(false), "a file with no conflict links to none");
+
+        // Below the top, the row still links, and its press goes to the top with the comparison open.
+        w.handle_action(&event(FOLDER_EVENT, &format!("{folder}/docs")), &peers);
+        let out = w.output(&peers);
+        assert_eq!(linked(&out, "plan.md"), Some(true), "a conflicted file below the top links too");
+        assert!(out.kept.is_none(), "the conflict card is at the folder's top, not here");
+        w.handle_action(&event(shared::ROW_CONFLICT_EVENT, &format!("{folder}|docs/plan.md")), &peers);
+        let out = w.output(&peers);
+        let kept = out.kept.expect("the press opens the folder's top");
+        assert_eq!(kept.compare.map(|c| c.path), Some("docs/plan.md".to_string()), "with that conflict compared");
+
+        // A folder this peer syncs with nobody: its leftover conflict record draws no link.
+        w.handle_action(&event(FOLDER_EVENT, &alone), &peers);
+        assert_eq!(linked(&w.output(&peers), "notes.txt"), Some(false), "a folder nobody syncs links to nothing");
     }
 
     #[tokio::test]

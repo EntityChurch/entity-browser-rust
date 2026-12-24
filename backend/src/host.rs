@@ -606,7 +606,9 @@ async fn start_backend_peer(
         // outcome (dispatch hook) so S can see "who reached into my share, and
         // did I allow it" — streamed to the WebView via `backend_access_log_tail`.
         .with_wire_hook("entity-browser/access-log", access_log::on_wire)
-        .with_dispatch_hook("entity-browser/access-log", access_log::on_dispatch);
+        .with_dispatch_hook("entity-browser/access-log", access_log::on_dispatch)
+        // ⛔ L-10: undeclared, the kernel mounts no root at all (`persistence::own_state`).
+        .own_state(persistence::own_state(sqlite_path.as_deref()));
 
     // Wire SQLite-backed tree storage when a path is configured for
     // this peer. Without this, the tree is in-memory only and resets
@@ -698,11 +700,38 @@ async fn start_backend_peer(
     crate::folder_loop::start(&duty, ctx.clone())
         .map_err(|_| "Failed to start the backend folder loop: the duty thread is gone".to_string())?;
 
+    // `B-373` half 2: the files of B's own folders stored before CONTENT v3.9 are placed again,
+    // on the duty thread beside the folder loop, as any edit. **Every start-up, no marker:**
+    // idempotent, and a converted B reads one blob entity per file from its own SQLite and
+    // writes nothing (the page runs it once, behind a marker, to spare its boot). Logged, never
+    // refused: what it cannot convert, the reader still answers.
+    {
+        let ctx = ctx.clone();
+        duty.spawn(move || async move {
+            let d = entity_sdk_dispatch::dispatch_handle::DispatchHandle::Direct(ctx);
+            match entity_sdk_files::person_files::rechunk_pre_v3_9(&d).await {
+                Ok(done) if done.converted == 0 && done.unreadable.is_empty() => {}
+                Ok(done) => log::info!(
+                    "Backend placed {} pre-v3.9 file(s) again; {} not readable here: {:?} (B-373)",
+                    done.converted,
+                    done.unreadable.len(),
+                    done.unreadable
+                ),
+                Err(why) => log::warn!("Backend pre-v3.9 files not placed again yet; the next start-up tries again: {why} (B-373)"),
+            }
+        })
+        .map_err(|_| "Failed to start the pre-v3.9 conversion: the duty thread is gone".to_string())?;
+    }
+
     // Mount the demo share root so a paired phone can list/read files over
     // the connection (DESIGN-CROSS-DEVICE-FILE-TRANSFER §7, Slice 0). The
     // handler is built into every Peer; we only add a root mapping. Failure
     // here is non-fatal — the peer still runs, just with nothing to share.
-    if let Some(share_dir) = ensure_share_root() {
+    //
+    // ⛔ **L-10** (arch `-13-e` `BR-13e-2`): no path of B's own state is served from any root —
+    // the kernel refuses it per path, from the builder's `own_state` above.
+    let share_dir = ensure_share_root();
+    if let Some(share_dir) = share_dir {
         let cfg = entity_peer::local_files::RootConfigData {
             prefix: SHARE_PREFIX.to_string(),
             filesystem_root: share_dir.to_string_lossy().into_owned(),

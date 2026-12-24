@@ -1445,6 +1445,7 @@
   "sharing.caveat_bytes": "Att sluta tar bort listningen och tillståndet. En fil som någon redan kopierat ligger kvar på deras enhet.",
   "sharing.caveat_handshake": "Någon som redan är ansluten kan behöva ansluta igen innan en ändring här når fram.",
   "files.conflict_compare": "Jämför",
+  "files.row_conflict": "Changed on both peers",
   "files.conflict_keep_both": "Behåll båda",
   "files.conflict_copy_label": "konfliktkopia",
   "files.conflict_kept_both": "Båda versionerna av {name} behölls. Den andra heter nu {copy}.",

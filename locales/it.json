@@ -1445,6 +1445,7 @@
   "sharing.caveat_bytes": "Interrompere toglie l'elenco e il permesso. Un file che qualcuno ha già copiato resta sul suo dispositivo.",
   "sharing.caveat_handshake": "Chi è già connesso potrebbe dover riconnettersi prima che una modifica fatta qui lo raggiunga.",
   "files.conflict_compare": "Confronta",
+  "files.row_conflict": "Changed on both peers",
   "files.conflict_keep_both": "Tieni entrambe",
   "files.conflict_copy_label": "copia in conflitto",
   "files.conflict_kept_both": "Tenute entrambe le versioni di {name}. L’altra ora è {copy}.",

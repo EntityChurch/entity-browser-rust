@@ -1445,6 +1445,7 @@
   "sharing.caveat_bytes": "বন্ধ করলে তালিকা ও অনুমতি সরে যায়। কেউ আগেই কপি করে ফেলেছে এমন ফাইল তার ডিভাইসে থেকে যায়।",
   "sharing.caveat_handshake": "ইতিমধ্যে সংযুক্ত কাউকে এখানকার পরিবর্তন পৌঁছানোর আগে আবার সংযোগ করতে হতে পারে।",
   "files.conflict_compare": "তুলনা করুন",
+  "files.row_conflict": "Changed on both peers",
   "files.conflict_keep_both": "দুটোই রাখুন",
   "files.conflict_copy_label": "বিরোধপূর্ণ কপি",
   "files.conflict_kept_both": "{name}-এর দুটো সংস্করণই রাখা হয়েছে। অন্যটি এখন {copy}।",

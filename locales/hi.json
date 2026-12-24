@@ -1445,6 +1445,7 @@
   "sharing.caveat_bytes": "बंद करने से सूची और अनुमति हट जाती है। जिस फ़ाइल को कोई पहले ही कॉपी कर चुका है, वह उसके डिवाइस पर रहती है।",
   "sharing.caveat_handshake": "जो पहले से जुड़ा है, उसे यहाँ का बदलाव पहुँचने से पहले फिर से जुड़ना पड़ सकता है।",
   "files.conflict_compare": "तुलना करें",
+  "files.row_conflict": "Changed on both peers",
   "files.conflict_keep_both": "दोनों रखें",
   "files.conflict_copy_label": "विरोधी प्रति",
   "files.conflict_kept_both": "{name} के दोनों संस्करण रखे गए। दूसरा अब {copy} है।",

@@ -16,3 +16,8 @@ B-361  # entity-system-architecture's backlog: where the keep loop lives (TR-9),
 B-484  # entity-system-architecture's backlog: SDK-DATA-EXCHANGE DRAFT 1, the registration interface (-09-a A-08l-2)
 B-519  # arch's row (entity-system-architecture BACKLOG), cited from their -10-n: H-14, a failed pull classified by its code
 B-530  # arch's row (entity-system-architecture BACKLOG), cited from their -10-o: core-rust's merge refuses with no head and never merges by field, against landed REVISION 3.17
+B-463  # arch's row (entity-system-architecture BACKLOG), cited from their MAP-AGENTS: host/process run/spawn key on request_id; "fix before anyone builds" (our -13-a, -13-b)
+B-549  # arch's row (entity-system-architecture BACKLOG), cited from their MAP-AGENTS: the local/files → host/filesystem cutover, [release]
+B-555  # arch's row (entity-system-architecture BACKLOG), cited from their PLAN-2026-12-13-a §3.4: which host-filesystem additions to take
+B-557  # arch's row (entity-system-architecture BACKLOG), cited from their PLAN-2026-12-13-a §5: the core line's cut
+B-558  # arch's row (entity-system-architecture BACKLOG), cited from their PLAN-2026-12-13-a §4: core-rust's order, host/process ahead of G10's later slices

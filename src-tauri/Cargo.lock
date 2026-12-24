@@ -1261,6 +1261,7 @@ dependencies = [
  "entity-peer",
  "entity-sdk",
  "entity-sdk-convention",
+ "entity-sdk-dispatch",
  "entity-sdk-duties",
  "entity-sdk-feed-handler",
  "entity-sdk-files",
@@ -1941,6 +1942,7 @@ dependencies = [
  "entity-hash",
  "entity-sdk",
  "entity-sdk-dispatch",
+ "entity-types",
 ]
 
 [[package]]
@@ -2125,9 +2127,11 @@ dependencies = [
 name = "entity-sdk-records"
 version = "0.11.0"
 dependencies = [
+ "entity-crypto",
  "entity-ecf",
  "entity-entity",
  "entity-hash",
+ "entity-types",
 ]
 
 [[package]]

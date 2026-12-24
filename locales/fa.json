@@ -1445,6 +1445,7 @@
   "sharing.caveat_bytes": "توقف، فهرست‌شدن و اجازه را می‌گیرد. فایلی که کسی پیش‌تر کپی کرده روی دستگاه او می‌ماند.",
   "sharing.caveat_handshake": "کسی که از قبل متصل است ممکن است لازم باشد دوباره وصل شود تا تغییر اینجا به او برسد.",
   "files.conflict_compare": "مقایسه",
+  "files.row_conflict": "Changed on both peers",
   "files.conflict_keep_both": "هر دو را نگه دار",
   "files.conflict_copy_label": "نسخهٔ متعارض",
   "files.conflict_kept_both": "هر دو نسخهٔ {name} نگه داشته شد. نسخهٔ دیگر اکنون {copy} است.",

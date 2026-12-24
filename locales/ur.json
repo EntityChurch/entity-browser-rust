@@ -1445,6 +1445,7 @@
   "sharing.caveat_bytes": "بند کرنے سے فہرست اور اجازت واپس لی جاتی ہے۔ وہ فائل جو کوئی پہلے ہی کاپی کر چکا ہے، اس کے ڈیوائس پر رہتی ہے۔",
   "sharing.caveat_handshake": "جو پہلے سے جڑا ہوا ہے، اسے یہاں کی تبدیلی پہنچنے سے پہلے دوبارہ جڑنا پڑ سکتا ہے۔",
   "files.conflict_compare": "موازنہ کریں",
+  "files.row_conflict": "Changed on both peers",
   "files.conflict_keep_both": "دونوں رکھیں",
   "files.conflict_copy_label": "متصادم نقل",
   "files.conflict_kept_both": "{name} کے دونوں نسخے رکھ لیے گئے۔ دوسرا اب {copy} ہے۔",

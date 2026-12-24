@@ -6578,6 +6578,7 @@ mod connect_browse_stale_repro {
         let peer_b = PeerBuilder::new()
             .keypair(kp_b)
             .config(PeerConfig { debug_open_grants: true, ..PeerConfig::default() })
+            .own_state(entity_peer::local_files::OwnState::nothing_on_disk()) // L-10: undeclared, no root mounts
             .build()
             .expect("peer B builds");
         let shared_b = peer_b.shared();

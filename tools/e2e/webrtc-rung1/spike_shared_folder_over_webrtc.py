@@ -28,7 +28,8 @@ Then folder sync, `B-123`'s table in the order a person meets it (`B-122`):
  10. A adds a file; B presses *Sync now*; it arrives.
  11. Both change that text file while apart: ONE conflict, on whichever side
      pulled first (usually B, not always — the step finds it); while it is
-     open the other side keeps its own edit (`B-135` §2, open); *Compare*
+     open the other side keeps its own edit, or holds it in its own conflict
+     and the file's row links there (`B-135` §2, `B-372`); *Compare*
      shows both versions line by line; that side keeps BOTH; both files reach
      the other (`B-136`).
  12. A deletes the first file; B syncs; it is gone on B (K-31).
@@ -928,9 +929,23 @@ def sync_phases(checks, sa, sb, pa, pb, folder_id):
         flipped = sync_until(yb, ys, lambda: y_own not in y_size(), budget=40,
                              label=f"{Y}'s {NOTE} replaced while {X}'s conflict is open")
         print(f"  {Y}'s {NOTE} with {X}'s conflict open: {y_size()!r:.60}")
-        checks["while one side's conflict is open, the other keeps its own edit"] = not flipped
+        # ⭐ B-372 (operator, 12-12 (b)): both doorbells merge at once and both merges bind
+        # one side, so Y's own merge can displace Y's edit into Y's OWN open conflict at
+        # t = 0. Nothing is lost then: Y's edit is that conflict's other side. What must
+        # hold is that Y is told: its row links to the conflict on that path.
+        y_conf_row = exists(yb, ys, f'[data-field="files-conflict"][data-file-name="{NOTE}"]')
+        y_row_link = exists(yb, ys, row_sel(NOTE) + ' [data-field="files-row-conflict"]')
+        print(f"  {Y}'s own conflict on {NOTE}: {bool(y_conf_row)}  its row links to it: {bool(y_row_link)}")
+        checks["while one side's conflict is open, the other keeps its own edit, or holds it in its own conflict its row links to (B-372)"] = \
+            (not flipped) or (bool(y_conf_row) and bool(y_row_link))
         # B-136 §3: not by luck of hash order — Y's follow-back is HELD on X's
         # `unsettled` mark, and Y's card says what it is waiting on.
+        # ⛔ A hold is a fact about Y's NEXT pull, so drive one before reading (12-13 (d)):
+        # read at once, the card is Y's t=0 pull, which landed — `current` in 4 of 6 runs on
+        # record (b370-25e5-run1/2, b370-3629-run1, b372-leg-run1), `waiting` in 2, and
+        # the same conflicts every time. Still `current` after Y's own pull is the defect.
+        sync_until(yb, ys, lambda: kept_state(yb, ys) == "waiting", budget=40,
+                   label=f"{Y}'s follow-back held on {X}'s conflict")
         y_state = kept_state(yb, ys)
         y_line = text(yb, ys, '[data-field="files-kept-status"]')
         print(f"  {Y}'s kept card with {X}'s conflict open: state={y_state!r}  status={y_line!r:.120}")

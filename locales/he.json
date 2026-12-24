@@ -1455,6 +1455,7 @@
   "sharing.caveat_bytes": "ההפסקה מסירה את הרישום ואת ההרשאה. קובץ שמישהו כבר העתיק נשאר במכשיר שלו.",
   "sharing.caveat_handshake": "מי שכבר מחובר אולי יצטרך להתחבר מחדש לפני ששינוי כאן יגיע אליו.",
   "files.conflict_compare": "השווה",
+  "files.row_conflict": "Changed on both peers",
   "files.conflict_keep_both": "שמור את שתיהן",
   "files.conflict_copy_label": "עותק מתנגש",
   "files.conflict_kept_both": "שתי הגרסאות של {name} נשמרו. הגרסה האחרת היא כעת {copy}.",

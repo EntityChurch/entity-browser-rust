@@ -1435,6 +1435,7 @@
   "sharing.caveat_bytes": "停止すると一覧と許可がなくなります。すでに誰かがコピーしたファイルは、その相手の端末に残ります。",
   "sharing.caveat_handshake": "すでに接続している相手には、ここでの変更が届く前に再接続が必要な場合があります。",
   "files.conflict_compare": "比較",
+  "files.row_conflict": "Changed on both peers",
   "files.conflict_keep_both": "両方を残す",
   "files.conflict_copy_label": "競合コピー",
   "files.conflict_kept_both": "{name} の両方の版を残しました。もう一方は {copy} になりました。",

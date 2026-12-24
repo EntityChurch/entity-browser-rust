@@ -60,6 +60,11 @@ downloading the artifact.
 
 ### Fixed
 
+- A file stored by 0.11.0 or earlier downloads again. It had been refused as
+  *malformed blob, no sizes*. On first start, the files in your own folders are
+  converted once to the current format, in the browser and on the desktop; in a
+  shared folder both sides convert to the same file, with no conflict. Older
+  versions, posts and sites are still read in the old format for now.
 - A delete made in one browser reaches the other, and the *keep both* rule
   travels with it.
 - When both sides of a shared folder merge at the same moment, the conflict is

@@ -1445,6 +1445,7 @@
   "sharing.caveat_bytes": "Lopettaminen poistaa luetteloinnin ja luvan. Tiedosto, jonka joku on jo kopioinut, jää hänen laitteelleen.",
   "sharing.caveat_handshake": "Jo yhdistynyt voi joutua yhdistämään uudelleen, ennen kuin täällä tehty muutos tavoittaa hänet.",
   "files.conflict_compare": "Vertaa",
+  "files.row_conflict": "Changed on both peers",
   "files.conflict_keep_both": "Säilytä molemmat",
   "files.conflict_copy_label": "ristiriitakopio",
   "files.conflict_kept_both": "Tiedoston {name} molemmat versiot säilytettiin. Toinen on nyt {copy}.",

@@ -184,6 +184,27 @@ resolve() {
     printf '%s' "$sha"
 }
 
+# ⛔ THE DISK CHECK, EARNED TWICE (2026-11-18 (f), 2026-12-13 (b)). Every pin owns a 2–27 GB target dir
+# in this tree and nothing collects them (see `--prune-builds`). Both times /home reached 0 bytes mid-gate,
+# and the second time `make test` read as a TEST failure (`No space left on device`) beside a lesson that
+# already said so (`memory/build-and-release`). Memory did not stop the second; this runs on every pinned
+# build. Below CORE_PIN_DISK_WARN_GB free it names the reclaim; below CORE_PIN_DISK_REFUSE_GB it refuses,
+# because a build that cannot finish produces a red that means nothing.
+disk_check() {
+    local avail_kb gb warn="${CORE_PIN_DISK_WARN_GB:-40}" refuse="${CORE_PIN_DISK_REFUSE_GB:-10}" n
+    avail_kb=$(df -Pk "$root" 2>/dev/null | awk 'NR==2 {print $4}')
+    [ -n "$avail_kb" ] || return 0
+    gb=$(( avail_kb / 1024 / 1024 ))
+    [ "$gb" -lt "$warn" ] || return 0
+    n=$(find "$root" -maxdepth 2 -type d -name '*-pin-*' 2>/dev/null | wc -l)
+    say "core-pin: ⚠ ${gb} GB free on this tree's disk; ${n} pin build dir(s) here (the one in use among them)."
+    say "          Reclaim the retired ones: make core-pin-clean-builds CORE_RUST_REF=<the pin you quote> YES=1"
+    if [ "$gb" -lt "$refuse" ]; then
+        say "core-pin: REFUSED — under ${refuse} GB free, a build here fails part-way and reads as a red."
+        return 1
+    fi
+}
+
 case "${1:-}" in
 --resolve)
     resolve
@@ -191,6 +212,7 @@ case "${1:-}" in
     ;;
 
 --ensure)
+    disk_check || exit 1
     sha=$(resolve)
     identity=$(pin_identity "$sha")
     dest="$pin_root/$identity"
