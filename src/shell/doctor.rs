@@ -817,7 +817,7 @@ pub fn check_catalog_completeness(ledger: &Snapshot) -> Finding {
     let withheld = failed.iter().filter(|r| r.outcome == RefreshOutcome::Withheld).count();
     let named = failed
         .iter()
-        .map(|r| t("doctor.check3.failed_item", &[("what", &r.what), ("peer", &short(&r.peer_id))]))
+        .map(|r| t("doctor.check3.failed_item", &[("what", &describe_ledger_item(&r.what)), ("peer", &short(&r.peer_id))]))
         .collect::<Vec<_>>()
         .join(", ");
 
@@ -855,6 +855,25 @@ pub fn check_catalog_completeness(ledger: &Snapshot) -> Finding {
 }
 
 /// Shorten a peer id for display the same way the rest of the product does.
+/// A refresh-ledger item in words (`B-130` item 3): the inverse of
+/// `ForeignArtifact::ledger_name`'s `{kind}:{name}`. An app is named by its id
+/// and a set by its name, which are what the Apps window shows; the set segment
+/// and the bundle hash are dropped. Anything else is shown as it came.
+fn describe_ledger_item(what: &str) -> String {
+    let Some((kind, name)) = what.split_once(':') else {
+        return what.to_string();
+    };
+    let app_id = |rest: &str| rest.split('/').nth(1).unwrap_or(rest).to_string();
+    match kind {
+        "site" => t("doctor.check3.what.site", &[("name", name)]),
+        "set" => t("doctor.check3.what.set", &[("name", name)]),
+        "app" => t("doctor.check3.what.app", &[("name", &app_id(name))]),
+        "app-files" => t("doctor.check3.what.app_files", &[("name", &app_id(name))]),
+        "app-catalog" => t("doctor.check3.what.app_catalog", &[]),
+        _ => what.to_string(),
+    }
+}
+
 fn short(peer_id: &str) -> String {
     if peer_id.len() > 18 {
         format!("{}…{}", &peer_id[..8], &peer_id[peer_id.len() - 6..])
@@ -1114,6 +1133,37 @@ mod tests {
     }
 
     // ── Check 3 ──────────────────────────────────────────────────────────────
+
+    /// `B-130` item 3: the report named what failed by its ledger key —
+    /// *"app/application"*, *"apps/doom/assets/…"*. Every artifact the ledger
+    /// can hold must come out as words: no kind prefix, no path, no bundle
+    /// hash, and the thing a person knows it by (the site, the set, the app id).
+    #[test]
+    fn every_ledger_item_is_named_in_words_not_by_its_key() {
+        use crate::domain::content_site::foreign_cache::{ForeignArtifact, LEDGER_KINDS};
+        let p = || "2Kpublisher".to_string();
+        let cases = [
+            (ForeignArtifact::Manifest { peer: p(), site: "blog".into() }, "blog"),
+            (ForeignArtifact::AppCatalog { peer: p(), set: "games".into() }, "games"),
+            (ForeignArtifact::AppBundle { peer: p(), set: "apps".into(), id: "doom".into() }, "doom"),
+            (
+                ForeignArtifact::AppAssetIndex { peer: p(), set: "apps".into(), id: "doom".into(), bundle: "9f3a2b".into() },
+                "doom",
+            ),
+            (ForeignArtifact::ApplicationCatalog { peer: p() }, ""),
+        ];
+        let mut kinds = std::collections::BTreeSet::new();
+        for (artifact, known_as) in cases {
+            let key = artifact.ledger_name();
+            kinds.insert(key.split_once(':').expect("{kind}:{name}").0.to_string());
+            let shown = describe_ledger_item(&key);
+            assert!(!shown.contains(':') && !shown.contains('/'), "{key} is shown as a key: {shown}");
+            assert!(!shown.contains("9f3a2b"), "{key} shows the bundle hash: {shown}");
+            assert!(shown.contains(known_as), "{key} does not name {known_as:?}: {shown}");
+        }
+        let declared: std::collections::BTreeSet<String> = LEDGER_KINDS.iter().map(|k| k.to_string()).collect();
+        assert_eq!(kinds, declared, "LEDGER_KINDS is not the set ledger_name writes");
+    }
 
     /// Incident B, in one assertion: one set loaded, one did not, and the
     /// screen would look complete.

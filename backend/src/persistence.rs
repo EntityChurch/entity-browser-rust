@@ -4,7 +4,8 @@
 //! $ENTITY_DATA_DIR or ~/.entity/peers/{name}/
 //!   ├── keypair        ← PEM, restored at startup
 //!   ├── config.toml    ← storage_backend, label
-//!   └── store.db       ← SQLite tree (when storage_backend = "sqlite")
+//!   ├── store.db       ← SQLite tree (when storage_backend = "sqlite")
+//!   └── b.lock         ← held by the running B: one per folder (`B-203`)
 //! ```
 //!
 //! **Helpers duplicated from `entity-browser-rust/src/persistence.rs`.**

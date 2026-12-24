@@ -4143,6 +4143,36 @@ pub const EN: &[(&str, Message)] = &[
         ),
     ),
     (
+        "doctor.check3.what.site",
+        Message::Simple(
+            "the site “{name}”",
+        ),
+    ),
+    (
+        "doctor.check3.what.set",
+        Message::Simple(
+            "the list of “{name}”",
+        ),
+    ),
+    (
+        "doctor.check3.what.app",
+        Message::Simple(
+            "the app “{name}”",
+        ),
+    ),
+    (
+        "doctor.check3.what.app_files",
+        Message::Simple(
+            "the files of the app “{name}”",
+        ),
+    ),
+    (
+        "doctor.check3.what.app_catalog",
+        Message::Simple(
+            "the publisher's list of apps",
+        ),
+    ),
+    (
         "doctor.check3.belief.did_not_load",
         Message::Simple(
             "{failed} of {total} set(s) did not load: {named}",

@@ -1958,6 +1958,20 @@ csp-probe: image
 	@$(call RUN,python3 tools/e2e/csp-probe/probe.py --webdriver $(strip $(WEBDRIVER)) \
 	  --browser $(if $(CSP_BROWSER),$(CSP_BROWSER),firefox),--network host)
 
+# `make csp-probe-webkit` — the same CSP probe in WebKitGTK, the engine the desktop app runs (`B-52`
+# item 2: S6/S7 ask whether the desktop shell's page policy narrows the app floor, and until this every
+# answer was Firefox's). Driven in-process through WebKit's JS API (`memory_probe.WebKitGtk`), under
+# Xvfb in entity-core-rust's probe image — the image and the ⛔ no-`--network host` reason are
+# `memory-probe-webkit`'s, below. Exit codes are the probe's: 0 pass, 1 a check failed, 2 inconclusive.
+.PHONY: csp-probe-webkit
+csp-probe-webkit:
+	@podman build -q -t $(WEBKIT_PROBE_IMAGE) -f ../entity-core-rust/tools/browser-probes/Dockerfile.webkit \
+	  ../entity-core-rust/tools/browser-probes >/dev/null
+	@podman run --rm -e DISPLAY=:99 -e WEBKIT_DISABLE_DMABUF_RENDERER=1 -e WEBKIT_DISABLE_COMPOSITING_MODE=1 -v $(CURDIR):/work:Z -w /work \
+	  --entrypoint /bin/sh $(WEBKIT_PROBE_IMAGE) -c 'Xvfb :99 -screen 0 1920x1200x24 -nolisten tcp >/dev/null 2>&1 & \
+	  for _ in $$(seq 1 100); do [ -e /tmp/.X11-unix/X99 ] && break; sleep 0.1; done; \
+	  exec dbus-run-session -- python3 tools/e2e/csp-probe/probe.py --browser webkit'
+
 # `make memory-probe` — what does the tab hold, and does deleting give it back? (`B-153`)
 #
 # One headless Firefox on the grid, the System Monitor's own exact WASM figure across boot / add N

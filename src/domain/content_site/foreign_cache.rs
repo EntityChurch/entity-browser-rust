@@ -182,18 +182,28 @@ impl ForeignArtifact {
     /// `doctor.rs`, which keeps every user-facing string on this path in one
     /// file — what makes translating that surface one extraction rather than a
     /// hunt.
+    ///
+    /// ⛔ **`{kind}:{name}`, and the kinds are [`LEDGER_KINDS`]** (`B-130` item 3):
+    /// `doctor::describe_ledger_item` turns each into words. Bare, a site and an
+    /// app set were the same shape, and the report printed these raw
+    /// (*"app/application"*, *"apps/<id>/assets/…"*), which nobody can act on.
     pub fn ledger_name(&self) -> String {
         match self {
-            Self::Manifest { site, .. } => site.clone(),
-            Self::AppCatalog { set, .. } => set.clone(),
-            Self::AppBundle { set, id, .. } => format!("{set}/{id}"),
-            Self::AppAssetIndex { set, id, bundle, .. } => format!("{set}/{id}/assets/{bundle}"),
+            Self::Manifest { site, .. } => format!("site:{site}"),
+            Self::AppCatalog { set, .. } => format!("set:{set}"),
+            Self::AppBundle { set, id, .. } => format!("app:{set}/{id}"),
+            Self::AppAssetIndex { set, id, bundle, .. } => format!("app-files:{set}/{id}/{bundle}"),
             // No set segment: §2.4's catalog is per PUBLISHER, and the peer is
             // already the ledger's join key.
-            Self::ApplicationCatalog { .. } => "app/application".to_string(),
+            Self::ApplicationCatalog { .. } => "app-catalog:".to_string(),
         }
     }
 }
+
+/// Every `{kind}` [`ForeignArtifact::ledger_name`] writes, for the describer
+/// in `doctor.rs` to cover (gated there).
+#[cfg(test)]
+pub const LEDGER_KINDS: &[&str] = &["site", "set", "app", "app-files", "app-catalog"];
 
 /// The content hash of the copy we currently hold, if any.
 ///

@@ -1547,5 +1547,10 @@
   "peerconn.earlier_hint": "These connected to this desktop and aren't connected now. Nobody answered them, so they see nothing. Name or share with one you know; Ignore the rest.",
   "peerconn.not_connected": "Not connected · sees nothing",
   "peerconn.this_desktop": "This desktop. Devices that connect here see this id; it's the one they compare:",
-  "peerconn.this_window": "This window is a peer of its own, which talks only to this desktop:"
+  "peerconn.this_window": "This window is a peer of its own, which talks only to this desktop:",
+  "doctor.check3.what.site": "האתר “{name}”",
+  "doctor.check3.what.set": "הרשימה “{name}”",
+  "doctor.check3.what.app": "האפליקציה “{name}”",
+  "doctor.check3.what.app_files": "הקבצים של האפליקציה “{name}”",
+  "doctor.check3.what.app_catalog": "רשימת האפליקציות של המפרסם"
 }

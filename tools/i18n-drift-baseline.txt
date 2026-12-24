@@ -325,6 +325,11 @@ doctor.check3.source.mixed 800fb68ab0392407 translated
 doctor.check3.source.no_set_asked f6b70d7de1b12432 translated
 doctor.check3.source.unreachable_all 4c036ed66e950208 translated
 doctor.check3.source.withheld_all d289cf3ba89057a3 translated
+doctor.check3.what.app 3704950cc9511d83 translated
+doctor.check3.what.app_catalog 0e1d1b2a42405e29 translated
+doctor.check3.what.app_files 8d566ac50fcfbaa9 translated
+doctor.check3.what.set 848522705b977bb0 translated
+doctor.check3.what.site 1d09c701bcf92fc8 translated
 doctor.checked 4ae91e4f2cf89a98 translated
 doctor.checked_with_gaps 00d9d061d3d75c6e translated
 doctor.checking 44b7bb56417a3965 translated

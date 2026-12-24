@@ -98,10 +98,27 @@ fn backend(app: &tauri::AppHandle) -> Arc<Backend> {
 /// ⚠ **`eprintln!` as well as `log::error!`, deliberately.** The refusal has to
 /// reach somebody who ran the binary from a terminal and is about to wonder why
 /// nothing opened; a log line alone is the diagnostic nobody is pointed at.
+///
+/// ⭐ **And a dialog when there is no terminal** (`B-130` item 1): a desktop
+/// started from an app launcher prints to nowhere, so the window simply never
+/// appeared. The exit waits for the dialog to be dismissed. With a terminal on
+/// stderr the printed line is where the person is looking, and a dialog would
+/// only add a click — or hang a scripted run that redirects nothing.
 fn refuse_the_run(app: &tauri::AppHandle, fatal: &Fatal) {
+    use std::io::IsTerminal;
+    use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
     log::error!("{}", fatal.message);
     eprintln!("\n!! entity-browser-tauri: refusing to run. {}\n", fatal.message);
-    app.exit(1);
+    if std::io::stderr().is_terminal() {
+        app.exit(1);
+        return;
+    }
+    let handle = app.clone();
+    app.dialog()
+        .message(fatal.message.clone())
+        .title("Entity Browser cannot start")
+        .kind(MessageDialogKind::Error)
+        .show(move |_| handle.exit(1));
 }
 
 /// Bring the app server up, and refuse the run if it cannot bind.
@@ -533,6 +550,8 @@ pub fn run() {
     // (`crate::ansi`), the terminal shows them natively.
     backend_log::init_tracing();
 
+    // The code the last `app.exit(code)` asked for; `run` would exit 0 (below).
+    let mut exit_code = 0;
     tauri::Builder::default()
         // FIRST, per the plugin: a second launch must hand over before this
         // one binds anything. It shows the running desktop's window.
@@ -540,6 +559,7 @@ pub fn run() {
             log::info!("second launch: showing the running desktop's window");
             show_main_window(app);
         }))
+        .plugin(tauri_plugin_dialog::init())
         .plugin(
             tauri_plugin_log::Builder::new()
                 .targets([
@@ -595,6 +615,8 @@ pub fn run() {
         ])
         .setup(|app| {
             log::info!("Tauri backend starting");
+            #[cfg(unix)]
+            stop_on_signal(app.handle().clone());
 
             // Report the shared store from HERE, not from `load_all_peers`.
             //
@@ -708,6 +730,62 @@ pub fn run() {
             }
             Ok(())
         })
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        .build(tauri::generate_context!())
+        .expect("error while building tauri application")
+        .run(move |app, event| {
+            // ⛔ **The code `app.exit(code)` asked for is ours to carry.** `run`
+            // ends the process through the event loop, which exits **0**
+            // whatever was asked: the code reaches us only on `ExitRequested`.
+            // Until this, every refusal to run exited 0, so a supervisor or a
+            // script read a desktop that would not start as a clean stop.
+            if let tauri::RunEvent::ExitRequested { code: Some(code), .. } = event {
+                exit_code = code;
+            }
+            // ⭐ **Every exit stops B first** (`B-202`): the tray's Quit, the
+            // window's, a refusal's `app.exit(1)` and a signal all arrive here.
+            // Until this, each was a kill. The store needs no drain (SQLite has
+            // kept every reported write); what a stop sends is the router's
+            // delete of an open port mapping, and a bound keeps a silent router
+            // from holding the exit.
+            if let tauri::RunEvent::Exit = event {
+                let clean = tauri::async_runtime::block_on(backend(app).shutdown(SHUTDOWN_BOUND));
+                if !clean {
+                    // Non-zero, whatever code the exit asked for: a stop that
+                    // left a door open is not a clean one.
+                    std::process::exit(1);
+                }
+                if exit_code != 0 {
+                    std::process::exit(exit_code);
+                }
+            }
+        });
+}
+
+/// How long an exit waits for B's stop. A release against a router that does
+/// not answer costs ~3.5 s (two protocols, `port_mapping::RETRIES` each); the
+/// field's `TimeoutStopUSec` is 45 s, so a supervisor's patience is not the limit.
+const SHUTDOWN_BOUND: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// SIGTERM (a logout, `systemctl stop`, `kill`) and SIGINT (Ctrl-C under
+/// `make tauri-run`) become `app.exit(0)`, so they take the same road as a Quit
+/// (`B-202`). ⛔ **The stop is not designed here**: what a supervisor may ask of
+/// an instance is arch's (`system/workload`); this only stops dying mid-stop.
+#[cfg(unix)]
+fn stop_on_signal(app: tauri::AppHandle) {
+    use tokio::signal::unix::{signal, SignalKind};
+    tauri::async_runtime::spawn(async move {
+        let (mut term, mut int) = match (signal(SignalKind::terminate()), signal(SignalKind::interrupt())) {
+            (Ok(t), Ok(i)) => (t, i),
+            (Err(e), _) | (_, Err(e)) => {
+                log::warn!("signals: not handled ({e}); a SIGTERM ends B without a stop");
+                return;
+            }
+        };
+        let name = tokio::select! {
+            _ = term.recv() => "SIGTERM",
+            _ = int.recv() => "SIGINT",
+        };
+        log::info!("{name}: stopping the backend, then exiting");
+        app.exit(0);
+    });
 }

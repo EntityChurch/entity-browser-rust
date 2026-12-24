@@ -870,12 +870,21 @@ impl Lease {
     /// mapping expires on its own. What must NOT be missed is the local state
     /// change, so that happens synchronously, before the packet is even sent.
     pub fn release(&self) {
+        tokio::spawn(self.close());
+    }
+
+    /// [`Lease::release`], handing the router's delete back instead of
+    /// detaching it (`B-202`). The state is closed synchronously, as there; the
+    /// delete is the future. ⛔ **A detached task dies with the process**, so a
+    /// shutdown that released this way would leave the door open for the rest
+    /// of the lease — up to [`REQUESTED_LIFETIME_SECS`].
+    pub(crate) fn close(&self) -> impl std::future::Future<Output = ()> + Send + 'static {
         self.set(MapState::Closed("released".into()));
         let (gw, ip, port, nonce) =
             (self.gateway, self.client_ip, self.internal_port, self.nonce);
-        tokio::spawn(async move {
+        async move {
             release_mapping(gw, ip, port, &nonce).await;
-        });
+        }
     }
 }
 

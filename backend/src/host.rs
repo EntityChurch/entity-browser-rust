@@ -103,6 +103,10 @@ struct BackendPeerRuntime {
     /// `app/folder-sync`, the join call (`entity_browser_files_host::join_handler`). Held as
     /// `app/files` is, for the same reason.
     _join_handler: entity_sdk::register_handler::RegisteredHandler,
+    /// ⭐ **The data folder's lock** (`B-203`): one B per folder. Held, never
+    /// read; released by [`BackendPeer::stop`] dropping the runtime, and by the
+    /// OS on any death. `None` for an in-memory peer, which has no folder.
+    _data_folder_lock: Option<std::fs::File>,
 }
 
 /// A backend peer managed by the Tauri process.
@@ -172,22 +176,32 @@ impl BackendPeer {
     }
 
     fn stop(&mut self) {
-        if let Some(mut rt) = self.runtime.take() {
-            // The duty thread first, and joined: when this returns, nothing of
-            // the peer's duty is still running against `ctx` (`duty.rs`).
-            rt.duty.stop();
-            // Close the door BEFORE dropping the listener, and close it
-            // explicitly: a mapping that outlives its listener forwards
-            // strangers to a port nothing answers on. `release` marks the state
-            // closed synchronously and sends the delete detached, so a router
-            // that has stopped answering cannot wedge a stop.
-            if let Some((lease, task)) = &rt.port_map {
-                lease.release();
-                task.abort();
-            }
-            rt.listener_handle.abort();
-            log::info!("Stopped backend peer {}", &self.peer_id[..12.min(self.peer_id.len())]);
+        if let Some(release) = self.stop_returning_release() {
+            tokio::spawn(release);
         }
+    }
+
+    /// [`BackendPeer::stop`], handing back the router's delete when there is a
+    /// door to close, for a caller that must see it sent ([`Backend::shutdown`]).
+    fn stop_returning_release(&mut self) -> Option<impl std::future::Future<Output = ()> + Send + 'static> {
+        let mut rt = self.runtime.take()?;
+        // The duty thread first, and joined: when this returns, nothing of
+        // the peer's duty is still running against `ctx` (`duty.rs`).
+        rt.duty.stop();
+        // Close the door BEFORE dropping the listener, and close it
+        // explicitly: a mapping that outlives its listener forwards
+        // strangers to a port nothing answers on. `close` marks the state
+        // closed synchronously and returns the delete, so a router that has
+        // stopped answering cannot wedge a stop: `stop` detaches it, a
+        // shutdown bounds it.
+        let release = rt.port_map.as_ref().map(|(lease, task)| {
+            let release = lease.close();
+            task.abort();
+            release
+        });
+        rt.listener_handle.abort();
+        log::info!("Stopped backend peer {}", &self.peer_id[..12.min(self.peer_id.len())]);
+        release
     }
 }
 
@@ -440,6 +454,14 @@ async fn start_backend_peer(
         }
     };
     let serve_signaling = signaling_node::resolve_enabled(wants_signaling);
+
+    // ⭐ **One B per data folder** (`B-203`), before anything binds or opens the
+    // store. ⛔ Not the port: `ENTITY_BROWSER_PEER_PORT=0` lets a second B bind
+    // anywhere, and a port-keyed guard is the one we already had.
+    let data_folder_lock = match sqlite_path.as_deref() {
+        Some(db) => Some(lock_data_folder(db)?),
+        None => None,
+    };
 
     log::info!("Starting backend peer: {}", &peer_id[..12.min(peer_id.len())]);
 
@@ -783,10 +805,49 @@ async fn start_backend_peer(
             duty,
             _files_handler: files_handler,
             _join_handler: join_handler,
+            _data_folder_lock: data_folder_lock,
         });
     }
 
     Ok(response)
+}
+
+/// The lock file in a peer's data folder, beside `store.db`.
+const DATA_FOLDER_LOCK: &str = "b.lock";
+
+/// Take the data folder's lock, or refuse naming the folder (`B-203`).
+///
+/// The folder is `store.db`'s parent, `~/.entity/peers/{name}/`. ⭐ **The lock is
+/// the OS's, on a named file** — the field's shape (`NetworkManager` holds a bus
+/// name, `gpg-agent` a socket path), and the one that a SIGKILL cannot leave
+/// held. ⚠ Advisory: it excludes every B, and nothing that does not take it.
+fn lock_data_folder(db_path: &std::path::Path) -> Result<std::fs::File, String> {
+    use std::io::Write;
+    let folder = db_path.parent().unwrap_or(db_path);
+    let path = folder.join(DATA_FOLDER_LOCK);
+    let mut file = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(&path)
+        .map_err(|e| format!("Could not open the lock file {}: {e}", path.display()))?;
+    match file.try_lock() {
+        Ok(()) => {}
+        Err(std::fs::TryLockError::WouldBlock) => {
+            return Err(format!(
+                "Another process is already running the backend peer in {}. \
+                 Stop it before starting this one; two would write one store.",
+                folder.display()
+            ));
+        }
+        Err(std::fs::TryLockError::Error(e)) => {
+            return Err(format!("Could not lock {}: {e}", path.display()));
+        }
+    }
+    // Who holds it, for a person reading the folder. Best effort: the lock is
+    // the guard, never this text.
+    let _ = file.set_len(0).and_then(|()| writeln!(file, "{}", std::process::id()));
+    Ok(file)
 }
 
 /// `b-duty-` + the first 8 characters of the peer id: 15 bytes, Linux's
@@ -1476,6 +1537,42 @@ impl Backend {
 
     pub fn stop_backend_peer(&self, peer_id: String) -> Result<BackendPeerResponse, String> {
         stop_backend_peer(&self.peers, peer_id)
+    }
+
+    /// ⭐ **Stop every running backend peer, and wait — at most `bound` — for
+    /// what a stop sends** (`B-202`). The front end calls this on its way out:
+    /// a quit, a refusal, a SIGTERM.
+    ///
+    /// What it waits for is the router's delete of an open port mapping, which
+    /// [`Backend::stop_backend_peer`] sends detached and an exiting process would
+    /// never send. ⛔ **Not the store:** SQLite has kept every write by the time
+    /// its put answered, and `tests/a_terminated_b_keeps_what_it_reported.rs`
+    /// measures that a SIGTERM loses none of them — so there is nothing to drain.
+    ///
+    /// `true` when everything finished inside `bound`; `false` is a stop that
+    /// left a door open, and the caller's exit code should say so.
+    pub async fn shutdown(&self, bound: std::time::Duration) -> bool {
+        let releases: Vec<_> = {
+            let mut peers = self.peers.peers.lock().unwrap();
+            peers.values_mut().filter_map(|bp| bp.stop_returning_release()).collect()
+        };
+        if releases.is_empty() {
+            return true;
+        }
+        let n = releases.len();
+        let mut sent = tokio::task::JoinSet::new();
+        for release in releases {
+            sent.spawn(release);
+        }
+        let in_time = tokio::time::timeout(bound, async { while sent.join_next().await.is_some() {} })
+            .await
+            .is_ok();
+        if in_time {
+            log::info!("shutdown: {n} port mapping(s) released");
+        } else {
+            log::warn!("shutdown: {n} port mapping(s) not released within {bound:?}; the router keeps the door until its lease ends");
+        }
+        in_time
     }
 
     pub fn delete_backend_peer(&self, peer_id: String) -> Result<(), String> {

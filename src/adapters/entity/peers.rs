@@ -3571,6 +3571,13 @@ impl Peers {
     /// as *no follow here* and keeps its own poll. Routed here rather than
     /// through `direct_peer_context`, which `views/chat/delivery.rs` used
     /// until `B-193` (risk 4, step 2): answering both arms is the router's job.
+    ///
+    /// ⛔ **A refused follow renews the grant and asks once more** (`B-278`). A
+    /// remote subscribe presents no caller capability, so the remote judges it
+    /// on the grant it conferred at the handshake — and the share that covers
+    /// it (a Chat room's) is written when the room is bound, AFTER the person
+    /// connected. `connect:renew` fetches the grant the remote's policy gives
+    /// now, on the open connection, as `ops::execute` does for a read.
     pub fn follow_remote(
         &self,
         peer_id: &str,
@@ -3580,9 +3587,17 @@ impl Peers {
     ) -> Option<RemoteFollowFuture> {
         match self.sdk_for(peer_id).ok()? {
             Sdk::Direct(pm) => {
-                let ctx = pm.peer_context(peer_id)?;
-                let fut = ctx.follow(remote.to_string(), prefix, options);
-                Some(Box::pin(async move { fut.await.map_err(|e| e.to_string()) }))
+                let ctx = pm.sdk().peer_arc(peer_id)?;
+                let remote = remote.to_string();
+                let first = ctx.follow(remote.clone(), prefix.clone(), options.clone());
+                Some(Box::pin(async move {
+                    match first.await {
+                        Err(entity_sdk::SdkError::Forbidden { .. }) if ctx.renew(&remote).await.is_ok() => {
+                            ctx.follow(remote, prefix, options).await.map_err(|e| e.to_string())
+                        }
+                        other => other.map_err(|e| e.to_string()),
+                    }
+                }))
             }
             #[cfg(target_arch = "wasm32")]
             Sdk::Worker(_) => None,
@@ -5670,6 +5685,99 @@ pub(crate) mod memory_transport_tests {
         }
     }
 
+    /// ⛔ **`B-236`: a lasting refusal must not redial on every call.** The heal
+    /// is for a STALE grant, and a renewal answers that on the connection already
+    /// open. While a 403 evicted and redialled, a read B really refuses churned a
+    /// socket per refresh (~1 every 1.5 s on the operator's desktop, 11-30 (j)).
+    #[tokio::test]
+    async fn a_lasting_refusal_does_not_redial_on_every_call() {
+        use crate::adapters::entity::ops::execute::{execute, ExecuteRequest};
+        let registry = MemoryTransportRegistry::new();
+        let (peers_a, pid_a, _ha) = spawn_peer_on_registry(registry.clone());
+        let mut peers_a = PeerHost::new(peers_a);
+        let (_peers_b, pid_b, _hb) = spawn_peer_on_registry(registry);
+        tokio::task::yield_now().await;
+        // As the desktop window knows its B: a backend peer with an address.
+        let addr = format!("memory://{pid_b}");
+        peers_a.register_backend_peer_primary(pid_b.clone(), None, vec![addr.clone()]);
+        peers_a.connect_peer(&pid_a, addr).await.expect("connect");
+        let shared_a = peers_a.direct_peer_shared(&pid_a).expect("A is Direct");
+        let pooled = shared_a.remote.get(&pid_b).expect("pooled after connect");
+        let req = || ExecuteRequest {
+            peer_id: pid_a.clone(),
+            handler_uri: format!("entity://{pid_b}/system/tree"),
+            operation: "get".into(),
+            params: None,
+            resource: Some(format!("/{pid_b}/app/not-yours")),
+        };
+        // Precondition: A holds B's address, so a redial is possible at all.
+        let known = peers_a.peer_metadata(&pid_b).map(|m| m.listen_addresses).unwrap_or_default();
+        assert!(!known.is_empty(), "no address for B: this gate would pass for nothing");
+
+        for i in 0..5 {
+            let r = execute(&peers_a, req()).await.expect("B answers");
+            assert_eq!(r.result.status, 403, "call {i}: precondition — B refuses this read");
+        }
+        let still = shared_a.remote.get(&pid_b).expect("still pooled");
+        assert!(
+            std::sync::Arc::ptr_eq(&pooled, &still),
+            "a refusal B means was answered by redialling the connection"
+        );
+    }
+
+    /// ⭐ **The dispatch chokepoint cures a STALE grant by renewing, not
+    /// redialling** (`B-236`). The same order as above — B connected first, A's
+    /// share authored after — but read through `ops::execute`, which every app
+    /// read goes through: refused on the handshake's grant, renewed on the open
+    /// connection, served. B holds A's address, so a redial was possible and
+    /// the same pooled connection afterwards is the evidence one did not happen.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_grant_authored_after_connecting_is_picked_up_by_execute_without_a_redial() {
+        use crate::adapters::entity::ops::execute::{execute, ExecuteRequest};
+        use crate::domain::files::file_offer;
+
+        let registry = MemoryTransportRegistry::new();
+        let (peers_a, pid_a, h_a) = spawn_peer_on_registry(registry.clone());
+        let (peers_b, pid_b, h_b) = spawn_peer_on_registry(registry.clone());
+        tokio::task::yield_now().await;
+        let mut peers_b = PeerHost::new(peers_b);
+        let addr = format!("memory://{pid_a}");
+        peers_b.register_backend_peer_primary(pid_a.clone(), None, vec![addr.clone()]);
+        tokio::time::timeout(Duration::from_secs(2), peers_b.connect_peer(&pid_b, addr))
+            .await
+            .expect("connect timed out")
+            .expect("B connects to A");
+        let pooled = peers_b.direct_peer_shared(&pid_b).unwrap().remote.get(&pid_a).expect("pooled");
+
+        let dispatch_a = peers_a.dispatch_handle(&pid_a).expect("A dispatch handle");
+        file_offer::offer_file(&dispatch_a, "after.bin", b"made after the handshake").await.expect("A offers");
+        author_offer_policy(&peers_a, &pid_a).await;
+
+        // Precondition: on the handshake's grant the read is refused (as above).
+        let dispatch_b = peers_b.dispatch_handle(&pid_b).expect("B dispatch handle");
+        match file_offer::list_offers(&dispatch_b, &pid_a).await {
+            Err(e) => assert!(e.contains("has not shared"), "expected a not-shared refusal, got {e}"),
+            Ok(found) => panic!("listed {found:?} on the handshake's grant: nothing here is stale"),
+        }
+
+        let prefix = crate::app_paths::offers_prefix(crate::app_paths::APP_ID, &pid_a);
+        let read = || ExecuteRequest {
+            peer_id: pid_b.clone(),
+            handler_uri: format!("entity://{pid_a}/system/tree"),
+            operation: "get".into(),
+            params: None,
+            resource: Some(prefix.clone()),
+        };
+        let r = execute(&peers_b, read()).await.expect("A answers");
+        assert_eq!(r.result.status, 200, "the stale grant was not cured: {}", r.summary);
+        let still = peers_b.direct_peer_shared(&pid_b).unwrap().remote.get(&pid_a).expect("still pooled");
+        assert!(std::sync::Arc::ptr_eq(&pooled, &still), "a stale grant was cured by redialling, not renewing");
+
+        for h in [h_a, h_b] {
+            h.abort();
+        }
+    }
+
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn a_file_offered_by_one_peer_is_pulled_byte_for_byte_by_another() {
         use crate::domain::files::file_offer;
@@ -6475,6 +6583,105 @@ pub(crate) mod memory_transport_tests {
         assert_eq!(out.messages.len(), 1);
         assert_eq!(out.messages[0].body, "delivered by the service");
         assert!(!out.messages[0].mine, "authored by A → not-mine in B's view");
+
+        handle_a.abort();
+        handle_b.abort();
+    }
+
+    /// ⛔ **`B-278`: the product's order — connected FIRST, the conversation
+    /// share written after.** Every gate above authors the share before either
+    /// dial, so the handshake's grant already carries it. A person opens Chat
+    /// with a peer they are already connected to, and binding the room is what
+    /// writes the share. A remote subscribe presents no caller capability and
+    /// is authorized on the connection grant (`subscription.rs`), which then
+    /// predates the share: the field's `follow failed … 403 capability_denied`,
+    /// 51 times, while the poll (healed by `ops::execute`) delivered.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_follow_opened_after_the_conversation_share_is_written_is_installed() {
+        use crate::shell::views::chat::model::{conversation_messages_prefix, ChatModel};
+        use entity_sdk::follow::FollowOptions;
+
+        let registry = MemoryTransportRegistry::new();
+        let (peers_a, pid_a, handle_a) = spawn_peer_on_registry(registry.clone());
+        let (peers_b, pid_b, handle_b) = spawn_peer_on_registry(registry.clone());
+        tokio::task::yield_now().await;
+
+        peers_b.connect_peer(&pid_b, format!("memory://{pid_a}")).await.expect("B connects to A");
+        peers_a.connect_peer(&pid_a, format!("memory://{pid_b}")).await.expect("A connects to B");
+
+        let conv = "room-after".to_string();
+        author_conversation_policy(&peers_a, &pid_a, &pid_b, &conv).await;
+        author_conversation_policy(&peers_b, &pid_b, &pid_a, &conv).await;
+
+        let prefix = conversation_messages_prefix(&pid_a, &conv);
+        let follow = peers_b
+            .follow_remote(&pid_b, &pid_a, prefix, FollowOptions::payload())
+            .expect("Direct arm follows");
+        let installed = tokio::time::timeout(Duration::from_secs(5), follow).await.expect("the follow answers in time");
+        assert!(installed.is_ok(), "a follow opened after the share was refused: {:?}", installed.err());
+        let _held = installed.unwrap();
+
+        // And it delivers: A's message reaches B's store through the follow
+        // alone — no `pump`, so no poll.
+        let participants = vec![pid_a.clone(), pid_b.clone()];
+        let model_a = ChatModel::with_conversation(pid_a.clone(), conv.clone(), participants.clone());
+        assert!(model_a.send(&peers_a, "after the share"));
+        let model_b = ChatModel::with_conversation(pid_b.clone(), conv.clone(), participants);
+        let mut arrived = false;
+        for _ in 0..30 {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            if !model_b.load_messages(&peers_b).is_empty() {
+                arrived = true;
+                break;
+            }
+        }
+        assert!(arrived, "the follow installed but A's message never reached B through it");
+
+        handle_a.abort();
+        handle_b.abort();
+    }
+
+    /// **`B-129`: the DIALLED side finds the inbound connection — and, dialled by
+    /// ADDRESS, is refused for authority, by the spec.** Only A dials. On 11-11
+    /// B's read of A answered *"no transport profile for peer … (gave up after 10
+    /// attempts)"*: the app road looked for an address B never had. It now finds
+    /// A's connection (§6.11(b)) and the kernel refuses the dispatch as *no
+    /// originating authority*: arch's narrowing (`entity-system-architecture`
+    /// `f8f736a`, core-rust `SPEC-AMBIGUITIES` *§6.5 symmetric originate*) mints
+    /// the reciprocal reentry grant only for a connection established through a
+    /// mutually brought rendezvous key — a WebRTC pairing, never a dial by
+    /// address. Which is why the row was *not seen over WebRTC*. ⇒ A product
+    /// road that must read back over a by-address link dials back (Chat's gates
+    /// connect both ways for this reason). This pins both halves: a missing
+    /// route here is the old defect; an answer here is a ruling broken.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_dialled_side_finds_the_inbound_connection_and_is_refused_for_authority_not_route() {
+        use crate::adapters::entity::ops::execute::{execute, ExecuteRequest};
+
+        let registry = MemoryTransportRegistry::new();
+        let (peers_a, pid_a, handle_a) = spawn_peer_on_registry(registry.clone());
+        let (peers_b, pid_b, handle_b) = spawn_peer_on_registry(registry.clone());
+        tokio::task::yield_now().await;
+        peers_a.connect_peer(&pid_a, format!("memory://{pid_b}")).await.expect("A dials B");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+
+        let read = ExecuteRequest {
+            peer_id: pid_b.clone(),
+            handler_uri: format!("entity://{pid_a}/system/tree"),
+            operation: "get".into(),
+            params: None,
+            resource: Some(format!("/{pid_a}/system/handler/")),
+        };
+        let r = tokio::time::timeout(Duration::from_secs(5), execute(&peers_b, read))
+            .await
+            .expect("B's read of A answers in time");
+        let e = match r {
+            Err(e) => e,
+            Ok(r) => panic!("B originated toward A over a by-address link (status {}): the reentry ruling is broken", r.result.status),
+        };
+        eprintln!("[measure] B's read of A over A's connection => {e}");
+        assert!(!e.contains("no transport profile"), "B-129 is back: the road looked for an address, not the inbound connection: {e}");
+        assert!(e.contains("originating authority"), "refused for something other than authority: {e}");
 
         handle_a.abort();
         handle_b.abort();

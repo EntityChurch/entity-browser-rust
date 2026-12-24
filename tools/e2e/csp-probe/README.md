@@ -17,6 +17,11 @@ make e2e-grid GRID_PORT=4476 GRID_NAME=e2e-chrome-4476 \
 make csp-probe WEBDRIVER=http://localhost:4476 CSP_BROWSER=chrome
 ```
 
+**WebKitGTK — the engine the desktop app runs** — has no WebDriver in the probe image, so
+`make csp-probe-webkit` drives it in-process through WebKit's JS API (`memory_probe.WebKitGtk`)
+under Xvfb, with no grid at all. Same scenarios, same verdict; only `wd()` and `pause()` differ.
+First run 2026-12-06 (WebKitGTK 2.50.6): `B-290`, `B-291`.
+
 `make test` gates the **derivation** (`src/domain/apps/app_reach.rs`). Only an engine can say
 whether it honours a `<meta http-equiv>` policy inside a **sandboxed,
 opaque-origin `srcdoc`** frame — the delivery every third-party app takes. This

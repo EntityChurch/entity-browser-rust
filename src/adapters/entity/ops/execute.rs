@@ -48,40 +48,113 @@ type OpFuture = Pin<Box<dyn Future<Output = Result<ExecuteResponse, String>> + S
 #[cfg(target_arch = "wasm32")]
 type OpFuture = Pin<Box<dyn Future<Output = Result<ExecuteResponse, String>>>>;
 
-/// One L1 execute with self-healing for a **remote** target: on a remote `403`
-/// (stale capability — the granter re-mints at a fresh handshake) or a
-/// transport `Err` (stale pooled connection — a dead conn only surfaces here,
-/// there is no liveness signal), evict + reconnect through the peer's
-/// remembered listen address and re-dispatch ONCE (`BUGLOG-2026-07-14` B1;
-/// AP14 — recovery must key on the failure class that actually occurs, which
-/// for a stale pool is the transport `Err`, not the 403).
+/// One L1 execute with self-healing for a **remote** target, once, on the
+/// failure class that actually occurs (`BUGLOG-2026-07-14` B1; AP14):
+///
+/// - a remote **`403`** may be a STALE grant (the granter's policy changed after
+///   the handshake): **renew it on the connection already open** (`connect:renew`,
+///   core §4.4) and re-dispatch. Only a remote that cannot renew is redialled.
+/// - a **transport `Err`** is a stale pooled connection (a dead one only surfaces
+///   here; there is no liveness signal): evict + redial through the peer's
+///   remembered listen address, and re-dispatch.
+///
+/// ⛔ **A 403 that survives the renewal is a refusal, not a stale grant**
+/// (`B-236`). It is remembered per (caller, target, resource) for
+/// [`REFUSAL_QUIET_MS`], and a 403 there passes straight through: no renewal,
+/// no redial. While every 403 evicted and redialled, a read B really refused
+/// churned a socket per refresh (~1 every 1.5 s on the operator's desktop).
 ///
 /// This is the app's one dispatch chokepoint, so every caller heals — no
-/// hand-picked coverage. A local or address-less target builds no heal future
-/// and passes straight through. The single retry re-sends the op: fine for
-/// this tier's ops (list/read are pure; write is a full-content overwrite).
+/// hand-picked coverage. A local target builds no heal and passes straight
+/// through. The single retry re-sends the op: fine for this tier's ops
+/// (list/read are pure; write is a full-content overwrite).
 ///
-/// All futures are pre-built: the sync frame-loop caller can't re-borrow
-/// `peers` across the reconnect await.
+/// All futures are pre-built (and lazy: nothing happens until awaited, `B-233`):
+/// the sync frame-loop caller can't re-borrow `peers` across the await.
 pub fn execute(peers: &Peers, req: ExecuteRequest) -> OpFuture {
-    let heal = heal_future(peers, &req);
-    let retry = heal.as_ref().map(|_| execute_once(peers, req.clone()));
+    let remote = crate::adapters::storage::access_log_store::parse_target(&req.handler_uri).0;
+    let redial = heal_future(peers, &req);
+    let renew = remote.as_deref().map(|r| peers.renew_peer(&req.peer_id, r));
+    let refusal = remote.map(|r| refusal_key(&req.peer_id, &r, req.resource.as_deref()));
+    let retry = refusal.as_ref().map(|_| execute_once(peers, req.clone()));
     let first = execute_once(peers, req);
     Box::pin(async move {
         let resp = first.await;
-        let must_heal =
-            matches!(&resp, Ok(r) if r.result.status == 403) || resp.is_err();
-        if must_heal {
-            if let (Some(heal), Some(retry)) = (heal, retry) {
-                tracing::info!(
-                    "remote dispatch failed (403/transport) → evict + reconnect + retry once"
-                );
-                let _ = heal.await;
-                return retry.await;
+        let (Some(retry), Some(key)) = (retry, refusal) else { return resp };
+        match &resp {
+            Ok(r) if r.result.status == 403 => {
+                if refusals::quiet(&key, crate::base::clock::now_ms()) {
+                    return resp;
+                }
+                let renewed = match renew {
+                    Some(renew) => renew.await.is_ok(),
+                    None => false,
+                };
+                if !renewed {
+                    let Some(redial) = redial else {
+                        refusals::note(&key, crate::base::clock::now_ms());
+                        return resp;
+                    };
+                    tracing::info!("remote dispatch refused (403), no renewal → evict + reconnect + retry once");
+                    let _ = redial.await;
+                } else {
+                    tracing::debug!("remote dispatch refused (403) → renewed the grant, retry once");
+                }
+                let again = retry.await;
+                if matches!(&again, Ok(r) if r.result.status == 403) {
+                    refusals::note(&key, crate::base::clock::now_ms());
+                } else {
+                    refusals::clear(&key);
+                }
+                again
             }
+            Err(_) => match redial {
+                Some(redial) => {
+                    tracing::info!("remote dispatch failed (transport) → evict + reconnect + retry once");
+                    let _ = redial.await;
+                    retry.await
+                }
+                None => resp,
+            },
+            Ok(_) => resp,
         }
-        resp
     })
+}
+
+/// How long a refusal that survived a renewal is taken at its word (`B-236`).
+/// Long enough that a 1.5 s refresh does not renew on every pass; short enough
+/// that a grant authored meanwhile is picked up without a reload.
+pub(crate) const REFUSAL_QUIET_MS: f64 = 30_000.0;
+
+fn refusal_key(caller: &str, remote: &str, resource: Option<&str>) -> String {
+    format!("{caller}\u{1f}{remote}\u{1f}{}", resource.unwrap_or(""))
+}
+
+/// The refusals [`execute`] has stopped healing, and since when. One map for
+/// the process, like the access log: the chokepoint has no owner to hang it on.
+mod refusals {
+    use std::collections::HashMap;
+    use std::sync::{LazyLock, Mutex};
+
+    static SEEN: LazyLock<Mutex<HashMap<String, f64>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+
+    /// Is `key` inside its quiet window at `now`?
+    pub(super) fn quiet(key: &str, now: f64) -> bool {
+        let seen = SEEN.lock().unwrap_or_else(|p| p.into_inner());
+        seen.get(key).is_some_and(|at| now - at < super::REFUSAL_QUIET_MS)
+    }
+
+    /// A refusal that a renewal did not cure. Expired entries go as one comes
+    /// in, so the map holds only what is quiet now.
+    pub(super) fn note(key: &str, now: f64) {
+        let mut seen = SEEN.lock().unwrap_or_else(|p| p.into_inner());
+        seen.retain(|_, at| now - *at < super::REFUSAL_QUIET_MS);
+        seen.insert(key.to_string(), now);
+    }
+
+    pub(super) fn clear(key: &str) {
+        SEEN.lock().unwrap_or_else(|p| p.into_inner()).remove(key);
+    }
 }
 
 fn execute_once(peers: &Peers, req: ExecuteRequest) -> OpFuture {

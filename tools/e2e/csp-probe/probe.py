@@ -178,6 +178,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self._send(body, ctype)
         if path == "/ok.json":
             return self._send(b'{"ok":true}', "application/json")
+        if path == "/worklet.js":
+            # `B-290`: the recorder worklet's module SERVED, not built — the
+            # source the probe varies to tell an engine's refusal of `blob:`
+            # in an opaque frame from a refusal of worklets there at all.
+            return self._send(WORKLET_MODULE.encode(), "text/javascript")
         if path == "/pixel.png":
             return self._send(PNG, "image/png")
         if path == "/child.html":
@@ -223,6 +228,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
 class Server(socketserver.ThreadingTCPServer):
     allow_reuse_address = True
     daemon_threads = True
+
+
+WORKLET_MODULE = "registerProcessor('p', class extends AudioWorkletProcessor { process(){return true;} })"
 
 
 def serve(port, pages=None):
@@ -311,6 +319,30 @@ FRAME_PROBES = """
       .catch(function (e) { say('wasm-compile', 'blocked', String(e).slice(0, 80)); });
   } catch (e) { say('wasm-compile', 'blocked', 'threw: ' + String(e).slice(0, 60)); }
 
+  // `B-291`: WebKitGTK let `compile` through the pinned floor. Two more entry
+  // points, so the verdict can say whether the engine gates wasm at all or only
+  // skips one of them: the synchronous constructor, and `instantiate` from bytes.
+  try {
+    new WebAssembly.Module(new Uint8Array([0,97,115,109,1,0,0,0]));
+    say('wasm-module-sync', 'allowed');
+  } catch (e) { say('wasm-module-sync', 'blocked', String(e).slice(0, 80)); }
+  try {
+    WebAssembly.instantiate(new Uint8Array([0,97,115,109,1,0,0,0]))
+      .then(function () { say('wasm-instantiate', 'allowed'); })
+      .catch(function (e) { say('wasm-instantiate', 'blocked', String(e).slice(0, 80)); });
+  } catch (e) { say('wasm-instantiate', 'blocked', 'threw: ' + String(e).slice(0, 60)); }
+  // ⭐ The one that decides whether code RUNS: a module compiled first (WebKit
+  // admits that), then an instance of it. A module nobody can instantiate
+  // executes nothing, so this — not `compile` — is what the floor must deny.
+  try {
+    WebAssembly.compile(new Uint8Array([0,97,115,109,1,0,0,0]))
+      .then(function (m) {
+        try { new WebAssembly.Instance(m); say('wasm-run', 'allowed'); }
+        catch (e) { say('wasm-run', 'blocked', String(e).slice(0, 80)); }
+      })
+      .catch(function (e) { say('wasm-run', 'blocked', 'compile: ' + String(e).slice(0, 70)); });
+  } catch (e) { say('wasm-run', 'blocked', 'threw: ' + String(e).slice(0, 60)); }
+
   try {
     var w = new Worker(URL.createObjectURL(new Blob(
       ['self.postMessage(1)'], {type: 'text/javascript'})));
@@ -333,6 +365,20 @@ FRAME_PROBES = """
       .then(function () { say('worklet-blob', 'allowed'); })
       .catch(function (e) { say('worklet-blob', 'blocked', String(e).slice(0, 70)); });
   } catch (e) { say('worklet-blob', 'blocked', 'threw: ' + String(e).slice(0, 60)); }
+
+  // `B-290`: the same module from a `data:` URL and SERVED by origin B (CORS
+  // open). WebKitGTK refused the blob one in the control, with no policy at
+  // all; these say whether it refuses the SOURCE or the worklet. Read in S4.
+  [['worklet-data', 'data:text/javascript;base64,' + btoa(
+      "registerProcessor('p', class extends AudioWorkletProcessor { process(){return true;} })")],
+   ['worklet-B', url(B, '/worklet.js')]].forEach(function (arm) {
+    try {
+      var ac2 = new (window.AudioContext || window.webkitAudioContext)();
+      ac2.audioWorklet.addModule(arm[1])
+        .then(function () { say(arm[0], 'allowed'); })
+        .catch(function (e) { say(arm[0], 'blocked', String(e).slice(0, 70)); });
+    } catch (e) { say(arm[0], 'blocked', 'threw: ' + String(e).slice(0, 60)); }
+  });
 
   // A `fetch` of our OWN bytes. `connect-src` is a network directive and this
   // is not a network request, which is exactly why losing it is invisible: the
@@ -811,7 +857,38 @@ def page_for(scenario, b, c):
 # ---------------------------------------------------------------------------
 
 
+# ⭐ `--engine=webkit` (`B-52` item 2): WebKitGTK, the engine the desktop app runs,
+# driven through its own JS API by `memory_probe.WebKitGtk` — no WebDriver exists
+# for it in the probe image. Every scenario reaches the browser through `wd()` and
+# waits through `pause()`, so those two are the whole seam: the scenarios, their
+# pages and the verdict are the same code on both engines.
+ENGINE = {"webkit": None}
+
+
+def pause(secs):
+    """Wait, keeping WebKitGTK's UI process served (a bare sleep would stall it)."""
+    if ENGINE["webkit"] is not None:
+        ENGINE["webkit"].sleep(secs)
+    else:
+        time.sleep(secs)
+
+
+def wd_webkit(method, url, body):
+    drv = ENGINE["webkit"]
+    if method == "POST" and url.endswith("/url"):
+        drv.goto(body["url"])
+        return {"value": None}
+    if method == "POST" and url.endswith("/execute/sync"):
+        return {"value": drv.js(body["script"], body.get("args"))}
+    if method == "DELETE":
+        drv.quit()
+        return {}
+    raise RuntimeError(f"--engine=webkit has no stand-in for {method} {url}")
+
+
 def wd(method, url, body=None):
+    if ENGINE["webkit"] is not None:
+        return wd_webkit(method, url, body)
     data = json.dumps(body).encode() if body is not None else None
     req = urllib.request.Request(
         url, data=data, method=method, headers={"Content-Type": "application/json"}
@@ -824,6 +901,11 @@ def wd(method, url, body=None):
 
 
 def new_session(base, browser):
+    if browser == "webkit":
+        sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "memory-probe"))
+        from memory_probe import WebKitGtk  # noqa: E402  (gi exists only in the probe image)
+        ENGINE["webkit"] = WebKitGtk(data_dir="/tmp/csp-probe-webkit")
+        return "webkit"
     caps = {
         "capabilities": {
             "alwaysMatch": {
@@ -858,7 +940,7 @@ def run_scenario(base, sid, origin_a, scenario, pages, b, c):
         if n >= 9 and n == seen:
             return got
         seen = n
-        time.sleep(0.5)
+        pause(0.5)
     return got
 
 
@@ -1010,6 +1092,18 @@ SCENARIOS = [
         "name": "connect granted to B, under the FIX's page policy — identical to S2?",
         "frame_policy": None,
         "page_policy": "frame-src 'self' blob:",
+    },
+    {
+        # `B-290`: S9's cutover policy with `data:` beside `blob:`. WebKitGTK
+        # refuses a `blob:` AudioWorklet module from an opaque frame with no
+        # policy at all (S4), and admits a `data:` one there. This says whether
+        # a policy that admits `data:` lets the recorder load on the desktop's
+        # engine — the evidence a ruling on `data:` beside `blob:` needs
+        # (amendment 1 counts both as `eval`). Read, not judged: a question.
+        "id": "S13",
+        "name": "the cutover posture with `data:` beside `blob:` — does the recorder load?",
+        "frame_policy": "cutover-data",
+        "page_policy": "",
     },
 ]
 
@@ -1168,7 +1262,7 @@ def run_w_scenario(base, sid, origin_a, scenario, pages, pages_b, origin_b):
         # early, drops the last arm, and reads as "the frame did not report".
         if len(got["probes"]) >= 4:
             return got
-        time.sleep(0.4)
+        pause(0.4)
     return got
 
 
@@ -1230,7 +1324,7 @@ def run_nav_scenario(base, sid, origin_a, scenario, pages, c, nonce):
                 "probes": now.get("probes", []),
                 "violations": now.get("violations", []),
             }
-        time.sleep(0.5)
+        pause(0.5)
     got["hits"] = [h for h in HITS[before:] if nonce in h]
     return got
 
@@ -1386,7 +1480,8 @@ def widest_policy():
 def main(argv):
     ap = argparse.ArgumentParser()
     ap.add_argument("--webdriver", default="http://localhost:4444")
-    ap.add_argument("--browser", default="firefox")
+    ap.add_argument("--browser", default="firefox",
+                    help="firefox | chrome (over --webdriver) | webkit (WebKitGTK in-process, `make csp-probe-webkit`)")
     ap.add_argument("--port-a", type=int, default=8701)
     ap.add_argument("--port-b", type=int, default=8702)
     ap.add_argument("--port-c", type=int, default=8703)
@@ -1419,6 +1514,8 @@ def main(argv):
             s["frame_policy"] = eval_policy()
         elif s["frame_policy"] == "cutover":
             s["frame_policy"] = cutover_policy(hashes)
+        elif s["frame_policy"] == "cutover-data":
+            s["frame_policy"] = cutover_policy(hashes).replace(" blob: ", " blob: data: ", 1)
         elif s["frame_policy"] == "widest":
             s["frame_policy"] = widest_policy()
         elif s["frame_policy"] == "old-floor":
@@ -1521,6 +1618,13 @@ def verdict(results):
                 return p["result"]
         return "missing"
 
+    def engine_allows(probe):
+        """What the engine itself gives `probe` with NO policy (the S4 control):
+        the most a policy can keep. A check of *does our policy take this away*
+        wants this, not a constant — `B-290` is an engine refusal no policy of
+        ours causes or cures."""
+        return "allowed" if r("S4", probe) == "allowed" else r("S4", probe)
+
     def blocked_by(sid, directive):
         """Did the engine report a violation of `directive` in this scenario?
 
@@ -1569,7 +1673,12 @@ def verdict(results):
         # ⛔ R5, 2026-11-03: these two were "floor keeps …" until §5.1 gave them
         # a vocabulary. A release that declared nothing gets NEITHER, and S9 is
         # the arm that says the declaration turns them back on.
-        ("S1 the floor DENIES wasm to a release that did not ask", r("S1", "wasm-compile"), "blocked"),
+        # ⚠ Judged on `wasm-run` since 12-06 (g), `B-291`: WebKitGTK admits
+        # `compile` and `new Module` under the floor and refuses the INSTANCE —
+        # a module that cannot be instantiated runs nothing. Firefox refuses at
+        # compile, so the same arm is `blocked` on both. `compile` is printed in
+        # the B-291 line, not judged.
+        ("S1 the floor DENIES running wasm to a release that did not ask", r("S1", "wasm-run"), "blocked"),
         ("S1 the floor DENIES a blob worker", r("S1", "worker-blob"), "blocked"),
         # ⚠ **This arm INVERTED on 2026-11-03** (amendment 1). A `blob:`
         # AudioWorklet module is `script-src blob:`, which the amendment rules
@@ -1592,9 +1701,14 @@ def verdict(results):
         # ⚠ S6 now runs the CUTOVER policy, which is what the live corpus gets.
         # These two therefore still read "keeps": the frame grants them, and the
         # question is only whether the shell takes them away again.
-        ("S6 the shell keeps wasm WHEN THE FRAME GRANTS IT", r("S6", "wasm-compile"), "allowed"),
+        ("S6 the shell keeps wasm WHEN THE FRAME GRANTS IT", r("S6", "wasm-run"), "allowed"),
         ("S6 the shell keeps a blob worker WHEN THE FRAME GRANTS IT", r("S6", "worker-blob"), "allowed"),
-        ("S6 the shell keeps blob audio worklets", r("S6", "worklet-blob"), "allowed"),
+        # ⚠ Against the ENGINE'S OWN control (S4, no policy at all), not a
+        # constant: WebKitGTK refuses a blob worklet module in an opaque frame
+        # whatever the policy (`B-290`, decided: no widening). The subject here
+        # is whether OUR policy takes one away, and S4 is what there is to take.
+        ("S6 the shell keeps blob audio worklets (as far as the engine allows, S4)",
+         r("S6", "worklet-blob"), engine_allows("worklet-blob")),
         ("S6 the shell keeps a fetch of own bytes", r("S6", "fetch-blob"), "allowed"),
         # …and it must still DENY what the floor denies. A repair that widened
         # the shell until the frame could reach the network would have traded
@@ -1626,7 +1740,8 @@ def verdict(results):
         # record through one), and the half the pinning takes away — an
         # assembled script — is gone.
         ("S9 the live corpus's own scripts still run", r("S9", "inline-script"), "ran"),
-        ("S9 the cutover keeps the blob AudioWorklet module", r("S9", "worklet-blob"), "allowed"),
+        ("S9 the cutover keeps the blob AudioWorklet module (as far as the engine allows, S4)",
+         r("S9", "worklet-blob"), engine_allows("worklet-blob")),
         ("S9 and it still DENIES a script assembled from a string", r("S9", "inline-injected"), "blocked"),
         # ⛔⛔ S10 — **the measurement behind amendment 1.** Under the floor
         # this host shipped until 2026-11-03, the engine refuses `eval` and
@@ -1654,6 +1769,24 @@ def verdict(results):
         f"         ignored whole, so there is no measure-first mode and no interim posture. The\n"
         f"         choice is enforce or don't, and it has to be a deployment switch.\n"
         f"       'allowed' + >0 ⇒ report-only works: measure real sessions, then flip."
+    )
+
+    print(
+        f"  ❓ B-290 the recorder worklet's module, by source — no policy (S4): "
+        f"blob {r('S4', 'worklet-blob')} · data {r('S4', 'worklet-data')} · served {r('S4', 'worklet-B')}; "
+        f"cutover (S9): blob {r('S9', 'worklet-blob')}; cutover + data: (S13): data {r('S13', 'worklet-data')}\n"
+        f"       S4 blob 'blocked' ⇒ the ENGINE refuses a blob module in an opaque frame, whatever the policy.\n"
+        f"       S13 data 'allowed' ⇒ a `data:` module beside `blob:` is a working road on this engine."
+    )
+
+    print(
+        f"  ❓ B-291 wasm under the pinned floor (S1, no 'wasm-unsafe-eval'): compile {r('S1', 'wasm-compile')} · "
+        f"new Module {r('S1', 'wasm-module-sync')} · instantiate {r('S1', 'wasm-instantiate')} · "
+        f"compiled-then-Instance {r('S1', 'wasm-run')}; "
+        f"string eval {r('S1', 'eval-string')}\n"
+        f"       compile 'allowed' + compiled-then-Instance 'blocked' ⇒ the engine gates wasm at the INSTANCE:\n"
+        f"         a release that did not ask can compile a module and never run it. The floor holds.\n"
+        f"       compiled-then-Instance 'allowed' ⇒ the floor's wasm denial does not hold on this engine."
     )
 
     # `AE-2` and `B-67` are QUESTIONS keyed on the violation event, for the

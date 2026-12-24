@@ -29,6 +29,10 @@ tauri-plugin-log = "2"
 # held ports — the way back when no tray is visible (GNOME without the
 # AppIndicator extension builds the tray and shows nothing).
 tauri-plugin-single-instance = "2"
+# A refusal to run said where a person started it from (`B-130` item 1): a desktop
+# opened from an app launcher has no terminal, so the printed reason reached nobody
+# and the window simply never appeared. `refuse_the_run` shows it as a dialog.
+tauri-plugin-dialog = "2"
 log = "0.4"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -36,7 +40,8 @@ serde_json = "1"
 # retransmit/renewal timers). Both were already unified into the build by
 # entity-peer's native deps; declared here because relying on another crate's
 # feature selection is how a build breaks when that crate drops one.
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "net", "time"] }
+# `signal`: SIGTERM/SIGINT become a clean stop (`B-202`, `stop_on_signal` in lib.rs).
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "net", "time", "signal"] }
 dirs = "6"
 # PCP mapping nonces (RFC 6887 §11.2) — the one field an off-path attacker must
 # not be able to predict. Already in the tree transitively (via `rand`), so this

@@ -46,10 +46,23 @@ ROW = re.compile(r"^## (B-\d+[a-z]?)\s*·?\s*(.*)$")
 # caps (`CLOSED 2026-09-14`, `BOTH HALVES FIXED`) and writes prose in lower.
 CLOSED = re.compile(
     r"\b(CLOSED|FIXED|DONE|BUILT|GATED|DECIDED|CANCELLED|CANCELED"
-    r"|SUPERSEDED|RETIRED|LANDED|ANSWERED|SHIPPED|MERGED)\b"
+    r"|SUPERSEDED|RETIRED|LANDED|ANSWERED|SHIPPED|MERGED|DECLINED)\b"
 )
 CREATED = re.compile(r"opened\s+20\d\d-\d\d-\d\d", re.IGNORECASE)
 OPEN_WORD = re.compile(r"\bopen\b", re.IGNORECASE)
+# A quoted or code span names a thing (*"Open with"*, `open_request`); it never
+# says what state the row is in, so it is dropped before the `open` test.
+QUOTED = re.compile(
+    r'"[^"\n]*"|“[^”\n]*”|`[^`\n]*`'
+    r"|(?<![*\w])\*(?!\*)[^*\n]+?(?<!\*)\*(?![*\w])"  # an *italic* name, not **bold**
+)
+# What is still owed is written AFTER the status (`✅ BUILT …; <what> open`).
+# An `open` before the first closure token is the row's title talking
+# (*"every open window"*), never its state.
+LEFT = re.compile(r"\b(open|owed)\b", re.IGNORECASE)
+# `## B-75 (as filed, 2026-11-04)` is the row's original text, archived inside
+# the row it belongs to — part of that row, never a row of its own.
+AS_FILED = re.compile(r"^\(as filed\b", re.IGNORECASE)
 DATE = re.compile(r"20\d\d-\d\d-\d\d")
 
 
@@ -62,9 +75,16 @@ class Row:
 
     @property
     def state(self) -> str:
-        h = CREATED.sub("", self.head)
-        closed = bool(CLOSED.search(h)) or "✅" in h
-        return "PARTIAL" if closed and OPEN_WORD.search(h) else ("CLOSED" if closed else "OPEN")
+        h = QUOTED.sub("", CREATED.sub("", self.head))
+        token = CLOSED.search(h)
+        tick = h.find("✅")
+        starts = [i for i in (token.start() if token else -1, tick) if i >= 0]
+        if not starts:
+            return "OPEN"
+        # `◐` is this file's mark for a row part-way through.
+        if "◐" in h or LEFT.search(h[min(starts):]):
+            return "PARTIAL"
+        return "CLOSED"
 
     @property
     def severity(self) -> str:
@@ -94,6 +114,8 @@ def parse(path: Path) -> list[Row]:
     cur: Row | None = None
     for line in path.read_text(encoding="utf-8").splitlines():
         m = ROW.match(line)
+        if m and cur is not None and m.group(1) == cur.id and AS_FILED.match(m.group(2)):
+            m = None
         if m:
             cur = Row(m.group(1), m.group(2))
             rows.append(cur)
