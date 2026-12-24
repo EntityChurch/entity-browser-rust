@@ -272,6 +272,30 @@ impl EntityApp {
                 }
                 Action::PaletteRun { line } => self.palette_run(line),
                 Action::PaletteOpened => self.palette_read_composition(),
+                Action::OpenInShell { line } => {
+                    if let Some(line) = line {
+                        crate::shell::views::shell::model::ShellModel::zero(&self.peer_manager).offer_line(line);
+                    }
+                    let shown = crate::shell::views::shell::default_session_window()
+                        .filter(|id| self.window_manager.windows.iter().any(|w| w.open && w.id == *id));
+                    tracing::info!(offered = line.is_some(), shown = ?shown, "OpenInShell");
+                    match shown {
+                        Some(id) => {
+                            if let Some(dom) = self.dom.as_ref() {
+                                dom.show_window(id, false);
+                            }
+                            if self.maximized_window.is_some_and(|m| m != id) {
+                                self.maximized_window = None;
+                            }
+                        }
+                        // No Shell shows it: a new one takes it (`ShellWindow::window_type`).
+                        None => {
+                            let pid = self.peer_manager.primary_peer_id().to_string();
+                            self.window_manager.spawn(crate::shell::views::shell::TYPE_NAME, &pid, &self.peer_manager);
+                            self.maximized_window = None;
+                        }
+                    }
+                }
                 Action::StepWindow { forward } => {
                     let Some(dom) = self.dom.as_ref() else { continue };
                     let from = dom.current_window();

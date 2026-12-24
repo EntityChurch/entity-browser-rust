@@ -1,6 +1,6 @@
 src/shell/dom/access_log.rs atoms=0 styles=9 hex=0
 src/shell/dom/chain_trace.rs atoms=0 styles=2 hex=0
-src/shell/dom/chat.rs atoms=0 styles=7 hex=0
+src/shell/dom/chat.rs atoms=0 styles=1 hex=0
 src/shell/dom/entity_tree.rs atoms=0 styles=1 hex=0
 src/shell/dom/event_log.rs atoms=0 styles=1 hex=0
 src/shell/dom/execute_console.rs atoms=0 styles=2 hex=0

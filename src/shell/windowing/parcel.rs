@@ -255,6 +255,19 @@ impl Boundary {
         k
     }
 
+    /// Whether a handle built for `self` can stand for `other`: the same line of the same split,
+    /// **dividing the same axis**.
+    ///
+    /// ⛔ **The [`Self::key`] alone is not enough** (operator, 12-21: after switching the tiles from
+    /// columns to rows, *"the little bars to change the window size … were still operating, and one
+    /// of them got locked in"*). A key names a line by its split and edge, so three columns and
+    /// three rows have the same keys. Matching on the key alone kept the column handles over the
+    /// rows: each kept its old axis, cursor and orientation, and dragging it moved the line along
+    /// the wrong axis.
+    pub fn same_handle(&self, other: &Boundary) -> bool {
+        self.path == other.path && self.edge == other.edge && self.presentation == other.presentation
+    }
+
     /// Where a drag in surface fractions puts this boundary's `pos`.
     ///
     /// `along` is the pointer's position on the divided axis as a fraction of
@@ -1631,6 +1644,28 @@ mod tests {
             before,
             p.boundaries().iter().map(Boundary::key).collect::<Vec<_>>(),
             "a split left the boundary keys unchanged, so new lines get no handle"
+        );
+    }
+
+    /// ⛔ The operator's 12-21 sighting: tiles switched from columns to rows kept the column
+    /// handles. The keys of three columns and three rows are the same, so it is
+    /// [`Boundary::same_handle`] that must tell them apart, and a drag must not.
+    #[test]
+    fn columns_turned_to_rows_are_not_the_same_handles() {
+        let cols = Parcel::even(Presentation::Column, 3).boundaries();
+        let rows = Parcel::even(Presentation::Row, 3).boundaries();
+        assert_eq!(
+            cols.iter().map(Boundary::key).collect::<Vec<_>>(),
+            rows.iter().map(Boundary::key).collect::<Vec<_>>(),
+            "the premise: the keys alone cannot tell the two apart"
+        );
+        assert!(cols.iter().zip(&rows).all(|(c, r)| !c.same_handle(r)), "a column handle stood for a row line");
+        let mut p = Parcel::even(Presentation::Row, 3);
+        let before = p.boundaries();
+        assert!(p.resize(&before[0].path, before[0].edge, before[0].pos + 0.1));
+        assert!(
+            before.iter().zip(&p.boundaries()).all(|(a, b)| a.same_handle(b)),
+            "a drag stopped a handle standing for its own line"
         );
     }
 

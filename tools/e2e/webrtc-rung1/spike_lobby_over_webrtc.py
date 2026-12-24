@@ -122,7 +122,7 @@ return list?list.textContent:'(no-list)';
 def new_session(base, node_peer):
     sid = rq(base, "POST", "/session", CAPS)["value"]["sessionId"]
     rq(base, "POST", f"/session/{sid}/timeouts", {"script": 30000})
-    url = f"{APP}/?webrtc_node={NODE_WS}&webrtc_node_peer={node_peer}&webrtc_enable=1&log=trace"
+    url = f"{APP}/?webrtc_node={NODE_WS}&webrtc_node_peer={node_peer}&webrtc_enable=1&log=trace&chat-by-id=1"
     rq(base, "POST", f"/session/{sid}/url", {"url": url})
     return sid
 

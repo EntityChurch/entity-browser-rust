@@ -15,29 +15,54 @@ use model::ShellModel;
 
 use crate::adapters::entity::window_watch::WindowWatch;
 
+/// The Shell window's identity key.
+pub const TYPE_NAME: &str = "Shell"; // i18n-ignore — identity key; display via window.shell
+
 pub struct ShellWindow {
     window_id: WindowId,
     peer_id: String,
     model: ShellModel,
     watch: WindowWatch,
+    /// ⭐ This window shows **the default session** ([`ShellModel::zero`]) — the one the command palette runs in
+    /// (operator 12-21: *"if a shell doesn't exist, you make a shell"*). The first Shell opened on the primary
+    /// peer while no other shows it takes it; every Shell after that is a session of its own.
+    attached: bool,
+    /// The default session's [`ShellModel::revision`] as last drawn: the palette prints into the same session, and
+    /// nothing else tells this window it did. Unused by a Shell of its own.
+    seen_rev: u64,
 }
 
 impl ShellWindow {
     pub fn new(window_id: WindowId, peer_id: String) -> Self {
         let model = ShellModel::new(window_id, peer_id.clone());
-        Self {
+        Self { window_id, peer_id, model, watch: WindowWatch::new(), attached: false, seen_rev: 0 }
+    }
+
+    /// A Shell on the default session, held by this window until it closes. `None` when another window holds it.
+    fn attached(window_id: WindowId, peers: &Peers) -> Option<Self> {
+        let model = ShellModel::claim_zero(peers, window_id)?;
+        let seen_rev = model.revision();
+        Some(Self {
             window_id,
-            peer_id,
+            peer_id: model.peer_id().to_string(),
             model,
             watch: WindowWatch::new(),
-        }
+            attached: true,
+            seen_rev,
+        })
     }
 
     pub fn window_type() -> WindowType {
         WindowType {
-            name: "Shell", // i18n-ignore — identity key; display via window.shell
+            name: TYPE_NAME,
             scope: crate::shell::windowing::window::WindowScope::Peer,
             create: |id, peer_id, pm| {
+                // The default session when it is this peer's and no Shell shows it; else a session of its own.
+                let attached = (peer_id == pm.primary_peer_id()).then(|| ShellWindow::attached(id, pm)).flatten();
+                if let Some(window) = attached {
+                    let state = crate::app_paths::shell_zero_state_path(crate::app_paths::APP_ID, &window.peer_id);
+                    return Box::new(window.watching(state, pm));
+                }
                 let mut window = ShellWindow::new(id, peer_id.to_string());
                 window.model.initialize(pm);
                 // Subscribe to the window's own state path so external
@@ -47,39 +72,44 @@ impl ShellWindow {
                     &window.peer_id,
                     window.window_id,
                 );
-                pm.watch_prefix(&mut window.watch, &window.peer_id, state);
-                // The kernel liveness surface, because `net` reports whether
-                // the signaling node is answering. On the Worker arm an
-                // unsubscribed read hits an unseeded cache mirror and returns
-                // `Unknown` forever — a preflight that always says "nothing has
-                // dialled it" would be worse than no row at all. Every vantage,
-                // never a subset (see the helper).
-                crate::adapters::connectivity::peer_liveness::watch_all_vantages(pm, &mut window.watch);
-                // ⭐ The CONNECTIONS registry, on the **system** peer — where
-                // `connections::read_connected` resolves it, whichever peer
-                // this shell is bound to. **Read here and subscribed by
-                // nothing until 2026-10-29**, in two places:
-                // `PeersSession::connected_peers` (what the `peers` verb
-                // reports, and the enumeration the binding's own doc calls
-                // *"the source of truth for currently connected remotes"*) and
-                // `complete_alias` (tab-completing a connected peer's label).
-                // On the Worker arm a sync `tree_listing` answers from the
-                // per-prefix cache mirror, so both read an empty registry and
-                // the shell reported no connected remotes to someone who had
-                // them.
-                //
-                // Six other windows already watched this prefix, which is what
-                // made it look covered: whether the shell's `peers` verb was
-                // right depended on which other window happened to be open.
-                let sys_pid = pm.system_peer_id().to_string();
-                pm.watch_prefix(
-                    &mut window.watch,
-                    &sys_pid,
-                    crate::app_paths::connections_prefix(crate::app_paths::APP_ID, &sys_pid),
-                );
-                Box::new(window)
+                Box::new(window.watching(state, pm))
             },
         }
+    }
+
+    /// The subscriptions every Shell holds: its kept state, liveness, and the connections registry.
+    fn watching(mut self, state: String, pm: &Peers) -> Self {
+        pm.watch_prefix(&mut self.watch, &self.peer_id, state);
+        // The kernel liveness surface, because `net` reports whether
+        // the signaling node is answering. On the Worker arm an
+        // unsubscribed read hits an unseeded cache mirror and returns
+        // `Unknown` forever — a preflight that always says "nothing has
+        // dialled it" would be worse than no row at all. Every vantage,
+        // never a subset (see the helper).
+        crate::adapters::connectivity::peer_liveness::watch_all_vantages(pm, &mut self.watch);
+        // ⭐ The CONNECTIONS registry, on the **system** peer — where
+        // `connections::read_connected` resolves it, whichever peer
+        // this shell is bound to. **Read here and subscribed by
+        // nothing until 2026-10-29**, in two places:
+        // `PeersSession::connected_peers` (what the `peers` verb
+        // reports, and the enumeration the binding's own doc calls
+        // *"the source of truth for currently connected remotes"*) and
+        // `complete_alias` (tab-completing a connected peer's label).
+        // On the Worker arm a sync `tree_listing` answers from the
+        // per-prefix cache mirror, so both read an empty registry and
+        // the shell reported no connected remotes to someone who had
+        // them.
+        //
+        // Six other windows already watched this prefix, which is what
+        // made it look covered: whether the shell's `peers` verb was
+        // right depended on which other window happened to be open.
+        let sys_pid = pm.system_peer_id().to_string();
+        pm.watch_prefix(
+            &mut self.watch,
+            &sys_pid,
+            crate::app_paths::connections_prefix(crate::app_paths::APP_ID, &sys_pid),
+        );
+        self
     }
 }
 
@@ -138,13 +168,27 @@ impl ShellWindow {
     }
 }
 
+impl Drop for ShellWindow {
+    /// A closed window lets the default session go: the next Shell opened takes it.
+    fn drop(&mut self) {
+        if self.attached {
+            model::release_zero(self.window_id);
+        }
+    }
+}
+
+/// The open window showing the default session, if any — what *Open in Shell* shows.
+pub fn default_session_window() -> Option<WindowId> {
+    model::zero_holder()
+}
+
 impl WindowView for ShellWindow {
     fn title(&self) -> String {
-        crate::i18n::window_title("Shell") // i18n-ignore — lookup key
+        crate::i18n::window_title(TYPE_NAME)
     }
 
     fn type_name(&self) -> &'static str {
-        "Shell" // i18n-ignore — stable type identifier, not UI text
+        TYPE_NAME
     }
 
     fn peer_id(&self) -> &str {
@@ -239,6 +283,15 @@ impl WindowView for ShellWindow {
     /// frame. Free when no meet is running — one lock and a `None`.
     fn tick(&mut self, peers: &Peers) {
         self.model.pump_meet(peers, &self.watch.flag());
+        // The default session: a line the palette ran is in it too — and an identical history entry changes no
+        // stored byte, so no subscription would say so.
+        if self.attached {
+            let rev = self.model.revision();
+            if rev != self.seen_rev {
+                self.seen_rev = rev;
+                self.watch.mark_dirty();
+            }
+        }
     }
 
     /// `B-270`: audited 12-05 (c) — no closure in its render reads or writes an
@@ -281,6 +334,7 @@ mod tests {
     #[tokio::test]
     async fn factory_writes_initial_state() {
         let peers = make_peers();
+        model::hold_default_session(&peers); // a Shell of its own: its state is at its window's id
         let wt = ShellWindow::window_type();
         let _view = (wt.create)(3, peers.primary_peer_id(), &peers);
         flush_writes().await;
@@ -299,6 +353,7 @@ mod tests {
     #[tokio::test]
     async fn shell_submit_records_history_and_persists() {
         let peers = make_peers();
+        model::hold_default_session(&peers); // a Shell of its own: its state is at its window's id
         let pid = peers.primary_peer_id().to_string();
         let wt = ShellWindow::window_type();
         let mut view = (wt.create)(5, &pid, &peers);
@@ -319,9 +374,66 @@ mod tests {
         assert_eq!(state.history, vec!["pwd"]);
     }
 
+    /// ⭐ **The default session** (operator 12-21: *"if a shell doesn't exist, you make a shell"*): the first Shell
+    /// opened shows the session the palette runs in — its echo, its output and its history — and learns of the
+    /// palette's lines from the session, since no stored byte need change. A line offered from the palette waits at
+    /// its prompt. A second Shell is a session of its own; closing the first lets the next one take it.
+    #[tokio::test]
+    async fn the_first_shell_shows_the_palettes_session_and_the_next_is_its_own() {
+        use crate::shell::windowing::window::WindowView;
+        let peers = make_peers();
+        let pid = peers.primary_peer_id().to_string();
+        let palette = model::ShellModel::zero(&peers);
+        palette.handle_submit("pwd", &peers, model::SHELL_ZERO_ID, WindowWatch::new().flag());
+        palette.save_state(&peers);
+        flush_writes().await;
+
+        assert_eq!(default_session_window(), None, "no Shell open yet");
+        let mut window = ShellWindow::attached(21, &peers).expect("the first Shell takes the default session");
+        assert_eq!(window.type_name(), TYPE_NAME, "an ordinary Shell window");
+        assert_eq!(default_session_window(), Some(21));
+        let shown = window.model.render_output();
+        assert!(
+            shown.scrollback.iter().any(|e| matches!(e.as_ref(), output::ScrollbackEntry::PromptEcho { line, .. } if line == "pwd")),
+            "the palette's line is in the first Shell"
+        );
+        assert_eq!(window.model.state_snapshot().history, vec!["pwd"]);
+
+        // Kept beside the windows' states, not at the window's id.
+        let kept = peers
+            .get_entity(&pid, &crate::app_paths::shell_zero_state_path(crate::app_paths::APP_ID, &pid))
+            .expect("the default session's history is kept in the tree");
+        assert_eq!(model::ShellState::from_entity(&kept).history, vec!["pwd"]);
+
+        // The palette prints again: the open window is told by the session.
+        window.watch.take_dirty();
+        palette.handle_submit("pwd", &peers, model::SHELL_ZERO_ID, WindowWatch::new().flag());
+        window.tick(&peers);
+        assert!(window.watch.take_dirty(), "a line run in the palette redraws the Shell showing it");
+
+        palette.offer_line("tail /x");
+        window.tick(&peers);
+        assert!(window.watch.take_dirty());
+        assert_eq!(window.model.render_output().draft, "tail /x", "an offered line waits at the prompt");
+
+        // A second Shell, through the window type, is its own session.
+        let second = (ShellWindow::window_type().create)(22, &pid, &peers);
+        assert_eq!(default_session_window(), Some(21), "the first keeps it");
+        drop(second);
+        let plain = ShellWindow::new(23, pid.clone());
+        assert_eq!(plain.model.state_snapshot().history, Vec::<String>::new(), "a Shell of its own starts empty");
+
+        // Closed, the first lets it go; the next Shell opened takes it.
+        drop(window);
+        assert_eq!(default_session_window(), None);
+        let _next = (ShellWindow::window_type().create)(24, &pid, &peers);
+        assert_eq!(default_session_window(), Some(24));
+    }
+
     #[tokio::test]
     async fn shell_clear_wipes_persisted_scrollback() {
         let peers = make_peers();
+        model::hold_default_session(&peers); // a Shell of its own: its state is at its window's id
         let pid = peers.primary_peer_id().to_string();
         let wt = ShellWindow::window_type();
         let mut view = (wt.create)(9, &pid, &peers);

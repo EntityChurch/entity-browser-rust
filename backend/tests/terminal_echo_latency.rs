@@ -26,11 +26,20 @@
 //! the echo inside a notification), `shared` (the same through the caller half). And `burst`: 16
 //! keys typed at once, each its own request, until the last echo — one request at a time (the pane
 //! before T16) against all of them sent without waiting.
+//!
+//! - **paced** — the Terminal window's own road (`domain::terminal::Session`): the payload doorbell AND
+//!   `caller::ReadPacing`'s reads after each answered `input`, racing; it counts which one showed each
+//!   echo, which is what the pane's *Keys echo in N ms[, each read back]* line reports.
+//!
+//! ⭐ **`LINK_MS=<n>`: a slow link.** The manager reaches B through a proxy that holds every byte `n` ms
+//! each way (a round trip of `2n`), so a phone's link can be measured here and not only on a phone
+//! (`B-426`, 12-21 (g)): `make test-one PKG=entity-browser-backend BIN=terminal_echo_latency T=--ignored LINK_MS=115`.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use entity_browser_backend::Backend;
+use entity_browser_host_settings::access::{self, FullAccess};
 use entity_browser_host_settings::{self as host_settings, HostSettingsRecord, Setting};
 use entity_handler::{ExecuteOptions, HandlerResult};
 use entity_peer::transport::{Connector, WebSocketConnector};
@@ -38,14 +47,35 @@ use entity_peer::PeerConfig;
 use entity_sdk::subscription::L1SubscriptionEvent;
 use entity_sdk::{PeerContext, PeerContextBuilder, SubscribeOptions};
 use entity_sdk_port::port::{DirectPeer, HostPeer, PayloadRing};
-use entity_sdk_process::caller::{Follow, InputQueue, OutputFollower};
+use entity_sdk_process::caller::{Follow, InputQueue, OutputFollower, ReadPacing, Tick};
 use entity_sdk_process::records::{self, Answer, InputAnswer, InputRequest, SpawnRequest, Terminal};
 use tokio::sync::mpsc;
+
+#[path = "support/slow_link.rs"]
+mod slow_link;
 
 const KEYS: usize = 40;
 /// Between keystrokes, so each echo is its own page and the shell is quiet when the next is sent.
 const QUIET: Duration = Duration::from_millis(120);
 const WAIT: Duration = Duration::from_secs(3);
+
+/// One way, ms: `LINK_MS` (module doc), 0 when unset.
+fn link_ms() -> u64 {
+    std::env::var("LINK_MS").ok().and_then(|v| v.parse().ok()).unwrap_or(0)
+}
+
+/// `ws://host:port[/…]` dialed through [`slow_link`] when `LINK_MS` is set; unchanged when not.
+fn through_the_link(ws_addr: &str) -> String {
+    let one_way = link_ms();
+    if one_way == 0 {
+        return ws_addr.to_string();
+    }
+    let rest = ws_addr.strip_prefix("ws://").expect("a ws:// address");
+    let (hostport, path) = rest.split_once('/').map_or((rest, ""), |(h, p)| (h, p));
+    let upstream: std::net::SocketAddr = hostport.parse().expect("ip:port");
+    let near = slow_link::slow_link("127.0.0.1:0", upstream, Duration::from_millis(one_way));
+    if path.is_empty() { format!("ws://{near}") } else { format!("ws://{near}/{path}") }
+}
 
 fn field(resp: &impl serde::Serialize, key: &str) -> String {
     serde_json::to_value(resp).expect("serializes")[key].as_str().expect(key).to_owned()
@@ -363,6 +393,114 @@ async fn measure_shared(who: &Arc<PeerContext>, b: &str, shell: &mut Shell) -> V
     out
 }
 
+/// ⭐ **The Terminal window's road** (`domain::terminal::Session`): the payload doorbell, and the paced
+/// reads `ReadPacing` arms on each answered `input`, one read at a time (a ring during a read reads
+/// once more), all racing as they do in the pane. Each echo is counted as the road that showed it.
+async fn measure_paced(who: &Arc<PeerContext>, b: &str, shell: &mut Shell) -> Vec<String> {
+    use std::future::Future;
+    use std::pin::Pin;
+    type Reading<'a> = Pin<Box<dyn Future<Output = Vec<(u64, Vec<u8>)>> + 'a>>;
+    let port = DirectPeer::new(who.clone());
+    let (tx, mut rx) = mpsc::unbounded_channel::<Delivered>();
+    let ring: PayloadRing = Box::new(move |path, entity| {
+        let _ = tx.send((Instant::now(), path, entity));
+    });
+    let _held = port
+        .subscribe_remote_payload(b, format!("{}/*", shell.log), ring, false)
+        .expect("a native port subscribes with the payload")
+        .await
+        .expect("subscribed");
+    tokio::time::sleep(Duration::from_millis(800)).await;
+    let mut follower = OutputFollower::new(shell.log.clone());
+    let pages = read_pages(who, b, &shell.log, 0).await;
+    follower.take_pages(pages);
+    while rx.try_recv().is_ok() {}
+    let log = shell.log.clone();
+    fn start<'a>(who: &'a PeerContext, b: &'a str, log: &'a str, from: u64) -> Reading<'a> {
+        Box::pin(read_pages(who, b, log, from))
+    }
+    let read = |from: u64| start(who, b, &log, from);
+    let mut pacing = ReadPacing::new();
+    let mut timer: Option<Pin<Box<tokio::time::Sleep>>> = None;
+    let mut reading: Option<Reading<'_>> = None;
+    let mut rung = false;
+    let arm = |timer: &mut Option<Pin<Box<tokio::time::Sleep>>>, ms: Option<u32>| {
+        if let Some(ms) = ms {
+            *timer = Some(Box::pin(tokio::time::sleep(Duration::from_millis(ms.into()))));
+        }
+    };
+    let (mut pushed, mut read_back, mut reads) = (vec![], vec![], 0usize);
+    for _ in 0..KEYS {
+        let t0 = Instant::now();
+        let req = InputRequest { seq: shell.seq, bytes: Some(b"x".to_vec()), close: false }.to_entity().unwrap();
+        let mut send: Pin<Box<dyn Future<Output = HandlerResult> + '_>> =
+            Box::pin(process(who, b, "input", req, Some(&shell.at)));
+        let mut answered = false;
+        let mut seen = Vec::new();
+        let by_push = loop {
+            tokio::select! {
+                r = &mut send, if !answered => {
+                    answered = true;
+                    let a = InputAnswer::decode(&r.result).expect("an answer");
+                    shell.seq = a.next_seq;
+                    if let Some(ms) = pacing.typed() { arm(&mut timer, Some(ms)); }
+                }
+                () = async { timer.as_mut().expect("armed").await }, if timer.is_some() => {
+                    timer = None;
+                    if let Tick::Read { then } = pacing.tick() {
+                        if reading.is_some() { rung = true; } else { reads += 1; reading = Some(read(follower.next_page())); }
+                        arm(&mut timer, then);
+                    }
+                }
+                Some((_, path, entity)) = rx.recv() => {
+                    pacing.heard();
+                    match follower.event(path.as_deref(), entity.as_ref()) {
+                        Follow::Bytes(bytes) => {
+                            seen.extend(bytes);
+                            if seen.contains(&b'x') { break true; }
+                        }
+                        Follow::Read => {
+                            if reading.is_some() { rung = true; } else { reads += 1; reading = Some(read(follower.next_page())); }
+                        }
+                        Follow::Ended | Follow::Nothing => {}
+                    }
+                }
+                pages = async { reading.as_mut().expect("reading").await }, if reading.is_some() => {
+                    reading = None;
+                    let bytes = follower.take_pages(pages);
+                    if !bytes.is_empty() {
+                        let ms = pacing.took();
+                        if timer.is_none() { arm(&mut timer, ms); }
+                    }
+                    seen.extend(bytes);
+                    if seen.contains(&b'x') { break false; }
+                    if std::mem::take(&mut rung) { reads += 1; reading = Some(read(follower.next_page())); }
+                }
+                () = tokio::time::sleep(WAIT) => panic!("no echo within 3 s"),
+            }
+        };
+        let took = t0.elapsed();
+        if by_push { pushed.push(took) } else { read_back.push(took) }
+        if !answered {
+            let a = InputAnswer::decode(&(&mut send).await.result).expect("an answer");
+            shell.seq = a.next_seq;
+            if let Some(ms) = pacing.typed() { arm(&mut timer, Some(ms)); }
+        }
+        drop(send);
+        tokio::time::sleep(QUIET).await;
+    }
+    let all: Vec<Duration> = pushed.iter().chain(read_back.iter()).copied().collect();
+    let mut out = vec![
+        summary("paced", all),
+        format!("   shown  {} by the doorbell, {} read back ({reads} reads)", pushed.len(), read_back.len()),
+    ];
+    if !pushed.is_empty() { out.push(summary("  pushed", pushed)); }
+    if !read_back.is_empty() { out.push(summary("    read", read_back)); }
+    drop(reading);
+    type_one(who, b, shell, b"\x15").await;
+    out
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "a measurement: run it by name (module doc)"]
 async fn a_keystroke_comes_back_and_this_is_how_long_it_takes() {
@@ -378,7 +516,7 @@ async fn a_keystroke_comes_back_and_this_is_how_long_it_takes() {
     let backend = Backend::load();
     let b = field(&backend.create_backend_peer(Some("latency".into())).expect("create"), "peer_id");
     let started = backend.start_backend_peer(b.clone(), manager.peer_id().to_string()).await.expect("start");
-    manager.connect_to(&field(&started, "ws_addr")).await.expect("the manager reaches B");
+    manager.connect_to(&through_the_link(&field(&started, "ws_addr"))).await.expect("the manager reaches B");
     let set = manager
         .execute(
             &host_settings::handler_uri(&b),
@@ -391,10 +529,13 @@ async fn a_keystroke_comes_back_and_this_is_how_long_it_takes() {
     assert_eq!(set.status, 200, "{:?}", set.result);
     let rec = record_when(&backend, &b, |r| r.shows(&Setting::Terminal(true))).await;
     let program = rec.terminal_program.clone().expect("a shell");
-    manager.connect_to(&rec.ws_addr.clone().expect("an address")).await.expect("reconnect after the restart");
+    manager.connect_to(&through_the_link(rec.ws_addr.as_deref().expect("an address"))).await.expect("reconnect after the restart");
 
     let profile = if cfg!(debug_assertions) { "debug" } else { "release" };
-    let mut report = vec![format!("[latency] {profile} build, {KEYS} keystrokes per row, ms, program {program}")];
+    let mut report = vec![format!(
+        "[latency] {profile} build, {KEYS} keystrokes per row, ms, program {program}, link {} ms each way",
+        link_ms()
+    )];
     for (label, cut) in [("cut 30 ms (default)", None), ("cut 10 ms (floor)", Some((16_384, 10)))] {
         let mut shell = spawn(&manager, &b, &program, cut, label).await;
         report.push(format!("-- {label}"));
@@ -411,7 +552,64 @@ async fn a_keystroke_comes_back_and_this_is_how_long_it_takes() {
             eprintln!("{row}");
             report.push(row);
         }
+        for row in measure_paced(&manager, &b, &mut shell).await {
+            eprintln!("{row}");
+            report.push(row);
+        }
+        // ⭐ The page holds more than the doorbell on B (B's store, 12-21 (g): the phone's session
+        // held these five beside it). B delivers each subscription in order, one at a time, on one of
+        // a few shared workers; measured again with them held and counted.
+        let (count, heard) = (Arc::new(std::sync::atomic::AtomicUsize::new(0)), Instant::now());
+        let mut beside = Vec::new();
+        for pattern in ["system/peer/status/*", "system/peer/session/*", "system/capability/policy/*", "app/entity-browser/host/full-access/*"] {
+            let c = count.clone();
+            let held = manager
+                .subscribe_at_with_options(b.clone(), format!("/{b}/{pattern}"), SubscribeOptions::default(), move |_ev| {
+                    c.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                })
+                .await;
+            if let Ok(h) = held {
+                beside.push(h);
+            }
+        }
+        let held_at = format!("-- {label}, with the page's other {} subscriptions held", beside.len());
+        eprintln!("{held_at}");
+        report.push(held_at);
+        for row in measure_paced(&manager, &b, &mut shell).await {
+            eprintln!("{row}");
+            report.push(row);
+        }
+        let n = count.load(std::sync::atomic::Ordering::Relaxed);
+        let row = format!("   beside  {n} notifications in {:.1} s", heard.elapsed().as_secs_f64());
+        eprintln!("{row}");
+        report.push(row);
+        drop(beside);
         process(&manager, &b, "signal", records::signal_params(records::SIGNAL_HANGUP).unwrap(), Some(&shell.at)).await;
     }
+
+    // ⭐ **A peer the manager gave full access** — the phone's grant, not the window's (12-21 (g)): its
+    // own shell, the pane's road, through the same link.
+    let browser = Arc::new(caller(92));
+    let them = browser.peer_id().to_string();
+    let given = manager
+        .execute(
+            &host_settings::handler_uri(&b),
+            access::GIVE_FULL_ACCESS,
+            FullAccess { peer: them.clone(), entry: None }.to_entity().unwrap(),
+            on(&access::full_access_path(&b, &them)),
+        )
+        .await
+        .expect("the dispatch lands");
+    assert_eq!(given.status, 200, "full access: {:?}", given.result);
+    browser.connect_to(&through_the_link(rec.ws_addr.as_deref().expect("an address"))).await.expect("the browser reaches B");
+    let mut shell = spawn(&browser, &b, &program, Some((16_384, 10)), "full access").await;
+    let label = "-- full access (the phone's grant), cut 10 ms".to_string();
+    eprintln!("{label}");
+    report.push(label);
+    for row in measure_paced(&browser, &b, &mut shell).await {
+        eprintln!("{row}");
+        report.push(row);
+    }
+    process(&browser, &b, "signal", records::signal_params(records::SIGNAL_HANGUP).unwrap(), Some(&shell.at)).await;
     eprintln!("{}", report.join("\n"));
 }

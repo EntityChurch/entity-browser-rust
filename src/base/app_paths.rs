@@ -70,6 +70,13 @@ pub fn window_state_path(app_id: &str, peer_id: &str, window_id: WindowId) -> St
     workspace_path(app_id, peer_id, &format!("windows/{}/state", window_id))
 }
 
+/// ⭐ **The default shell session's kept state** — its history and directory (`views::shell::model::ShellModel::zero`):
+/// the session the command palette runs in and the first Shell window opened shows. Beside the windows' states, not among them: it is no
+/// one window's, and a window id is reused across a reload.
+pub fn shell_zero_state_path(app_id: &str, peer_id: &str) -> String {
+    workspace_path(app_id, peer_id, "shell/0/state")
+}
+
 /// ⭐ **The app's state key** (`S-1`, APPLICATION **R12**): every piece of an
 /// app's private state hangs off `{id}-{h}`, `h` from the PUBLISHER — never the
 /// app-set, never the version (`domain::apps::identity::state_key_segment` (the app)).

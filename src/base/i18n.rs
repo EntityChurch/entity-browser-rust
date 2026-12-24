@@ -1495,10 +1495,8 @@ pub const EN: &[(&str, Message)] = &[
         Message::Simple("No System backend provisioned."),
     ),
     ("sysoverview.loading_status", Message::Simple("Loading status…")),
-    (
-        "sysoverview.devices_error",
-        Message::Simple("Couldn't read the backend's devices — the manager link may not be ready yet."),
-    ),
+    // `B-434`: per computer, by name; the reason is the dim line under it, never a guess in the headline.
+    ("peerconn.devices_error_on", Message::Simple("Couldn't read who is connected to {computer}.")),
     // -- knowledge base surface --
     ("kb.new_article", Message::Simple("+ New article")),
     ("kb.back_to_list", Message::Simple("← Back to list")),
@@ -1918,25 +1916,13 @@ pub const EN: &[(&str, Message)] = &[
     ),
     // -- menu category headers + blurbs (WindowCategory label/description) --
     ("category.apps", Message::Simple("Apps & Content")),
+    ("category.peers", Message::Simple("Peer Management")),
     ("category.system", Message::Simple("System")),
-    ("category.advanced", Message::Simple("Advanced")),
     ("category.developer", Message::Simple("Developer")),
-    (
-        "category.apps.desc",
-        Message::Simple("Browse sites, play games, run apps"),
-    ),
-    (
-        "category.system.desc",
-        Message::Simple("Your computer's peer, connections, sharing, files, settings"),
-    ),
-    (
-        "category.advanced.desc",
-        Message::Simple("Monitor, storage, access log, keys, peers, keybinds, themes"),
-    ),
-    (
-        "category.developer.desc",
-        Message::Simple("Entity tree, query & execute consoles, shell, logs"),
-    ),
+    ("category.apps.desc", Message::Simple("Your files, apps, chat, feeds and sites")),
+    ("category.peers.desc", Message::Simple("Your peers, how they connect, and who may do what")),
+    ("category.system.desc", Message::Simple("The guide, settings, notifications, themes, storage and monitor")),
+    ("category.developer.desc", Message::Simple("Repositories, builds, the shell, the entity tree, consoles and logs")),
     // -- window titles (title bar + menu label, via i18n::window_title) --
     ("window.entity_tree", Message::Simple("Entity Tree")),
     ("window.apps", Message::Simple("Apps")),
@@ -1945,7 +1931,8 @@ pub const EN: &[(&str, Message)] = &[
     ("palette.placeholder", Message::Simple("Type a command or a window name")),
     ("palette.ask_act", Message::Simple("This changes something: {line}. Press Enter again to run it, or Esc to cancel.")),
     ("palette.ask_destroy", Message::Simple("This removes something for good: {line}. Press Enter again to run it, or Esc to cancel.")),
-    ("palette.unavailable", Message::Simple("{line} runs only in a Shell window. Run “open Shell” and type it there.")),
+    ("palette.unavailable", Message::Simple("{line} runs only in a Shell window. {open} puts it there for you.")),
+    ("palette.open_in_shell", Message::Simple("Open in Shell")),
     ("palette.no_match", Message::Simple("No command matches.")),
     ("palette.elsewhere", Message::Simple("not on this peer · needs {handler}")),
     ("notice.research_label", Message::Simple("Experimental")),
@@ -2083,6 +2070,7 @@ pub const EN: &[(&str, Message)] = &[
     ("guide.task.edit_site_theme", Message::Simple("Edit a site theme")),
     ("guide.task.theme_your_site", Message::Simple("Give your site a theme")),
     ("guide.task.read_in_theme", Message::Simple("Read every site in one theme")),
+    ("guide.task.my_peers", Message::Simple("See your peer network")),
     ("guide.task.meet", Message::Simple("Meet and connect to a peer")),
     ("guide.task.add_peer", Message::Simple("Run another peer in this browser")),
     ("guide.task.identities", Message::Simple("See your peers' identities")),
@@ -2095,8 +2083,9 @@ pub const EN: &[(&str, Message)] = &[
     ("guide.task.terminal", Message::Simple("Use a command line on it")),
     ("guide.task.preferences", Message::Simple("Change your preferences")),
     ("guide.task.space", Message::Simple("See where space goes")),
-    ("guide.step.open_window", Message::Simple("Pick one from the menu, or press an Open button in this guide.")),
+    ("guide.step.open_window", Message::Simple("The menu has four groups: {apps}, {peers}, {system} and {developer}. Pick a window there, or press an Open button in this guide.")),
     ("guide.step.palette", Message::Simple("Press Alt+K, or the command button at the top right, and type what you want.")),
+    ("guide.step.palette_shell", Message::Simple("What you run there is kept, with your history. {open}, under what a command printed, shows it in a Shell.")),
     ("guide.step.notices", Message::Simple("The bell at the top right lists what the app wants you to know. Click a title to read more.")),
     ("guide.step.keys", Message::Simple("{keybinds} lists every key the app uses.")),
     ("guide.step.see_tree", Message::Simple("Every entity your peers keep, by path. Pick one to read it.")),
@@ -2113,6 +2102,7 @@ pub const EN: &[(&str, Message)] = &[
     ("guide.step.edit_site_theme", Message::Simple("Open a site theme. Change its values, its {sheet}, or {text}, then {save}. The sample page redraws as you type.")),
     ("guide.step.theme_your_site", Message::Simple("On a site you made, choose its {site_theme}. The site carries that theme when you publish it, and editing the theme later updates the site.")),
     ("guide.step.read_in_theme", Message::Simple("In the sites list, pick a theme under {show_in} to draw every site in it. {own} shows each site as its author made it again.")),
+    ("guide.step.my_peers", Message::Simple("A map of every peer you have and how they are linked. Click one to see what it offers and to manage it.")),
     ("guide.step.meet", Message::Simple("Meet a peer, connect to it, and answer requests.")),
     ("guide.step.add_peer", Message::Simple("Use {add}.")),
     ("guide.step.identities", Message::Simple("Each peer's public identity and role.")),
@@ -2217,14 +2207,16 @@ pub const EN: &[(&str, Message)] = &[
     ("window.settings", Message::Simple("Settings")),
     ("window.keybinds", Message::Simple("Keybinds")),
     ("window.event_log", Message::Simple("Event Log")),
-    ("window.peers", Message::Simple("Peers")),
+    ("window.peers", Message::Simple("Internal Peers")),
     ("window.shell", Message::Simple("Shell")),
     ("window.chat", Message::Simple("Chat")),
     ("chat.conversation", Message::Simple("conversation: {id}")),
     ("chat.empty", Message::Simple("No messages yet — say something.")),
     ("chat.placeholder", Message::Simple("Message…")),
-    ("chat.start_prompt", Message::Simple("Start a chat with a connected peer:")),
-    ("chat.groups", Message::Simple("Groups")),
+    ("chat.rooms", Message::Simple("Rooms")),
+    ("chat.direct", Message::Simple("Direct messages")),
+    ("chat.pick", Message::Simple("Pick a room or a person from the list.")),
+    ("chat.open_connections", Message::Simple("Open Connections")),
     ("chat.new_group", Message::Simple("New group")),
     ("chat.group_title", Message::Simple("Group name")),
     ("chat.group_title_placeholder", Message::Simple("What is this group called?")),
@@ -2240,7 +2232,6 @@ pub const EN: &[(&str, Message)] = &[
     ("chat.start_hint", Message::Simple("Connect to a peer (Peer Connections) to start a chat.")),
     ("chat.start_by_id_placeholder", Message::Simple("…or paste a peer id, then Enter")),
     ("chat.invalid_peer_id", Message::Simple("Not a valid peer id — paste the peer’s full id.")),
-    ("chat.leave", Message::Simple("Chat with someone else")),
     ("chat.taken_back", Message::Simple("You stopped sharing this conversation, so they cannot read what you write here.")),
     ("chat.share_again", Message::Simple("Share again")),
     (
@@ -2302,7 +2293,7 @@ pub const EN: &[(&str, Message)] = &[
     ("window.registry_browser", Message::Simple("Registry Browser")),
     ("window.storage", Message::Simple("Storage")),
     ("window.site_creator", Message::Simple("Site Creator")),
-    ("window.system_overview", Message::Simple("My Peers")),
+    ("window.system_overview", Message::Simple("Peer Network")),
     ("window.terminal", Message::Simple("Terminal")),
     ("window.repositories", Message::Simple("Repositories")),
     // The Terminal window (`B-375`): a shell on a native peer over `host/process`. "Hang up" is
@@ -2310,7 +2301,7 @@ pub const EN: &[(&str, Message)] = &[
     ("terminal.on_host", Message::Simple("{program} on {peer}")),
     (
         "terminal.none",
-        Message::Simple("No native peer offers a terminal. Turn it on in My Peers, under Terminal."),
+        Message::Simple("No native peer offers a terminal. Turn it on in Peer Network, under Terminal."),
     ),
     ("terminal.open", Message::Simple("Open a shell")),
     ("terminal.open_again", Message::Simple("Open another")),
@@ -2379,6 +2370,11 @@ pub const EN: &[(&str, Message)] = &[
     ("builds.preparing", Message::Simple("{host} is getting step {step} ready: its image is pulled or built first, which can take several minutes on a computer that has not built it before.")),
     ("builds.runs", Message::Simple("Runs")),
     ("builds.no_runs", Message::Simple("{host} has no runs yet. Every build or job it runs shows here, failed ones too.")),
+    ("builds.no_published_runs", Message::Simple("{host} has published no runs.")),
+    ("builds.partial", Message::Simple("Not all of {host}'s published runs were read: there are more than these.")),
+    ("builds.from_publication", Message::Simple("Read from {host}'s publication at {origin}: the runs it published, all ended. A publication does not carry its runner.")),
+    ("builds.aimed_missing", Message::Simple("The build that link points to is not among the runs {host} shows here.")),
+    ("builds.inputs_published", Message::Simple("{host}'s publication names each input by its hash, under Details. Where each one came from is read from {host} itself.")),
     ("builds.refused", Message::Simple("{host} does not let this device read its builds.")),
     ("builds.unreadable", Message::Simple("Could not read {host}'s builds: {why}")),
     ("builds.no_road", Message::Simple("This device's peer is not ready to read anything yet.")),
@@ -2988,6 +2984,7 @@ pub const EN: &[(&str, Message)] = &[
     // explicitly NOT *install them*.
     ("registry.browse_apps", Message::Simple("Browse their apps")),
     ("registry.browse_repos", Message::Simple("Browse their repositories")),
+    ("registry.browse_builds", Message::Simple("Browse their builds")),
     ("registry.open_caveat", Message::Simple(
         "This registers the origin the signed binding named. The pages themselves are not \
          verified \u{2014} the Site Browser reads no signed root, so that origin still chooses \
@@ -3751,8 +3748,8 @@ pub const EN: &[(&str, Message)] = &[
     ("mypeers.you_are_here", Message::Simple("You are here")),
     ("mypeers.you_manage", Message::Simple("You manage it")),
     ("sharing.full_access_on", Message::Simple("{peer} — on {computer}")),
-    ("peerconn.peers_are_in_my_peers", Message::Simple("Your peers, and what you can do with each, are in My Peers.")),
-    ("peerconn.open_my_peers", Message::Simple("Open My Peers")),
+    ("peerconn.peers_are_in_my_peers", Message::Simple("Your peers, and what you can do with each, are in Peer Network.")),
+    ("peerconn.open_my_peers", Message::Simple("Open Peer Network")),
     ("mypeers.map_hint", Message::Simple("Click a peer to see it here. Square: a computer. Round: a browser. Green dot: connected now. ⚙: you manage it.")),
     ("mypeers.seen_before", Message::Simple("Seen before ({count})")),
     ("mypeers.seen_before_hint", Message::Simple("Peers this app has met that are not connected now, that you have not named, and that you do not manage.")),
@@ -3761,7 +3758,7 @@ pub const EN: &[(&str, Message)] = &[
     ("peerconn.class_browser", Message::Simple("Browser peer")),
     ("peerconn.full_access", Message::Simple("Give full access")),
     ("peerconn.full_access_hint", Message::Simple("Everything this window can do on the native peer: its terminal, its builds when it runs them, repositories, files, its settings, and letting others in. It takes effect at once, and Take back ends it at once. For your own devices.")),
-    ("peerconn.full_access_hint_no_terminal", Message::Simple("Everything this window can do on the native peer: its builds when it runs them, repositories, files, its settings, and letting others in. Its terminal is off, so no one gets a terminal; turn it on in My Peers, under Terminal. It takes effect at once, and Take back ends it at once. For your own devices.")),
+    ("peerconn.full_access_hint_no_terminal", Message::Simple("Everything this window can do on the native peer: its builds when it runs them, repositories, files, its settings, and letting others in. Its terminal is off, so no one gets a terminal; turn it on in Peer Network, under Terminal. It takes effect at once, and Take back ends it at once. For your own devices.")),
     ("peerconn.full_access_giving", Message::Simple("Giving {peer} full access…")),
     ("peerconn.full_access_given", Message::Simple("{peer} has full access. It is told at once and nothing needs to reconnect.")),
     ("peerconn.full_access_failed", Message::Simple("Could not change {peer}'s access: {why}")),
@@ -5515,8 +5512,8 @@ mod tests {
     fn window_title_maps_and_falls_back() {
         set_active("en");
         assert_eq!(window_title("File Transfer"), "File Transfer");
-        // The type key stays `System Overview` (saved layouts); the title is My Peers (12-21, `B-422`).
-        assert_eq!(window_title("System Overview"), "My Peers");
+        // The type key stays `System Overview` (saved layouts); the title is Peer Network (12-21 (i); My Peers before it, `B-422`).
+        assert_eq!(window_title("System Overview"), "Peer Network");
         // An unkeyed name renders verbatim — never a raw `window.<slug>` key.
         let unknown = window_title("Totally Unknown Window");
         assert_eq!(unknown, "Totally Unknown Window");

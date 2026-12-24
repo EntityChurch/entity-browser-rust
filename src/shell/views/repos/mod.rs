@@ -71,6 +71,12 @@ pub const REFRESH_EVENT: &str = "repos_refresh";
 pub const BUILD_EVENT: &str = "repos_build";
 /// ⭐ Have this device's B keep the repository shown, as its publisher's (`B-408`).
 pub const KEEP_EVENT: &str = "repos_keep";
+/// Draw more of a list in the tree (12-21: *"almost anything that's not paged needs to be paged"*):
+/// `value` is a folder's key (`""`, or ending in `/`) or [`CHANGES_LIST`].
+pub const MORE_EVENT: &str = "repos_more";
+/// The changed paths' list name in [`Opened::pages`]: neither `""` nor ending in `/`, so it is no
+/// folder's.
+pub const CHANGES_LIST: &str = "changes";
 
 /// A file larger than this is not drawn in the viewer: named, with its size.
 pub const VIEW_LIMIT: usize = 2 * 1024 * 1024;
@@ -151,6 +157,10 @@ pub struct Opened {
     pub folders: BTreeMap<String, Load<Vec<Child>>>,
     /// The folders open in the tree. The top is always open.
     pub expanded: BTreeSet<String>,
+    /// How much of each list in the tree is drawn: a folder's children by the folder's key, the
+    /// changed paths by [`CHANGES_LIST`] (`crate::shell::views::paging`). A folder of a vendored
+    /// tree holds hundreds.
+    pub pages: crate::shell::views::paging::Pages,
     /// The file open beside the tree.
     pub file: Option<(String, Load<Shown>)>,
     /// ⭐ **Comparing the version shown with another** (operator 12-15 (c): *"diff between two versions
@@ -446,6 +456,7 @@ impl ReposWindow {
             whole: None,
             folders: BTreeMap::new(),
             expanded: BTreeSet::new(),
+            pages: Default::default(),
             file: None,
             compare: None,
             build: None,
@@ -504,6 +515,7 @@ impl ReposWindow {
             o.build = None;
             o.folders.clear();
             o.expanded.clear();
+            o.pages.reset();
             o.whole = if o.head == Some(v) { None } else { Some(Load::Loading) };
             o.head == Some(v)
         };
@@ -647,6 +659,7 @@ impl ReposWindow {
             let mut s = self.state.borrow_mut();
             let Some(o) = s.opened.as_mut() else { return };
             o.file = None;
+            o.pages.forget(CHANGES_LIST);
             o.compare = against.map(|a| Compare { against: a, sides: (Load::Loading, Load::Loading) });
             o.version
         };
@@ -1248,6 +1261,12 @@ impl WindowView for ReposWindow {
             COMPARE_EVENT => self.compare(peers, hash_of(value)),
             BUILD_EVENT => self.build(peers),
             KEEP_EVENT => self.keep(peers),
+            MORE_EVENT => {
+                if let Some(o) = self.state.borrow_mut().opened.as_mut() {
+                    o.pages.more(value);
+                }
+                self.watch.mark_dirty();
+            }
             REFRESH_EVENT => {
                 let opened = self.state.borrow().opened.as_ref().map(|o| o.id.clone());
                 self.load_catalog(peers);
@@ -1379,6 +1398,7 @@ mod tests {
             whole: None,
             folders: BTreeMap::new(),
             expanded: BTreeSet::new(),
+            pages: Default::default(),
             file: None,
             compare: None,
             build: None,

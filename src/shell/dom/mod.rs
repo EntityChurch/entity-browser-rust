@@ -1710,7 +1710,9 @@ impl DomRenderer {
                 .divider_els
                 .iter()
                 .zip(bounds)
-                .all(|((_, had), want)| had.key() == want.key());
+                // ⛔ The axis too, not the key alone: columns turned to rows have the same keys, and
+                // a column handle kept over a row line drags along the wrong axis (12-21).
+                .all(|((_, had), want)| had.same_handle(want));
         if !same_topology {
             for (el, _) in self.divider_els.drain(..) {
                 el.remove();
@@ -3737,13 +3739,12 @@ fn apply_divider_geom(el: &Element, b: &crate::shell::windowing::parcel::Boundar
 /// way to move their boundaries, only equal shares, and a person must be able
 /// to adjust them. `DESIGN-2026-10-26-b` §5.4.
 ///
-/// ⚠ **The boundary is captured by value and the parcel is NOT re-read at move
-/// time.** A drag cannot change the area of the split it is inside (only an
-/// ancestor could, and no ancestor moves during this drag), and the topology
-/// cannot change while a pointer is down — [`DomRenderer::sync_dividers`]
-/// rebuilds the layer when it does, which cancels the drag. So the captured
-/// `area` is the right one for the whole gesture, and a stale `path` is refused
-/// by [`crate::shell::windowing::parcel::Parcel::resize`] rather than acting on a different node.
+/// ⚠ **Each move re-reads the boundary from the live parcel** ([`live_boundary`]).
+/// The copy captured here is only the handle's identity. It is NOT the geometry: a handle
+/// outlives every drag of an enclosing line, and each of those moves this split's area, so a
+/// captured `area` goes stale between gestures (that copy once served the whole life of the handle). The topology
+/// cannot change while a pointer is down: [`DomRenderer::sync_dividers`]
+/// rebuilds the layer when it does, axis included, which cancels the drag.
 fn build_divider(
     b: &crate::shell::windowing::parcel::Boundary,
     desks: &Rc<RefCell<crate::shell::windowing::desks::Desks>>,
@@ -3831,6 +3832,11 @@ fn build_divider(
                     rp();
                     return;
                 }
+                // ⚠ The LIVE boundary, not the one captured when the handle was built: a drag of
+                // an enclosing line since then has moved this split's area, and a position read
+                // against the old area puts the line somewhere the pointer is not.
+                let live = live_boundary(&desks, &bound);
+                let Some(bound) = live else { return };
                 let Some(along) = pointer_fraction(&area, p, bound.presentation) else { return };
                 let Some(pos) = bound.pos_from_surface(along) else { return };
                 // ⚠ The borrow is released on its own line, BEFORE `rp()` —
@@ -3889,14 +3895,7 @@ fn build_divider(
                 // From the LIVE parcel, not from the captured copy: several
                 // presses in a row must accumulate, and the captured `pos` is
                 // where the line was when the handle was built.
-                let live = desks
-                    .borrow()
-                    .current()
-                    .parcel()
-                    .boundaries()
-                    .into_iter()
-                    .find(|x| x.key() == bound.key())
-                    .map(|x| x.pos);
+                let live = live_boundary(&desks, &bound).map(|x| x.pos);
                 let Some(pos) = live else { return };
                 let moved = desks.borrow_mut().current_mut().resize(&bound.path, bound.edge, pos + step);
                 if moved {
@@ -3907,6 +3906,15 @@ fn build_divider(
         );
     }
     el
+}
+
+/// The line a handle built for `bound` stands for, as the current desk has it now — `None` when
+/// that desk no longer has it (the handle is about to be replaced).
+fn live_boundary(
+    desks: &Rc<RefCell<crate::shell::windowing::desks::Desks>>,
+    bound: &crate::shell::windowing::parcel::Boundary,
+) -> Option<crate::shell::windowing::parcel::Boundary> {
+    desks.borrow().current().parcel().boundaries().into_iter().find(|x| x.same_handle(bound))
 }
 
 /// Raise or drop the shield for a divider drag: `Some("x" | "y")` arms it for

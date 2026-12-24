@@ -50,6 +50,9 @@ pub const GROUP_FORM_EVENT: &str = "chat_group_form"; // i18n-ignore — event: 
 pub const GROUP_PICK_EVENT: &str = "chat_group_pick"; // i18n-ignore — event: value is a peer id, toggled
 pub const GROUP_CREATE_EVENT: &str = "chat_group_create"; // i18n-ignore — event: value is the title typed
 pub const ROOM_OPEN_EVENT: &str = "chat_room_open"; // i18n-ignore — event: value is a held room's id
+/// Draw an earlier page of the conversation (12-21: *"almost anything that's not paged needs to be
+/// paged"*). `value`: the conversation's id.
+pub const EARLIER_EVENT: &str = "chat_earlier"; // i18n-ignore — event: value is the conversation id
 /// The title field's draft key.
 pub const GROUP_TITLE_FIELD: &str = "chat-group-title"; // i18n-ignore — a draft key
 
@@ -83,6 +86,9 @@ pub struct ChatWindow {
     lobby_holders: Vec<String>,
     /// The lobby room's roster binding is watched (the list's *joined* reads it, D27).
     watched_lobby: bool,
+    /// How much of each conversation is drawn, by its id: the newest page, then *More* draws
+    /// earlier ones. A conversation only grows, and every message was drawn on every render.
+    pages: crate::shell::views::paging::Pages,
 }
 
 impl ChatWindow {
@@ -102,6 +108,7 @@ impl ChatWindow {
             watched_rooms: HashSet::new(),
             lobby_holders: Vec::new(),
             watched_lobby: false,
+            pages: Default::default(),
         }
     }
 
@@ -485,6 +492,10 @@ impl ChatWindow {
     ) -> output::ChatOutput {
         let mut out = self.model.render_output(peers, dials);
         out.group = output::GroupForm { open: self.form_open, picked: self.picked.clone(), note: self.note };
+        // The newest page: what is not drawn is the oldest, counted for *More* above the rest.
+        let (_, left) = self.pages.page(&out.conversation_id, out.messages.len());
+        out.messages.drain(..left);
+        out.earlier = left;
         out
     }
 
@@ -637,6 +648,10 @@ impl WindowView for ChatWindow {
             }
             // ⭐ The *New group* form and the room list (`B-415`).
             Action::WindowEvent { window_id, event, value } if *window_id == self.window_id => match event.as_str() {
+                EARLIER_EVENT => {
+                    self.pages.more(value);
+                    self.watch.mark_dirty();
+                }
                 GROUP_FORM_EVENT => {
                     self.form_open = !self.form_open;
                     self.note = None;

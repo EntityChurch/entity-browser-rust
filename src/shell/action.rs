@@ -360,6 +360,10 @@ pub enum Action {
     /// The palette opened: read its peer's composition (`composition::Bindings`) and hand the binding paths back,
     /// so an entry whose handler that peer lacks is marked (§4b). Never a refusal: the need is the addressed peer's.
     PaletteOpened,
+    /// ⭐ **Open in Shell** (operator 12-21): show the session the palette runs in, with every line run there and
+    /// its history — the Shell window showing it, or a new Shell, which takes it. `line`, when given, waits at its
+    /// prompt: a palette line that runs only in a Shell.
+    OpenInShell { line: Option<String> },
 
     // -- Shell actions (entity-shell window) --
     /// User pressed Enter in the shell prompt. `line` is the raw input.

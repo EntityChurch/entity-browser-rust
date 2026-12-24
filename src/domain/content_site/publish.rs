@@ -121,6 +121,11 @@ const INFO_SITE_ID: &str = "entity-info";
 ///   ⚠ Both refuse a step that opens nothing (an unparseable target, an
 ///   address no window shows): one the client would skip is refused where the
 ///   operator can read it (audit F9's rule).
+/// - `--app-theme=NAME` (with `--deployment-config`) — this domain's **default
+///   app theme**: a theme from the Appearance list (a hand-set palette or one of
+///   papers' site styles). A visitor who has chosen a theme keeps theirs. Replaces
+///   the domain's `app_theme`; a publish without the flag keeps it. A name this
+///   build does not carry is refused.
 /// - `--supersede=OLD=NEW` (repeatable, with `--deployment-config`) — declare
 ///   that peer `OLD` was replaced by `NEW`. A returning profile adopts it on the
 ///   next warm boot and rewrites its stored references to `OLD`.
@@ -219,6 +224,10 @@ pub fn run(args: &[String]) -> ExitCode {
     // the other refusals, before anything is written.
     let startup_raw: Option<String> = args.iter().find_map(|a| a.strip_prefix("--startup=").map(str::to_string));
     let layout_raw: Vec<String> = args.iter().filter_map(|a| a.strip_prefix("--layout=").map(str::to_string)).collect();
+    // `--app-theme=NAME` — this domain's default app theme (meta `-21-o` BR-21o-2). Refused below unless it
+    // names a compiled-in theme: one the client would ignore is refused where the operator reads it (F9).
+    let app_theme: Option<String> =
+        args.iter().find_map(|a| a.strip_prefix("--app-theme=").map(|t| t.trim().to_string()));
     // `--register-origin=PEER_ID@ORIGIN` (repeatable) — where somebody ELSE's
     // published artifacts live. Same `PEER_ID@ORIGIN` spelling as
     // `--registry-pin` and `registry --bind`, for the same reason: it is the
@@ -587,6 +596,10 @@ pub fn run(args: &[String]) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    if let Err(msg) = check_app_theme(app_theme.as_deref()) {
+        eprintln!("publish --app-theme: {msg}");
+        return ExitCode::FAILURE;
+    }
     // **"No sites" stopped meaning "nothing to publish" when the third axis
     // landed.** The two site-shaped modes still require one — `--bare-root`
     // renders a single site AT the domain root and `--html-only` emits the
@@ -757,6 +770,7 @@ pub fn run(args: &[String]) -> ExitCode {
                 layouts,
                 registered_origins,
                 apps_only,
+                app_theme,
             }
         });
         let published_at = match published_at_arg(args) {
@@ -922,6 +936,20 @@ struct DeployConfigSpec {
     /// **`--layout=NAME=STEPS`, repeatable — named step lists**, merged by
     /// name onto the domain's `layouts`.
     layouts: std::collections::BTreeMap<String, Vec<crate::domain::open_link::Step>>,
+    /// **`--app-theme=NAME` — the domain's default app theme** (BR-21o-2), checked by [`check_app_theme`].
+    /// `None` = the flag was not given: the domain's existing `app_theme` stays.
+    app_theme: Option<String>,
+}
+
+/// `--app-theme`: a compiled-in theme's name — a hand-set palette or one of papers' site styles — and never
+/// blank. A user theme is a person's, held in their tree, and no domain can name one.
+fn check_app_theme(name: Option<&str>) -> Result<(), String> {
+    match name {
+        None => Ok(()),
+        Some("") => Err("names no theme".into()),
+        Some(n) if crate::base::theme_tokens::builtin(n).is_some() => Ok(()),
+        Some(n) => Err(format!("{n:?} is not a theme this build carries (the Appearance theme list's names)")),
+    }
 }
 
 /// **`--startup=STEPS` and `--layout=NAME=STEPS`, read and refused here** —
@@ -3671,7 +3699,7 @@ fn emit_deployment_config(
                 // `apps_only` (`B-257` chunk 4) is kept for the origins' reason
                 // above: it qualifies origins this publish keeps, and dropping
                 // it would quietly start warming their sites again.
-                for key in ["startup", "layouts", "apps_only"] {
+                for key in ["startup", "layouts", "apps_only", "app_theme"] {
                     if let Some(v) = prior.get(key) {
                         out.insert(key.into(), v.clone());
                     }
@@ -3747,6 +3775,13 @@ fn emit_deployment_config(
                 serde_json::Value::Array(list.into_iter().map(serde_json::Value::String).collect()),
             );
         }
+    }
+
+    // `--app-theme` (BR-21o-2), onto `merged` for the `--register-origin` reason: a secondary publish may set
+    // it too, and it is one value, so it is replaced.
+    if let Some(theme) = &spec.app_theme {
+        merged.insert("app_theme".into(), serde_json::Value::String(theme.clone()));
+        println!("  deployment config: app theme {theme} (a visitor's own choice still wins)");
     }
 
     // ⭐ `--startup` / `--layout` (`B-134` inc. 2), onto `merged` for the
@@ -8553,6 +8588,7 @@ mod tests {
             layouts: Default::default(),
             registered_origins: Default::default(),
             apps_only: Default::default(),
+            app_theme: None,
         };
         let path = emit_deployment_config(dir.path(), &peer_id, &sites, &spec).unwrap();
         assert_eq!(path.file_name().unwrap(), "entity-deployment.json");
@@ -8628,6 +8664,7 @@ mod tests {
             layouts: Default::default(),
             registered_origins,
             apps_only,
+            app_theme: None,
         };
         let read = |path: &std::path::Path| DeploymentConfig::parse(&std::fs::read_to_string(path).unwrap()).unwrap();
 
@@ -8760,6 +8797,7 @@ mod tests {
             layouts: Default::default(),
             registered_origins: got.clone(),
             apps_only: Default::default(),
+            app_theme: None,
         };
         let path = emit_deployment_config(dir.path(), &peer_id, &sites, &spec).unwrap();
         let cfg = DeploymentConfig::parse(&std::fs::read_to_string(&path).unwrap())
@@ -8866,6 +8904,7 @@ mod tests {
             layouts,
             registered_origins: Default::default(),
             apps_only: Default::default(),
+            app_theme: None,
         };
         let path = emit_deployment_config(dir.path(), &peer_id, &sites, &spec).unwrap();
         let cfg = DeploymentConfig::parse(&std::fs::read_to_string(&path).unwrap()).unwrap();
@@ -8879,6 +8918,44 @@ mod tests {
         let cfg2 = DeploymentConfig::parse(&std::fs::read_to_string(&path2).unwrap()).unwrap();
         assert_eq!(cfg2.startup.len(), 2, "no --startup leaves the domain's alone");
         assert_eq!(cfg2.layouts.keys().collect::<Vec<_>>(), ["reading", "tools"], "merged by name");
+    }
+
+    /// BR-21o-2: `--app-theme` reaches the client's parser, a later publish without it keeps the domain's, and a
+    /// name no build carries is refused at the CLI rather than ignored at a visitor's boot.
+    #[test]
+    fn a_domains_app_theme_is_emitted_kept_and_checked() {
+        use crate::shell::deployment_config::DeploymentConfig;
+        let style = crate::base::theme_styles::STYLE_THEMES[0].name;
+        assert!(check_app_theme(Some(style)).is_ok() && check_app_theme(Some("light")).is_ok() && check_app_theme(None).is_ok());
+        assert!(check_app_theme(Some("")).is_err() && check_app_theme(Some("no-such-theme")).is_err());
+
+        let dir = tempfile::tempdir().unwrap();
+        let PublishSource { peer_id, sites, .. } =
+            resolve_publish_source(entity_crypto::Keypair::from_seed(DEMO_PUBLISH_SEED), &SiteSource::Demo, None, None).unwrap();
+        let spec = DeployConfigSpec {
+            surface: "window".to_string(),
+            window_type: "Site Browser".to_string(),
+            window_target: String::new(),
+            locked: false,
+            site: None,
+            origin: String::new(),
+            registry_pin: None,
+            set_home: false,
+            superseded: Default::default(),
+            startup: None,
+            layouts: Default::default(),
+            registered_origins: Default::default(),
+            apps_only: Default::default(),
+            app_theme: Some(style.to_string()),
+        };
+        let path = emit_deployment_config(dir.path(), &peer_id, &sites, &spec).unwrap();
+        let cfg = DeploymentConfig::parse(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(cfg.app_theme.as_deref(), Some(style));
+
+        let again = DeployConfigSpec { app_theme: None, ..spec };
+        let path = emit_deployment_config(dir.path(), &peer_id, &sites, &again).unwrap();
+        let cfg = DeploymentConfig::parse(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(cfg.app_theme.as_deref(), Some(style), "no --app-theme leaves the domain's alone");
     }
 
     /// The body of [`a_registry_pin_is_validated_at_the_emitter_and_survives_to_the_consumer`],
@@ -8950,6 +9027,7 @@ mod tests {
             layouts: Default::default(),
             registered_origins: Default::default(),
             apps_only: Default::default(),
+            app_theme: None,
         };
         let path = emit_deployment_config(dir.path(), &peer_id, &sites, &spec).unwrap();
         let cfg = DeploymentConfig::parse(&std::fs::read_to_string(&path).unwrap())
@@ -8975,6 +9053,7 @@ mod tests {
             layouts: Default::default(),
             registered_origins: Default::default(),
             apps_only: Default::default(),
+            app_theme: None,
         };
         let path = emit_deployment_config(dir.path(), &peer_id, &sites, &spec_none).unwrap();
         let raw = std::fs::read_to_string(&path).unwrap();
@@ -9014,6 +9093,7 @@ mod tests {
             layouts: Default::default(),
             registered_origins: Default::default(),
             apps_only: Default::default(),
+            app_theme: None,
         };
         let path = emit_deployment_config(dir.path(), &peer_id, &sites, &spec).unwrap();
         let cfg = DeploymentConfig::parse(&std::fs::read_to_string(&path).unwrap()).unwrap();
@@ -9071,6 +9151,7 @@ mod tests {
             layouts: Default::default(),
             registered_origins: Default::default(),
             apps_only: Default::default(),
+            app_theme: None,
         };
         let path = emit_deployment_config(dir.path(), &peer_id, &sites, &spec).unwrap();
         let raw = std::fs::read_to_string(&path).unwrap();
@@ -9127,6 +9208,7 @@ mod tests {
             layouts: Default::default(),
             registered_origins: Default::default(),
             apps_only: Default::default(),
+            app_theme: None,
         };
         let path = emit_deployment_config(dir.path(), &peer_id, &sites, &spec).unwrap();
         let raw = std::fs::read_to_string(&path).unwrap();

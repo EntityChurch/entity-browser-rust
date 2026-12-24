@@ -614,7 +614,7 @@ impl PeerConnectionsModel {
         let sys = peers.system_peer_id().to_string();
         let mut requests = Vec::new();
         let mut earlier = Vec::new();
-        let mut requests_error = None;
+        let mut requests_errors = Vec::new();
         let mut sees_nothing: Vec<String> = Vec::new();
         // Every peer B has a session record for, pending or not: whom a full grant can be given to.
         let mut on_host: Vec<(String, String)> = Vec::new();
@@ -628,8 +628,12 @@ impl PeerConnectionsModel {
             else {
                 continue;
             };
-            if obs.error.is_some() {
-                requests_error = obs.error.clone();
+            // ⛔ `B-434`: this was one slot, so the last failing computer stood for every one, with no name.
+            if let Some(why) = &obs.error {
+                requests_errors.push(super::output::DevicesError {
+                    computer: crate::shell::views::display_name(peers, &managed),
+                    why: why.clone(),
+                });
             }
             sees_nothing.extend(obs.pending().filter_map(|r| r.remote_pid.clone()));
             on_host.extend(obs.rows.iter().filter_map(|r| r.remote_pid.clone().map(|pid| (pid, managed.clone()))));
@@ -825,7 +829,7 @@ impl PeerConnectionsModel {
             ),
             meet,
             requests,
-            requests_error,
+            requests_errors,
             name_form: self.name_form.lock().unwrap().clone().map(|ask| NameForm {
                 short: crate::shell::views::short_pid(&ask.peer),
                 current: crate::adapters::connectivity::connections::read_name(peers, &ask.peer).unwrap_or_default(),
@@ -1530,6 +1534,38 @@ mod tests {
             crate::adapters::desktop::device_authorizations::pending_total(&peers, &pid),
             "Connections shows a different list from the one the banner counts"
         );
+    }
+
+    /// ⭐ `B-434`: one managed computer the probe could not read is named, with its own reason, and the one that
+    /// answered keeps its Requests. It was one slot, so the last failure stood for the whole card, unnamed.
+    #[tokio::test]
+    async fn a_computer_that_could_not_be_read_is_named_and_the_others_still_show() {
+        use crate::adapters::desktop::backend_auth::BackendAuthObservation;
+        use crate::adapters::desktop::peer_auth::{AuthState, PeerAuthRow};
+        let peers = Peers::new_direct();
+        let pid = peers.system_peer_id().to_string();
+        let (up, gone) = ("2KDeskThatAnswers", "2KLaptopThatIsGone");
+        let at = |b: &str| crate::app_paths::backend_auth_entry_path(crate::app_paths::APP_ID, &pid, b);
+        let waiting = PeerAuthRow { peer_id: "aa".into(), state: AuthState::Pending, live: true, ..Default::default() };
+        peers.seed_write(&pid, at(up), BackendAuthObservation::ok(up, vec![waiting]).to_entity());
+        peers.seed_write(
+            &pid,
+            at(gone),
+            BackendAuthObservation::failed(gone, "cannot read backend authorizations — the backend link isn't ready (x)")
+                .to_entity(),
+        );
+        let dials = crate::adapters::connectivity::dial_markers::DialMarkers::new();
+        let attempt = crate::adapters::runtime::connect_attempt::ConnectAttempt::new();
+        let out = PeerConnectionsModel::new(7, pid.clone()).render_output(&peers, &dials, &attempt, false);
+        assert_eq!(
+            out.requests_errors,
+            [super::super::output::DevicesError {
+                computer: crate::shell::views::display_name(&peers, gone),
+                why: "cannot read backend authorizations — the backend link isn't ready (x)".into(),
+            }],
+            "the failing computer, by name, and only it"
+        );
+        assert_eq!(out.requests.iter().map(|r| r.key.as_str()).collect::<Vec<_>>(), ["aa"], "the other's Requests still show");
     }
 
     /// ⭐ `B-266`: what the person folded comes back on a reload — and the

@@ -61,21 +61,28 @@ pub struct Ask {
     pub version: Option<Hash>,
     /// Where each step's outputs are written as plain files when the build ends ([`save_outputs`]).
     pub out: Option<PathBuf>,
+    /// The build's scratch — its runs and image contexts — given with `--scratch`; else [`scratch_for`]'s
+    /// default under the user's cache. ⛔ Never inside `data` (meta `-21-h` MB-18a-3: the domain's key
+    /// directory holds keys and the store, not a multi-gigabyte build).
+    pub scratch: Option<PathBuf>,
 }
 
 /// The words `entity-browser-node build` takes.
 pub const USAGE: &str = "entity-browser-node build --origin=<code host's https origin> --author=<its peer id> \
---repo=<repository id> [--version=<its hex, as the Builds window shows it>] [--data=<the domain's data directory>, else ENTITY_DATA_DIR] [--out=<a directory for the outputs as files>]";
+--repo=<repository id> [--version=<its hex, as the Builds window shows it>] [--data=<the domain's data directory>, else ENTITY_DATA_DIR] [--out=<a directory for the outputs as files>] \
+[--scratch=<the build's scratch, else ${XDG_CACHE_HOME:-~/.cache}/entity-publish/<domain>>]";
 
 impl Ask {
     /// `args` after the verb. Every flag is `--name=value`; an unknown one is refused, never ignored.
     pub fn parse(args: &[String]) -> Result<Ask, String> {
         let (mut data, mut origin, mut author, mut repo, mut version, mut out) = (None, None, None, None, None, None);
+        let mut scratch = None;
         for a in args {
             let (k, v) = a.split_once('=').ok_or_else(|| format!("`{a}`: every flag is --name=value"))?;
             match k {
                 "--data" => data = Some(PathBuf::from(v)),
                 "--out" => out = Some(PathBuf::from(v)),
+                "--scratch" => scratch = Some(PathBuf::from(v)),
                 "--origin" => origin = Some(v.trim_end_matches('/').to_string()),
                 "--author" => author = Some(v.to_string()),
                 "--repo" => repo = Some(RepoId::new(v).map_err(|e| format!("--repo `{v}`: {e}"))?),
@@ -93,8 +100,30 @@ impl Ask {
             repo: repo.ok_or("--repo is required")?,
             version,
             out,
+            scratch,
         })
     }
+}
+
+/// ⭐ **Where a build's scratch goes** (MB-18a-3): `explicit` when given, else `{cache}/entity-publish/<domain>/`, the root
+/// meta named (`-21-h`), `<domain>` being `data`'s own name (`PUBLISH_KEYS_ROOT/<domain>/`). Refused when it is inside
+/// `data`, either way it was reached. `data` and `explicit` absolute.
+fn scratch_for(data: &Path, explicit: Option<&Path>, cache: Option<&Path>) -> Result<PathBuf, String> {
+    let at = match explicit {
+        Some(p) => p.to_path_buf(),
+        None => {
+            let domain = data.file_name().ok_or_else(|| format!("{}: names no domain; give --scratch", data.display()))?;
+            cache.ok_or("no cache directory (XDG_CACHE_HOME, HOME): give --scratch")?.join("entity-publish").join(domain)
+        }
+    };
+    if at.starts_with(data) {
+        return Err(format!(
+            "the build's scratch {} is inside the domain's directory {}: give --scratch outside it",
+            at.display(),
+            data.display()
+        ));
+    }
+    Ok(at)
 }
 
 /// A hash as [`Hash::to_hex`] writes it: the format byte and the digest.
@@ -136,7 +165,13 @@ pub async fn run(ask: &Ask, progress: &dyn Fn(&str)) -> Result<Started, String> 
     ctx.start_engines();
     progress(&format!("the domain's peer {me}, store {}", dir.display()));
 
-    let served = crate::builds::install(&ctx, None, dir.join("workload-runs"), dir.join("workload-images")).await?;
+    // Absolute for the same podman reason as `data`, and outside it (MB-18a-3).
+    let explicit = ask.scratch.as_deref().map(std::path::absolute).transpose().map_err(|e| format!("--scratch: {e}"))?;
+    let scratch = scratch_for(&data, explicit.as_deref(), dirs::cache_dir().as_deref())?;
+    std::fs::create_dir_all(&scratch).map_err(|e| format!("{}: {e}", scratch.display()))?;
+    progress(&format!("the build's scratch {}", scratch.display()));
+    let served =
+        crate::builds::install(&ctx, None, scratch.join("workload-runs"), scratch.join("workload-images")).await?;
 
     let (repo, version) = keep_published(&ctx, ask, progress).await?;
 
@@ -171,7 +206,7 @@ async fn save_outputs(dispatch: &DispatchHandle, me: &str, ended: &Started, out:
         // ⚠ The log apart from the outputs (meta BR-18d-5): it is the step's console and the driver's
         // own lines, and a driver line can name a host path. Never in a publish until a leak gate read it.
         if let Some(log) = &run.log {
-            let bytes = entity_sdk_builds_handler::run_bytes(dispatch, me, &run, log)
+            let bytes = entity_sdk_builds_handler::run_bytes(dispatch, me, run_at, &run, log)
                 .await
                 .map_err(|e| format!("the log of step {}: {e:?}", step.step))?;
             let at = out.join("logs").join(format!("{}.log", step.step));
@@ -185,7 +220,7 @@ async fn save_outputs(dispatch: &DispatchHandle, me: &str, ended: &Started, out:
                 .ok_or_else(|| format!("output {name} ({}) is not held here", output.to_hex()))?;
             for (rel, entry) in files {
                 let BundleEntry::File { content, executable } = entry else { continue };
-                let bytes = entity_sdk_builds_handler::run_bytes(dispatch, me, &run, &content)
+                let bytes = entity_sdk_builds_handler::run_bytes(dispatch, me, run_at, &run, &content)
                     .await
                     .map_err(|e| format!("output {name} {rel}: {e:?}"))?;
                 let mut at = out.join(&step.step).join(name);
@@ -201,9 +236,29 @@ async fn save_outputs(dispatch: &DispatchHandle, me: &str, ended: &Started, out:
                 std::fs::write(&sum_at, format!("{digest}  {file}\n")).map_err(|e| format!("{}: {e}", at.display()))?;
                 said.push(format!("saved {} ({} bytes, sha256 {digest})", at.display(), bytes.len()));
             }
+            // ⭐ The link to the build behind this output (BLD-3, meta `-21-m` BR-21m-1): one per record about
+            // it, a query for the domain's own address. The Builds window opens it at the run that made the
+            // output, read from the domain's publication once its builds are published.
+            let records = entity_sdk_workload::client::records_about(dispatch, me, output)
+                .await
+                .map_err(|e| format!("the records about output {name}: {e}"))?;
+            if !records.is_empty() {
+                let links: Vec<String> = records.iter().map(|r| build_link(&r.at)).collect();
+                let at = out.join(&step.step).join(format!("{name}.build"));
+                write_file(&at, format!("{}\n", links.join("\n")).as_bytes(), false)?;
+                said.push(format!("saved {}: the build behind it, {}", at.display(), links.join(" ")));
+            }
         }
     }
     Ok(said)
+}
+
+/// ⭐ **The `?open=` query that opens the build a `build-provenance` record at `at` attests**
+/// (`/{builder}/app/builds/provenance/{P_hex}/{a_hex}`): its `entity+ref` address, one escaped query
+/// value (a `+` left bare would be read as a space). A page prepends its own origin.
+fn build_link(at: &str) -> String {
+    let target = format!("entity+ref:/{at}");
+    format!("?open={}", entity_sdk_records::percent::encode_component(&target))
 }
 
 fn write_file(at: &Path, bytes: &[u8], executable: bool) -> Result<(), String> {
@@ -326,10 +381,40 @@ mod tests {
     /// One fact, two spellings: where `publish --repo` keeps the domain's repositories
     /// (`publisher_repos::default_root(data).join(peer)`), which this module opens as the domain's
     /// store. Red if either moves alone.
+    /// BLD-3: the link a release prints reads back, through the page's own decoding, as the record's
+    /// `entity+ref` address; its `+` is escaped, or a query reader would see a space.
+    #[test]
+    fn a_build_link_is_the_records_address_as_one_query_value() {
+        let link = build_link("/2KPub/app/builds/provenance/00aa/00bb");
+        let value = link.strip_prefix("?open=").expect("an open step");
+        assert!(!value.contains('+') && !value.contains('/'), "{value}");
+        assert_eq!(
+            entity_sdk_records::percent::decode_lenient(value),
+            "entity+ref://2KPub/app/builds/provenance/00aa/00bb"
+        );
+    }
+
     #[test]
     fn the_store_is_publishs() {
         let data = Path::new("/d");
         assert_eq!(store_dir(data, "P"), PathBuf::from("/d/publish/repos/P"));
+    }
+
+    /// MB-18a-3: the scratch is meta's root by the domain's name, or the flag's — never inside the domain's directory.
+    #[test]
+    fn the_scratch_is_outside_the_domains_directory() {
+        let data = Path::new("/keys/theentitysystem.org");
+        let cache = Some(Path::new("/home/u/.cache"));
+        assert_eq!(
+            scratch_for(data, None, cache).unwrap(),
+            PathBuf::from("/home/u/.cache/entity-publish/theentitysystem.org")
+        );
+        assert_eq!(scratch_for(data, Some(Path::new("/big/s")), cache).unwrap(), PathBuf::from("/big/s"));
+        assert!(scratch_for(data, Some(Path::new("/keys/theentitysystem.org/s")), cache).unwrap_err().contains("inside"));
+        assert!(scratch_for(data, None, Some(Path::new("/keys/theentitysystem.org"))).is_err(), "a cache inside it too");
+        assert!(scratch_for(data, None, None).unwrap_err().contains("--scratch"));
+        let ok = Ask::parse(&args(&["--data=/d", "--origin=o", "--author=P", "--repo=r", "--scratch=/s"])).unwrap();
+        assert_eq!(ok.scratch.as_deref(), Some(Path::new("/s")));
     }
 
     fn args(a: &[&str]) -> Vec<String> {

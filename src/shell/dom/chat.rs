@@ -1,6 +1,6 @@
-//! Chat window DOM renderer — conversation header + scrollable message list +
-//! a compose `<input>` (Enter → `ChatSend`). Same all-Rust `<input>` + keydown
-//! discipline as the shell prompt (no third-party chat widget).
+//! Chat window DOM renderer — rooms and people down the side, the conversation picked beside them
+//! (its header, scrollable messages, a compose `<input>`, Enter → `ChatSend`). Same all-Rust `<input>`
+//! + keydown discipline as the shell prompt (no third-party chat widget).
 
 use wasm_bindgen::JsCast;
 use web_sys::{Element, HtmlInputElement, KeyboardEvent};
@@ -12,60 +12,119 @@ use crate::shell::views::chat::output::ChatOutput;
 pub fn render(container: &Element, output: &ChatOutput, ctx: &DomCtx) {
     util::clear_children(container);
 
+    // ⭐ The shape every chat app has (operator 12-21 (o): *"where's the left side panel for all the
+    // rooms?"*): rooms and people down the side, the one picked filling the rest. Picking a row IS
+    // switching. The old window listed rooms and people only while nothing was open, so moving
+    // between two chats was *Chat with someone else*, then a pick.
     let wrapper = util::create_element_with_class("div", "chat");
-    wrapper
-        .set_attribute(
-            "style",
-            "display:flex;flex-direction:column;padding:12px;\
-             min-height:400px;height:100%;box-sizing:border-box",
-        )
-        .ok();
-
-    render_header(&wrapper, output, ctx);
-    if output.bound {
-        render_leave(&wrapper, ctx);
-        if output.taken_back {
-            render_taken_back(&wrapper, ctx);
-        }
-    } else {
-        render_rooms(&wrapper, output, ctx);
-        render_group_form(&wrapper, output, ctx);
-        render_start_picker(&wrapper, output, ctx);
+    let side = util::create_element_with_class("aside", "chat-side");
+    side.set_attribute("data-field", "chat-side").ok();
+    render_rooms(&side, output, ctx);
+    render_direct(&side, output, ctx);
+    // ⛔ People come from Connections (operator 12-21: *"we always connect to peers through
+    // connections"*). Typing a peer id here is for the test rigs only, which have no second peer to
+    // connect: `?chat-by-id=1`.
+    if by_id_rig() {
+        let foot = util::create_element_with_class("div", "chat-side-foot");
+        render_start_by_id(&foot, ctx);
+        util::append(&side, &foot);
     }
-    render_messages(&wrapper, output);
-    render_compose(&wrapper, ctx);
+
+    let main = util::create_element_with_class("div", "chat-main");
+    main.set_attribute("data-field", "chat-main").ok();
+    if output.group.open || output.group.note.is_some() {
+        render_group_form(&main, output, ctx);
+    }
+    if output.bound {
+        render_header(&main, output, ctx);
+        if output.taken_back {
+            render_taken_back(&main, ctx);
+        }
+        render_messages(&main, output, ctx);
+        render_compose(&main, ctx);
+    } else if !output.group.open {
+        let pick = util::create_element_with_class("div", "chat-pick");
+        pick.set_attribute("data-field", "chat-pick").ok();
+        util::set_text(&pick, &crate::i18n::t("chat.pick", &[]));
+        util::append(&main, &pick);
+    }
+    // The bar between them is dragged, the way every panel bar here is (operator 12-21).
+    let split = crate::shell::dom::components::side_split(ctx, "chat-side-width", &side, &main, 240);
+    util::append(&wrapper, &split);
 
     util::append(container, &wrapper);
 }
 
-/// The way back out of a bound conversation — the counterpart of the picker,
-/// and the thing this window shipped without.
-///
-/// Without it, binding was one-way: the picker renders only while unbound, so
-/// the first peer you started a chat with was the only peer that window could
-/// ever reach, and the only escape was opening a second Chat window. Reported
-/// exactly that way from a real two-device run.
-///
-/// It is deliberately a *leave*, not a *disconnect* or a *delete*: the peer
-/// stays connected (the release sweep drops only the auto-reconnect intent), the
-/// messages stay in the tree, and re-picking the same peer returns to the same
-/// conversation with its history.
-fn render_leave(parent: &Element, ctx: &DomCtx) {
-    let bar = util::create_element("div");
-    bar.set_attribute("style", crate::shell::dom::theme::ROW_END).ok();
+/// The test rigs' way to open a 1:1 with a peer id typed in (`?chat-by-id=1`): no person is shown it.
+fn by_id_rig() -> bool {
+    web_sys::window()
+        .and_then(|w| w.location().search().ok())
+        .is_some_and(|q| q.trim_start_matches('?').split('&').any(|kv| kv == "chat-by-id=1"))
+}
 
-    let btn = crate::shell::dom::components::button_action(
+/// One row down the side: a conversation, marked when it is the one open.
+fn side_row(label: &str, current: bool) -> Element {
+    let b = crate::shell::dom::components::button_el(label, crate::shell::dom::components::ButtonKind::Plain);
+    let _ = b.class_list().add_1("chat-side-row");
+    b.set_attribute("title", label).ok();
+    if current {
+        b.set_attribute("aria-current", "true").ok();
+    }
+    b
+}
+
+/// A heading down the side, with an optional control at its end.
+fn side_head(parent: &Element, key: &str, control: Option<Element>) {
+    let head = util::create_element_with_class("div", "chat-side-head");
+    let text = util::create_element("span");
+    util::set_text(&text, &crate::i18n::t(key, &[]));
+    util::append(&head, &text);
+    if let Some(c) = control {
+        util::append(&head, &c);
+    }
+    util::append(parent, &head);
+}
+
+/// The open conversation's name, as the side calls it; the room's own title or who is in it otherwise.
+fn title_of(output: &ChatOutput) -> String {
+    let id = output.conversation_id.as_str();
+    output
+        .rooms
+        .iter()
+        .find(|r| r.conversation_id == id)
+        .map(|r| r.label.clone())
+        .or_else(|| output.startable.iter().find(|p| p.conversation_id == id).map(|p| p.name.clone()))
+        .or_else(|| output.title.clone())
+        .unwrap_or_else(|| output.reachability.iter().map(|r| r.label.as_str()).collect::<Vec<_>>().join(", ")) // i18n-ignore — names joined
+}
+
+/// The header of the open conversation: its name, a way to close it, then who is in it.
+fn render_header(parent: &Element, output: &ChatOutput, ctx: &DomCtx) {
+    let head = util::create_element_with_class("div", "chat-head");
+    let name = util::create_element_with_class("div", "chat-head-title");
+    name.set_attribute("data-field", "chat-title").ok();
+    util::set_text(&name, &title_of(output));
+    util::append(&head, &name);
+    // Closing goes back to *pick one*; the messages stay, and picking it again returns to them.
+    let close = crate::shell::dom::components::button_action(
         ctx,
-        &crate::i18n::t("chat.leave", &[]),
+        &crate::i18n::t("btn.close", &[]),
         crate::shell::dom::components::ButtonKind::Small,
         Action::ChatLeave { window_id: ctx.window_id },
     );
-    // The hook a harness presses to prove the window can be re-pointed at a
-    // second peer without being closed and reopened.
-    btn.set_attribute("data-field", "chat-leave").ok();
-    util::append(&bar, &btn);
+    // The hook a harness presses to prove the window can be re-pointed without being reopened.
+    close.set_attribute("data-field", "chat-leave").ok();
+    util::append(&head, &close);
+    util::append(parent, &head);
 
-    util::append(parent, &bar);
+    // The conversation id: the one thing on screen that provably changes when the window is
+    // re-bound, so the leave/re-bind gate reads it.
+    let id = util::create_element_with_class("div", "chat-head-id");
+    id.set_attribute("data-field", "chat-conversation").ok();
+    util::set_text(&id, &crate::i18n::t("chat.conversation", &[("id", &output.conversation_id)]));
+    util::append(parent, &id);
+
+    render_reachability(parent, output, ctx);
 }
 
 /// ⛔ The person stopped sharing this conversation (in Sharing): what is written
@@ -85,49 +144,73 @@ fn render_taken_back(parent: &Element, ctx: &DomCtx) {
     util::append(parent, &line);
 }
 
-/// ⭐ The rooms this peer holds (`B-415`): one button each, back into it. Nothing when there are none —
-/// the *New group* button below says how to make one.
+/// ⭐ The rooms this peer holds (`B-415`), the lobby first: one row each, the one open marked. *New
+/// group* sits on the heading.
 fn render_rooms(parent: &Element, output: &ChatOutput, ctx: &DomCtx) {
-    if output.rooms.is_empty() {
-        return;
-    }
-    let bar = util::create_element("div");
-    bar.set_attribute("style", crate::shell::dom::theme::ROW_START).ok();
-    bar.set_attribute("data-field", "chat-rooms").ok();
-    util::append(parent, &crate::shell::dom::components::subheading(&crate::i18n::t("chat.groups", &[])));
+    use crate::shell::dom::components::{self, ButtonKind};
+    let toggle = components::button(
+        ctx,
+        &crate::i18n::t(if output.group.open { "btn.cancel" } else { "chat.new_group" }, &[]),
+        ButtonKind::Small,
+        crate::shell::views::chat::GROUP_FORM_EVENT,
+    );
+    toggle.set_attribute("data-field", "chat-new-group").ok();
+    side_head(parent, "chat.rooms", Some(toggle));
+    let list = util::create_element("div");
+    list.set_attribute("data-field", "chat-rooms").ok();
     for room in &output.rooms {
-        let btn = crate::shell::dom::components::button_value(
-            ctx,
-            &room.label,
-            crate::shell::dom::components::ButtonKind::Small,
-            crate::shell::views::chat::ROOM_OPEN_EVENT,
-            &room.conversation_id,
-        );
-        btn.set_attribute("data-room", &room.conversation_id).ok();
-        util::append(&bar, &btn);
+        let row = side_row(&room.label, output.bound && room.conversation_id == output.conversation_id);
+        ctx.on_window_event(&row, "click", crate::shell::views::chat::ROOM_OPEN_EVENT, &room.conversation_id);
+        row.set_attribute("data-room", &room.conversation_id).ok();
+        util::append(&list, &row);
     }
-    util::append(parent, &bar);
+    util::append(parent, &list);
+}
+
+/// ⭐ The people this peer can chat with one to one: a row each, the one open marked.
+fn render_direct(parent: &Element, output: &ChatOutput, ctx: &DomCtx) {
+    side_head(parent, "chat.direct", None);
+    let list = util::create_element("div");
+    list.set_attribute("data-field", "chat-direct").ok();
+    if output.startable.is_empty() {
+        // Nobody to talk to yet: the people here are the ones connected in Connections, so the way
+        // to get one is to open it.
+        let hint = util::create_element_with_class("div", "chat-side-hint");
+        util::set_text(&hint, &crate::i18n::t("chat.start_hint", &[]));
+        util::append(&list, &hint);
+        let open = crate::shell::dom::components::button_action(
+            ctx,
+            &crate::i18n::t("chat.open_connections", &[]),
+            crate::shell::dom::components::ButtonKind::Small,
+            Action::OpenWindow { type_name: crate::shell::views::peer_connections::TYPE_NAME },
+        );
+        open.set_attribute("data-field", "chat-open-connections").ok();
+        util::append(&list, &open);
+    }
+    for peer in &output.startable {
+        let row = side_row(&peer.name, output.bound && peer.conversation_id == output.conversation_id);
+        row.set_attribute("data-peer", &peer.peer_id).ok();
+        let (actions, rp, window_id, peer_id) = (ctx.actions.clone(), ctx.repaint.clone(), ctx.window_id, peer.peer_id.clone());
+        ctx.listen(&row, "click", move |_| {
+            actions.push(Action::ChatStartWith { window_id, peer_id: peer_id.clone() });
+            rp();
+        });
+        util::append(&list, &row);
+    }
+    util::append(parent, &list);
 }
 
 /// ⭐ *New group* (`B-415`): a button that shows the form — a name, the connected people to put in it,
 /// *Create*. What *Create* or an invitation's *Open* is doing, or why it did not, is said under it.
 fn render_group_form(parent: &Element, output: &ChatOutput, ctx: &DomCtx) {
     use crate::shell::dom::components::{self, ButtonKind};
-    use crate::shell::views::chat::{GROUP_CREATE_EVENT, GROUP_FORM_EVENT, GROUP_PICK_EVENT, GROUP_TITLE_FIELD};
+    use crate::shell::views::chat::{GROUP_CREATE_EVENT, GROUP_PICK_EVENT, GROUP_TITLE_FIELD};
     let form = &output.group;
     let box_ = util::create_element("div");
     box_.set_attribute("data-field", "chat-group").ok();
 
-    let toggle = components::button(
-        ctx,
-        &crate::i18n::t(if form.open { "btn.cancel" } else { "chat.new_group" }, &[]),
-        ButtonKind::Small,
-        GROUP_FORM_EVENT,
-    );
-    toggle.set_attribute("data-field", "chat-new-group").ok();
-    util::append(&box_, &toggle);
-
     if form.open {
+        util::append(&box_, &components::subheading(&crate::i18n::t("chat.new_group", &[])));
         let title = components::text_input(ctx, GROUP_TITLE_FIELD, "", &crate::i18n::t("chat.group_title_placeholder", &[]));
         title.set_attribute("data-field", GROUP_TITLE_FIELD).ok();
         util::append(&box_, &components::field(&crate::i18n::t("chat.group_title", &[]), "", &title));
@@ -169,56 +252,6 @@ fn render_group_form(parent: &Element, output: &ChatOutput, ctx: &DomCtx) {
         util::append(&box_, &note);
     }
     util::append(parent, &box_);
-}
-
-/// The start-a-chat picker, shown on the default single-peer conversation: a
-/// button per connected peer that binds a 1:1 with them (`ChatStartWith`), or a
-/// hint to connect a peer first. Once bound this section disappears.
-fn render_start_picker(parent: &Element, output: &ChatOutput, ctx: &DomCtx) {
-    let bar = util::create_element("div");
-    bar.set_attribute(
-        "style",
-        "display:flex;flex-wrap:wrap;align-items:center;gap:6px;\
-         margin-bottom:8px;flex-shrink:0",
-    )
-    .ok();
-
-    if output.startable.is_empty() {
-        let hint = util::create_element("span");
-        hint.set_attribute("style", "font-size:12px;color:var(--text-faint, #666)")
-            .ok();
-        util::set_text(&hint, &crate::i18n::t("chat.start_hint", &[]));
-        util::append(&bar, &hint);
-    } else {
-        let label = util::create_element("span");
-        label
-            .set_attribute("style", "font-size:12px;color:var(--text-dim, #888)")
-            .ok();
-        util::set_text(&label, &crate::i18n::t("chat.start_prompt", &[]));
-        util::append(&bar, &label);
-
-        let window_id = ctx.window_id;
-        for peer in &output.startable {
-            let btn = crate::shell::dom::components::button_action(
-                ctx,
-                &peer.name,
-                crate::shell::dom::components::ButtonKind::Small,
-                Action::ChatStartWith {
-                    window_id,
-                    peer_id: peer.peer_id.clone(),
-                },
-            );
-            util::append(&bar, &btn);
-        }
-    }
-
-    // Always offer a by-id start: paste a peer id + Enter. This is the
-    // transport-agnostic bind — delivery establishes the connection (WebRTC or
-    // WebSocket) lazily on the first dispatch — and it is what the two-browser
-    // e2e drives, standing in for the not-yet-designed discovery/selection UI.
-    render_start_by_id(&bar, ctx);
-
-    util::append(parent, &bar);
 }
 
 /// The by-id start affordance: a draft-tracked peer-id input whose Enter binds a
@@ -290,35 +323,6 @@ fn render_start_by_id(parent: &Element, ctx: &DomCtx) {
 
     util::append(parent, &input);
     util::append(parent, &error);
-}
-
-fn render_header(parent: &Element, output: &ChatOutput, ctx: &DomCtx) {
-    let header = util::create_element("div");
-    header
-        .set_attribute(
-            "style",
-            "font-family:monospace;font-size:11px;color:var(--text-dim, #888);\
-             margin-bottom:6px;flex-shrink:0",
-        )
-        .ok();
-    // The hook that makes "this window is now pointed at a different peer"
-    // observable. The conversation id is derived from the participant pair, so
-    // it is the one thing on screen that provably changes when the window is
-    // re-bound — the leave/re-bind gate reads it.
-    header.set_attribute("data-field", "chat-conversation").ok();
-    util::set_text(
-        &header,
-        &crate::i18n::t("chat.conversation", &[("id", &output.conversation_id)]),
-    );
-    // A room's name, above its id (`B-415`).
-    if let Some(title) = &output.title {
-        let name = crate::shell::dom::components::subheading(title);
-        name.set_attribute("data-field", "chat-title").ok();
-        util::append(parent, &name);
-    }
-    util::append(parent, &header);
-
-    render_reachability(parent, output, ctx);
 }
 
 /// Who is in this conversation and whether we can actually reach them — one
@@ -404,14 +408,14 @@ fn reachability_message_key(v: crate::adapters::connectivity::reachability::Reac
     v.message_key()
 }
 
-fn render_messages(parent: &Element, output: &ChatOutput) {
-    let list = util::create_element("div");
-    list.set_attribute(
-        "style",
-        "background:var(--surface-sunken, #0a0a1a);padding:8px;border-radius:4px;\
-         flex:1 1 0;min-height:120px;overflow:auto;margin:0",
-    )
-    .ok();
+fn render_messages(parent: &Element, output: &ChatOutput, ctx: &DomCtx) {
+    // ⭐ The older messages not drawn, counted, above the page that is (12-21).
+    let earlier = crate::shell::views::chat::EARLIER_EVENT;
+    if let Some(more) = crate::shell::dom::components::more(ctx, output.earlier, earlier, &output.conversation_id) {
+        more.set_attribute("data-field", "chat-earlier").ok();
+        util::append(parent, &more);
+    }
+    let list = util::create_element_with_class("div", "chat-messages");
     list.set_attribute("data-field", "chat-messages").ok();
 
     if output.messages.is_empty() {
@@ -420,26 +424,20 @@ fn render_messages(parent: &Element, output: &ChatOutput) {
             util::escape_html(&crate::i18n::t("chat.empty", &[]))
         ));
     } else {
+        // ⭐ Bubbles, the shape every chat app has (12-21 (o)): who wrote it above what they wrote,
+        // the person's own at the end in the accent, a run by one author named once.
         let mut html = String::new();
+        let mut last: Option<&str> = None;
         for m in &output.messages {
-            // Own messages accent-colored + end-aligned; others muted + start.
-            // Logical `start`/`end` (not `left`/`right`) so RTL locales mirror
-            // correctly — and it keeps this file off the i18n physical-direction
-            // lint.
-            let (align, color) = if m.mine {
-                ("end", "var(--accent, #9ac)")
+            let side = if m.mine { "chat-msg chat-msg-mine" } else { "chat-msg" };
+            let who = if last == Some(m.author.as_str()) {
+                String::new()
             } else {
-                ("start", "var(--text, #e0e0e0)")
+                format!("<div class='chat-msg-who'>{}</div>", util::escape_html(&m.author_label))
             };
-            let who = m.author_label.as_str();
+            last = Some(m.author.as_str());
             html.push_str(&format!(
-                "<div style='margin:3px 0;text-align:{align}'>\
-                   <span style='font-size:10px;color:var(--text-dim, #888)'>{who} </span>\
-                   <span style='font-size:13px;color:{color};white-space:pre-wrap;overflow-wrap:anywhere'>{body}</span>\
-                 </div>",
-                align = align,
-                who = util::escape_html(who),
-                color = color,
+                "<div class='{side}'>{who}<div class='chat-msg-body'>{body}</div></div>",
                 body = util::escape_html(&m.body),
             ));
         }

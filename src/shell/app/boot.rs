@@ -598,7 +598,14 @@ impl EntityApp {
     /// property structurally instead of by a guard someone has to preserve.
     pub async fn boot_document_read() -> crate::shell::deployment_config::DocumentRead {
         crate::adapters::boot::boot_progress::step("deployment document"); // i18n-ignore — the pre-app boot surface is English by construction (index.html has no i18n); see boot_progress
-        crate::shell::deployment_config::read_document().await
+        let read = crate::shell::deployment_config::read_document().await;
+        // The domain's default app theme (BR-21o-2): adopted from a document, or cleared by an origin that
+        // says it has none. A 5xx, a refusal or silence says nothing about either, and keeps the default the
+        // last boot was given.
+        if read.config().is_some() || read.declares_no_document() {
+            crate::base::theme_tokens::adopt_deployment_theme(read.config().and_then(|c| c.app_theme.as_deref()));
+        }
+        read
     }
 
     /// **Phase 2 of the boot — everything that depends on the per-domain

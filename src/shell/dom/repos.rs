@@ -21,7 +21,7 @@ use crate::shell::dom::components::{self, ButtonKind};
 use crate::shell::dom::{theme, util, DomCtx};
 use crate::shell::views::repos::{
     Building, Keeping, Load, Opened, Shown, State, Whose, BUILD_EVENT, KEEP_EVENT, COMPARE_EVENT, FILE_EVENT, FOLDER_EVENT, OPEN_EVENT,
-    REFRESH_EVENT, VERSION_EVENT, WHOSE_EVENT,
+    CHANGES_LIST, MORE_EVENT, REFRESH_EVENT, VERSION_EVENT, WHOSE_EVENT,
 };
 
 /// The key the viewer's kept frame carries: one viewer per window, whatever it shows.
@@ -348,7 +348,9 @@ fn folder(tree: &Element, ctx: &DomCtx, o: &Opened, at: &str, depth: usize, open
         }
         Some(Load::Ready(c)) => c,
     };
-    for c in children {
+    // ⭐ A page at a time, per folder (12-21): one folder of a vendored tree holds hundreds.
+    let (drawn, left) = o.pages.page(at, children.len());
+    for c in children.iter().take(drawn) {
         let path = format!("{at}{}", c.name);
         if c.folder {
             let dir = format!("{path}/");
@@ -367,6 +369,15 @@ fn folder(tree: &Element, ctx: &DomCtx, o: &Opened, at: &str, depth: usize, open
             util::append(tree, &node);
         }
     }
+    more_row(tree, ctx, left, at, depth);
+}
+
+/// The *More* under a list in the tree, indented to it.
+fn more_row(tree: &Element, ctx: &DomCtx, left: usize, list: &str, depth: usize) {
+    let Some(more) = components::fm_tree_more(ctx, left, depth, MORE_EVENT, list) else { return };
+    util::set_attr(&more, "data-field", "repos-more");
+    util::set_attr(&more, "data-key", &format!("m|{list}"));
+    util::append(tree, &more);
 }
 
 /// The versions, newest first: the head, then the log's, each with who made it and its message.
@@ -443,7 +454,8 @@ fn changes(tree: &Element, ctx: &DomCtx, o: &Opened, open_file: Option<&str>) {
     if changes.is_empty() {
         return util::append(tree, &components::empty(&t("repos.no_changes", &[])));
     }
-    for (rel, change) in &changes {
+    let (drawn, left) = o.pages.page(CHANGES_LIST, changes.len());
+    for (rel, change) in changes.iter().take(drawn) {
         let mark = match change {
             Change::Added(_) => "+",
             Change::Removed(_) => "-",
@@ -455,6 +467,7 @@ fn changes(tree: &Element, ctx: &DomCtx, o: &Opened, open_file: Option<&str>) {
         util::set_attr(&node, "data-field", "repos-change-row");
         util::append(tree, &node);
     }
+    more_row(tree, ctx, left, CHANGES_LIST, 0);
 }
 
 /// The file open: its words when it is not text, else the viewer.

@@ -37,6 +37,18 @@
 //! only after it has read the version. A run is named by its repository and step ([`step_of`]), never
 //! by its instance's id (`entity-browser-rust-deps` read as a new project).
 //!
+//! ⭐ **A host this page does not reach is read from its publication** (BLD-3, `B-407` BR-18d-4;
+//! `entity_sdk_builds_handler::published`, the same answers from the host's signed root and content
+//! route): the runs it published, the records about each output, an output's files, *Show* and
+//! *Save*. A publication carries only ended runs, under their repository's `{H}` with no step, and
+//! says nothing of a runner or of where an input came from: the window says so, and a walk that
+//! stopped short says it did.
+//!
+//! ⭐ **Aimed by a link** (`entity+ref://{builder}/app/builds/…`, the `open_target` row): at a kept run,
+//! or at a `build-provenance` record (`provenance/{P_hex}/{a_hex}`, the link a release's download
+//! prints, arch `-21-e` §2), which opens the run that made P (`published::runs_that_made`), live or
+//! published. None there is said, never an empty window.
+//!
 //! Another peer's runs change with no signal here: Refresh reads them again (S5). The window holds
 //! only what it was answered, and which host and run were picked (`D29`: a working copy of answers).
 //! Starting a build is the Repositories window's (**Build**, `entity_sdk_repos::build::start`).
@@ -50,7 +62,9 @@ use entity_local_files::BundleEntry;
 use entity_sdk_content_handler::client::ClosureMiss;
 use entity_sdk_dispatch::dispatch_handle::{delay_ms, DispatchHandle};
 use entity_sdk_dispatch::op_error::OpError;
+use entity_sdk_builds_handler::published::{self, Pointed};
 use entity_sdk_repos::build::{self, BuiltFrom};
+use entity_sdk_repos::source::{Published, Source};
 use entity_sdk_repos::create::RepoActError;
 use entity_sdk_workload::client::{self, HostRun, LogRead, Recorded};
 use entity_sdk_workload::records::{Offered, ENV_CONTAINER};
@@ -82,16 +96,13 @@ pub const SAVE_FILE_EVENT: &str = "builds_save_file";
 /// Draw more of an output's file list (`B-413`). `value`: the output's name.
 pub const MORE_FILES_EVENT: &str = "builds_more_files";
 
-/// How many of an output's files are drawn at first, and how many more each *More* draws: the
-/// release build's *dependencies* output holds hundreds (operator, 12-19), each row two buttons.
-pub const FILES_PAGE: usize = 50;
+/// Draw more of the run list (12-21: *"almost anything that's not paged needs to be paged"*). A
+/// host keeps every run it was asked for, so the list only grows.
+pub const MORE_RUNS_EVENT: &str = "builds_more_runs";
 
-/// How many of `total` files are drawn under a cap (`None`: the first page), and how many are not —
-/// the count *More* says, so a list cut short is never a list that looks whole (`AP83`).
-pub fn files_page(total: usize, cap: Option<usize>) -> (usize, usize) {
-    let drawn = total.min(cap.unwrap_or(FILES_PAGE));
-    (drawn, total - drawn)
-}
+/// The run list's name in [`State::pages`]. An output's file list is paged by the output's name in
+/// [`OpenRun::pages`] (`B-413`: the release build's *dependencies* output holds hundreds of files).
+pub const RUNS_LIST: &str = "runs";
 
 /// The value a file's buttons carry: `{output}/{path}`, the path `""` for an output that is one file.
 /// An output's name is a mount's, which holds no `/`.
@@ -217,10 +228,17 @@ fn last_press() -> (u64, String) {
     PRESSES.with(|p| p.borrow().clone())
 }
 
-/// ⭐ **Which repository and step a run's instance is** (`entity_sdk_repos::build::instance_of`: the
-/// repository's `{H}`, or `{H}-{step}` for a build file of several steps): the longest key `repos`
-/// holds that the instance is, or begins with followed by `-`. `None`: not a repository's build.
+/// ⭐ **Which repository and step a run's instance is** (`entity_sdk_repos::build::instance_of`:
+/// `{H}/{step}`, WORKLOAD 23.1's group the repository's `{H}`; the step of a build file of one,
+/// `build`, is not said). A run kept before builds were grouped is `{H}`, or `{H}-{step}`: the
+/// longest key `repos` holds that the instance is, or begins with followed by `-`. `None`: not a
+/// repository's build.
 pub fn step_of<'a>(instance: &str, repos: &'a [(String, String)]) -> Option<(&'a str, Option<String>)> {
+    if let Some((h, step)) = instance.split_once('/') {
+        let (_, name) = repos.iter().find(|(id, _)| id == h)?;
+        let step = (step != entity_sdk_workload::manifest::ONE_STEP).then(|| step.to_string());
+        return Some((name.as_str(), step));
+    }
     repos
         .iter()
         .filter_map(|(id, name)| {
@@ -312,8 +330,8 @@ pub struct OpenRun {
     pub shown: Option<Shown>,
     /// A save the host did not answer, `(output, rel, why)`: said under the file's row (S10).
     pub save_failed: Option<(String, String, String)>,
-    /// By output name: how many of its files are drawn, once *More* was pressed (`files_page`).
-    pub files_cap: BTreeMap<String, usize>,
+    /// By output name: how many of its files are drawn (`crate::shell::views::paging`).
+    pub pages: crate::shell::views::paging::Pages,
     /// The file being read to be saved, `(output, rel)`: said while it reads, since a large one takes
     /// a while and nothing else shows it (operator, 12-17: a 123 MB save, *"super slow, super clunky"*).
     pub saving: Option<(String, String)>,
@@ -343,7 +361,7 @@ impl OpenRun {
             shown: None,
             save_failed: None,
             saving: None,
-            files_cap: BTreeMap::new(),
+            pages: Default::default(),
         }
     }
 
@@ -383,9 +401,41 @@ pub struct State {
     /// ([`started`]): its record's path, and the record as last read.
     pub build_at: Option<String>,
     pub build: Option<entity_sdk_builds_handler::Started>,
+    /// How much of the run list is drawn ([`RUNS_LIST`]).
+    pub pages: crate::shell::views::paging::Pages,
+    /// ⭐ **Read from the host's publication at this origin** (BLD-3): the host is not reached live.
+    pub origin: Option<String>,
+    /// The publication's walk stopped short: there are more runs than the list shows (`AP83`).
+    pub partial: bool,
+    /// What a link pointed at, opened once the list is read ([`aimed_run`]).
+    pub aimed: Option<Pointed>,
+    /// The link pointed at a run the list does not hold: said, never an empty window.
+    pub aim_missed: bool,
 }
 
 impl State {
+    /// A window on `host`, nothing read yet, following the build.
+    pub fn on(host: String) -> State {
+        State {
+            host,
+            runner: Load::Loading,
+            runs: Load::Loading,
+            open: None,
+            details_open: false,
+            watching: false,
+            repos: Vec::new(),
+            follow: true,
+            expect: 0,
+            build_at: None,
+            build: None,
+            origin: None,
+            partial: false,
+            aimed: None,
+            aim_missed: false,
+            pages: Default::default(),
+        }
+    }
+
     /// The open run's row, while the list still holds it.
     pub fn open_row(&self) -> Option<(&OpenRun, &RunRow)> {
         let open = self.open.as_ref()?;
@@ -413,14 +463,10 @@ pub struct BuildsWindow {
     picked: bool,
 }
 
-/// ⭐ **Whose builds this window can show**: the hosts the Repositories window offers that are read
-/// live, since a run is read through its host's handlers. Derived, never kept.
+/// ⭐ **Whose builds this window can show**: the hosts the Repositories window offers, live or read
+/// from their publication (BLD-3). Derived, never kept.
 pub fn hosts(peers: &Peers, system_pid: &str) -> Vec<(String, Whose)> {
-    hosts_of(crate::shell::views::repos::publishers(peers, system_pid))
-}
-
-fn hosts_of(publishers: Vec<(String, Whose)>) -> Vec<(String, Whose)> {
-    publishers.into_iter().filter(|(_, w)| *w != Whose::Published).collect()
+    crate::shell::views::repos::publishers(peers, system_pid)
 }
 
 /// The host a new window opens on: the first native peer this device manages, which is where
@@ -461,19 +507,7 @@ impl BuildsWindow {
                     window_id: id,
                     peer_id: sys.clone(),
                     watch: WindowWatch::new(),
-                    state: Rc::new(RefCell::new(State {
-                        host,
-                        runner: Load::Loading,
-                        runs: Load::Loading,
-                        open: None,
-                        details_open: false,
-                        watching: false,
-                        repos: Vec::new(),
-                        follow: true,
-                        expect: 0,
-                        build_at: None,
-                        build: None,
-                    })),
+                    state: Rc::new(RefCell::new(State::on(host))),
                     seen_press: last_press().0,
                     seen_started: last_started().0,
                     seen_grant,
@@ -511,6 +545,9 @@ impl BuildsWindow {
 
     /// The runner the host offers and every run it keeps; a run left open is read again with them.
     fn load(&mut self, peers: &Peers) {
+        if self.state.borrow().origin.is_some() {
+            return self.load_published(peers);
+        }
         let (host, opened) = {
             let mut s = self.state.borrow_mut();
             s.runner = Load::Loading;
@@ -570,8 +607,9 @@ impl BuildsWindow {
                     return;
                 }
                 state.borrow_mut().runs = Load::of(read);
-                // A run left open is read again from the list just answered.
-                if let Some(at) = opened {
+                // What a link pointed at, else a run left open, is read from the list just answered.
+                let aimed = aimed_run(&mut state.borrow_mut());
+                if let Some(at) = aimed.or(opened) {
                     open_and_read(&d, &host, at, &state, &dirty);
                 }
                 follow_build(&d, &host, &state, &dirty);
@@ -602,18 +640,99 @@ impl BuildsWindow {
         }
     }
 
+    /// **Show `host`'s builds**: live when this page reaches it, else from its publication (DX §6.2's
+    /// order, as the Repositories window picks), else live anyway, so the refusal says why.
     fn pick(&mut self, peers: &Peers, host: &str) {
+        if self.state.borrow().host == host {
+            return;
+        }
+        let live = hosts(peers, &self.peer_id).iter().any(|(p, w)| p == host && *w != Whose::Published);
+        let origin = (!live).then(|| crate::domain::content_site::origins::get_origin(peers, &self.peer_id, host)).flatten();
         {
             let mut s = self.state.borrow_mut();
-            if s.host == host {
-                return;
-            }
             s.host = host.to_string();
+            s.origin = origin;
             s.open = None;
             s.repos = Vec::new();
             s.follow = true;
+            s.partial = false;
+            s.build_at = None;
+            s.build = None;
         }
         self.load(peers);
+    }
+
+    /// ⭐ **The host's publication**, when the window reads it from there; `None` when it reads live.
+    /// A publisher whose id does not carry its key cannot be read from one, and the list says why.
+    fn publication(&self, peers: &Peers) -> Option<Result<Published, String>> {
+        let (host, origin) = {
+            let s = self.state.borrow();
+            (s.host.clone(), s.origin.clone()?)
+        };
+        let Some(bin) = entity_sdk_port::port::HostPeer::bytes(&peers.folder_peer(&self.peer_id)) else {
+            return Some(Err(crate::i18n::t("builds.no_road", &[])));
+        };
+        Some(Published::new(&origin, &host, bin))
+    }
+
+    /// ⭐ **Every run the host published, and its repositories**, from its publication (BLD-3). Nothing
+    /// there is going, so nothing is followed; a run left open, or one a link pointed at, is read.
+    fn load_published(&mut self, peers: &Peers) {
+        let (host, opened) = {
+            let mut s = self.state.borrow_mut();
+            s.runner = Load::Ready(None);
+            s.runs = Load::Loading;
+            s.partial = false;
+            (s.host.clone(), s.open.as_ref().map(|o| o.at.clone()))
+        };
+        self.watch.mark_dirty();
+        let p = match self.publication(peers) {
+            Some(Ok(p)) => p,
+            Some(Err(why)) => {
+                self.state.borrow_mut().runs = Load::Failed(why);
+                return;
+            }
+            None => return,
+        };
+        let (state, dirty) = (self.state.clone(), self.watch.flag());
+        {
+            let (state, dirty, host) = (state.clone(), dirty.clone(), host.clone());
+            let (src, of) = (Source::Published(p.clone()), host.clone());
+            act(
+                async move { entity_sdk_repos::kept::subjects(&src, &of).await },
+                move |read| {
+                    let mut s = state.borrow_mut();
+                    if s.host == host {
+                        s.repos = read.into_iter().map(|(h, repo)| (h, repo.name)).collect();
+                    }
+                    dirty.mark();
+                },
+            );
+        }
+        let (asked, read_p) = (host.clone(), p.clone());
+        act(
+            async move { published::runs(&read_p, &asked).await },
+            move |read| {
+                let at = {
+                    let mut s = state.borrow_mut();
+                    if s.host != host {
+                        return;
+                    }
+                    match read {
+                        Ok(listed) => {
+                            s.partial = !listed.complete;
+                            s.runs = Load::Ready(listed.items);
+                        }
+                        Err(e) => s.runs = Load::of(Err(e)),
+                    }
+                    aimed_run(&mut s).or(opened)
+                };
+                if let Some(at) = at {
+                    open_published(&p, &host, at, &state, &dirty);
+                }
+                dirty.mark();
+            },
+        );
     }
 
     /// The road every read takes: the system peer's dispatch handle, made as that peer.
@@ -623,9 +742,24 @@ impl BuildsWindow {
 
     /// Open the run at `at` and read the records about each of its outputs from the host.
     fn open_run(&mut self, peers: &Peers, at: String) {
-        let Some(d) = self.road(peers) else { return };
         let host = self.state.borrow().host.clone();
+        if let Some(p) = self.publication(peers) {
+            if let Ok(p) = p {
+                open_published(&p, &host, at, &self.state, &self.watch.flag());
+            }
+            return;
+        }
+        let Some(d) = self.road(peers) else { return };
         open_and_read(&d, &host, at, &self.state, &self.watch.flag());
+    }
+
+    /// Where a run's bytes are read: through the run on its host, or from the host's publication.
+    /// `None`: no road to either.
+    fn bytes_road(&self, peers: &Peers, host: &str) -> Option<published::Road> {
+        if let Some(p) = self.publication(peers) {
+            return p.ok().map(published::Road::Published);
+        }
+        Some(published::Road::Live { dispatch: self.road(peers)?, host: host.to_string() })
     }
 
     /// The open run, its row, the host and the blob of the file at `rel` in `output`.
@@ -648,16 +782,17 @@ impl BuildsWindow {
                 return self.watch.mark_dirty();
             }
         }
-        let (Some(d), Some((host, at, row, blob))) = (self.road(peers), self.file_of(&output, &rel)) else {
+        let Some((host, at, row, blob)) = self.file_of(&output, &rel) else {
             return;
         };
+        let Some(road) = self.bytes_road(peers, &host) else { return };
         if let Some(open) = self.state.borrow_mut().open.as_mut() {
             open.shown = Some(Shown { output: output.clone(), rel: rel.clone(), text: Load::Loading });
         }
         self.watch.mark_dirty();
-        let (state, dirty, asked) = (self.state.clone(), self.watch.flag(), host.clone());
+        let (state, dirty) = (self.state.clone(), self.watch.flag());
         act(
-            async move { entity_sdk_builds_handler::run_bytes(&d, &asked, &row.run, &blob).await },
+            async move { published::run_bytes_over(&road, &row.at, &row.run, &blob).await },
             move |read| {
                 let text = Load::of_bytes(read.map(Text::of));
                 land(&state, &host, &at, &|o| {
@@ -672,9 +807,10 @@ impl BuildsWindow {
 
     /// Save the file at `rel` in `output` as a download, read through the run.
     fn save_file(&mut self, peers: &Peers, output: String, rel: String) {
-        let (Some(d), Some((host, at, row, blob))) = (self.road(peers), self.file_of(&output, &rel)) else {
+        let Some((host, at, row, blob)) = self.file_of(&output, &rel) else {
             return;
         };
+        let Some(road) = self.bytes_road(peers, &host) else { return };
         {
             let mut s = self.state.borrow_mut();
             let Some(open) = s.open.as_mut() else { return };
@@ -686,9 +822,9 @@ impl BuildsWindow {
         }
         self.watch.mark_dirty();
         let name = saved_name(&output, &rel);
-        let (state, dirty, asked) = (self.state.clone(), self.watch.flag(), host.clone());
+        let (state, dirty) = (self.state.clone(), self.watch.flag());
         act(
-            async move { entity_sdk_builds_handler::run_bytes(&d, &asked, &row.run, &blob).await },
+            async move { published::run_bytes_over(&road, &row.at, &row.run, &blob).await },
             move |read| {
                 let saved = read.map_err(|e| e.to_string()).and_then(|bytes| save(&name, &bytes));
                 land(&state, &host, &at, &|o| {
@@ -700,6 +836,80 @@ impl BuildsWindow {
                 dirty.mark();
             },
         );
+    }
+}
+
+/// ⭐ **The run a link pointed at, from the list just read**, taken once: a kept run by the hash it is
+/// kept under (a live row by its run's hash), or the newest run that made what a record attests. One
+/// the list does not hold is said ([`State::aim_missed`]). Following stops: the person asked for this.
+pub fn aimed_run(s: &mut State) -> Option<String> {
+    let aimed = s.aimed.take()?;
+    s.follow = false;
+    let Load::Ready(rows) = &s.runs else {
+        s.aim_missed = true;
+        return None;
+    };
+    let at = match &aimed {
+        Pointed::Run { run, .. } => rows
+            .iter()
+            .find(|r| r.run.to_entity().is_ok_and(|e| e.content_hash == *run))
+            .map(|r| r.at.clone()),
+        Pointed::Made(made) => published::runs_that_made(rows, made).first().map(|r| r.at.clone()),
+    };
+    s.aim_missed = at.is_none();
+    at
+}
+
+/// Open the run at `at` as the list holds it, read from `host`'s publication (BLD-3): what it printed,
+/// each output's files and the records about it. Where an input came from is not read there.
+fn open_published(p: &Published, host: &str, at: String, state: &Rc<RefCell<State>>, dirty: &DirtyFlag) {
+    let Some(row) = (match &state.borrow().runs {
+        Load::Ready(rows) => rows.iter().find(|r| r.at == at).cloned(),
+        _ => None,
+    }) else {
+        state.borrow_mut().open = Some(OpenRun::reading(&at));
+        return dirty.mark();
+    };
+    let mut open = OpenRun::reading(&at);
+    open.origins = Load::Ready(BTreeMap::new());
+    for name in row.run.outputs.keys() {
+        open.records.insert(name.clone(), Load::Loading);
+        open.files.insert(name.clone(), Load::Loading);
+    }
+    if row.run.log.is_some() {
+        open.log = Some(Load::Loading);
+    }
+    state.borrow_mut().open = Some(open);
+    dirty.mark();
+    let back = || (host.to_string(), at.clone(), state.clone(), dirty.clone());
+    if let Some(log) = row.run.log {
+        let (p, back) = (p.clone(), back());
+        act(async move { published::bytes(&p, &log).await }, move |read| {
+            let (host, at, state, dirty) = back;
+            let text = Load::of_bytes(read.map(Text::of));
+            land(&state, &host, &at, &|o| o.log = Some(text.clone()));
+            dirty.mark();
+        });
+    }
+    for (name, output) in row.run.outputs {
+        let (p2, asked, back2, n) = (p.clone(), host.to_string(), back(), name.clone());
+        act(async move { published::records_about(&p2, &asked, &output).await }, move |read| {
+            let (host, at, state, dirty) = back2;
+            let read = Load::of(read.map(|r| reviewed(&r)));
+            land(&state, &host, &at, &|o| {
+                o.records.insert(n.clone(), read.clone());
+            });
+            dirty.mark();
+        });
+        let (p2, back2) = (p.clone(), back());
+        act(async move { published::files(&p2, &output).await }, move |read| {
+            let (host, at, state, dirty) = back2;
+            let read = Load::of(read);
+            land(&state, &host, &at, &|o| {
+                o.files.insert(name.clone(), read.clone());
+            });
+            dirty.mark();
+        });
     }
 }
 
@@ -768,9 +978,9 @@ fn open_and_read(
 
     if let Some(log) = log {
         let (d2, asked, back) = (d.clone(), host.to_string(), (host.to_string(), at.clone(), state.clone(), dirty.clone()));
-        let run = row.run.clone();
+        let (run, run_at) = (row.run.clone(), row.at.clone());
         act(
-            async move { entity_sdk_builds_handler::run_bytes(&d2, &asked, &run, &log).await },
+            async move { entity_sdk_builds_handler::run_bytes(&d2, &asked, &run_at, &run, &log).await },
             move |read| {
                 let (host, at, state, dirty) = back;
                 let text = Load::of_bytes(read.map(Text::of));
@@ -1092,6 +1302,9 @@ impl WindowView for BuildsWindow {
     /// follow the build. Cheap: one thread-local read a frame.
     fn tick(&mut self, peers: &Peers) {
         self.follow_grants(peers);
+        if self.state.borrow().origin.is_some() {
+            return; // read from a publication: nothing on it is going
+        }
         let (n, on, at) = last_started();
         if n != self.seen_started {
             self.seen_started = n;
@@ -1124,6 +1337,35 @@ impl WindowView for BuildsWindow {
         let Some(d) = self.road(peers) else { return };
         let (state, dirty) = (self.state.clone(), self.watch.flag());
         watch_list(&d, &host, &state, &dirty);
+    }
+
+    /// ⭐ **Aimed at a builder's builds** (`entity+ref://{builder}/app/builds/…`, the viewer row
+    /// `open_target` routes here): that builder, live when this page reaches it and from its
+    /// publication otherwise; a payload naming a kept run, or a record about an output, opens that run.
+    fn aim(&mut self, target: &crate::base::entity_ref::EntityRef, peers: &Peers) -> crate::shell::windowing::window::Aim {
+        use crate::shell::windowing::window::Aim;
+        let Some(payload) = crate::domain::open_target::payload(target, crate::domain::open_target::BUILDS_SEGMENT) else {
+            return Aim::NotMine;
+        };
+        if target.peer().is_empty() {
+            return Aim::Unusable("names no builder, and builds are somebody's"); // i18n-ignore — a D13 field
+        }
+        self.picked = true;
+        let same = self.state.borrow().host == target.peer();
+        if !same {
+            self.pick(peers, target.peer());
+        }
+        {
+            let mut s = self.state.borrow_mut();
+            s.aimed = published::pointed(payload);
+            s.aim_missed = false;
+            s.follow = s.aimed.is_none();
+        }
+        // The list `pick` asked for opens what was aimed at when it lands; on the same host, read again.
+        if same {
+            self.load(peers);
+        }
+        Aim::Aimed
     }
 
     fn handle_action(&mut self, action: &Action, peers: &Peers) {
@@ -1170,9 +1412,12 @@ impl WindowView for BuildsWindow {
             }
             MORE_FILES_EVENT => {
                 if let Some(open) = self.state.borrow_mut().open.as_mut() {
-                    let cap = open.files_cap.entry(value.clone()).or_insert(FILES_PAGE);
-                    *cap += FILES_PAGE;
+                    open.pages.more(value);
                 }
+                self.watch.mark_dirty();
+            }
+            MORE_RUNS_EVENT => {
+                self.state.borrow_mut().pages.more(RUNS_LIST);
                 self.watch.mark_dirty();
             }
             _ => {}
@@ -1190,28 +1435,20 @@ impl WindowView for BuildsWindow {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::PathBuf;
+    use std::sync::Arc;
+    use entity_sdk_workload::records::{Isolation, Resources, Run};
     use entity_hash::Hash;
 
-    /// A long file list is drawn a page at a time, and says how many it left out (`B-413`).
+    /// The first native peer is where a new window opens, never a host read from its publication.
     #[test]
-    fn a_long_file_list_is_paged_and_counts_what_it_left_out() {
-        assert_eq!(files_page(812, None), (FILES_PAGE, 812 - FILES_PAGE));
-        assert_eq!(files_page(812, Some(FILES_PAGE * 2)), (FILES_PAGE * 2, 812 - FILES_PAGE * 2));
-        assert_eq!(files_page(812, Some(10_000)), (812, 0));
-        assert_eq!(files_page(3, None), (3, 0), "a short list is drawn whole, with no More");
-    }
-
-    /// A run is read through its host's handlers, so a host read only from its publication is not
-    /// offered; the first native peer is where a new window opens.
-    #[test]
-    fn hosts_are_the_live_ones_and_a_window_opens_on_the_native_peer() {
-        let hosts = hosts_of(vec![
-            ("me".into(), Whose::ThisDevice),
+    fn a_window_opens_on_the_native_peer() {
+        let hosts = vec![
+            ("me".to_string(), Whose::ThisDevice),
+            ("P".into(), Whose::Published),
             ("B".into(), Whose::NativePeer),
             ("C".into(), Whose::Connected),
-            ("P".into(), Whose::Published),
-        ]);
-        assert_eq!(hosts.iter().map(|(p, _)| p.as_str()).collect::<Vec<_>>(), vec!["me", "B", "C"]);
+        ];
         assert_eq!(first_host(&hosts, "me"), "B");
         assert_eq!(first_host(&hosts[..1], "me"), "me", "no native peer: this device");
     }
@@ -1300,6 +1537,10 @@ mod tests {
         assert_eq!(step_of("tool-", &repos), None, "no step after the `-`");
         assert_eq!(step_of("greeting", &repos), None, "not a repository's build: named by its instance");
         assert_eq!(step_of("entity-browser-rust-deps", &[]), None, "catalog unread");
+        // Grouped (BUILD-FILE §15.1, WORKLOAD 23.1): `{H}/{step}`, and a build file of one's `build` unsaid.
+        assert_eq!(step_of("entity-browser-rust/deps", &repos), Some(("entity-browser-rust", Some("deps".into()))));
+        assert_eq!(step_of("tool/build", &repos), Some(("Tool", None)), "a build of one step: the repository's name");
+        assert_eq!(step_of("greeting/build", &repos), None, "a group no repository is");
     }
 
     fn run_row(at: &str, state: &str, started_at: u64) -> RunRow {
@@ -1362,17 +1603,11 @@ mod tests {
             steps: vec![step("deps", StepState::Ran), step("app", StepState::Pending)],
         };
         let mut s = State {
-            host: "B".into(),
             runner: Load::Ready(None),
             runs: Load::Ready(vec![run_row("a", "ended", 1)]),
-            open: None,
-            details_open: false,
-            watching: false,
-            repos: Vec::new(),
-            follow: true,
-            expect: 0,
             build_at: Some("at".into()),
             build: Some(record(Walk::Walking)),
+            ..State::on("B".into())
         };
         assert_eq!(preparing(&s).as_deref(), Some("app"));
         s.runs = Load::Ready(vec![run_row("a", "running", 1)]);
@@ -1380,6 +1615,35 @@ mod tests {
         s.runs = Load::Ready(vec![run_row("a", "ended", 1)]);
         s.build = Some(record(Walk::Ended));
         assert_eq!(preparing(&s), None, "the build has ended");
+    }
+
+    /// ⭐ BLD-3: a link opens the run it points at, taken once. At a record (`provenance/{P}/…`): the
+    /// newest run that made P, never another output's. At a kept run: that run, by the hash it is kept
+    /// under. Pointing at nothing listed is said, and following stops either way. Falsify:
+    /// `runs_that_made` matching any output ⇒ `x` opens, RED.
+    #[test]
+    fn a_link_opens_the_run_it_points_at_or_says_it_is_not_there() {
+        let (p, other) = (Hash::compute("test", b"P"), Hash::compute("test", b"other"));
+        let made = |at: &str, n: u64, out: Hash| {
+            let mut r = run_row(at, "ended", n);
+            r.run.outputs.insert("out".into(), out);
+            r
+        };
+        // Newest first, as both reads list them.
+        let rows = vec![made("x", 4, other), made("new", 3, p), made("old", 2, p)];
+        let mut s = State { runs: Load::Ready(rows.clone()), ..State::on("B".into()) };
+        s.aimed = Some(Pointed::Made(p));
+        assert_eq!(aimed_run(&mut s).as_deref(), Some("new"));
+        assert!(s.aimed.is_none() && !s.follow && !s.aim_missed);
+        assert_eq!(aimed_run(&mut s), None, "taken once");
+
+        let kept = rows[2].run.to_entity().unwrap().content_hash;
+        s.aimed = Some(Pointed::Run { group: Some("H".into()), run: kept });
+        assert_eq!(aimed_run(&mut s).as_deref(), Some("old"));
+
+        s.aimed = Some(Pointed::Made(Hash::compute("test", b"nobody made this")));
+        assert_eq!(aimed_run(&mut s), None);
+        assert!(s.aim_missed, "said, never an empty window");
     }
 
     /// ⭐ `B-406`: the run a walking build names for its running step is the one followed, even when an
@@ -1424,5 +1688,179 @@ mod tests {
     #[test]
     fn window_type_is_system_scoped() {
         assert_eq!(BuildsWindow::window_type().scope, crate::shell::windowing::window::WindowScope::System);
+    }
+
+    // -----------------------------------------------------------------------
+    // ⭐ **BLD-3's gate: a builder's published builds read back with no peer at all** (`B-407` BR-18d-4).
+    //
+    // A run kept under its repository's `{H}`, its output (a directory, one file of more than one chunk)
+    // and its log, and the `build-provenance` record about that output, are projected into a real signed
+    // root the way every publish axis writes (`publish_writer::write_entity` into the one
+    // `RootProjector`, the closure by hash, then `finish`). Then the output directory is read as a
+    // static origin through `entity_sdk_builds_handler::published`, the reads the Builds window makes:
+    // the run list, the output's files, a file's bytes, the log, the records about the output. And the
+    // link a release prints (`entity+ref://{builder}/app/builds/provenance/{P}/{a}`) routes to the Builds
+    // window and opens that run.
+    //
+    // ⚠ **What this does not hold**: which of a builder's builds `publish` chooses to write. That is the
+    // `builds` axis (BLD-2's publish half), which writes these same keys; this gate holds the reading of
+    // them.
+    // -----------------------------------------------------------------------
+
+    const ORIGIN: &str = "https://builds.example";
+    const SEED: [u8; 32] = *b"a-builder-that-published-a-run01";
+
+    /// A published directory as an origin: `{origin}/{rel}` is `{dir}/{rel}`, absent is 404.
+    struct DirBin(PathBuf);
+
+    impl entity_sdk_port::fetch::BinSource for DirBin {
+        fn get(
+            &self,
+            url: String,
+            _: entity_sdk_port::fetch::Freshness,
+        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Vec<u8>, entity_sdk_port::fetch::PollError>>>> {
+            let path = self.0.join(url.trim_start_matches(ORIGIN).trim_start_matches('/'));
+            Box::pin(async move { std::fs::read(&path).map_err(|_| entity_sdk_port::fetch::PollError::NotFound(404)) })
+        }
+    }
+
+    fn run_of(outputs: BTreeMap<String, Hash>, log: Hash) -> Run {
+        Run {
+            id: "r1".into(),
+            description: Hash::compute("test", b"the step's description"),
+            idempotency_key: "k".into(),
+            attempt: 1,
+            lifecycle: "job".into(),
+            runner: BTreeMap::new(),
+            system: "x86_64-linux".into(),
+            sandbox: true,
+            hermetic: false,
+            isolation: Isolation { network: true, files: true, privilege: false },
+            instance: "fresh".into(),
+            presented: 1,
+            inputs: BTreeMap::from([("src".to_string(), Hash::compute("test", b"the version's bundle"))]),
+            limit_ms: None,
+            given: Resources::default(),
+            started_at: 1_000,
+            state: "ended".into(),
+            ended_at: Some(2_000),
+            exit_code: Some(0),
+            ended_by: None,
+            limit: None,
+            outputs,
+            log: Some(log),
+            reason: None,
+        }
+    }
+
+    /// Red, measured, with the builds row dropped from `open_target::viewers` (the link routes nowhere).
+    #[test]
+    fn a_builders_published_builds_read_back_with_no_peer_and_a_release_link_opens_its_run() {
+        let tmp = tempfile::tempdir().unwrap();
+        let out = tmp.path().join("out");
+        let kp = entity_crypto::Keypair::from_seed(SEED);
+        let peer = kp.peer_id().to_string();
+
+        // The output: `bin/hello`, of more than one chunk, and what the run printed.
+        let store: Arc<dyn entity_store::ContentStore> = Arc::new(entity_store::MemoryContentStore::new());
+        let hello: Vec<u8> = (0..1_300_000u32).map(|i| (i % 251) as u8).collect();
+        let (hello_at, mut by_hash) = crate::domain::apps::assets::stage_bytes(&hello, &store).unwrap();
+        let (log_at, log_closure) = crate::domain::apps::assets::stage_bytes(b"step ran\n", &store).unwrap();
+        by_hash.extend(log_closure);
+        let entries = BTreeMap::from([("bin/hello".to_string(), BundleEntry::File { content: hello_at.blob, executable: true })]);
+        let (name, nodes) = entity_sdk_workload::bundle::name_of(&entries).unwrap();
+        by_hash.extend(nodes);
+        by_hash.extend(entries.values().map(|e| entity_sdk_workload::bundle::entry_entity(e).unwrap()));
+
+        let run = run_of(BTreeMap::from([("out".to_string(), name)]), log_at.blob).to_entity().unwrap();
+        let h = "00aa11bb";
+        let run_key = format!("{}{h}/runs/{}", published::BUILDS_KEY, run.content_hash.to_hex());
+        let record = entity_attestation::AttestationData {
+            attesting: Hash::compute("test", peer.as_bytes()),
+            attested: name,
+            properties: Vec::new(),
+            supersedes: None,
+            not_before: None,
+            expires_at: None,
+        }
+        .to_entity()
+        .unwrap();
+        let record_key = format!("{}provenance/{}/{}", published::BUILDS_KEY, name.to_hex(), record.content_hash.to_hex());
+        {
+            use crate::domain::content_site::{paths, publish_writer, signed_root::RootProjector};
+            let mut root = RootProjector::new(kp).unwrap().with_published_at(Some(3_000));
+            let base = paths::prefixed_root(&out, "");
+            for (key, entity) in [(&run_key, &run), (&record_key, &record)] {
+                publish_writer::write_entity(&base, &peer, key, entity, Some(&mut root)).unwrap();
+            }
+            for entity in &by_hash {
+                root.put_only(entity);
+            }
+            root.finish(&base).expect("the root signs");
+        }
+
+        let bin = Rc::new(DirBin(out.clone()));
+        crate::domain::feed::feed_read::block_on(async {
+            let p = Published::new(ORIGIN, &peer, bin.clone()).unwrap();
+            let listed = published::runs(&p, &peer).await.expect("the runs read from the origin");
+            assert!(listed.complete, "a walk of one run finishes");
+            assert_eq!(listed.items.len(), 1, "the run, and not its record, is a run");
+            let row = &listed.items[0];
+            assert_eq!((row.instance.as_str(), row.at.as_str()), (h, format!("/{peer}/{run_key}").as_str()));
+            assert_eq!(row.run.outputs["out"], name);
+
+            assert_eq!(published::files(&p, &name).await.unwrap(), Some(entries.clone()), "the output's files, by its name");
+            assert_eq!(published::bytes(&p, &hello_at.blob).await.unwrap(), hello, "a file of more than one chunk");
+            assert_eq!(published::bytes(&p, &log_at.blob).await.unwrap(), b"step ran\n");
+            let records = published::records_about(&p, &peer, &name).await.unwrap();
+            assert_eq!(records.len(), 1);
+            assert_eq!(records[0].statement.attested, name);
+            assert_eq!(records[0].at, format!("/{peer}/{record_key}"));
+
+            // An output the origin does not hold is none, and a name the read entries do not compute is
+            // refused: the file entry's own hash names a one-file bundle, never the directory.
+            assert_eq!(published::files(&p, &Hash::compute("test", b"never built")).await.unwrap(), None);
+            let file_entry = entity_sdk_workload::bundle::entry_entity(&entries["bin/hello"]).unwrap().content_hash;
+            let one = published::files(&p, &file_entry).await.unwrap().unwrap();
+            assert_ne!(one, entries, "the entry alone reads as a one-file bundle");
+
+            // ⭐ The link a release prints: routed to the Builds window, it opens the run that made P.
+            let link = format!("entity+ref://{peer}/{record_key}");
+            let target = crate::domain::open_target::parse(&link).expect("the link parses");
+            assert_eq!(
+                crate::domain::open_target::route(&target),
+                crate::domain::open_target::Routing::Viewer(crate::domain::open_target::BUILDS)
+            );
+            let payload = crate::domain::open_target::payload(&target, crate::domain::open_target::BUILDS_SEGMENT).unwrap();
+            assert_eq!(published::pointed(payload), Some(Pointed::Made(name)));
+            let mut s = State {
+                runs: Load::Ready(listed.items.clone()),
+                aimed: published::pointed(payload),
+                ..State::on(peer.clone())
+            };
+            assert_eq!(aimed_run(&mut s), Some(row.at.clone()));
+        });
+    }
+
+    /// ⭐ meta `-21-m` BR-21m-2 and BR-21m-1: the two links the front door prints, as a browser hands them
+    /// over (percent-encoded). A repository's reaches the Repositories window, its payload the id
+    /// `repos::aim` opens; a release's build reaches this window, its payload the output a record attests.
+    /// Falsify: drop the builds row from `open_target::viewers` ⇒ *"no window shows that address"*, RED.
+    #[test]
+    fn a_link_to_a_repository_or_to_a_releases_build_reaches_its_window() {
+        use crate::domain::open_link::{one, read, OpenLink};
+        use crate::domain::open_target::{payload, BUILDS_SEGMENT, REPOS_SEGMENT};
+        let got = read("?open=entity%2Bref%3A%2F%2F2KPub%2Fapp%2Frepos%2Fentity-browser-rust", "2KMe");
+        let OpenLink::Window { window_type, target } = &got[0] else { panic!("{got:?}") };
+        assert_eq!(*window_type, crate::shell::views::repos::TYPE_NAME);
+        assert_eq!(target.peer(), "2KPub");
+        let id = payload(target, REPOS_SEGMENT).unwrap().split('/').next().unwrap();
+        assert!(entity_sdk_repos::records::RepoId::parse(id).is_ok(), "the id the window opens");
+
+        let (p, a) = (Hash::compute("test", b"the AppImage"), Hash::compute("test", b"its record"));
+        let link = format!("entity+ref://2KPub/app/builds/provenance/{}/{}", p.to_hex(), a.to_hex());
+        let OpenLink::Window { window_type, target } = one(&link, "2KMe") else { panic!("{link}") };
+        assert_eq!(window_type, TYPE_NAME);
+        assert_eq!(published::pointed(payload(&target, BUILDS_SEGMENT).unwrap()), Some(Pointed::Made(p)));
     }
 }

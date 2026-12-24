@@ -980,22 +980,74 @@ fn ls_set(key: &str, value: Option<&str>) {
     }
 }
 
-/// The theme to install at boot: the localStorage mirror, else [`DARK`].
-/// A name is accepted when it's registered (built-in, or a user theme in a
-/// same-session re-entry) **or** when the CSS paint-hint mirror is present
-/// (a user theme before the boot subscription syncs); anything else —
-/// corrupt value, deleted user theme with no mirror — falls back to dark.
+/// localStorage key mirroring **the domain's default app theme** — `/entity-deployment.json`'s `app_theme`
+/// (meta `-21-o` BR-21o-2). The document is fetched after first paint, so without this mirror a domain's
+/// theme would flash dark on every load. Never the person's choice: that is [`THEME_LS_KEY`], and it wins.
+pub const DEPLOYMENT_THEME_LS_KEY: &str = "entity_deployment_theme";
+
+/// ⭐ **Which app theme draws** — the one rule, pure. The person's choice, when it names a theme we can
+/// draw; else the domain's default, when it names a compiled-in one; else [`DARK`]. `person_known` is the
+/// person's test (a user theme counts before the registry syncs, by its paint hint); a domain default must
+/// be [`builtin`], because a user theme is a person's and no document can name one.
+pub fn effective_theme(person: Option<&str>, person_known: impl Fn(&str) -> bool, domain: Option<&str>) -> String {
+    person
+        .filter(|n| person_known(n))
+        .or_else(|| domain.filter(|n| builtin(n).is_some()))
+        .unwrap_or(DARK.name)
+        .to_string()
+}
+
+/// The theme to install at boot ([`effective_theme`] over the two mirrors). The person's name is accepted
+/// when it's registered (built-in, or a user theme in a same-session re-entry) **or** when the CSS
+/// paint-hint mirror is present (a user theme before the boot subscription syncs); anything else —
+/// corrupt value, deleted user theme with no mirror — falls through to the domain's, then dark.
 #[cfg(target_arch = "wasm32")]
 pub fn boot_choice() -> String {
-    ls_get(THEME_LS_KEY)
-        .filter(|name| registered(name).is_some() || ls_get(THEME_CSS_LS_KEY).is_some())
-        .unwrap_or_else(|| DARK.name.to_string())
+    effective_theme(
+        ls_get(THEME_LS_KEY).as_deref(),
+        |name| registered(name).is_some() || ls_get(THEME_CSS_LS_KEY).is_some(),
+        ls_get(DEPLOYMENT_THEME_LS_KEY).as_deref(),
+    )
 }
 
 /// Native stub — no localStorage; always the default.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn boot_choice() -> String {
     DARK.name.to_string()
+}
+
+/// **Adopt the domain's default app theme** from a deployment document this boot read: mirror it for the
+/// next first paint, and draw it now unless the person has chosen one. `None` — the document names none —
+/// clears the mirror, so a domain that drops its default stops imposing it. Call only when the origin
+/// ANSWERED: a boot that could not read its document keeps the last default it was given.
+#[cfg(target_arch = "wasm32")]
+pub fn adopt_deployment_theme(name: Option<&str>) {
+    let name = name.filter(|n| builtin(n).is_some());
+    if ls_get(DEPLOYMENT_THEME_LS_KEY).as_deref() == name {
+        return;
+    }
+    ls_set(DEPLOYMENT_THEME_LS_KEY, name);
+    install_root(&boot_choice());
+}
+
+/// Native stub — no DOM / localStorage.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn adopt_deployment_theme(_name: Option<&str>) {}
+
+/// The theme Settings shows as chosen: the record's, unless the person never chose one and the domain's
+/// default is what draws — then that, so the dropdown never says *Dark* over a domain's theme.
+#[cfg(target_arch = "wasm32")]
+pub fn shown_choice(recorded: &str) -> String {
+    match ls_get(THEME_LS_KEY) {
+        Some(_) => recorded.to_string(),
+        None => boot_choice(),
+    }
+}
+
+/// Native stub — no localStorage; the record.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn shown_choice(recorded: &str) -> String {
+    recorded.to_string()
 }
 
 /// Persist the chosen theme to the localStorage boot mirror AND recolor the
@@ -1449,8 +1501,13 @@ pub fn apply_site_appearance(_mode: &str) {}
 /// (runs only on actual theme-prefix changes, not per frame).
 #[cfg(target_arch = "wasm32")]
 pub fn reinstall_current() {
-    let name = ls_get(THEME_LS_KEY).unwrap_or_else(|| DARK.name.to_string());
-    apply_and_persist(&name);
+    // A person who never chose keeps not having chosen: persisting the default here would turn the
+    // domain's theme (or dark) into *their* choice, and a domain that changed its default later would
+    // never reach them.
+    match ls_get(THEME_LS_KEY) {
+        Some(name) => apply_and_persist(&name),
+        None => install_root(&boot_choice()),
+    }
     let mode = ls_get(SITE_APPEARANCE_LS_KEY).unwrap_or_else(|| "site".to_string());
     apply_site_appearance(&mode);
 }
@@ -1462,6 +1519,20 @@ pub fn reinstall_current() {}
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// BR-21o-2: the person's choice wins, then the domain's default, then dark — and a document cannot name
+    /// a user theme or an unknown one.
+    #[test]
+    fn the_persons_theme_wins_then_the_domains_then_dark() {
+        let style = super::super::theme_styles::STYLE_THEMES[0].name;
+        let known = |n: &str| registered(n).is_some();
+        assert_eq!(effective_theme(Some("light"), known, Some(style)), "light", "the person's choice wins");
+        assert_eq!(effective_theme(None, known, Some(style)), style, "no choice: the domain's default");
+        assert_eq!(effective_theme(Some("gone"), known, Some(style)), style, "an unusable choice falls through");
+        assert_eq!(effective_theme(None, known, Some("no-such-theme")), "dark", "an unknown default is ignored");
+        assert_eq!(effective_theme(None, |_| true, Some("someones-own")), "dark", "a document names no user theme");
+        assert_eq!(effective_theme(None, known, None), "dark");
+    }
 
     #[test]
     fn dark_is_first_and_default() {

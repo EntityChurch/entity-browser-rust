@@ -24,7 +24,7 @@ key was removed.
 
 ### Added
 
-- **My Peers.** One window for every peer you have, drawn as a map read left to
+- **Peer Network.** One window for every peer you have, drawn as a map read left to
   right: this device, the computers it reaches, and who is on each. Click a peer
   to see what it is, whether you manage it, how it is connected, and to
   *Reconnect*, *Name…*, *Share…*, give or take back full access, or *Forget…*.
@@ -42,29 +42,38 @@ key was removed.
   you, and a peer connecting or disconnecting reach it. Per kind, you choose whether it is
   counted, only listed, or off.
 - **The command palette** (Alt+K, or from the top bar): a search over every
-  command, which runs what you pick.
-- **The User Guide**: a window of topics on each task, searchable, each with the
-  same task as a shell command.
+  command, which runs what you pick. What it runs is kept, with its history;
+  *Open in Shell*, under what a command printed, shows it in a Shell — the one
+  already open, or a new one. The first Shell you open continues the palette's
+  session; any Shell after that starts its own.
+- **The User Guide**: a window of topics on each task, searchable. It opens on
+  its topics, has an FAQ & troubleshooting page, and shows the same task as shell
+  commands only for a person who turns them on.
 - **Chat: groups and the lobby.** *New group* makes a closed group; a group
   shared with you can be joined from the bell. Everyone you connect to shares a
   lobby room, listed first. Each lobby message is signed by its author and
   checked by every peer that holds it.
-- **Themes for sites.** The Theme Editor shows every theme as the app and as a
-  site, and makes site themes; any site can be shown in any site theme.
+- **Themes for sites.** A site that ships its own theme is drawn in it, including
+  its stylesheet, when *Site appearance* is *Site's theme*. The Theme Editor shows
+  every theme as the app and as a site, and makes site themes; any site can be
+  shown in any site theme.
+- **A default app theme per domain:** `"app_theme"` in `/entity-deployment.json`,
+  written by `publish --deployment-config --app-theme=<name>`. A visitor who has
+  not chosen an app theme sees the domain's; one who has keeps their own.
 - **Builds.** The Builds window builds a repository version from its
   `.entity/build.toml` on the desktop, follows its log while it runs, and lists
   each output's files and the versions it was built from.
 - **A desktop with no window:** `make node` builds `entity-browser-node`, the
   desktop backend as one program with the app inside, served to your browser.
 - **Name registries** can be pinned by their address.
-- **Desktop: a Terminal window.** Turn on *Terminal* for a computer in My Peers
+- **Desktop: a Terminal window.** Turn on *Terminal* for a computer in Peer Network
   and the Terminal window opens your shell on that computer, with colours,
   cursor keys, paste and resizing. It is off until you turn it on, and the
   setting says plainly that a shell can do anything your account can. Closing
   the window ends the shell. Once you have typed a few keys, it shows how long a
   key takes to appear over your link.
 - **Desktop on Windows:** the backend offers files, sharing, chat and signaling.
-  It offers no Terminal and no builds there, and My Peers shows no Terminal
+  It offers no Terminal and no builds there, and Peer Network shows no Terminal
   switch for it.
 - **Desktop:** only one backend runs per data folder, and a second start is
   refused before it opens a port. When the backend stops answering, the window
@@ -98,6 +107,13 @@ key was removed.
 
 ### Changed
 
+- **The menu has four groups: Apps & Content, Peer Management, System and
+  Developer.** The File Manager leads Apps & Content, and the Registry Browser
+  joined it. Peer Management holds Peer Network, Connections, Permissions,
+  Internal Peers and Key Manager. The *Advanced* group is gone: its windows are
+  under System or Peer Management, and Repositories, Builds and the Terminal
+  are under Developer.
+- **The Peers window is now Internal Peers** — the peers this app runs itself.
 - **Windows redraw in place** instead of being rebuilt on every change. What you
   are typing, a selection, focus and a running app survive an update, *Back*
   answers at once, and the QR scanner releases the camera when it closes.
@@ -111,7 +127,7 @@ key was removed.
   are stored beside it in the folder, and the stored form of a large file
   records each part's size.
 - **Connections is for connecting:** requests, this device, connecting and
-  setup. Your peers are listed in My Peers.
+  setup. Your peers are listed in Peer Network.
 - **Connections:** a remote that refuses with 403 has its grant renewed on the
   open connection, and a refusal that persists pauses the retries for 30
   seconds instead of retrying at once. A refused chat follow renews and tries

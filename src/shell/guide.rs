@@ -144,8 +144,17 @@ pub const TOPICS: &[Topic] = &[
         title: "guide.topic.start",
         intro: "guide.topic.start.intro",
         tasks: &[
-            task("guide.task.open_window", &[say("guide.step.open_window")]),
-            task("guide.task.palette", &[say("guide.step.palette")]),
+            task("guide.task.open_window", &[Step {
+                text: "guide.step.open_window",
+                // The menu's own group names, so a renamed group renames the step (operator 12-21's four groups).
+                names: &[("apps", "category.apps"), ("peers", "category.peers"), ("system", "category.system"), ("developer", "category.developer")],
+                does: None,
+            }]),
+            // ⭐ What the palette runs is kept in a shell session, and *Open in Shell* shows it (operator 12-21).
+            task("guide.task.palette", &[
+                say("guide.step.palette"),
+                run_naming("guide.step.palette_shell", &[("open", "palette.open_in_shell")], "open Shell"),
+            ]),
             task("guide.task.notices", &[say("guide.step.notices")]),
             task("guide.task.keys", &[run_naming("guide.step.keys", &[("keybinds", "window.keybinds")], "open Keybinds")]),
         ],
@@ -162,7 +171,8 @@ pub const TOPICS: &[Topic] = &[
             task("guide.task.chat", &[run("guide.step.chat.connect", "open Peer Connections"), run("guide.step.chat.start", "open Chat")]),
             task("guide.task.follow", &[run_naming("guide.step.follow", &[("follow", "feed.follow"), ("post", "feed.compose.post")], "open Feed")]),
         ],
-        windows: &["Apps", "Programs", "Chat", "Feed", "Site Browser"], // i18n-ignore — window identity keys
+        // The File Manager first, as in the menu (operator 12-21: *"the central hub"*).
+        windows: &["Files", "Apps", "Programs", "Chat", "Feed", "Site Browser"], // i18n-ignore — window identity keys
     },
     Topic {
         id: "themes",
@@ -210,12 +220,14 @@ pub const TOPICS: &[Topic] = &[
         icon: Icon::Peers,
         title: "guide.topic.peers",
         intro: "guide.topic.peers.intro",
+        // ⭐ The menu's Peer Management group, in its order: My Peers first (operator 12-21: *"the main window"*).
         tasks: &[
+            task("guide.task.my_peers", &[run("guide.step.my_peers", "open System Overview")]),
             task("guide.task.meet", &[run("guide.step.meet", "open Peer Connections")]),
             task_sh("guide.task.add_peer", &[run_naming("guide.step.add_peer", &[("add", "peers.add_a_peer")], "open Peers")], &["peer list"], None),
             task("guide.task.identities", &[run("guide.step.identities", "open Key Manager")]),
         ],
-        windows: &["Peer Connections", "Peers", "Key Manager"], // i18n-ignore — window identity keys
+        windows: &["System Overview", "Peer Connections", "Sharing", "Peers", "Key Manager"], // i18n-ignore — window identity keys
     },
     Topic {
         id: "sharing",

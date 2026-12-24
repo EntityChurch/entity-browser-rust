@@ -405,7 +405,7 @@ def shell_grew(base, sid):
 # ---------------------------------------------------------------------------
 def goto(base, sid):
     """Load the app with NOTHING provisioned in the URL — the shipped path."""
-    worker = "?worker=1&" if MODE == "worker" else "?"
+    worker = ("?worker=1&" if MODE == "worker" else "?") + "chat-by-id=1&"  # the by-id chat box is a rig affordance (12-21)
     rq(base, "POST", f"/session/{sid}/url", {"url": f"{APP}/{worker}log=debug"})
 
 def new_session(base):

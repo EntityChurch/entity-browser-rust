@@ -33,6 +33,7 @@ pub mod builds;
 pub mod repos;
 pub mod terminal;
 pub mod notifications;
+pub mod paging;
 pub mod theme_editor;
 pub mod wire_recorder;
 

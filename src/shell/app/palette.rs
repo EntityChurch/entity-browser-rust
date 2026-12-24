@@ -1,6 +1,7 @@
 //! **The command palette's runner** (`MODEL-THE-TOOLSET-COMMANDS-FACES-AND-NOTICES` §4b). A line the person chose
-//! in the palette runs here, through a [`ShellModel`] of the palette's own — `handle_submit`, the same registry and
+//! in the palette runs here, in **the default session** ([`ShellModel::zero`]) — `handle_submit`, the same registry and
 //! dispatcher as a Shell window — so the palette is a face over the verbs and never a second vocabulary (§2a §3.6).
+//! Every line it runs is in that session's history and scrollback, which *Open in Shell* shows in a Shell window.
 //! The DOM half (`crate::shell::dom::command_palette`) owns what is shown and asks consent; this owns running.
 #![cfg(target_arch = "wasm32")]
 
@@ -10,7 +11,7 @@ use super::*;
 use crate::adapters::entity::window_watch::WindowWatch;
 use crate::shell::windowing::act::act;
 use entity_sdk_dispatch::dispatch_handle::DispatchHandle;
-use crate::shell::views::shell::model::{ShellModel, PALETTE_RUNNER_ID};
+use crate::shell::views::shell::model::{ShellModel, SHELL_ZERO_ID};
 use crate::shell::views::shell::output::ScrollbackEntry;
 
 pub(super) struct PaletteRunner {
@@ -43,11 +44,19 @@ impl EntityApp {
     /// output under the input.
     pub(super) fn palette_run(&mut self, line: &str) {
         let peers = &self.peer_manager;
-        let runner = self.palette.get_or_insert_with(|| PaletteRunner {
-            model: ShellModel::for_palette(peers.primary_peer_id().to_string()),
-            watch: WindowWatch::new(),
+        // The default session is the primary peer's: a primary that changed since the last line gets its own.
+        if self.palette.as_ref().is_some_and(|r| r.model.peer_id() != peers.primary_peer_id()) {
+            self.palette = None;
+        }
+        let runner = self.palette.get_or_insert_with(|| {
+            let model = ShellModel::zero(peers);
+            // The session's kept history, read for real (the sync read misses on the Worker arm); a no-op once answered.
+            crate::shell::windowing::window_hydration::spawn_hydration(model.durable_read(peers));
+            PaletteRunner { model, watch: WindowWatch::new() }
         });
-        runner.model.handle_submit(line, peers, PALETTE_RUNNER_ID, runner.watch.flag());
+        runner.model.handle_submit(line, peers, SHELL_ZERO_ID, runner.watch.flag());
+        // Kept, as a Shell window's is: the line is in the session's history after a reload.
+        runner.model.save_state(peers);
         runner.watch.take_dirty(); // shown below; an async result marks it again
         let follow = navigations(runner.model.drain_pending_actions(), peers.primary_peer_id());
         let rows = last_run(&runner.model.render_output().scrollback);

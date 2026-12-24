@@ -191,7 +191,7 @@ def new_session(base, node_peer):
     rq(base, "POST", f"/session/{sid}/timeouts", {"script": 30000})
     # `?worker=1` selects the Worker/OPFS arm; its absence is the default
     # Direct/IDB arm — the whole point of MODE=direct.
-    worker = "worker=1&" if MODE == "worker" else ""
+    worker = ("worker=1&" if MODE == "worker" else "") + "chat-by-id=1&"  # the by-id chat box is a rig affordance (12-21)
     url = (f"{APP}/?{worker}webrtc_node={NODE_WS}&webrtc_node_peer={node_peer}"
            f"&webrtc_enable=1&log=trace")
     rq(base, "POST", f"/session/{sid}/url", {"url": url})

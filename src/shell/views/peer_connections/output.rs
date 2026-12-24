@@ -66,9 +66,10 @@ pub struct PeerConnectionsOutput {
     /// desktop that see nothing and that nobody has answered — the list the
     /// banner counts (`device_authorizations::requests`). Empty off the desktop.
     pub requests: Vec<RequestRow>,
-    /// The desktop could not be asked who is connected, in its own words. Shown
-    /// in place of the Requests, because an unreadable list is not an empty one.
-    pub requests_error: Option<String>,
+    /// ⭐ **Each managed computer that could not be asked who is connected**, by name, with its own reason
+    /// (`B-434`). One per computer: a computer that answered keeps its Requests beside a gone one's line, and
+    /// an unreadable list is not an empty one.
+    pub requests_errors: Vec<DevicesError>,
     /// The *name it* question, open on one peer (Q7 step 1).
     pub name_form: Option<NameForm>,
     /// After naming a peer in order to share with it: the next step, said once.
@@ -551,4 +552,13 @@ mod row_reach_tests {
         assert_eq!(RowReach::of(D::Offline, false, R::NoReflector), RowReach::CantConnect(R::NoReflector));
         assert_eq!(RowReach::of(D::Offline, false, R::Unknown), RowReach::Live(D::Offline));
     }
+}
+
+/// One managed computer whose list of connections could not be read (`B-434`): which, and why, in the probe's
+/// words (`authorization::record_auth_failure`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DevicesError {
+    /// The computer, as the person knows it (`views::display_name`).
+    pub computer: String,
+    pub why: String,
 }

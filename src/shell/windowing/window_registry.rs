@@ -109,89 +109,84 @@ pub fn standard_window_type_meta() -> Vec<(&'static str, WindowScope)> {
 /// appears here exactly once.
 pub fn window_groups() -> Vec<(WindowCategory, Vec<&'static str>)> {
     use WindowCategory::*;
+    // ⭐ **Four groups, the operator's (12-21): Apps & Content · Peer Management ·
+    // System · Developer.** *Advanced* is gone — *"a confusing term … what does
+    // that mean?"* — its windows went to System (the traditional ones) and to
+    // Peer Management (the peers a browser runs, their keys).
     vec![
         (
             AppsContent,
-            // "Programs" is the identity key; the label reads "Entity Native
-            // Apps". It is a WINDOW beside Apps, not a group of its own — it
-            // briefly had its own heading and that overstated it: one row under
-            // its own banner reads as a whole area of the product, when what it
-            // is is a second launcher. Keeping it here, directly after Apps,
-            // says "another thing you can run" without the promotion.
-            // "Feed" sits between Chat and Site Browser because that is what it
-            // is between: Chat is people you are talking to, Site Browser is
-            // things you went looking for, and a feed is somebody you decided to
-            // keep reading. It is `WindowScope::Peer` — a follow list is a
-            // property of the peer whose tree holds it.
             vec![
+                // ⭐ The File Manager first (operator 12-21): *"the central hub of
+                // apps and sharing and peers and sync … more of an apps and
+                // content primary view"*. My files, then peers' files beside it
+                // (DESIGN-2026-09-14-b — one home per file operation).
+                "Files",
+                "File Transfer",
                 "Apps",
+                // "Programs" is the identity key; the label reads "Entity Native
+                // Apps" — a second launcher, directly after Apps.
                 "Programs",
+                // "Feed" sits between Chat and Site Browser because that is what it
+                // is between: people you talk to, things you went looking for, and
+                // somebody you decided to keep reading.
                 "Chat",
                 "Feed",
                 "Site Browser",
                 "Site Creator",
-                // ⭐ A repository is a kind beside sites and the feed (operator 12-13 (c), `B-374`):
-                // any peer's, read live, mostly a reader.
-                "Repositories",
-                // ⭐ What a host built from them, every run with its settings (`B-381`).
-                "Builds",
+                // ⭐ How you find what is out there (operator 12-21: it is how you
+                // find what is out there, a standard place and not a developer tool).
+                "Registry Browser",
                 // Knowledge Base left the menu 2026-12-02 (`B-256`); still
                 // registered — see the tests' `RETIRED_WINDOW_TYPES`.
             ],
         ),
         (
+            Peers,
+            // ⭐ **One window per question** (`DESIGN-2026-12-21-a` §1): what do I
+            // have (Peer Network — "System Overview" is the identity key), how do I
+            // connect something new (Connections), who may do what (Permissions —
+            // "Sharing"). Then the peers this app runs itself
+            // (Internal Peers), with their keys. Terminal went to Developer (12-21 (i)).
+            vec![
+                "System Overview",
+                "Peer Connections",
+                "Sharing",
+                // "Peers" is the identity key; the label reads "Internal Peers" —
+                // the peers this app runs itself (operator 12-21 (i)).
+                "Peers",
+                "Key Manager",
+            ],
+        ),
+        (
             System,
-            // ⭐ **One window per question a person asks** (`DESIGN-2026-12-13-k`
-            // §4): is the native peer running and what does it offer (System
-            // Overview, titled *Native peer*) · which peers do I know (Connections)
-            // · who holds what (Sharing) · my files and theirs · my settings.
-            // Fifteen windows sat here until 12-13 and the operator called the
-            // result *"out of control"*; the rest are under Advanced.
             vec![
                 // ⭐ The User Guide (`B-391`): its own button on the top bar is the way in; listed here too, so the
                 // menu holds every window a person can open.
                 "User Guide", // i18n-ignore — identity key
-                "System Overview",
-                // ⭐ A shell on the native peer (`B-375`), beside the window that turns it on.
-                "Terminal",
-                "Peer Connections",
-                // ⭐ **Sharing beside Connections**: *who holds what* is asked
-                // about the peers the list above shows. It is
-                // `WindowScope::Peer` — a share is published by the peer whose
-                // tree holds it.
-                "Sharing",
-                // Files beside File Transfer: my files, then peers' files
-                // (DESIGN-2026-09-14-b — one home per file operation).
-                "Files",
-                "File Transfer",
                 "Settings",
-            ],
-        ),
-        (
-            Advanced,
-            vec![
-                "System Monitor",
-                "Storage",
-                "Access Log",
-                "Key Manager",
-                // **Moved out of Apps & Content, 2026-08-21, operator's call**,
-                // then out of System with the rest of this group (12-13 (k)):
-                // "Registry Browser" is protocol vocabulary, plumbing until
-                // naming has a surface a non-implementer would go looking for.
-                "Registry Browser",
-                // The peer list (create, start, stop, delete local peers), and
-                // since 12-13 (k) the only home of the system peers' identities.
-                "Peers",
-                "Keybinds",
                 "Notifications",
                 "Theme Editor",
+                "Keybinds",
+                "Storage",
+                // The task monitor (`DESIGN-2026-12-21-a` §0b).
+                "System Monitor",
+                "Access Log",
             ],
         ),
         (
             Developer,
             vec![
-                "Entity Tree",
+                // ⭐ Repositories and Builds moved from Apps & Content (operator
+                // 12-21: *"their average user … may not want to dig into that"*).
+                // A repository is still a kind beside sites and the feed (`B-374`).
+                "Repositories",
+                "Builds",
+                // ⭐ A shell on a native peer (`B-375`), beside what it builds
+                // (operator 12-21 (i): *"terminal should be in developer"*).
+                "Terminal",
                 "Shell",
+                "Entity Tree",
                 "Execute Console",
                 "Query Console",
                 "Event Log",

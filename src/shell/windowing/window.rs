@@ -447,36 +447,39 @@ pub trait WindowView {
 /// User-facing menu grouping for a window type. **Orthogonal to
 /// [`WindowScope`]**: scope decides which *peer* a window binds to (an internal
 /// concern), category decides which *menu group* it appears under (what the user
-/// sees). A category can mix scopes — e.g. `System` holds both the system-scoped
-/// Settings and the peer-scoped Peer Connections.
+/// sees). A category can mix scopes — e.g. `Developer` holds both the system-scoped
+/// Builds and the peer-scoped Shell.
 ///
 /// The roster→category mapping lives in one place ([`crate::shell::windowing::window_registry`]),
 /// so re-sorting groups is a single-file edit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WindowCategory {
     /// Everyday surfaces — what people actually open the app for. Expanded on
-    /// first paint. Apps, Entity Native Apps, Chat, Site Browser, Site Creator,
-    /// Knowledge Base.
+    /// first paint. The File Manager first (the operator, 12-21: *"the central
+    /// hub of apps and sharing and peers and sync"*), then Apps, Chat, Feed and
+    /// the site tools.
     AppsContent,
-    /// The "control panel" — the native peer, connections, sharing, files,
-    /// settings: one window per question a person asks (`DESIGN-2026-12-13-k`
-    /// §4). User-facing but occasional; collapsed by default.
+    /// ⭐ **Peer Management** (the operator, 12-21): the peers a person has, how
+    /// they connect and who may do what — My Peers (*"the main window"*),
+    /// Connections, Permissions, and the windows that act on one peer. Expanded
+    /// on first paint beside Apps & Content.
+    Peers,
+    /// Traditional system things: the Guide, settings, notifications, keys and
+    /// themes, and what this app is doing (storage, the task monitor, the access
+    /// log). Took in the former *Advanced* group, 12-21 — the operator: *"a
+    /// confusing term … what does that mean?"* Collapsed by default.
     System,
-    /// What a person opens when something needs looking into or tuning — the
-    /// monitor, storage, the access log, keys, the registry, the peer list,
-    /// keybinds and themes. Was half of a 15-window System group the operator
-    /// called *"out of control"* (12-13). Collapsed by default.
-    Advanced,
-    /// Power/inspection tools (consoles, shell, taps, raw tree). Collapsed by
-    /// default; not hidden — developers can find them.
+    /// Power/inspection tools (repositories, builds, consoles,
+    /// shell, taps, raw tree). Collapsed by default; not hidden — developers
+    /// can find them.
     Developer,
 }
 
 impl WindowCategory {
-    /// Whether this group's disclosure starts open. Only the everyday group is
-    /// expanded on first paint, so a fresh user lands on Apps / Sites.
+    /// Whether this group's disclosure starts open: the everyday group and the
+    /// peers, so a fresh user lands on what they came for and on My Peers.
     pub fn open_by_default(self) -> bool {
-        matches!(self, WindowCategory::AppsContent)
+        matches!(self, WindowCategory::AppsContent | WindowCategory::Peers)
     }
 
     /// Stable key used to persist this group's open/closed toggle across rebuilds.
@@ -485,8 +488,8 @@ impl WindowCategory {
     pub fn key(self) -> &'static str {
         match self {
             WindowCategory::AppsContent => "apps",
+            WindowCategory::Peers => "peers",
             WindowCategory::System => "system",
-            WindowCategory::Advanced => "advanced",
             WindowCategory::Developer => "developer",
         }
     }
@@ -506,8 +509,8 @@ impl WindowCategory {
     pub fn all() -> [WindowCategory; 4] {
         [
             WindowCategory::AppsContent,
+            WindowCategory::Peers,
             WindowCategory::System,
-            WindowCategory::Advanced,
             WindowCategory::Developer,
         ]
     }

@@ -277,18 +277,31 @@ impl ChatModel {
         // "Bound" = a real conversation (a content-hash id), not the default
         // single-peer scratch. Only then do we hide the start-a-chat picker.
         let bound = self.conversation_id != DEFAULT_CONVERSATION;
-        let startable = if bound {
-            Vec::new()
-        } else {
-            crate::adapters::connectivity::connections::read_connections(peers)
-                .into_iter()
-                .filter(|c| can_participate_in_chat(peers, &c.remote_pid))
-                .map(|c| StartablePeer {
-                    name: crate::shell::views::display_name(peers, &c.remote_pid),
-                    peer_id: c.remote_pid,
-                })
-                .collect()
-        };
+        // ⭐ The people down the side, bound or not (12-21 (o)): picking one switches to the 1:1 with
+        // them. Listed only while bound to the picker, the window forced a *leave* between two chats.
+        let startable = crate::adapters::connectivity::connections::read_connections(peers)
+            .into_iter()
+            .filter(|c| can_participate_in_chat(peers, &c.remote_pid))
+            .map(|c| StartablePeer {
+                name: crate::shell::views::display_name(peers, &c.remote_pid),
+                conversation_id: wellknown_one_to_one_id(me, &c.remote_pid),
+                peer_id: c.remote_pid,
+            })
+            .collect::<Vec<StartablePeer>>();
+        // The 1:1 open is in the list even when that person is not connected now (a pasted id, a
+        // conversation restored), so the side always marks where the person is.
+        let mut startable = startable;
+        if bound && !self.room && !self.is_lobby() {
+            for other in self.participants.iter().filter(|p| p.as_str() != me) {
+                if !startable.iter().any(|s| &s.peer_id == other) {
+                    startable.push(StartablePeer {
+                        name: crate::shell::views::display_name(peers, other),
+                        conversation_id: self.conversation_id.clone(),
+                        peer_id: other.clone(),
+                    });
+                }
+            }
+        }
         // Reachability of everyone *else* in the conversation. Unbound means the
         // self-conversation, whose only participant is us — so this stays empty
         // and the header paints no chip.
@@ -359,11 +372,9 @@ impl ChatModel {
                 crate::domain::share::conversation::taken_back(&peers.folder_peer(me), &self.conversation_id, other)
             });
 
-        // The rooms this peer holds, for the picker (`B-415`); nothing to list once bound. The lobby room
+        // The rooms this peer holds, down the side (`B-415`), bound or not (12-21 (o)). The lobby room
         // first, once joined (the app joins it by default, `shell::app::lobby_room`).
-        let rooms = if bound {
-            Vec::new()
-        } else {
+        let rooms = {
             let port = peers.folder_peer(me);
             let lobby_id = entity_sdk_chat::lobby::lobby_room_id();
             entity_sdk_chat::lobby::joined(&port, me, &lobby_id)
@@ -393,6 +404,7 @@ impl ChatModel {
             local_peer: me.to_string(),
             conversation_id: self.conversation_id.clone(),
             messages,
+            earlier: 0,
             bound,
             startable,
             reachability,

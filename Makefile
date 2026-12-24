@@ -462,6 +462,7 @@ help:
 	@echo
 	@echo "  wasm / wasm-release / serve / build-serve / e2e-worker"
 	@echo "    e2e-worker  WEBDRIVER=<your grid> (required); T=<test> UNTIL=<phase> SKIP_BUILD=1 narrow; E2E_DISPLAY=1 runs the Tauri leg"
+	@echo "    e2e-terminal  a real Chrome page types into a shell on a rig B; LINK_MS=<ms each way> a slow link (B-426)"
 	@echo "    e2e-phases  list what T= and UNTIL= accept"
 	@echo "    e2e-webrtc  two-browser §6.5 WebRTC S5 gate (host podman; BUILD=1 rebuilds dist/)"
 	@echo "    e2e-webrtc-nat  NEGATIVE control: isolated networks, media must NOT cross (the ICE gap)"
@@ -476,7 +477,7 @@ help:
 	@echo "                         REPOS=\"<dir> …\": B versions each as a repository at start"
 	@echo "    appimage             portable self-contained AppImage (single bundle)"
 	@echo "    node                 B with no window: the native peer as one binary, app embedded (B-398)"
-	@echo "    domain-build DOMAIN_DATA=<dir> CODE_ORIGIN=<https://…> CODE_PEER=<id> REPO=<id> [VERSION=<hex>]"
+	@echo "    domain-build DOMAIN_DATA=<dir> CODE_ORIGIN=<https://…> CODE_PEER=<id> REPO=<id> [VERSION=<hex>] [SCRATCH=<dir>]"
 	@echo "                         a domain's peer builds the code host's PUBLISHED version, headless, and exits (B-407)"
 	@echo "  dist (ADR-0023 Mode 1 — the shippable artifacts):"
 	@echo "    dist        installers for THIS host → artifacts/  (linux: deb+rpm+AppImage)"
@@ -869,8 +870,9 @@ test: image
 #   make test-one BIN=published_root_walk T=unwalkable
 #   make test-one PKG=entity-browser-backend BIN=b_keeps_a_folder   # a member's
 #   make test-one ... RELEASE=1                                     # --release (a measurement)
+#   make test-one ... LINK_MS=115                                    # a slow link, ms each way (terminal_echo_latency)
 test-one: image
-	$(call RUN,cargo test $(if $(RELEASE),--release,) $(if $(PKG),-p $(PKG),) $(if $(BIN),--test $(BIN),) -- --nocapture --test-threads=1 $(T))
+	$(call RUN,cargo test $(if $(RELEASE),--release,) $(if $(PKG),-p $(PKG),) $(if $(BIN),--test $(BIN),) -- --nocapture --test-threads=1 $(T),$(if $(LINK_MS),-e LINK_MS=$(LINK_MS),))
 
 # B-146 §2 — the dataset census DERIVED from entity-apps' own dist/index.json:
 # every x-assets value of every declaring app must have a §2.3 dataset spelling
@@ -2302,6 +2304,35 @@ define require_fresh_dist
 	@./tools/dist-pair-check.sh $(DIST) --strict
 endef
 
+# ⭐ **A real browser page types into a shell on B, and the page says how its echo came back**
+# (`B-426`, 12-21 (g)). Headless Chrome boots dist/, dials a B of the rig's own (a test binary, the
+# terminal on), is given full access, opens the Terminal and types; the driver reports the window's
+# *Keys echo in N ms* line and the page's terminal log. `LINK_MS=<n>`: B behind a slow link, `n` ms
+# each way. Exit 0 pushed · 1 read back or failed · 2 inconclusive. Ports: Selenium 4471, dist 8491.
+# Every part is a named container removed by name, and B's half ends itself on the driver's `done`.
+#   make e2e-terminal                 # loopback
+#   make e2e-terminal LINK_MS=115     # a phone's 230 ms round trip
+RIG_DIR := target/terminal-rig
+e2e-terminal:
+ifneq ($(strip $(BUILD)),)
+	@$(MAKE) wasm
+endif
+	$(call require_fresh_dist,e2e-terminal)
+	@podman rm -f ebr-term-chrome ebr-term-serve >/dev/null 2>&1 || true
+	@rm -rf $(RIG_DIR) && mkdir -p $(RIG_DIR)
+	@podman run -d --rm --name ebr-term-chrome --shm-size=2g -p 4471:4444 docker.io/selenium/standalone-chrome:latest >/dev/null
+	@podman run -d --rm --name ebr-term-serve $(PODMAN_LABEL_OPT) --network host -v $(PARENT):$(CONTAINER_SRC_ROOT) -w $(CONTAINER_SRC_ROOT)/$(notdir $(CURDIR)) $(IMAGE) python3 tools/cors-serve.py $(DIST) 8491 >/dev/null
+	@rc=0; $(MAKE) --no-print-directory _e2e-terminal-b >$(RIG_DIR)/b.log 2>&1 & \
+	 RIG_DIR=$(RIG_DIR) RIG_SE=http://localhost:4471 python3 -u tools/e2e/terminal-rig/drive.py >$(RIG_DIR)/drive.log 2>&1 || rc=$$?; \
+	 cat $(RIG_DIR)/drive.log; \
+	 touch $(RIG_DIR)/done; wait; \
+	 podman rm -f ebr-term-chrome ebr-term-serve >/dev/null 2>&1; \
+	 echo "--- B's half: $(RIG_DIR)/b.log"; grep -E '^\[rig\]|panicked|test result' $(RIG_DIR)/b.log; \
+	 if [ $$rc -eq 0 ]; then echo ">>> e2e-terminal: PUSHED"; elif [ $$rc -eq 2 ]; then echo ">>> e2e-terminal: INCONCLUSIVE (rc=2)"; else echo ">>> e2e-terminal: READ BACK or FAILED (rc=$$rc)"; fi; exit $$rc
+# B's half of `e2e-terminal`, in the image like every cargo run; started by it, never by hand.
+_e2e-terminal-b: image
+	$(call RUN,cargo test -p entity-browser-backend --test a_browser_types_into_b -- --ignored --nocapture,--network host -e RIG_DIR=$(CONTAINER_SRC_ROOT)/$(notdir $(CURDIR))/$(RIG_DIR) $(if $(LINK_MS),-e LINK_MS=$(LINK_MS),))
+
 # Requires dist/ (build once with `make wasm`); `BUILD=1` rebuilds it here.
 e2e-webrtc:
 	@command -v podman >/dev/null 2>&1 || { echo ">>> e2e-webrtc SKIPPED: podman not found on host (this gate manages containers directly)"; exit 0; }
@@ -3146,6 +3177,8 @@ node: wasm-release
 # `ENTITY_DATA_DIR` its `publish` runs with): its key `publish/keypair` is LOADED, never made, and its one
 # store is `publish/repos/{peer}/`. Nothing listens. Exit 0 the build ended · 1 failed or refused · 2 bad
 # words. `OUT_FILES=<dir>`: each output as a plain file there, with its `.sha256` (BR-18d-3).
+# `SCRATCH=<dir>`: the build's runs and image contexts; default `${XDG_CACHE_HOME:-~/.cache}/entity-publish/<domain>/`,
+# and never inside `DOMAIN_DATA` (meta `-21-h` MB-18a-3).
 # ⚠ Runs the binary ON THE HOST, as `host-run` does, because the build's steps are the host's
 # rootless podman (`memory/containers-and-the-host`); built in the image like every binary here.
 #   make domain-build DOMAIN_DATA=~/.config/entity-publish/theentitysystem.org \
@@ -3153,7 +3186,7 @@ node: wasm-release
 domain-build: image
 	@test -n "$(DOMAIN_DATA)" -a -n "$(CODE_ORIGIN)" -a -n "$(CODE_PEER)" -a -n "$(REPO)" || { echo "domain-build: DOMAIN_DATA, CODE_ORIGIN, CODE_PEER and REPO are required (make help)" >&2; exit 2; }
 	$(call RUN,cargo build -p entity-browser-node)
-	$(CARGO_TARGET)/debug/entity-browser-node build --data=$(DOMAIN_DATA) --origin=$(CODE_ORIGIN) --author=$(CODE_PEER) --repo=$(REPO) $(if $(VERSION),--version=$(VERSION),) $(if $(OUT_FILES),--out=$(OUT_FILES),)
+	$(CARGO_TARGET)/debug/entity-browser-node build --data=$(DOMAIN_DATA) --origin=$(CODE_ORIGIN) --author=$(CODE_PEER) --repo=$(REPO) $(if $(VERSION),--version=$(VERSION),) $(if $(OUT_FILES),--out=$(OUT_FILES),) $(if $(SCRATCH),--scratch=$(SCRATCH),)
 
 # Build a portable **AppImage** — a single self-contained file bundling the
 # binary + webkit2gtk + every runtime lib (Tauri's bundler). This is the
@@ -3326,7 +3359,7 @@ REPOS_STAGED_FLAG  = $(foreach r,$(PUBLISH_REPOS),--repo=$(if $(findstring =,$(r
 #   PUBLISH_LIVE_FLAG  `--live=$(LIVE)` only when LIVE is set; site-serve always passes
 #                   it, because an EMPTY --live= is its relative "open in live" banner
 PUBLISH_LIVE_FLAG = $(if $(LIVE),--live=$(LIVE),)
-PUBLISH_FLAGS = $(if $(PLAN),--plan,) $(if $(VERIFY),--verify,) $(SITE_ARM_FLAG) $(APPS_STAGED_FLAG) $(FEED_STAGED_FLAG) $(GATHER_STAGED_FLAG) $(REPOS_STAGED_FLAG) $(if $(PREFIX),--prefix=$(PREFIX),) $(PUBLISH_LIVE_FLAG) $(if $(HTML_ONLY),--html-only,) $(if $(filter-out 0,$(DEPLOY_CONFIG)),--deployment-config,) $(if $(REGISTRY_PIN),--registry-pin=$(REGISTRY_PIN),) $(REGISTER_ORIGIN_FLAGS) $(REGISTER_APPS_ORIGIN_FLAGS) $(SUPERSEDE_FLAGS) $(if $(ALLOW_OUT_OF_SET_LINKS),--allow-out-of-set-links,) $(if $(SURFACE),--surface=$(SURFACE),) $(if $(WINDOW_TYPE),--window-type=$(WINDOW_TYPE),) $(if $(WINDOW_TARGET),--window-target=$(WINDOW_TARGET),) $(if $(LOCKED),--locked,) $(if $(CONFIG_SITE),--config-site=$(CONFIG_SITE),) $(if $(SET_HOME),--set-home,) $(if $(IDENTITY_SEED),--identity-seed=$(IDENTITY_SEED),) $(if $(DEMO_IDENTITY),--demo-identity,) $(if $(PUBLISHED_AT),--published-at=$(PUBLISHED_AT),)
+PUBLISH_FLAGS = $(if $(PLAN),--plan,) $(if $(VERIFY),--verify,) $(SITE_ARM_FLAG) $(APPS_STAGED_FLAG) $(FEED_STAGED_FLAG) $(GATHER_STAGED_FLAG) $(REPOS_STAGED_FLAG) $(if $(PREFIX),--prefix=$(PREFIX),) $(PUBLISH_LIVE_FLAG) $(if $(HTML_ONLY),--html-only,) $(if $(filter-out 0,$(DEPLOY_CONFIG)),--deployment-config,) $(if $(REGISTRY_PIN),--registry-pin=$(REGISTRY_PIN),) $(REGISTER_ORIGIN_FLAGS) $(REGISTER_APPS_ORIGIN_FLAGS) $(SUPERSEDE_FLAGS) $(if $(ALLOW_OUT_OF_SET_LINKS),--allow-out-of-set-links,) $(if $(SURFACE),--surface=$(SURFACE),) $(if $(APP_THEME),--app-theme=$(APP_THEME),) $(if $(WINDOW_TYPE),--window-type=$(WINDOW_TYPE),) $(if $(WINDOW_TARGET),--window-target=$(WINDOW_TARGET),) $(if $(LOCKED),--locked,) $(if $(CONFIG_SITE),--config-site=$(CONFIG_SITE),) $(if $(SET_HOME),--set-home,) $(if $(IDENTITY_SEED),--identity-seed=$(IDENTITY_SEED),) $(if $(DEMO_IDENTITY),--demo-identity,) $(if $(PUBLISHED_AT),--published-at=$(PUBLISHED_AT),)
 # SUPERSEDE="OLD=NEW OLD2=NEW2" → --supersede=… each (it had no make knob at all).
 SUPERSEDE_FLAGS = $(foreach x,$(SUPERSEDE),--supersede=$(x))
 _tauri-bundle: DEPLOY_CONFIG := 1
@@ -3594,7 +3627,11 @@ pair-check:
 #                   looking at; refused unless SURFACE=window, and refused when
 #                   the address routes to a different viewer),
 #                   LOCKED=1 (kiosk,
-#                   SURFACE=site only), CONFIG_SITE=<id> (default demo). Origin =
+#                   SURFACE=site only), CONFIG_SITE=<id> (default demo),
+#                   APP_THEME=<name> (the domain's default app theme, `app_theme`:
+#                   a name from the Appearance theme list; a visitor's own choice
+#                   wins; unset keeps the domain's; an unknown name fails the
+#                   publish — meta -21-p, BR-21o-2). Origin =
 #                   LIVE if set, else same-origin. chrome = the workspace;
 #                   window = maximized window (default a Site Browser), escapable;
 #                   site = full-viewport overlay (add LOCKED=1 for a kiosk).
@@ -3650,6 +3687,7 @@ APPS_DIST ?=
 # window type). LOCKED=1 makes a SURFACE=site overlay a kiosk. Ignored without a
 # config; the publish binary supplies the defaults when these are empty.
 SURFACE ?=
+APP_THEME ?=
 WINDOW_TYPE ?=
 LOCKED ?=
 OUT ?= dist/static-demo

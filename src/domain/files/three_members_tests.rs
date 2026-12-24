@@ -119,7 +119,7 @@ async fn three_members(first_files: &[(&str, &[u8])]) -> ([Member; 3], String) {
             from.pid
         );
     }
-    assert_one_folder(&members, &id, "after the joins");
+    assert_one_folder(&members, &id, "after the joins", &[]);
     (members, id)
 }
 
@@ -136,7 +136,6 @@ async fn ring(members: &[Member; 3], id: &str) -> Vec<String> {
     for (at, from, name) in [(a, c, "A<-C"), (b, a, "B<-A"), (c, b, "C<-B")] {
         let o = pull(at, from, id).await;
         assert!(!matches!(o, PullOutcome::Refused(_) | PullOutcome::RemoteEmpty), "{name} did not run: {o:?}");
-        assert!(o.conflicts().is_empty(), "{name} reported a conflict, and the default rule never holds one: {o:?}");
         out.push(format!("{name}: {o:?}"));
     }
     out
@@ -172,19 +171,19 @@ fn files(m: &Member, id: &str) -> Vec<(String, String)> {
     listing.files.iter().map(|f| (f.rel.clone(), f.record.content.to_hex())).collect()
 }
 
-/// The conflict entities at a member: `system/revision/{H}/conflicts/`
-/// (`EXTENSION-REVISION` §2.2).
+/// The open conflicts at a member: the records at the folder's `.conflicts/` (REVISION 4.0 §2.2).
 fn conflict_entities(m: &Member, id: &str) -> Vec<String> {
-    let ph = entity_revision::prefix_hash(&folder_prefix(&m.pid, id));
-    m.peers.tree_listing(&m.pid, &format!("/{}/system/revision/{ph}/conflicts/", m.pid)).into_iter().map(|e| e.path).collect()
+    let prefix = crate::domain::files::folder_sync::conflicts_prefix(&m.pid, id);
+    let keys = m.peers.tree_listing(&m.pid, &prefix).into_iter().filter_map(|e| e.path.strip_prefix(&prefix).map(str::to_string));
+    keys.filter(|k| !k.is_empty() && !crate::domain::files::folder_sync::is_record(k)).collect()
 }
 
-/// Every member holds the same records, and no conflict entity anywhere.
-fn assert_one_folder(members: &[Member; 3], id: &str, when: &str) {
+/// Every member holds the same records and shows the same open conflicts (FILES A20-2).
+fn assert_one_folder(members: &[Member; 3], id: &str, when: &str, open: &[&str]) {
     let first = files(&members[0], id);
     for m in members {
         assert_eq!(files(m, id), first, "{when}: {} holds a different folder from {}", m.pid, members[0].pid);
-        assert_eq!(conflict_entities(m, id), Vec::<String>::new(), "{when}: a conflict entity at {}", m.pid);
+        assert_eq!(conflict_entities(m, id), open, "{when}: the open conflicts at {}", m.pid);
     }
 }
 
@@ -199,7 +198,7 @@ async fn files_three_members_three_edits_apart_converge_on_one_head() {
 
     converge(&members, &id).await;
 
-    assert_one_folder(&members, &id, "after the ring");
+    assert_one_folder(&members, &id, "after the ring", &[]);
     let rels: Vec<String> = files(&members[0], &id).into_iter().map(|(rel, _)| rel).collect();
     assert_eq!(rels, ["from-a.txt", "from-b.txt", "from-c.txt", "notes.md"], "every member holds all three edits");
 }
@@ -221,7 +220,7 @@ async fn files_three_members_one_file_edited_at_two_keeps_both_on_every_member()
 
     converge(&members, &id).await;
 
-    assert_one_folder(&members, &id, "after the ring");
+    assert_one_folder(&members, &id, "after the ring", &["shared.txt"]); // A20-1: kept both, still open
     let kept = files(&members[0], &id);
     assert_eq!(kept.len(), 2, "one file at the path and one kept copy beside it: {kept:?}");
     assert!(kept.iter().any(|(rel, _)| rel == "shared.txt"), "the path itself is kept: {kept:?}");

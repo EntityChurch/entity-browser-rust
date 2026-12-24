@@ -23,7 +23,7 @@ installed as signed releases, and move files between them and the device. Connec
 peer, chat, and transfer files. Follow publishers and read their feeds, each post checked against
 its author's signature, and post to a feed of their own. Share a folder with a named person, or
 keep one folder in sync across devices, the same folder on each, so that edits on any of them
-reach the others. See every peer they have on one map (My Peers), and give or take back full
+reach the others. See every peer they have on one map (Peer Network), and give or take back full
 access from Permissions. Chat one to one, in closed groups, or in a lobby shared with everyone
 they connect to. Open a terminal on their own desktop computer, browse and build repositories
 there, and find any command from a palette (Alt+K) or the User Guide. Arrange
@@ -57,7 +57,7 @@ the `e2e` feature), so a green `make test` says nothing about that file. `make l
 
 ## What changed since the last snapshot
 
-In 0.12.0: My Peers draws every peer you have as a map you click, and Connections is only for
+In 0.12.0: Peer Network draws every peer you have as a map you click, and Connections is only for
 connecting. Notifications collect under a bell. A command palette and a User Guide reach every
 command. Chat gained closed groups and a shared, signed lobby, and no longer polls. The desktop
 gained a terminal, repositories and builds, and runs without a window as `entity-browser-node`.
@@ -77,7 +77,7 @@ profile is stored in one IndexedDB database, which is a one-way conversion.
 
 - **Whether a 0.11.0 peer can still chat and exchange files with 0.12.0 has not been tested.**
   Upgrade both sides.
-- **My Peers can say a Windows desktop offers a terminal.** It does not: on Windows the desktop
+- **Peer Network can say a Windows desktop offers a terminal.** It does not: on Windows the desktop
   runs programs but gives no terminal, and opening one is refused.
 - **A computer you manage but cannot reach still shows its settings as if they could be changed.**
 - **A peer on 0.10.0 cannot connect to this version at all**: the way two peers connect changed,

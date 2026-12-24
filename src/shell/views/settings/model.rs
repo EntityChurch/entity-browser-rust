@@ -824,12 +824,14 @@ impl SettingsModel {
         // Registry-driven: one option per registered theme — built-ins plus
         // user-defined (`theme_tokens::all_themes`). Adding a built-in is one
         // entry in THEMES; a user theme appears the moment it registers.
+        // The theme that draws, which is the domain's default while the person has chosen none (BR-21o-2).
+        let shown = crate::base::theme_tokens::shown_choice(&state.theme);
         let themes: Vec<ThemeOption> = crate::base::theme_tokens::all_themes()
             .into_iter()
             .map(|t| ThemeOption {
                 value: t.name,
                 label: t.label,
-                selected: state.theme == t.name,
+                selected: shown == t.name,
             })
             .collect();
 

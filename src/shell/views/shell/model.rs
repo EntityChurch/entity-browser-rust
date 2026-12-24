@@ -85,6 +85,10 @@ pub struct ShellState {
     /// Restored into `draft` on ArrowDown past the bottom (standard
     /// shell behavior). `None` outside an active walk.
     pub saved_draft: Option<String>,
+    /// Bumped on every scrollback change. **Session-only, never persisted** —
+    /// how a second face over the same session (the default session: the palette and its
+    /// Shell window) knows the other one printed something.
+    pub rev: u64,
 }
 
 /// Entity type of this window's persisted state. Window ids are reused across
@@ -106,6 +110,7 @@ impl ShellState {
             ))],
             draft: String::new(),
             saved_draft: None,
+            rev: 0,
         }
     }
 
@@ -213,6 +218,7 @@ impl ShellState {
     /// Append one scrollback entry, trimming the head if we'd exceed
     /// `SCROLLBACK_CAP`. Idempotent w.r.t. cap — never grows past it.
     pub fn push(&mut self, entry: ScrollbackEntry) {
+        self.rev += 1;
         self.scrollback.push(Arc::new(entry));
         let overflow = self.scrollback.len().saturating_sub(SCROLLBACK_CAP);
         if overflow > 0 {
@@ -598,13 +604,45 @@ pub struct ShellModel {
     /// A durable read is in flight and has not answered: `persist` holds
     /// (`B-193` risk 2, R1). Set when [`ShellModel::hydration_job`] builds one.
     pub(super) hydration_pending: Arc<AtomicBool>,
-    /// Does `cd` publish this shell's working directory as a window's selection? A Shell window's does; the
-    /// command palette's runner ([`ShellModel::for_palette`]) is no window, so it publishes nothing.
+    /// Does `cd` publish this shell's working directory as a window's selection? A Shell window's does;
+    /// the default session ([`ShellModel::zero`]) is no one window's, so it publishes nothing.
     pub(super) publishes_selection: bool,
 }
 
-/// The id the command palette's runner passes where a Shell passes its window's: no window has it.
-pub const PALETTE_RUNNER_ID: WindowId = WindowId::MAX;
+/// ⭐ **The default session's id** — the session the command palette runs in, where a Shell passes its window's id.
+/// No window has it: the Shell window showing the session ([`ShellModel::claim_zero`]) passes its own id for what is
+/// its own (a `tail`, a selection).
+pub const SHELL_ZERO_ID: WindowId = WindowId::MAX;
+
+thread_local! {
+    /// The one default session per page, by the peer it is on. The palette and the Shell window showing it hold
+    /// [`ShellModel::share`]s of it, so a line run in either is in both. Thread-local: one page, one main thread
+    /// (WASM); a native test thread gets its own.
+    static SHELL_ZERO: std::cell::RefCell<Option<ShellModel>> = const { std::cell::RefCell::new(None) };
+    /// The Shell window showing the default session, while one is open. At most one: a second Shell is its own.
+    static ZERO_HOLDER: std::cell::Cell<Option<WindowId>> = const { std::cell::Cell::new(None) };
+}
+
+/// The Shell window showing the default session, if one is open.
+pub fn zero_holder() -> Option<WindowId> {
+    ZERO_HOLDER.with(|h| h.get())
+}
+
+/// Test-only: hold the default session as if a Shell already showed it, so the next Shell made is one of its own —
+/// for a gate about a Shell's OWN kept state (`windows/{id}/state`).
+#[cfg(test)]
+pub fn hold_default_session(peers: &Peers) {
+    let _ = ShellModel::claim_zero(peers, WindowId::MAX - 1);
+}
+
+/// `window` closed: the default session is free for the next Shell opened.
+pub fn release_zero(window: WindowId) {
+    ZERO_HOLDER.with(|h| {
+        if h.get() == Some(window) {
+            h.set(None);
+        }
+    });
+}
 
 /// A running `meet` plus what this shell has already told the user about it, so
 /// the per-frame pump reports each peer once rather than on every poll.
@@ -631,11 +669,72 @@ impl ShellModel {
         }
     }
 
-    /// The command palette's runner (`MODEL-THE-TOOLSET-COMMANDS-FACES-AND-NOTICES` §4b): a line from the palette
-    /// runs through [`handle_submit`](Self::handle_submit) like a Shell line — the same registry, the same
-    /// dispatcher — but as no window: it publishes no selection, and nobody saves its state.
-    pub fn for_palette(peer_id: String) -> Self {
-        Self { publishes_selection: false, ..Self::new(PALETTE_RUNNER_ID, peer_id) }
+    /// ⭐ **The default session** (operator 12-21: *"a consistent shell … open in shell, it'll pull in whatever
+    /// you've been doing there … and also see your history"*; and, on a separate window for it: *"if a shell doesn't
+    /// exist, you make a shell"*). The session the command palette runs in
+    /// (`MODEL-THE-TOOLSET-COMMANDS-FACES-AND-NOTICES` §4b) — the same registry and dispatcher as any Shell — and
+    /// the one the first Shell window opened shows ([`claim_zero`](Self::claim_zero)). One per page on the primary peer, made on first use; every caller gets a
+    /// [`share`](Self::share) of it. Its history and directory are kept in the tree at
+    /// [`crate::app_paths::shell_zero_state_path`], so a reload keeps them; what it printed is this session's.
+    pub fn zero(peers: &Peers) -> Self {
+        let peer = peers.primary_peer_id().to_string();
+        SHELL_ZERO.with(|cell| {
+            let mut slot = cell.borrow_mut();
+            if let Some(m) = slot.as_ref().filter(|m| m.peer_id == peer) {
+                return m.share();
+            }
+            let mut model = Self { publishes_selection: false, ..Self::new(SHELL_ZERO_ID, peer) };
+            // The durable read (`hydrate_durable`) is its faces': the Shell window's own, and the palette's runner's.
+            model.initialize(peers);
+            let shared = model.share();
+            *slot = Some(model);
+            shared
+        })
+    }
+
+    /// The default session for Shell window `window` — `None` when another open window already shows it. Held until
+    /// [`release_zero`] (the window's drop).
+    pub fn claim_zero(peers: &Peers, window: WindowId) -> Option<Self> {
+        if ZERO_HOLDER.with(|h| h.get()).is_some_and(|w| w != window) {
+            return None;
+        }
+        ZERO_HOLDER.with(|h| h.set(Some(window)));
+        Some(Self::zero(peers))
+    }
+
+    /// Another handle on the same session: the state, the follow-ups, the tails and the meet are one. Only the default session
+    /// is shared ([`zero`](Self::zero)).
+    fn share(&self) -> Self {
+        Self {
+            window_id: self.window_id,
+            peer_id: self.peer_id.clone(),
+            inner: self.inner.clone(),
+            pending_out: self.pending_out.clone(),
+            tails: self.tails.clone(),
+            meet: self.meet.clone(),
+            hydrated: self.hydrated.clone(),
+            hydration_pending: self.hydration_pending.clone(),
+            publishes_selection: self.publishes_selection,
+        }
+    }
+
+    /// The peer this session runs on.
+    pub fn peer_id(&self) -> &str {
+        &self.peer_id
+    }
+
+    /// Changes whenever the scrollback does — how one face over a shared session sees the other's lines.
+    pub fn revision(&self) -> u64 {
+        self.inner.lock().unwrap().rev
+    }
+
+    /// Put `line` at the prompt, to be run or edited there (*Open in Shell* from a palette line that runs only in a
+    /// Shell). Counts as a change, so a window already showing the session redraws its prompt.
+    pub fn offer_line(&self, line: &str) {
+        let mut state = self.inner.lock().unwrap();
+        state.draft = line.to_string();
+        state.history_cursor = None;
+        state.rev += 1;
     }
 
     /// Drain queued follow-up actions. Called by `ShellWindow::render_dom`
@@ -646,6 +745,9 @@ impl ShellModel {
     }
 
     fn state_path(&self) -> String {
+        if self.window_id == SHELL_ZERO_ID {
+            return crate::app_paths::shell_zero_state_path(crate::app_paths::APP_ID, &self.peer_id);
+        }
         crate::app_paths::window_state_path(crate::app_paths::APP_ID, &self.peer_id, self.window_id)
     }
 
@@ -747,6 +849,13 @@ impl ShellModel {
                 job.await;
             });
         }
+    }
+
+    /// The durable read as a job, for a face that is no window — the palette — to hand to
+    /// `window_hydration::spawn_hydration`.
+    #[cfg(target_arch = "wasm32")]
+    pub fn durable_read(&self, peers: &Peers) -> Option<impl std::future::Future<Output = Hydration> + 'static> {
+        self.hydration_job(peers)
     }
 
     /// Build the hydration future, or `None` if there is nothing to do.
@@ -2351,6 +2460,7 @@ impl ShellModel {
     pub fn clear(&self) {
         let mut state = self.inner.lock().unwrap();
         state.scrollback.clear();
+        state.rev += 1;
     }
 
     /// Track in-progress input so a tree-driven rebuild restores it.
@@ -4924,6 +5034,7 @@ mod tests {
         // installs the state-path subscription, and `handle_action` is what
         // decides whether anything rebuilds. Reproducing that wiring by hand
         // here would let the gate pass while the window still failed.
+        hold_default_session(&peers); // a Shell of its own: its state is at its window's id
         let factory = crate::shell::views::shell::ShellWindow::window_type().create;
         let mut window = factory(1, &pid, &peers);
         tokio::time::sleep(std::time::Duration::from_millis(20)).await;

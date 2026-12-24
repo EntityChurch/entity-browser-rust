@@ -33,6 +33,11 @@ pub struct PaletteFace {
     ask: Element,
     list: Element,
     output: Element,
+    /// ⭐ *Open in Shell* (operator 12-21): under the output, shown once there is something to take there — a
+    /// line's output, or a line that runs only in a Shell. Shows the session the palette runs in, in a Shell.
+    to_shell: Element,
+    /// The line that runs only in a Shell, while the palette says so: *Open in Shell* puts it at the Shell's prompt.
+    offered: Rc<RefCell<Option<String>>>,
     /// `Some` while open; built fresh at each open, so the catalog is never stale.
     state: Rc<RefCell<Option<Palette>>>,
     inbox: Inbox<Action>,
@@ -132,8 +137,13 @@ impl PaletteFace {
         util::set_attr(&output, "data-field", "palette-output");
         util::append(&panel, &input);
         util::append(&panel, &ask);
+        let to_shell = components::button_el(&crate::i18n::t("palette.open_in_shell", &[]), components::ButtonKind::Small);
+        util::set_attr(&to_shell, "data-field", "palette-open-in-shell");
+        util::set_attr(&to_shell, "class", "cmd-palette-to-shell");
+        util::set_attr(&to_shell, "hidden", "");
         util::append(&panel, &list);
         util::append(&panel, &output);
+        util::append(&panel, &to_shell);
         util::append(&overlay, &panel);
         util::append(root, &overlay);
 
@@ -143,6 +153,8 @@ impl PaletteFace {
             ask,
             list: list.clone(),
             output,
+            to_shell: to_shell.clone(),
+            offered: Rc::new(RefCell::new(None)),
             state: Rc::new(RefCell::new(None)),
             inbox,
             repaint,
@@ -155,6 +167,11 @@ impl PaletteFace {
                 move |_| {
                     if let Some(p) = f.state.borrow_mut().as_mut() {
                         p.set_query(&f.input.value());
+                    }
+                    // A line offered for the Shell is the one the palette refused; typing moves on from it. What
+                    // the last run printed stays, and so does the button that takes it there.
+                    if f.offered.borrow_mut().take().is_some() && f.output.inner_html().is_empty() {
+                        f.set_to_shell(false);
                     }
                     f.render();
                 },
@@ -219,6 +236,21 @@ impl PaletteFace {
             );
         }
         {
+            let f = face.clone();
+            util::listen(
+                &to_shell,
+                "click",
+                move |_| {
+                    let line = f.offered.borrow_mut().take();
+                    tracing::info!(offered = line.is_some(), "palette: open in shell");
+                    f.close();
+                    f.inbox.push(Action::OpenInShell { line });
+                    (f.repaint)();
+                },
+                closures,
+            );
+        }
+        {
             // A click on the dimmed backdrop (not the box) closes it, as a dialog's does.
             let f = face.clone();
             let backdrop = overlay.clone();
@@ -255,6 +287,7 @@ impl PaletteFace {
         *self.state.borrow_mut() = Some(Palette::new(registry, &catalog()));
         self.input.set_value("");
         self.output.set_inner_html("");
+        self.set_to_shell(false);
         util::set_attr(&self.overlay, "data-open", "");
         self.render();
         util::focus_in_place(&self.input);
@@ -269,7 +302,18 @@ impl PaletteFace {
         *self.state.borrow_mut() = None;
         self.overlay.remove_attribute("data-open").ok();
         self.output.set_inner_html("");
+        self.set_to_shell(false);
         util::set_text(&self.ask, "");
+    }
+
+    /// Show or hide *Open in Shell*. Hidden, it forgets the offered line.
+    fn set_to_shell(&self, shown: bool) {
+        if shown {
+            self.to_shell.remove_attribute("hidden").ok();
+        } else {
+            util::set_attr(&self.to_shell, "hidden", "");
+            self.offered.borrow_mut().take();
+        }
     }
 
     /// The binding paths the palette's peer has installed, read when it opened. A palette closed (or re-opened)
@@ -293,6 +337,7 @@ impl PaletteFace {
         }
         self.output.set_inner_html(&crate::shell::dom::shell::scrollback_html(rows));
         util::schedule_scroll_to_bottom(&self.output);
+        self.set_to_shell(true);
     }
 
     fn enter(&self) {
@@ -310,7 +355,10 @@ impl PaletteFace {
             Outcome::Unavailable(line) => {
                 self.render();
                 util::set_attr(&self.ask, "data-class", "unavailable");
-                util::set_text(&self.ask, &crate::i18n::t("palette.unavailable", &[("line", &line)]));
+                let open = crate::i18n::t("palette.open_in_shell", &[]);
+                util::set_text(&self.ask, &crate::i18n::t("palette.unavailable", &[("line", &line), ("open", &open)]));
+                self.set_to_shell(true);
+                *self.offered.borrow_mut() = Some(line);
                 return;
             }
             Outcome::Ask | Outcome::Nothing => {}

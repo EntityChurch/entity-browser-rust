@@ -96,20 +96,14 @@ pub fn conflicts(peers: &crate::adapters::entity::peers::Peers, me: &str, folder
                 return None;
             }
             let entity = peers.get_entity(me, &entry.path)?;
-            // ⛔ The record's `local` is the MERGE's side — under the default
-            // deterministic order the lower version's, ours only half the time
-            // (`B-135` §4). The SDK names our side from `version_local`. We set
-            // no `merge_order` on a folder, so the default is the order it ran.
-            let record = entity_sdk::RevisionConflict::decode(&entity).ok()?;
-            let sides = record.caller_sides("deterministic");
-            Some(Conflict {
-                path,
-                ours: sides.mine,
-                theirs: sides.theirs,
-                prefix: person_files::folder_prefix(me, folder_id),
-                ours_version: record.version_local,
-                theirs_version: record.version_remote,
-            })
+            // REVISION 4.0 §2.2: the record names no caller's side; which writes
+            // are ours is noted when the sync went in (`conflict_sides_path`).
+            let record = entity_sdk::RevisionConflictRecord::from_entity(&entity).ok()?;
+            let mine = peers
+                .get_entity(me, &conflict_sides_path(me, folder_id, &path))
+                .map(|e| decode_conflict_sides(&e))
+                .unwrap_or_default();
+            Conflict::from_record(person_files::folder_prefix(me, folder_id), &record, &mine)
         })
         .collect();
     out.sort_by(|a, b| a.path.cmp(&b.path));
@@ -748,21 +742,15 @@ mod two_peer_tests {
         let sb = sync(&dispatch_b, &fb, &k_b, follower.renew_peer(&pid_b, &pid_a)).await;
         assert_eq!(sb.conflicts, ["notes.md"], "{:?}", sb.pull);
         let open = conflicts(&follower, &pid_b, &fb);
-        // ⭐ B-136 §3: while B's conflict is open, B's share says so and A's
-        // pull from B HOLDS — A keeps its own edit, and is told why.
+        // ⭐ FILES A20-2 (REVISION 4.0 §2.2): B's share says its conflict is open,
+        // and A's pull from B lands anyway — the conflict is a record in B's
+        // version, so A shows the same one. B-136 §3's hold is retired with 3.21's
+        // peer-local store: it kept a third member from ever showing the conflict.
         let back = crate::domain::share::read_own_shares(&follower, &pid_b).into_iter().find(|s| matches!(&s.target, crate::domain::share::ShareTarget::Prefix(p) if *p == person_files::folder_prefix(&pid_b, &made.id))).expect("B's share back");
         assert!(back.unsettled, "B has a conflict open and its share back does not say so");
-        let held = sync(&dispatch_a, &made.id, &k_a, owner.renew_peer(&pid_a, &pid_b)).await;
-        assert!(matches!(held.pull, PullOutcome::Held(_)), "A pulled B's unsettled head: {:?}", held.pull);
-        assert_eq!(bytes_here(&dispatch_a, &owner, &pid_a, &made.id, "notes.md").await.as_deref(), Some(b"v4 from A".as_slice()));
-        let st = Status::after(&held, None);
-        assert!(st.waiting && !st.current, "{st:?}");
-        // ⭐ B-136 §5: the person's escape. *Take theirs anyway* pulls past the
-        // mark once — A lands on B's merge — and the next plain sync holds again.
-        let taken = sync_member(&dispatch_a, &made.id, &k_a, owner.renew_peer(&pid_a, &pid_b), Hold::TakeAnyway).await;
-        assert!(taken.current(), "take-anyway did not pull B's head: {:?}", taken.pull);
-        let again = sync(&dispatch_a, &made.id, &k_a, owner.renew_peer(&pid_a, &pid_b)).await;
-        assert!(matches!(again.pull, PullOutcome::Held(_)), "take-anyway outlived its one sync: {:?}", again.pull);
+        let pulled = sync(&dispatch_a, &made.id, &k_a, owner.renew_peer(&pid_a, &pid_b)).await;
+        assert!(pulled.current(), "A's pull of B's conflicted head did not land: {:?}", pulled.pull);
+        assert_eq!(conflicts(&owner, &pid_a, &made.id).iter().map(|c| c.path.as_str()).collect::<Vec<_>>(), ["notes.md"], "A does not show B's conflict");
         let copy = resolve(&dispatch_b, &fb, std::slice::from_ref(&k_b), &open[0], Side::Both, "conflict copy").await.expect("keep both");
         let back = crate::domain::share::read_own_shares(&follower, &pid_b).into_iter().find(|s| matches!(&s.target, crate::domain::share::ShareTarget::Prefix(p) if *p == person_files::folder_prefix(&pid_b, &made.id))).expect("B's share back");
         assert!(!back.unsettled, "B settled and its share back still says unsettled");
@@ -1428,7 +1416,8 @@ mod two_peer_tests {
         person_files::place_bytes(&dispatch_b, &fb, "notes.md", b"B's edit", None, None, bound_b.as_ref()).await.expect("B edits");
 
         let sb = sync(&dispatch_b, &fb, &k_b, follower.renew_peer(&pid_b, &pid_a)).await;
-        assert!(sb.conflicts.is_empty(), "keep-both still raised a conflict: {sb:?}");
+        // FILES A20-1: keep-both leaves the conflict open, the other edit beside it.
+        assert_eq!(sb.conflicts, ["notes.md"], "keep-both did not leave notes.md open: {sb:?}");
         assert!(sb.kept(), "{sb:?}");
         let names_b = names(&follower, &pid_b, &fb);
         let copy = names_b.iter().find(|n| person_files::keep_both_original(n).as_deref() == Some("notes.md")).cloned();
@@ -1442,9 +1431,10 @@ mod two_peer_tests {
         got.sort();
         assert_eq!(got, vec![b"A's edit".to_vec(), b"B's edit".to_vec()], "the two copies are not the two edits");
 
-        // ── The follow-back brings both to A, and it settles.
+        // ── The follow-back brings both to A, and it settles: one open conflict, shown at both.
         let sa = sync(&dispatch_a, &made.id, &k_a, owner.renew_peer(&pid_a, &pid_b)).await;
-        assert!(sa.conflicts.is_empty() && sa.kept(), "{sa:?}");
+        assert!(sa.kept(), "{sa:?}");
+        assert_eq!(conflicts(&owner, &pid_a, &made.id).len(), 1, "A does not show the conflict");
         assert_eq!(names(&owner, &pid_a, &made.id), names_b, "A and B do not list the same files");
         let mut settled = false;
         for _ in 0..3 {
@@ -1473,6 +1463,7 @@ mod two_peer_tests {
         assert!(sa.conflicts.is_empty() && sa.kept(), "{sa:?}");
         assert_eq!(names(&owner, &pid_a, &made.id), ["notes.md"], "the choice did not reach A");
         assert_eq!(bytes_here(&dispatch_a, &owner, &pid_a, &made.id, "notes.md").await, Some(copy_bytes));
+        assert!(conflicts(&owner, &pid_a, &made.id).is_empty() && conflicts(&follower, &pid_b, &fb).is_empty(), "deleting the copy did not close the conflict at both");
     }
 
     /// ⭐⭐ **`FILES-KEEP-BOTH` on DRAFT 6's DEFAULT** (arch `ROUTING-2026-11-13-h-…`
@@ -1528,10 +1519,12 @@ mod two_peer_tests {
         person_files::place_bytes(&dispatch_b, &fb, "notes.md", b"B's edit", None, None, bound_b.as_ref()).await.expect("B edits");
 
         let sb = sync(&dispatch_b, &fb, &k_b, follower.renew_peer(&pid_b, &pid_a)).await;
-        assert!(sb.conflicts.is_empty() && sb.kept(), "the default rule raised a conflict: {sb:?}");
+        // FILES A20-1: the default rule keeps both and leaves the conflict open.
+        assert!(sb.conflicts == ["notes.md"] && sb.kept(), "the default rule did not keep both, open: {sb:?}");
         let sa = sync(&dispatch_a, &made.id, &k_a, owner.renew_peer(&pid_a, &pid_b)).await;
-        assert!(sa.conflicts.is_empty() && sa.kept(), "{sa:?}");
-        assert!(conflicts(&follower, &pid_b, &fb).is_empty() && conflicts(&owner, &pid_a, &made.id).is_empty(), "a conflict entity is held");
+        assert!(sa.kept(), "{sa:?}");
+        assert_eq!(conflicts(&follower, &pid_b, &fb).into_iter().map(|c| c.path).collect::<Vec<_>>(), ["notes.md"], "B does not show the conflict");
+        assert_eq!(conflicts(&owner, &pid_a, &made.id).into_iter().map(|c| c.path).collect::<Vec<_>>(), ["notes.md"], "A does not show the conflict");
 
         let hashes = |peers: &Peers, me: &str, folder: &str| {
             let mut h: Vec<_> = person_files::read_folder(peers, me, folder).files.into_iter().map(|f| f.record.content).collect();
@@ -1557,9 +1550,11 @@ mod two_peer_tests {
         );
     }
 
-    /// ⭐⭐ **`FILES-RULE-TRAVELS`, as R-4 states it** (`B-362` R3, REVISION
-    /// DRAFT 2 §4.2): a rule one device changes decides nothing until a merge
-    /// BASE holds it, and then decides at both. The folder keeps both (the
+    /// ⭐⭐ **`FILES-RULE-TRAVELS`, as REVISION 4.0 states it** (§2.3a; FILES
+    /// A20-1: *going in reads it from its own state at `.merge-rule`*): a rule one
+    /// device changes is a write to `.merge-rule`, so the first going-in that
+    /// holds it decides by it, at either side. Before 4.0 (R-4) it decided only
+    /// once a merge BASE held it, which the rest of this doc describes. The folder keeps both (the
     /// default, in the base); A's person turns on *Let me choose*; both edit
     /// apart. **Round 1** keeps both: the merge reads the base's rule, not either
     /// head. **Round 2**, after the exchange, is a conflict. Round 1 is run with
@@ -1570,7 +1565,7 @@ mod two_peer_tests {
     /// A pulling; from the other side's head — red with B pulling; pass
     /// `keep-both` on every call — round 2 keeps both.
     #[tokio::test]
-    async fn a_rule_changed_on_one_device_decides_from_the_first_merge_whose_base_holds_it() {
+    async fn a_rule_changed_on_one_device_decides_from_the_state_at_once() {
         macro_rules! side {
             ($w:expr, $a:expr) => {
                 if $a { (&$w.owner, &$w.dispatch_a, &$w.pid_a, &$w.folder_a, &$w.pid_b) } else { (&$w.follower, &$w.dispatch_b, &$w.pid_b, &$w.folder_b, &$w.pid_a) }
@@ -1596,21 +1591,18 @@ mod two_peer_tests {
 
             edit_both(&w, 1).await;
             let first = pull(&w, a_pulls).await;
-            assert!(first.conflicts.is_empty(), "{who}: round 1 read a head, not the base: {:?}", first.pull);
+            assert_eq!(first.conflicts, ["notes.md"], "{who}: round 1 did not read the rule from the state: {:?}", first.pull);
             let (peers, _, pid, f, _) = side!(w, a_pulls);
             let copies = names(peers, pid, f).into_iter().filter(|n| person_files::keep_both_original(n).as_deref() == Some("notes.md")).count();
-            assert_eq!(copies, 1, "{who}: round 1 did not keep both: {:?}", names(peers, pid, f));
+            assert_eq!(copies, 0, "{who}: Let me choose kept a copy: {:?}", names(peers, pid, f));
             let back = pull(&w, !a_pulls).await;
-            assert!(back.conflicts.is_empty() && back.current(), "{who}: {:?}", back.pull);
+            assert!(back.current(), "{who}: {:?}", back.pull);
             for a in [true, false] {
                 let (peers, _, pid, f, _) = side!(w, a);
                 let held = peers.get_entity(pid, &person_files::merge_rule_path(pid, f)).map(|e| e.content_hash);
                 assert_eq!(held, Some(person_files::MergeRule::choose().to_record().unwrap().content_hash), "{who}: {pid} lacks the rule");
+                assert_eq!(conflicts(peers, pid, f).len(), 1, "{who}: {pid} does not show the conflict");
             }
-
-            edit_both(&w, 2).await;
-            let second = pull(&w, a_pulls).await;
-            assert_eq!(second.conflicts, ["notes.md"], "{who}: round 2, the base holds Let me choose: {:?}", second.pull);
         }
     }
 

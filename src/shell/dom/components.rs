@@ -97,6 +97,106 @@ pub fn button_value(
     b
 }
 
+/// ⭐ **The *More* under a list drawn a page at a time** (`crate::shell::views::paging`): *"More ▾
+/// (n)"*, `n` the rows not drawn, so a list cut short never looks whole (`AP83`). `None` when every
+/// row is drawn. `value` names the list, for the window's `Pages::more`.
+pub fn more(ctx: &util::DomCtx, left: usize, event: &str, value: &str) -> Option<Element> {
+    if left == 0 {
+        return None;
+    }
+    let label = crate::i18n::t("contentsite.more", &[("n", &left.to_string())]);
+    let b = button_value(ctx, &label, ButtonKind::Secondary, event, value);
+    util::set_attr(&b, "data-field", "list-more");
+    Some(b)
+}
+
+/// [`more`] in a file tree, indented to the rows of the list it continues, as [`fm_tree_node`] is.
+pub fn fm_tree_more(ctx: &util::DomCtx, left: usize, depth: usize, event: &str, value: &str) -> Option<Element> {
+    let b = more(ctx, left, event, value)?;
+    // A holder carries the indent, so the button keeps its own style.
+    let row = util::create_element("div");
+    row.set_attribute("style", &format!("padding-inline-start:{}px", 6 + depth * 14)).ok();
+    util::append(&row, &b);
+    Some(row)
+}
+
+/// ⭐ **A side panel and its main pane, with a bar between them the person drags** (operator 12-21:
+/// *"use the adjustable panel bars that we have all over the place"*). The bar is the tiles' divider
+/// look (`.pane-grip`, the same pill); arrow keys step it. The width is held in the window's view
+/// state under `key`, so a redraw keeps it. Returns the row; put content in `side` and `main`.
+pub fn side_split(ctx: &util::DomCtx, key: &str, side: &Element, main: &Element, default_px: u32) -> Element {
+    use wasm_bindgen::JsCast;
+    let row = util::create_element_with_class("div", "pane-split");
+    let width = ctx.view_state.get(key).and_then(|v| v.parse::<f64>().ok()).unwrap_or(default_px as f64);
+    side.set_attribute("style", &format!("width:{width:.0}px")).ok();
+    let grip = util::create_element_with_class("div", "pane-grip");
+    grip.set_attribute("role", "separator").ok();
+    grip.set_attribute("aria-orientation", "vertical").ok();
+    grip.set_attribute("tabindex", "0").ok();
+    let label = crate::i18n::t("parcel.divider.title", &[]);
+    grip.set_attribute("title", &label).ok();
+    grip.set_attribute("aria-label", &label).ok();
+
+    // The width a pointer at `x` asks for, kept between a narrow side and most of the row.
+    fn put(row: &Element, side: &Element, state: &super::view_state::ViewState, key: &str, w: f64) {
+        let full = row.get_bounding_client_rect().width();
+        let w = w.clamp(120.0, (full * 0.75).max(120.0));
+        side.set_attribute("style", &format!("width:{w:.0}px")).ok();
+        state.set(key, Some(format!("{w:.0}")));
+    }
+    let held = std::rc::Rc::new(std::cell::Cell::new(None::<i32>));
+    {
+        let (held, grip2) = (held.clone(), grip.clone());
+        ctx.listen(&grip, "pointerdown", move |ev| {
+            let Some(p) = ev.dyn_ref::<web_sys::PointerEvent>() else { return };
+            if p.button() != 0 {
+                return;
+            }
+            ev.prevent_default();
+            let _ = crate::shell::dom::morph::live(&grip2).set_pointer_capture(p.pointer_id());
+            held.set(Some(p.pointer_id()));
+        });
+    }
+    {
+        let (held, row2, side2, state, key) = (held.clone(), row.clone(), side.clone(), ctx.view_state.clone(), key.to_string());
+        ctx.listen(&grip, "pointermove", move |ev| {
+            let Some(p) = ev.dyn_ref::<web_sys::PointerEvent>() else { return };
+            if held.get() != Some(p.pointer_id()) {
+                return;
+            }
+            if p.buttons() & 1 == 0 {
+                held.set(None);
+                return;
+            }
+            let (row, side) = (crate::shell::dom::morph::live(&row2), crate::shell::dom::morph::live(&side2));
+            let left = side.get_bounding_client_rect().left();
+            put(&row, &side, &state, &key, p.client_x() as f64 - left);
+        });
+    }
+    for end in ["pointerup", "pointercancel", "lostpointercapture"] {
+        let held = held.clone();
+        ctx.listen(&grip, end, move |_| held.set(None));
+    }
+    {
+        let (row2, side2, state, key) = (row.clone(), side.clone(), ctx.view_state.clone(), key.to_string());
+        ctx.listen(&grip, "keydown", move |ev| {
+            let Some(k) = ev.dyn_ref::<web_sys::KeyboardEvent>() else { return };
+            let step = match k.key().as_str() {
+                "ArrowLeft" => -16.0,
+                "ArrowRight" => 16.0,
+                _ => return,
+            };
+            ev.prevent_default();
+            let (row, side) = (crate::shell::dom::morph::live(&row2), crate::shell::dom::morph::live(&side2));
+            put(&row, &side, &state, &key, side.get_bounding_client_rect().width() + step);
+        });
+    }
+    util::append(&row, side);
+    util::append(&row, &grip);
+    util::append(&row, main);
+    row
+}
+
 /// [`button`]'s twin for a direct [`Action`] (no window-event indirection).
 pub fn button_action(ctx: &util::DomCtx, label: &str, kind: ButtonKind, action: Action) -> Element {
     let b = button_el(label, kind);

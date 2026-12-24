@@ -255,7 +255,8 @@ mod tests {
         // arrow keys on a resize grip or a desk divider once Tab has reached
         // it — keyboard access to a drag handle, not a shortcut anyone looks
         // up, so the window does not list it (the operator, 12-03 (f)).
-        const NOT_A_ROW: &[&str] = &["src/shell/dom/mod.rs"];
+        // `dom/components.rs` is the same: the arrow keys on a panel bar (`side_split`, 12-21 (o)).
+        const NOT_A_ROW: &[&str] = &["src/shell/dom/mod.rs", "src/shell/dom/components.rs"];
         let mut listening = Vec::new();
         for dir in ["src/shell/dom"] {
             for e in std::fs::read_dir(root.join(dir)).unwrap() {

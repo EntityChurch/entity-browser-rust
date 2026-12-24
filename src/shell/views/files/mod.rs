@@ -462,6 +462,11 @@ impl FilesWindow {
         for (id, _) in crate::domain::files::folder_sync::members(peers, &self.peer_id) {
             if self.conflicts_watched.insert(id.clone()) {
                 peers.watch_prefix(&mut self.watch, &self.peer_id, crate::domain::files::folder_sync::conflicts_prefix(&self.peer_id, &id));
+                // Which side is ours is a note the sync writes just after the record lands (REVISION 4.0
+                // names no side; core-rust `-21-e` §1.4): without it a render between the two labels the
+                // sides by the shown edit and never corrects.
+                let sides = crate::app_paths::conflict_sides_prefix(crate::app_paths::CONVENTION_NS, &self.peer_id, &id);
+                peers.watch_prefix(&mut self.watch, &self.peer_id, sides);
                 self.watch.mark_dirty();
             }
         }
@@ -4417,18 +4422,14 @@ mod tests {
         let writer = peers.dispatch_handle(&pid).expect("a local writer");
         apply_folder_share(&writer, &pid, &folder, "Work", "add-edit", "2KPeerA", Ok(None), 10).await;
         let h = |s: &str| entity_hash::Hash::sha256_over_bytes(s.as_bytes());
+        // REVISION 4.0 §2.2's record: the frontier's writes and the one shown.
         let conflict = |path: &str| {
-            Entity::new(
-                "system/revision/conflict",
-                to_ecf(&Value::Map(vec![
-                    (text("path"), text(path)),
-                    (text("strategy"), text("manual")),
-                    (text("local"), bytes(h("mine").to_bytes())),
-                    (text("remote"), bytes(h("theirs").to_bytes())),
-                    (text("version_local"), bytes(h("vl").to_bytes())),
-                    (text("version_remote"), bytes(h("vr").to_bytes())),
-                ])),
-            )
+            entity_sdk::RevisionConflictRecord {
+                path: path.to_string(),
+                frontier: vec![(h("vl"), Some(h("mine"))), (h("vr"), Some(h("theirs")))],
+                shown: Some(h("mine")),
+            }
+            .to_entity()
             .unwrap()
         };
         for (f, path) in [(&folder, "notes.txt"), (&folder, "docs/plan.md"), (&alone, "notes.txt")] {

@@ -187,6 +187,7 @@ what it names and inherits the rest. Unknown keys are ignored.
 | `layouts` | `{ name: [steps] }` | **Named step lists** that `?layout=<name>`, a `startup` step, or another layout applies (names `[a-z0-9-]`). Read on every visit, so editing one changes what the next link opens. Set with `publish --layout=<name>='open=…&open=…'` (repeatable); merged by name. |
 | `superseded` | `{ retiredPeerId: replacementPeerId }` | **Which of your peers was replaced by which** — see [§3.3](#33-declaring-that-a-peer-was-replaced). Set it with `publish --supersede=OLD=NEW`; you do not need it for the peer named in `home_site`. |
 | `apps_only` | `[peerId, …]` | **Publishers in `origins` this domain lists for their apps only.** Their apps are on *My apps*; their **sites are not fetched at startup**, so they do not fill this domain's Site Browser. A peer not in `origins` means nothing. Set it with `publish --register-apps-origin=PEER@ORIGIN` (`REGISTER_APPS_ORIGINS=` for `make site`); registering the peer again with `--register-origin` takes it off. Older builds ignore the key and load those sites as before. |
+| `app_theme` | theme name | **This domain's default app theme** — a name from *Settings → Appearance*'s theme list (a built-in palette or one of the site styles). A visitor who has never chosen a theme sees this one: on a first visit it replaces the dark default as soon as this file is read, and from then on it is there from the first paint. **A visitor's own choice always wins**, and changing the key reaches every visitor who has not chosen. A name this build does not carry is ignored. Set it with `publish --app-theme=<name>`, which refuses an unknown name. A site's own theme is separate, and set by the site (*Settings → Site appearance*). |
 
 ### 3.2 Precedence (highest wins)
 
@@ -205,6 +206,7 @@ table above mixes them, so this is the distinction to hold on to:
 |---|---|---|
 | **Posture** — what the app *is* for this audience | `surface`, `window_type`, `site_mode`, `fast_paint`, `peer_creation_enabled` | **First visit only.** A browser that has already booted here keeps what it first saw. |
 | **Routing** — where the content *is* | `home_site`, `origins`, `apps_only`, `superseded`, `name_registry_pin`, and the resolver TTL | **Every visit** that can reach this file. |
+| **Default** — what shows until the visitor says otherwise | `app_theme` | **Every visit**, for a visitor who has not chosen. One who has keeps their own. |
 
 The split is deliberate. Moving a publisher, a CDN or an identity has to reach
 people who already visited, or a correct publish never arrives. Changing what

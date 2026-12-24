@@ -42,6 +42,18 @@ pub fn render(container: &Element, ctx: &DomCtx, state: &State, hosts: &[(String
     util::append(&bar, &components::button(ctx, &t("btn.refresh", &[]), ButtonKind::Secondary, REFRESH_EVENT));
     util::append(&body, &bar);
     let host = name(&state.host);
+    // Read from the host's publication (BLD-3): what that is, said once, above what it shows.
+    if let Some(origin) = &state.origin {
+        let line = components::hint_line(&t("builds.from_publication", &[("host", &host), ("origin", origin)]));
+        util::set_attr(&line, "data-field", "builds-published");
+        util::append(&body, &line);
+    }
+    // A link pointed at a run this host's list does not hold.
+    if state.aim_missed {
+        let line = components::notice(&t("builds.aimed_missing", &[("host", &host)]));
+        util::set_attr(&line, "data-field", "builds-aimed-missing");
+        util::append(&body, &line);
+    }
     // A walking build's next step before its run exists: its image may be built first (`B-406`).
     if let Some(step) = crate::shell::views::builds::preparing(state) {
         let line = components::hint_line(&t("builds.preparing", &[("host", &host), ("step", &step)]));
@@ -52,7 +64,10 @@ pub fn render(container: &Element, ctx: &DomCtx, state: &State, hosts: &[(String
         util::append(&body, &opened(ctx, state, open, &host));
     }
     util::append(&body, &runs(ctx, state, &host));
-    util::append(&body, &runner(&state.runner, &host));
+    // A publication carries no runner (RUNNER 15.2 is the host's, live).
+    if state.origin.is_none() {
+        util::append(&body, &runner(&state.runner, &host));
+    }
     util::append(container, &body);
 }
 
@@ -106,9 +121,18 @@ fn runs(ctx: &DomCtx, state: &State, host: &str) -> Element {
         Load::Failed(why) => {
             return with(card, components::error(&t("builds.unreadable", &[("host", host), ("why", why)])))
         }
-        Load::Ready(rows) if rows.is_empty() => return with(card, components::empty(&t("builds.no_runs", &[("host", host)]))),
+        Load::Ready(rows) if rows.is_empty() && !state.partial => {
+            let none = if state.origin.is_some() { "builds.no_published_runs" } else { "builds.no_runs" };
+            return with(card, components::empty(&t(none, &[("host", host)])));
+        }
         Load::Ready(rows) => rows,
     };
+    // A walk of the publication that stopped short: the list is not all there is (`AP83`).
+    if state.partial {
+        let line = components::notice(&t("builds.partial", &[("host", host)]));
+        util::set_attr(&line, "data-field", "builds-partial");
+        util::append(&card, &line);
+    }
     let (table, tbody) = components::table(&[
         &t("builds.col_instance", &[]),
         &t("builds.started", &[]),
@@ -117,7 +141,9 @@ fn runs(ctx: &DomCtx, state: &State, host: &str) -> Element {
     ]);
     util::set_attr(&table, "data-field", "builds-run-table");
     let open_at = state.open.as_ref().map(|o| o.at.as_str());
-    for r in rows {
+    // ⭐ A page at a time: a host keeps every run, so this list only grows (12-21).
+    let (drawn, left) = state.pages.page(crate::shell::views::builds::RUNS_LIST, rows.len());
+    for r in rows.iter().take(drawn) {
         let is_open = open_at == Some(r.at.as_str());
         let (label, value) = if is_open { (t("btn.close", &[]), "") } else { (t("builds.show", &[]), r.at.as_str()) };
         let row = components::tr(vec![
@@ -131,6 +157,10 @@ fn runs(ctx: &DomCtx, state: &State, host: &str) -> Element {
         util::append(&tbody, &row);
     }
     util::append(&card, &table);
+    if let Some(more) = components::more(ctx, left, crate::shell::views::builds::MORE_RUNS_EVENT, "") {
+        util::set_attr(&more, "data-field", "builds-runs-more");
+        util::append(&card, &more);
+    }
     card
 }
 
@@ -277,7 +307,13 @@ fn opened(ctx: &DomCtx, state: &State, open: &OpenRun, host: &str) -> Element {
 
     let (table, tbody) = components::table(&["", ""]);
     let fact = |k: &str, v: Element| util::append(&tbody, &components::tr(vec![components::td_text(k), components::td(&v)]));
-    for (n, h) in &r.inputs {
+    // A publication names each input by its hash (under Details); where it came from is read live.
+    if state.origin.is_some() && !r.inputs.is_empty() {
+        let line = components::hint_line(&t("builds.inputs_published", &[("host", host)]));
+        util::set_attr(&line, "data-field", "builds-origin");
+        fact(&t("builds.built_from", &[]), line);
+    }
+    for (n, h) in r.inputs.iter().filter(|_| state.origin.is_none()) {
         let read = match &open.origins {
             Load::Ready(by) => by.get(n).cloned().map(Load::Ready).unwrap_or(Load::Loading),
             Load::Loading => Load::Loading,
@@ -468,7 +504,7 @@ fn files(ctx: &DomCtx, card: &Element, open: &OpenRun, read: &Load<Files>, outpu
     let saving = open.saving.as_ref().filter(|(o, _)| o == output).map(|(_, r)| r);
     let failed = open.save_failed.as_ref().filter(|(o, ..)| o == output).map(|(_, r, why)| (r, why));
     // ⭐ A page at a time (`B-413`): hundreds of rows, two buttons each, drawn on every render.
-    let (drawn, left) = crate::shell::views::builds::files_page(entries.len(), open.files_cap.get(output).copied());
+    let (drawn, left) = open.pages.page(output, entries.len());
     for (rel, entry) in entries.iter().take(drawn) {
         let path = if rel.is_empty() { output } else { rel.as_str() };
         let kind = match entry {
@@ -518,9 +554,7 @@ fn files(ctx: &DomCtx, card: &Element, open: &OpenRun, read: &Load<Files>, outpu
         }
     }
     util::append(card, &table);
-    if left > 0 {
-        // `contentsite.more` — *"More ▾ ({n})"*, the Feed's control, counting what is not drawn.
-        let more = components::button_value(ctx, &t("contentsite.more", &[("n", &left.to_string())]), ButtonKind::Secondary, MORE_FILES_EVENT, output);
+    if let Some(more) = components::more(ctx, left, MORE_FILES_EVENT, output) {
         util::set_attr(&more, "data-field", "builds-files-more");
         util::append(card, &more);
     }

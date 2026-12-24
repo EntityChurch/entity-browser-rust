@@ -334,8 +334,8 @@ mod tests {
         use crate::shell::action::Action;
         let peers = Peers::new_direct();
         let primary = peers.primary_peer_id().to_string();
-        let model = crate::shell::views::shell::model::ShellModel::for_palette(primary.clone());
-        model.handle_submit("open Settings", &peers, crate::shell::views::shell::model::PALETTE_RUNNER_ID, crate::adapters::entity::window_watch::WindowWatch::new().flag());
+        let model = crate::shell::views::shell::model::ShellModel::zero(&peers);
+        model.handle_submit("open Settings", &peers, crate::shell::views::shell::model::SHELL_ZERO_ID, crate::adapters::entity::window_watch::WindowWatch::new().flag());
         let follow: Vec<Action> = model.drain_pending_actions().into_iter().map(|a| as_navigation(a, &primary)).collect();
         assert!(
             matches!(follow.as_slice(), [Action::OpenWindow { type_name: "Settings" }]),

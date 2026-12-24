@@ -641,7 +641,7 @@ mod tests {
             .iter()
             .find(|g| g.handlers.include.contains(&entity_sdk_builds_handler::PATTERN.to_string()))
             .expect("the bytes, through the run");
-        assert_eq!(bytes.resources.include, vec!["/BPID/app/builds/runs/*".to_string()]);
+        assert_eq!(bytes.resources.include, vec!["/BPID/app/builds/*".to_string()], "every kept run, in any repository's group (BUILD-FILE §15.1)");
         assert_eq!(bytes.operations.include, vec![entity_sdk_builds_handler::GET_REQUEST.to_string()]);
         // AUDIT-2026-12-17-h §3: `build` over the records it writes, and nothing else. What the steps
         // need is the apply entry above, read by B at the door.

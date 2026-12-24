@@ -88,12 +88,40 @@ pub struct SiteLook {
 }
 
 impl SiteLook {
-    /// Read through `read` (an entity at a full tree path) under `pid`'s copy of the site.
-    fn via(manifest: &SiteManifest, pid: &str, site: &str, read: &dyn Fn(&str) -> Option<Entity>) -> Self {
+    /// Read through `read` (an entity at a full tree path) under `pid`'s copy of the site; a sheet held as
+    /// a pointer resolves through `content` (a content entity by hash).
+    fn via(
+        manifest: &SiteManifest,
+        pid: &str,
+        site: &str,
+        read: &dyn Fn(&str) -> Option<Entity>,
+        content: &dyn Fn(&Hash) -> Option<Entity>,
+    ) -> Self {
         let prefix = paths::site_prefix(pid, site);
-        let Some(look) = entity_sdk_site::web::site_look(manifest, &prefix, read) else { return Self::default() };
+        let read_inline = |p: &str| with_pointer_bytes(read(p)?, content);
+        let Some(look) = entity_sdk_site::web::site_look(manifest, &prefix, &read_inline) else { return Self::default() };
         let theme = entity_sdk_site::web::theme_path(manifest, &prefix).and_then(|p| read(&p));
         Self { theme, sheet: look.sheet }
+    }
+}
+
+/// A site asset held as a **pointer**, handed to `site_look` as the same asset inline — the bytes reassembled
+/// from `content` — and every other entity as it is. `site_look` compiles a sheet only from inline bytes, and a
+/// sheet over 16 KiB is a pointer (content-site §4): papers' are ~26 KB, so without this every themed site drew
+/// its values and lost its sheet (meta `-21-o` BR-21o-1, `B-436`). For the compile only: what is cached stays the
+/// publisher's entity. A pointer whose closure is not held stays a pointer, and `site_look` reports it wanted.
+fn with_pointer_bytes(entity: Entity, content: &dyn Fn(&Hash) -> Option<Entity>) -> Option<Entity> {
+    use crate::base::site_format::{AssetPayload, SiteAsset, SITE_ASSET_TYPE};
+    if entity.entity_type != SITE_ASSET_TYPE {
+        return Some(entity);
+    }
+    let asset = SiteAsset::from_entity(&entity);
+    if !matches!(asset.payload, AssetPayload::Pointer(_)) {
+        return Some(entity);
+    }
+    match crate::adapters::storage::asset_store::resolve(&asset, content) {
+        Ok(bytes) => Some(SiteAsset::inline(asset.media_type, bytes).to_entity()),
+        Err(_) => Some(entity),
     }
 }
 
@@ -263,7 +291,7 @@ fn resolve_local_via(peers: &Peers, loc: &Location, read_page: PageRead<'_>) -> 
             site_id: loc.site_id.clone(),
             page: page_slug,
         },
-        look: SiteLook::via(&manifest, pid, &loc.site_id, &|p| peers.get_entity(pid, p)),
+        look: SiteLook::via(&manifest, pid, &loc.site_id, &|p| peers.get_entity(pid, p), &|h| peers.content_by_hash(pid, h)),
         manifest,
         page,
         assets: Vec::new(), // local: assets already in the store (ingest)
@@ -641,7 +669,13 @@ fn resolve_from_my_store(
             site_id: loc.site_id.clone(),
             page: page_slug,
         },
-        look: SiteLook::via(&manifest, foreign, &loc.site_id, &|p| peers.get_entity(my_peer_id, p)),
+        look: SiteLook::via(
+            &manifest,
+            foreign,
+            &loc.site_id,
+            &|p| peers.get_entity(my_peer_id, p),
+            &|h| peers.content_by_hash(my_peer_id, h),
+        ),
         manifest,
         page,
         assets: Vec::new(), // cached foreign: assets already written through to my store
@@ -1133,7 +1167,7 @@ pub async fn resolve_closure_via(
         }
     }
 
-    let look = fetch_look(src, origin, &pid, &loc.site_id, &manifest, &mut assets).await;
+    let look = fetch_look(src, origin, &pid, &loc.site_id, &manifest, &mut assets, &mut content, &mut have).await;
     Ok(ResolvedPage {
         location: Location { peer_id: Some(pid), site_id: loc.site_id.clone(), page: page_slug },
         look,
@@ -1146,7 +1180,9 @@ pub async fn resolve_closure_via(
 
 /// The site's look over HTTP: the record the manifest names, then each sheet asset it asks for
 /// (its `@import`s and `url()`s inside the site), round by round. What is fetched joins `assets`,
-/// so the cache write-through lands the sheets with the figures.
+/// and a pointer sheet's blob closure joins `content`, so the cache write-through lands the sheets
+/// with the figures and a cached visit compiles the same sheet.
+#[allow(clippy::too_many_arguments)]
 async fn fetch_look(
     src: &dyn BinSource,
     origin: &str,
@@ -1154,6 +1190,8 @@ async fn fetch_look(
     site: &str,
     manifest: &SiteManifest,
     assets: &mut Vec<(String, Obtained<crate::base::site_format::SiteAsset>)>,
+    content: &mut Vec<Entity>,
+    have: &mut std::collections::BTreeSet<Hash>,
 ) -> SiteLook {
     let prefix = paths::site_prefix(pid, site);
     let Some(path) = entity_sdk_site::web::theme_path(manifest, &prefix) else { return SiteLook::default() };
@@ -1166,7 +1204,9 @@ async fn fetch_look(
     let mut tried: HashSet<String> = HashSet::new();
     let mut sheet = None;
     for _ in 0..=entity_sdk_site::web::IMPORT_DEPTH {
-        let Some(look) = entity_sdk_site::web::site_look(manifest, &prefix, &|p| held.get(p).cloned()) else { break };
+        let held_content = |h: &Hash| content.iter().find(|e| &e.content_hash == h).cloned();
+        let read = |p: &str| with_pointer_bytes(held.get(p).cloned()?, &held_content);
+        let Some(look) = entity_sdk_site::web::site_look(manifest, &prefix, &read) else { break };
         sheet = look.sheet;
         let wanted: Vec<String> = look.report.wanted.iter()
             .filter_map(|w| w.strip_prefix("assets/"))
@@ -1181,8 +1221,17 @@ async fn fetch_look(
         // sweep (`ForeignArtifact::SiteTheme`); a sheet is a site asset by name, as a figure is.
         for name in wanted {
             if let Ok(ent) = fetch_asset(src, origin, pid, site, &name).await {
-                held.insert(format!("{prefix}assets/{name}"), ent.clone());
-                assets.push((name, Obtained::decoded_from(ent, crate::base::site_format::SiteAsset::from_entity)));
+                let asset = Obtained::decoded_from(ent.clone(), crate::base::site_format::SiteAsset::from_entity);
+                // A sheet over 16 KiB is a pointer: its bytes are the blob's closure, a second fetch.
+                if let Some(blob) = asset.pointer() {
+                    match fetch_blob_closure(src, origin, &blob).await {
+                        Ok(entities) => content.extend(entities.into_iter().filter(|e| have.insert(e.content_hash))),
+                        Err(e) => tracing::warn!(asset = %name, blob = %blob.to_hex(), error = %e,
+                            "site sheet pointer closure not served by the origin — the page draws without the sheet"),
+                    }
+                }
+                held.insert(format!("{prefix}assets/{name}"), ent);
+                assets.push((name, asset));
             }
         }
     }
@@ -1989,5 +2038,74 @@ mod tests {
         assert!(page.body.contains("(/guide/intro)"), "child link not root-absolute: {}", page.body);
         assert!(page.body.contains("(/guide/advanced)"), "section link not root-absolute: {}", page.body);
         assert!(!page.body.contains("(./"), "no `./`-relative links may leak: {}", page.body);
+    }
+
+    /// A themed site whose sheet is over 16 KiB, published the way papers' are: the record beside the
+    /// manifest, the sheet a POINTER asset, its blob closure at the content URLs.
+    fn pointer_sheet_site() -> (
+        crate::domain::content_site::http_poll::fixture::PublishedFixture,
+        SiteManifest,
+        Entity,
+        crate::adapters::storage::asset_store::StagedAsset,
+        String,
+    ) {
+        use crate::domain::content_site::http_poll::{content_url, fixture::PublishedFixture};
+        let pid = "2Kpublisher";
+        let mut fx = PublishedFixture::new("http://o");
+        let mut manifest = SiteManifest::new("s", "S", "index", vec![]);
+        manifest.theme = Some("/theme".into());
+        let theme = entity_sdk_site::theme::Theme::from_json(
+            r##"{"title":"T","values":{"background":"#0f1318"},"sheets":[{"ref":"assets/theme/theme.css","media_type":"text/css"}]}"##,
+        )
+        .unwrap()
+        .to_entity();
+        let css = ".graph-paper{color:#ff7a2e}\n".repeat(1000);
+        let store: std::sync::Arc<dyn entity_store::ContentStore> = std::sync::Arc::new(entity_store::MemoryContentStore::new());
+        let staged = crate::adapters::storage::asset_store::stage("text/css", css.clone().into_bytes(), &store).unwrap();
+        assert!(staged.asset.pointer().is_some(), "the fixture must be the pointer case it exists for");
+        fx.publish(&format!("{pid}/sites/s/theme.bin"), &theme);
+        fx.publish(&format!("{pid}/sites/s/assets/theme/theme.css.bin"), &staged.asset.to_entity());
+        for e in &staged.content {
+            fx.put(content_url("http://o", &e.content_hash), entity_ecf::ecf_for_hash(&e.entity_type, &e.data));
+        }
+        (fx, manifest, theme, staged, css)
+    }
+
+    /// ⛔ **meta `-21-o` BR-21o-1 (`B-436`): a site's sheet over 16 KiB never reached the window.** `site_look`
+    /// compiles only inline bytes; a pointer came back *wanted*, `fetch_look` fetched the asset — the same
+    /// pointer — and gave up, so every papers site drew its values on the renderer's page look. The static
+    /// export, reading the source, drew it right, which is why the two disagreed.
+    #[test]
+    fn a_sheet_held_as_a_pointer_is_fetched_and_compiled() {
+        let (fx, manifest, theme, _, css) = pointer_sheet_site();
+        let src = crate::domain::content_site::http_poll::fixture::FixtureBinSource(fx);
+        let (mut assets, mut content, mut have) = (Vec::new(), Vec::new(), std::collections::BTreeSet::new());
+        let look = crate::domain::feed::feed_read::block_on(fetch_look(
+            &src, "http://o", "2Kpublisher", "s", &manifest, &mut assets, &mut content, &mut have,
+        ));
+        assert_eq!(look.theme, Some(theme));
+        let sheet = look.sheet.expect("the pointer sheet compiles");
+        assert!(sheet.contains(".graph-paper{color:#ff7a2e}"), "the publisher's sheet, not the renderer's");
+        assert!(sheet.len() >= css.len());
+        assert!(!content.is_empty(), "the sheet's closure joins `content`, so the cache keeps it");
+        assert!(assets.iter().any(|(n, a)| n == "theme/theme.css" && a.pointer().is_some()), "cached as published");
+    }
+
+    /// The cached visit: the record and the pointer asset at their paths in my store, the closure in my content
+    /// store — the same sheet as the first visit, and none without the closure (a pointer stays wanted).
+    #[test]
+    fn a_cached_pointer_sheet_compiles_from_the_content_store() {
+        let (_, manifest, theme, staged, _) = pointer_sheet_site();
+        let prefix = paths::site_prefix("2Kpublisher", "s");
+        let held: HashMap<String, Entity> = HashMap::from([
+            (format!("{prefix}theme"), theme),
+            (format!("{prefix}assets/theme/theme.css"), staged.asset.to_entity()),
+        ]);
+        let read = |p: &str| held.get(p).cloned();
+        let closure = |h: &Hash| staged.content.iter().find(|e| &e.content_hash == h).cloned();
+        let look = SiteLook::via(&manifest, "2Kpublisher", "s", &read, &closure);
+        assert!(look.sheet.is_some_and(|s| s.contains(".graph-paper")), "compiled from the held closure");
+        let none = SiteLook::via(&manifest, "2Kpublisher", "s", &read, &|_| None);
+        assert!(none.theme.is_some() && none.sheet.is_none(), "no closure: the values, and no sheet");
     }
 }

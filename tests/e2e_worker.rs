@@ -3118,7 +3118,7 @@ async fn what_a_person_picked_or_opened_survives_a_redraw() -> Result<(), Box<dy
     client.goto(&url).await?;
     wait_for_boot(&client, BOOT_BUDGET_MS).await?;
     spawn_window_labeled(&client, "+ Settings").await?;
-    assert_eq!(click_spawn_btn(&client, "+ Peers").await?, "clicked", "staging: couldn't open Peers");
+    assert_eq!(click_spawn_btn(&client, "+ Internal Peers").await?, "clicked", "staging: couldn't open Peers");
     spawn_window_labeled(&client, "+ Site Browser").await?;
     let read = JS.replace("const [op] = arguments;", "const op = 'read';");
     let before = poll_json(&client, &read, ASYNC_ROUND_TRIP_BUDGET, |v| v["kind"].is_string()).await?;
@@ -3298,7 +3298,7 @@ async fn a_narrow_window_stacks_its_tables_as_labelled_cards() -> Result<(), Box
     let url = format!("http://localhost:{}/?log=trace", http_server_port());
     client.goto(&url).await?;
     wait_for_boot(&client, BOOT_BUDGET_MS).await?;
-    assert_eq!(click_spawn_btn(&client, "+ Peers").await?, "clicked", "couldn't open Peers");
+    assert_eq!(click_spawn_btn(&client, "+ Internal Peers").await?, "clicked", "couldn't open Peers");
     let probe = |width: &str| format!(r#"
         const layer = document.getElementById('dom-layer');
         const root = layer.shadowRoot || layer;
@@ -8865,7 +8865,7 @@ async fn worker_boots_and_opens_all_windows() -> Result<(), Box<dyn std::error::
             const sections = root.querySelectorAll('section.window');
             for (const sec of sections) {
                 const h2 = sec.querySelector('h2');
-                if (!h2 || h2.textContent.trim() !== 'Peers') continue;
+                if (!h2 || h2.textContent.trim() !== 'Internal Peers') continue;
                 const rows = sec.querySelectorAll('tbody tr:not(.peer-group)');
                 return rows.length;
             }
@@ -8924,7 +8924,7 @@ async fn worker_boots_and_opens_all_windows() -> Result<(), Box<dyn std::error::
             const sections = root.querySelectorAll('section.window');
             for (const sec of sections) {
                 const h2 = sec.querySelector('h2');
-                if (!h2 || h2.textContent.trim() !== 'Peers') continue;
+                if (!h2 || h2.textContent.trim() !== 'Internal Peers') continue;
                 const rows = sec.querySelectorAll('tbody tr:not(.peer-group)');
                 return rows.length;
             }
@@ -11215,7 +11215,7 @@ async fn worker_boots_and_opens_all_windows() -> Result<(), Box<dyn std::error::
             const root = layer.shadowRoot || layer;
             const btns = root.querySelectorAll('button.spawn-btn');
             for (const b of btns) {
-                if (b.textContent.trim() === '+ Peers') {
+                if (b.textContent.trim() === '+ Internal Peers') {
                     b.click();
                     return 'clicked';
                 }
@@ -11259,7 +11259,7 @@ async fn worker_boots_and_opens_all_windows() -> Result<(), Box<dyn std::error::
         const sections = root.querySelectorAll('section.window');
         for (const sec of sections) {
             const h2 = sec.querySelector('h2');
-            if (!h2 || h2.textContent.trim() !== 'Peers') continue;
+            if (!h2 || h2.textContent.trim() !== 'Internal Peers') continue;
             // Drop Unicode bidi isolates (FSI/LRI/RLI/PDI) that t() wraps
             // around every interpolated arg — they sit between the number and
             // its noun and would break every match below.
@@ -11321,7 +11321,7 @@ async fn worker_boots_and_opens_all_windows() -> Result<(), Box<dyn std::error::
             const sections = root.querySelectorAll('section.window');
             for (const sec of sections) {
                 const h2 = sec.querySelector('h2');
-                if (!h2 || h2.textContent.trim() !== 'Peers') continue;
+                if (!h2 || h2.textContent.trim() !== 'Internal Peers') continue;
                 // Find the footer div — it's the last direct child div.
                 const divs = sec.querySelectorAll(':scope > div');
                 if (divs.length > 0) {
@@ -11399,7 +11399,7 @@ async fn worker_boots_and_opens_all_windows() -> Result<(), Box<dyn std::error::
             const sections = root.querySelectorAll('section.window');
             for (const sec of sections) {
                 const h2 = sec.querySelector('h2');
-                if (!h2 || h2.textContent.trim() !== 'Peers') continue;
+                if (!h2 || h2.textContent.trim() !== 'Internal Peers') continue;
                 return sec.querySelectorAll('tbody tr:not(.peer-group)').length;
             }
             return -1;
@@ -11988,7 +11988,7 @@ async fn worker_boots_and_opens_all_windows() -> Result<(), Box<dyn std::error::
             const root = layer.shadowRoot || layer;
             const btns = root.querySelectorAll('button.spawn-btn');
             for (const b of btns) {
-                if (b.textContent.trim() === '+ Peers') {
+                if (b.textContent.trim() === '+ Internal Peers') {
                     b.click();
                     return 'clicked';
                 }
@@ -12123,7 +12123,7 @@ async fn worker_boots_and_opens_all_windows() -> Result<(), Box<dyn std::error::
         const sections = root.querySelectorAll('section.window');
         for (const sec of sections) {{
             const h2 = sec.querySelector('h2');
-            if (!h2 || h2.textContent.trim() !== 'Peers') continue;
+            if (!h2 || h2.textContent.trim() !== 'Internal Peers') continue;
             let n = 0;
             for (const row of sec.querySelectorAll('tbody tr:not(.peer-group)')) {{
                 if ((row.textContent || '').includes('{opfs_prefix}')) n++;
@@ -12154,7 +12154,7 @@ async fn worker_boots_and_opens_all_windows() -> Result<(), Box<dyn std::error::
         const sections = root.querySelectorAll('section.window');
         for (const sec of sections) {{
             const h2 = sec.querySelector('h2');
-            if (!h2 || h2.textContent.trim() !== 'Peers') continue;
+            if (!h2 || h2.textContent.trim() !== 'Internal Peers') continue;
             const rows = sec.querySelectorAll('tbody tr:not(.peer-group)');
             for (const row of rows) {{
                 const txt = row.textContent || '';
@@ -16125,7 +16125,7 @@ async fn second_tab_detects_secondary_on_direct_idb() -> Result<(), Box<dyn std:
             if (!layer) return 'no-dom-layer';
             const root = layer.shadowRoot || layer;
             for (const b of root.querySelectorAll('button.spawn-btn')) {
-                if (b.textContent.trim() === '+ Peers') { b.click(); return 'clicked'; }
+                if (b.textContent.trim() === '+ Internal Peers') { b.click(); return 'clicked'; }
             }
             return 'no-peers-spawn-btn';
             "#,
@@ -16229,7 +16229,7 @@ async fn frontend_idb_peer_lifecycle() -> Result<(), Box<dyn std::error::Error>>
             if (!layer) return 'no-dom-layer';
             const root = layer.shadowRoot || layer;
             for (const b of root.querySelectorAll('button.spawn-btn')) {
-                if (b.textContent.trim() === '+ Peers') { b.click(); return 'clicked'; }
+                if (b.textContent.trim() === '+ Internal Peers') { b.click(); return 'clicked'; }
             }
             return 'no-peers-spawn-btn';
             "#,
@@ -16362,7 +16362,7 @@ async fn frontend_idb_peer_lifecycle() -> Result<(), Box<dyn std::error::Error>>
             if (!layer) return 'no-dom-layer';
             const root = layer.shadowRoot || layer;
             for (const b of root.querySelectorAll('button.spawn-btn')) {
-                if (b.textContent.trim() === '+ Peers') { b.click(); return 'clicked'; }
+                if (b.textContent.trim() === '+ Internal Peers') { b.click(); return 'clicked'; }
             }
             return 'no-peers-spawn-btn';
             "#,
@@ -16594,7 +16594,7 @@ async fn chat_says_when_a_bound_conversation_cannot_be_reached(
     let (client, _server) = setup().await?;
     client
         .goto(&format!(
-            "http://localhost:{}/?worker=1&log=trace",
+            "http://localhost:{}/?worker=1&log=trace&chat-by-id=1",
             http_server_port()
         ))
         .await?;
@@ -16682,8 +16682,13 @@ async fn chat_says_when_a_bound_conversation_cannot_be_reached(
     // Now the row must exist AND say something honest. Polled, never slept-then-
     // asserted: the bind lands on a later frame and the budget is an upper bound
     // a healthy run returns from on the first pass.
+    // ⚠ The reason is the meet panel's own since `B-411` (3163303a, 12-18): a fresh profile with no
+    // rendezvous node is told that (`peerconn.meet_no_node`), and `chat.no_establisher`'s *"reached
+    // back"* is said only where no more particular reason applies. This gate kept asking for the
+    // second sentence and was red on `dev` from that commit until 12-21 (o).
+    let says_why = |s: &str| s.contains("reached back") || s.contains("no rendezvous node");
     let reach = poll_json(&client, read_reach, Duration::from_secs(15), |v| {
-        v.as_str().map(|s| s.contains("reached back")).unwrap_or(false)
+        v.as_str().map(says_why).unwrap_or(false)
     })
     .await?;
     let reach = reach.as_str().unwrap_or("");
@@ -16695,7 +16700,7 @@ async fn chat_says_when_a_bound_conversation_cannot_be_reached(
     // provisioned in this boot) and nothing here is reachable, so the note is
     // both true and the actual explanation for the silence.
     assert!(
-        reach.contains("reached back"),
+        says_why(reach),
         "an unreachable bound conversation must say why it is unreachable, got {reach:?}"
     );
     // And never a Connected chip against a peer that does not exist — the
@@ -16734,7 +16739,7 @@ async fn a_chat_window_can_be_pointed_at_a_second_peer_without_reopening_it(
     let (client, _server) = setup().await?;
     client
         .goto(&format!(
-            "http://localhost:{}/?worker=1&log=trace",
+            "http://localhost:{}/?worker=1&log=trace&chat-by-id=1",
             http_server_port()
         ))
         .await?;
@@ -16834,10 +16839,12 @@ async fn a_chat_window_can_be_pointed_at_a_second_peer_without_reopening_it(
     })
     .await?;
     let bound_a = state(&bound_a);
+    // ⭐ 12-21 (o): the side panel keeps the way to another chat while one is open (it was hidden,
+    // and moving between two chats was a leave, then a pick — the operator's *"forcing you in and out"*).
     assert_eq!(
         bound_a["picker"],
-        serde_json::json!(false),
-        "a bound Chat hides the picker (unchanged): {bound_a:?}"
+        serde_json::json!(true),
+        "a bound Chat keeps the side panel's way to another chat: {bound_a:?}"
     );
     let conv_a = bound_a["conversation"].as_str().unwrap_or("").to_string();
     assert!(!conv_a.is_empty(), "a bound conversation names itself: {bound_a:?}");
@@ -16864,8 +16871,9 @@ async fn a_chat_window_can_be_pointed_at_a_second_peer_without_reopening_it(
         .await?;
     assert_eq!(left.as_str(), Some("clicked"), "no way out of a bound chat: {left:?}");
 
+    // The picker stays now, so what moves on a close is the close control itself.
     let unbound = poll_json(&client, probe, Duration::from_secs(15), |v| {
-        state(v)["picker"] == serde_json::json!(true)
+        state(v)["leave"] == serde_json::json!(false)
     })
     .await?;
     let unbound = state(&unbound);
@@ -17367,7 +17375,7 @@ fn create_peer_form_js(kind: &str) -> String {
         const root = layer.shadowRoot || layer;
         for (const sec of root.querySelectorAll('section.window')) {{
             const h2 = sec.querySelector('h2');
-            if (!h2 || h2.textContent.trim() !== 'Peers') continue;
+            if (!h2 || h2.textContent.trim() !== 'Internal Peers') continue;
             const select = sec.querySelector('select.peer-create-kind');
             if (!select) return 'no-kind-select';
             let found = false;
@@ -17409,7 +17417,7 @@ async fn delete_all_deletable_peers(
             const sections = root.querySelectorAll('section.window');
             for (const sec of sections) {
                 const h2 = sec.querySelector('h2');
-                if (!h2 || h2.textContent.trim() !== 'Peers') continue;
+                if (!h2 || h2.textContent.trim() !== 'Internal Peers') continue;
                 const btns = sec.querySelectorAll('tbody button');
                 let n = 0;
                 for (const b of btns) {
@@ -17461,7 +17469,7 @@ async fn deleted_backend_peers_stay_deleted_across_reload(
     );
 
     // -- Create two backend peers (Memory + OPFS) via the Peers window.
-    assert_eq!(click_spawn_btn(&client, "+ Peers").await?, "clicked",
+    assert_eq!(click_spawn_btn(&client, "+ Internal Peers").await?, "clicked",
         "couldn't open the Peers window");
 
     assert_eq!(click_peers_mode_btn_ready(&client, "backend-memory").await?, "clicked",
@@ -17496,7 +17504,7 @@ async fn deleted_backend_peers_stay_deleted_across_reload(
     );
 
     // -- Delete every deletable peer (rapid batch — both backends).
-    assert_eq!(click_spawn_btn(&client, "+ Peers").await?, "clicked",
+    assert_eq!(click_spawn_btn(&client, "+ Internal Peers").await?, "clicked",
         "couldn't re-open the Peers window after reload #1");
     sleep(Duration::from_millis(700)).await;
     let deleted_n = delete_all_deletable_peers(&client).await?;
@@ -17541,7 +17549,7 @@ async fn deleted_backend_peers_stay_deleted_across_reload(
 
     // Belt-and-suspenders: the Peers window must not render the deleted
     // backends as rows either (re-open it post-reload).
-    assert_eq!(click_spawn_btn(&client, "+ Peers").await?, "clicked",
+    assert_eq!(click_spawn_btn(&client, "+ Internal Peers").await?, "clicked",
         "couldn't re-open the Peers window after reload #2");
     sleep(Duration::from_millis(700)).await;
     let rows_text = client
@@ -17552,7 +17560,7 @@ async fn deleted_backend_peers_stay_deleted_across_reload(
             const sections = root.querySelectorAll('section.window');
             for (const sec of sections) {
                 const h2 = sec.querySelector('h2');
-                if (!h2 || h2.textContent.trim() !== 'Peers') continue;
+                if (!h2 || h2.textContent.trim() !== 'Internal Peers') continue;
                 return sec.querySelector('tbody') ? sec.querySelector('tbody').textContent : '';
             }
             return '';
@@ -17618,7 +17626,7 @@ async fn roster_shadow_matches_spawn_list_across_lifecycle(
     wait_for_boot(&client, 30_000).await?;
 
     // Create two backend peers (each dual-writes its roster entry).
-    assert_eq!(click_spawn_btn_ready(&client, "+ Peers").await?, "clicked", "open Peers");
+    assert_eq!(click_spawn_btn_ready(&client, "+ Internal Peers").await?, "clicked", "open Peers");
     assert_eq!(click_peers_mode_btn_ready(&client, "backend-memory").await?, "clicked");
     wait_persisted_kind(&client, "backend-memory", 1).await?;
     assert_eq!(click_peers_mode_btn_ready(&client, "backend-opfs").await?, "clicked");
@@ -17634,7 +17642,7 @@ async fn roster_shadow_matches_spawn_list_across_lifecycle(
     assert_roster_reconcile_clean(&client, "after create + reload").await?;
 
     // Delete the backends (each dual-removes its roster entry), reload, still CLEAN.
-    assert_eq!(click_spawn_btn(&client, "+ Peers").await?, "clicked", "re-open Peers");
+    assert_eq!(click_spawn_btn(&client, "+ Internal Peers").await?, "clicked", "re-open Peers");
     sleep(Duration::from_millis(700)).await;
     let n = delete_all_deletable_peers(&client).await?;
     assert!(n >= 2, "expected >=2 Delete clicks; got {n}");
@@ -17688,7 +17696,7 @@ async fn default_boot_is_idb_and_roster_drives_spawn(
     // (2) Create a backend peer (spawns its own OPFS worker even on the IDB
     //     default arm — heavy data stays on OPFS by design). It dual-writes a
     //     roster entry on the IDB system peer.
-    assert_eq!(click_spawn_btn(&client, "+ Peers").await?, "clicked", "open Peers");
+    assert_eq!(click_spawn_btn(&client, "+ Internal Peers").await?, "clicked", "open Peers");
     assert_eq!(click_peers_mode_btn_ready(&client, "backend-memory").await?, "clicked");
     sleep(Duration::from_millis(2000)).await;
     let after_create = read_persisted_peers(&client).await?;
@@ -17710,7 +17718,7 @@ async fn default_boot_is_idb_and_roster_drives_spawn(
     );
     // The backend must actually be hosted (rendered as a row), i.e. it was
     // spawned from the roster, not merely present in localStorage.
-    assert_eq!(click_spawn_btn(&client, "+ Peers").await?, "clicked", "re-open Peers");
+    assert_eq!(click_spawn_btn(&client, "+ Internal Peers").await?, "clicked", "re-open Peers");
     sleep(Duration::from_millis(800)).await;
     let rows = client
         .execute(
@@ -17719,7 +17727,7 @@ async fn default_boot_is_idb_and_roster_drives_spawn(
             const root = layer.shadowRoot || layer;
             for (const sec of root.querySelectorAll('section.window')) {
                 const h2 = sec.querySelector('h2');
-                if (h2 && h2.textContent.trim() === 'Peers') {
+                if (h2 && h2.textContent.trim() === 'Internal Peers') {
                     return sec.querySelector('tbody') ? sec.querySelector('tbody').textContent : '';
                 }
             }
@@ -17772,7 +17780,7 @@ async fn cross_arm_roster_migration_flag_is_per_system_peer(
     //     poison every other arm). Create a backend so set A is non-empty.
     client.goto(&idb_url).await?;
     wait_for_boot(&client, 30_000).await?;
-    assert_eq!(click_spawn_btn_ready(&client, "+ Peers").await?, "clicked", "open Peers");
+    assert_eq!(click_spawn_btn_ready(&client, "+ Internal Peers").await?, "clicked", "open Peers");
     assert_eq!(click_peers_mode_btn_ready(&client, "backend-memory").await?, "clicked");
     sleep(Duration::from_millis(2000)).await;
 
@@ -23022,7 +23030,7 @@ async fn deleted_backend_peers_stay_deleted_with_second_tab_open(
     sleep(Duration::from_millis(800)).await;
     let tab1 = client.window().await?;
 
-    assert_eq!(click_spawn_btn(&client, "+ Peers").await?, "clicked");
+    assert_eq!(click_spawn_btn(&client, "+ Internal Peers").await?, "clicked");
     assert_eq!(click_peers_mode_btn_ready(&client, "backend-memory").await?, "clicked");
     wait_persisted_kind(&client, "backend-memory", 1).await?;
     assert_eq!(click_peers_mode_btn_ready(&client, "backend-opfs").await?, "clicked");
@@ -23060,7 +23068,7 @@ async fn deleted_backend_peers_stay_deleted_with_second_tab_open(
     //    shared key. If tab 2's view of the roster is stale (or our save
     //    path rewrites from memory), the just-deleted backends ride back in.
     client.switch_to_window(tab2.handle.clone()).await?;
-    let t2_open = click_spawn_btn_ready(&client, "+ Peers").await?;
+    let t2_open = click_spawn_btn_ready(&client, "+ Internal Peers").await?;
     println!("  [tab2] open Peers: {t2_open}");
     let t2_create = click_peers_mode_btn_ready(&client, "backend-memory").await?;
     println!("  [tab2] create backend-memory: {t2_create}");
@@ -23244,7 +23252,7 @@ async fn drifted_identity_peers_are_durably_deletable(
     println!("  frame loop alive after 23-peer boot: {alive_after_boot}");
 
     // Open Peers + read how many rows actually render vs how many seeded.
-    let opened = click_spawn_btn(&client, "+ Peers").await.unwrap_or_else(|_| "err".into());
+    let opened = click_spawn_btn(&client, "+ Internal Peers").await.unwrap_or_else(|_| "err".into());
     println!("  open Peers after boot: {opened}");
     sleep(Duration::from_millis(1500)).await;
     let row_count = client
@@ -23256,7 +23264,7 @@ async fn drifted_identity_peers_are_durably_deletable(
             const sections = root.querySelectorAll('section.window');
             for (const sec of sections) {
                 const h2 = sec.querySelector('h2');
-                if (!h2 || h2.textContent.trim() !== 'Peers') continue;
+                if (!h2 || h2.textContent.trim() !== 'Internal Peers') continue;
                 return sec.querySelectorAll('tbody tr:not(.peer-group)').length;
             }
             return -1;
@@ -25318,7 +25326,7 @@ async fn a_running_app_survives_windows_opening_when_reads_go_to_the_disk(
     );
 
     let mut torn = Vec::new();
-    for label in ["+ File Manager", "+ Peers", "+ Entity Tree", "+ Settings", "+ System Monitor"] {
+    for label in ["+ File Manager", "+ Internal Peers", "+ Entity Tree", "+ Settings", "+ System Monitor"] {
         assert_eq!(click_spawn_btn(&client, label).await?, "clicked", "couldn't open {label}");
         let after = poll_json(&client, READ, Duration::from_secs(3), |v| {
             !v.get("alive").and_then(|b| b.as_bool()).unwrap_or(false)
@@ -40833,7 +40841,7 @@ async fn a_peer_created_just_before_a_crash_comes_back_running(
         const root = layer.shadowRoot || layer;
         for (const sec of root.querySelectorAll('section.window')) {
             const h2 = sec.querySelector('h2');
-            if (!h2 || h2.textContent.trim() !== 'Peers') continue;
+            if (!h2 || h2.textContent.trim() !== 'Internal Peers') continue;
             const rows = sec.querySelectorAll('tbody tr:not(.peer-group)');
             return { rows: rows.length, stopped: sec.querySelectorAll('td.addr-stopped').length };
         }
@@ -40841,7 +40849,7 @@ async fn a_peer_created_just_before_a_crash_comes_back_running(
     "#;
     async fn peers_rows(client: &Client) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
         if client.execute(PEERS_ROWS, vec![]).await?.is_null() {
-            spawn_window_labeled(client, "+ Peers").await?;
+            spawn_window_labeled(client, "+ Internal Peers").await?;
         }
         poll_json(client, PEERS_ROWS, ASYNC_ROUND_TRIP_BUDGET, |v| v["rows"].as_i64().unwrap_or(0) >= 1).await
     }

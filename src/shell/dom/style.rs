@@ -273,6 +273,170 @@ select optgroup {
     }
 }
 
+/* ⭐ Chat (12-21 (o), operator: "where's the left side panel for all the rooms?"): the shape every
+   chat app has — the rooms and the people down the left, the conversation picked filling the rest.
+   Picking a row IS switching: there is no "leave, then pick" step. */
+/* A side panel, a bar the person drags, the main pane (`components::side_split`). */
+.pane-split {
+    display: flex;
+    height: 100%;
+    min-height: 0;
+    box-sizing: border-box;
+}
+.pane-split > :first-child { flex: 0 0 auto; min-width: 0; }
+.pane-split > :last-child { flex: 1 1 auto; min-width: 0; }
+.pane-grip {
+    flex: 0 0 9px;
+    cursor: ew-resize;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    touch-action: none;
+}
+.pane-grip::after {
+    content: "";
+    width: 3px;
+    height: 32px;
+    border-radius: 2px;
+    background: var(--border-strong, #444);
+}
+.pane-grip:hover::after, .pane-grip:focus-visible::after { background: var(--accent, #90d0ff); }
+.pane-grip:focus-visible { outline: none; }
+.chat {
+    height: 100%;
+    min-height: 360px;
+    box-sizing: border-box;
+}
+.chat-side {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    padding: 8px 6px;
+    overflow: auto;
+    background: var(--surface, #16161f);
+    border-inline-end: 1px solid var(--border, #2a2a3a);
+}
+.chat-side-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 4px;
+    margin: 8px 4px 2px;
+    font-size: 11px;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    color: var(--text-dim, #888);
+}
+.chat-side-head:first-child { margin-top: 0; }
+.chat-side-row {
+    display: block;
+    width: 100%;
+    text-align: start;
+    padding: 4px 8px;
+    border-radius: 4px;
+    font-size: 13px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    color: var(--text-muted, #a0a0b0);
+}
+.chat-side-row[aria-current="true"] {
+    background: var(--selected-bg, #2a3550);
+    color: var(--text, #e0e0e0);
+    font-weight: 600;
+}
+.chat-side-hint {
+    margin: 2px 8px;
+    font-size: 12px;
+    color: var(--text-faint, #666);
+}
+.chat-side-foot {
+    margin-top: auto;
+    padding-top: 8px;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+}
+.chat-main {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    padding: 10px 12px;
+    box-sizing: border-box;
+}
+.chat-head {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-shrink: 0;
+}
+.chat-head-title {
+    flex: 1 1 auto;
+    min-width: 0;
+    font-size: 15px;
+    font-weight: 600;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+.chat-head-id {
+    font-family: var(--font-mono, monospace);
+    font-size: 10px;
+    color: var(--text-faint, #666);
+    margin: 2px 0 6px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    flex-shrink: 0;
+}
+.chat-messages {
+    background: var(--surface-sunken, #0a0a1a);
+    padding: 8px;
+    border-radius: 4px;
+    flex: 1 1 0;
+    min-height: 120px;
+    overflow: auto;
+    margin: 0;
+}
+.chat-messages { display: flex; flex-direction: column; gap: 2px; }
+.chat-msg {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    max-width: 75%;
+    align-self: flex-start;
+}
+.chat-msg-mine { align-items: flex-end; align-self: flex-end; }
+.chat-msg-who {
+    font-size: 11px;
+    color: var(--text-dim, #888);
+    margin: 6px 4px 2px;
+}
+.chat-msg-body {
+    padding: 6px 10px;
+    border-radius: 12px;
+    font-size: 13px;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    background: var(--surface, #16161f);
+    color: var(--text, #e0e0e0);
+    border: 1px solid var(--border, #2a2a3a);
+}
+.chat-msg-mine .chat-msg-body {
+    background: var(--btn-primary-bg, #24304a);
+    border-color: var(--btn-primary-border, #3a4d7a);
+}
+.chat-pick {
+    flex: 1 1 auto;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    color: var(--text-faint, #666);
+    font-size: 13px;
+    text-align: center;
+}
+
 .chat-start-error {
     font-size: 12px;
     color: var(--status-err, #f66);
@@ -407,6 +571,13 @@ select optgroup {
     padding: 4px 8px;
     font-size: 12px;
     color: var(--text-dim, #888);
+}
+/* *Open in Shell* under the output: shows what the palette ran in a Shell. */
+.cmd-palette-to-shell {
+    align-self: flex-start;
+}
+.cmd-palette-to-shell[hidden] {
+    display: none;
 }
 .cmd-palette-output {
     margin: 0;

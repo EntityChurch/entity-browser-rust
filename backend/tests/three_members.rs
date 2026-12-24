@@ -275,8 +275,11 @@ async fn files_three_members_by_their_own_loops_one_file_edited_at_two_keeps_bot
     }
     eprintln!("[measure] one file edited at two, both kept at every member: {both:?} (since the edits {:?})", t1.elapsed());
     assert!(both.is_some(), "the two edits of one file did not end as the same two kept files at every member");
+    // FILES A20-1, `FILES-CONFLICT-ON-EVERY-DEVICE-1`: the conflict is a record in the folder's version, the
+    // same at every member, and stays open until a person deletes one of the two.
     for n in [&a, &b, &c] {
-        assert_eq!(conflict_entities(n, &folder), Vec::<String>::new(), "a conflict entity at {}", &n.pid[..8]);
+        let want = vec![format!("{}start.md", entity_sdk_files::folder_sync::conflicts_prefix(&n.pid, &folder))];
+        assert_eq!(conflict_entities(n, &folder), want, "no conflict record at {}", &n.pid[..8]);
     }
 
     for n in [a, b, c] {

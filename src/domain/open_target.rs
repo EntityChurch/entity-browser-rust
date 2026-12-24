@@ -149,7 +149,7 @@ impl EntryPoint {
     }
 }
 
-/// THE table. Three implementors — above `publish_axes`' own floor for a table
+/// THE table. More than two implementors — above `publish_axes`' own floor for a table
 /// anybody can trust: *"a registration table with one implementor and two
 /// special cases is a table nobody can trust."*
 pub fn viewers() -> &'static [Viewer] {
@@ -207,6 +207,16 @@ pub fn viewers() -> &'static [Viewer] {
             open_key: "registry.browse_repos",
             why: "APP-CONVENTION-REPOS §2, §3.4 — /{publisher}/app/repos/catalog",
         },
+        Viewer {
+            window_type: BUILDS,
+            // WALKED: BUILD-FILE §15.1 pins no catalog, only each repository's `{H}/…` and the
+            // provenance prefix (PACKAGE §2), so a builder publishes builds when the walk finds a key.
+            entry: EntryPoint::Prefix(BUILDS_ENTRY_PREFIX),
+            segment: BUILDS_SEGMENT,
+            // "Browse their builds": it SHOWS, and a link to a release's build lands here (BLD-3).
+            open_key: "registry.browse_builds",
+            why: "BUILD-FILE §15.1, APPLICATION A6-2 — /{builder}/app/builds/{H}/runs/… and its provenance/{P}/{a}",
+        },
     ]
 }
 
@@ -247,6 +257,8 @@ pub const FEED: &str = "Feed"; // i18n-ignore — identity key
 pub const APPS: &str = "Apps"; // i18n-ignore — identity key
 /// The Repositories window's identity key, pinned against [`crate::shell::views::repos::TYPE_NAME`].
 pub const REPOSITORIES: &str = "Repositories"; // i18n-ignore — identity key
+/// The Builds window's identity key, pinned against [`crate::shell::views::builds::TYPE_NAME`].
+pub const BUILDS: &str = "Builds"; // i18n-ignore — identity key
 /// Where `APP-CONVENTION-SEMANTIC-CONTENT-SITE` addresses live under a peer.
 pub const SITES_SEGMENT: &str = "/sites";
 /// Where `APP-CONVENTION-FEED` addresses live under a peer.
@@ -284,6 +296,10 @@ pub const APPS_SEGMENT: &str = "/app/application";
 /// Where `APP-CONVENTION-REPOS` addresses live under a publisher (§2), and its pinned catalog (§3.4).
 pub const REPOS_SEGMENT: &str = "/app/repos";
 const REPOS_ENTRY_KEY: &str = "/app/repos/catalog";
+/// Where a builder's builds live (BUILD-FILE §15.1, PACKAGE §2), pinned against
+/// `entity_sdk_builds_handler::published::BUILDS_KEY`.
+pub const BUILDS_SEGMENT: &str = "/app/builds";
+const BUILDS_ENTRY_PREFIX: &str = "/app/builds/";
 
 /// Which viewer shows this address — **three outcomes, and the two refusals are
 /// different facts.**
@@ -464,6 +480,9 @@ mod tests {
         let repos_seg = viewers().iter().find(|v| v.window_type == REPOSITORIES).unwrap().segment;
         assert_eq!(repos_seg, format!("/{}", entity_sdk_repos::records::repos_key()), "REPOS §2's namespace");
         assert_eq!(REPOS_ENTRY_KEY, format!("/{}", entity_sdk_repos::records::catalog_key()), "REPOS §3.4's catalog");
+        assert_eq!(BUILDS, crate::shell::views::builds::TYPE_NAME);
+        assert_eq!(BUILDS_ENTRY_PREFIX, format!("/{}", entity_sdk_builds_handler::published::BUILDS_KEY), "BUILD-FILE §15.1");
+        assert_eq!(format!("{BUILDS_SEGMENT}/"), BUILDS_ENTRY_PREFIX);
     }
 
     /// ⭐ **The entry points are the conventions' own too, and one of them is

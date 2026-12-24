@@ -67,13 +67,23 @@ const STYLES: &[&str] = &[
 
 /// The `entity` theme: CodeMirror's token classes on the app's theme tokens, so a file reads in
 /// every theme the app has. Each colour is a token with its fallback (`REFERENCE-THEMING`).
+///
+/// ⚠ **The active line is banded only while the viewer has focus.** A read-only file opens with
+/// its cursor on line 1, so the band sat on line 1 of every file, unasked. In Gruvbox Dark the band
+/// is its `--surface-hover`, and a comment on it measured 2.4:1 (operator 12-21: *"Gruvbox … the code view.
+/// Coloring"*).
+///
+/// ⚠ **Known and open:** the token colours are the app's STATUS tokens, not a syntax palette, so
+/// some themes give two roles one colour (Gruvbox Dark: keyword = number; Monokai: keyword =
+/// string), and `--text-faint` comments sit under 3:1 in most of them.
 const THEME: &str = "
 .CodeMirror { height: 100%; font-family: var(--font-mono, monospace); font-size: var(--fs-base, 13px);
   background: var(--surface-sunken, #10101a); color: var(--text, #e0e0e0); }
 .cm-s-entity .CodeMirror-gutters { background: var(--surface, #16161f); border-inline-end: 1px solid var(--border, #2a2a3a); }
 .cm-s-entity .CodeMirror-linenumber, .cm-s-entity .CodeMirror-foldgutter { color: var(--text-faint, #5a5a6a); }
 .cm-s-entity .CodeMirror-cursor { border-left-color: var(--text, #e0e0e0); }
-.cm-s-entity .CodeMirror-activeline-background { background: var(--surface-hover, #1d1d28); }
+.cm-s-entity .CodeMirror-activeline-background { background: transparent; }
+.cm-s-entity.CodeMirror-focused .CodeMirror-activeline-background { background: var(--surface-hover, #1d1d28); }
 .cm-s-entity .CodeMirror-selected, .cm-s-entity.CodeMirror-focused .CodeMirror-selected { background: var(--selected-bg, #2a3550); }
 .cm-s-entity .CodeMirror-matchingbracket { color: var(--accent-green, #4caf50) !important; text-decoration: underline; }
 .cm-s-entity .cm-keyword, .cm-s-entity .cm-tag { color: var(--accent, #7aa2f7); }

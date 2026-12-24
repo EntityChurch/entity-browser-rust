@@ -169,6 +169,12 @@ pub struct DeploymentConfig {
     /// origin rows, so it holds on a boot that reads no document. Set it with `publish
     /// --register-apps-origin=PEER@ORIGIN`.
     pub apps_only: std::collections::BTreeSet<String>,
+    /// **`app_theme` — this domain's default app theme** (meta `-21-o` BR-21o-2): a compiled-in theme's
+    /// name (a hand-set palette or one of papers' site styles). A default on a load where the person has
+    /// chosen none; their choice always wins (`theme_tokens::effective_theme`). An unknown name is ignored
+    /// there, so a document naming a theme a later build drops still boots. Set it with
+    /// `publish --app-theme=NAME`.
+    pub app_theme: Option<String>,
 }
 
 impl DeploymentConfig {
@@ -246,6 +252,9 @@ impl DeploymentConfig {
             };
         }
 
+        cfg.app_theme =
+            obj.get("app_theme").and_then(|v| v.as_str()).map(str::trim).filter(|t| !t.is_empty()).map(str::to_string);
+
         cfg.fast_paint = obj.get("fast_paint").and_then(|v| v.as_bool());
         cfg.peer_creation_enabled = obj.get("peer_creation_enabled").and_then(|v| v.as_bool());
         // A zero or negative ceiling is dropped rather than honored: it would
@@ -315,6 +324,7 @@ impl DeploymentConfig {
             && self.peer_creation_enabled.is_none()
             && self.superseded.is_empty()
             && self.apps_only.is_empty()
+            && self.app_theme.is_none()
     }
 
 
@@ -687,7 +697,6 @@ impl DocumentRead {
     /// Even then — see the module note — this may be **reported**, never
     /// cached: a deployment that adds `/entity-deployment.json` later must
     /// reach a returning profile (AP30).
-    #[cfg_attr(not(test), allow(dead_code))] // pinned by tests; no surface asks it yet
     pub fn declares_no_document(&self) -> bool {
         matches!(self, Self::NoDocument { .. })
     }
@@ -944,6 +953,17 @@ mod tests {
         assert!(!DeploymentConfig::parse(r#"{"apps_only": ["2KA"]}"#).unwrap().is_empty());
     }
 
+    /// BR-21o-2: `app_theme` is the domain's default app theme — a trimmed name, a blank or a non-string none.
+    #[test]
+    fn app_theme_parses_as_the_domains_default() {
+        let cfg = DeploymentConfig::parse(r#"{"app_theme": " billslab "}"#).expect("parses");
+        assert_eq!(cfg.app_theme.as_deref(), Some("billslab"));
+        assert!(!cfg.is_empty(), "a document naming only a theme still says something");
+        for doc in [r#"{"app_theme": ""}"#, r#"{"app_theme": 7}"#, r#"{}"#] {
+            assert_eq!(DeploymentConfig::parse(doc).unwrap().app_theme, None, "{doc}");
+        }
+    }
+
     /// `B-134` inc. 2: `startup` and `layouts` parse into the link's steps; an
     /// unknown step is dropped and the document still stands.
     #[test]
@@ -1000,6 +1020,7 @@ mod tests {
             name_registry_pin,
             superseded,
             apps_only,
+            app_theme,
         } = DeploymentConfig::default();
 
         // Every field the document may declare, named from its own binding.
@@ -1018,6 +1039,7 @@ mod tests {
             field_of("name_registry_pin", &name_registry_pin),
             field_of("superseded", &superseded),
             field_of("apps_only", &apps_only),
+            field_of("app_theme", &app_theme),
         ];
 
         let rows: Vec<(&str, Owned, Refreshed)> = vec![
@@ -1169,6 +1191,20 @@ mod tests {
                     "origins::adopt_deployment_origin, in boot_load — written onto each \
                      origin row (`for: apps`) and taken off when the document drops it; \
                      origins::site_warm_targets reads the rows",
+                ),
+            ),
+            (
+                "app_theme",
+                Owned::UserMayOverride(
+                    "theme_tokens::THEME_LS_KEY — the person's choice, written only by \
+                     settings::set_app_theme (Settings' App theme, the Theme Editor's Use this \
+                     theme); theme_tokens::effective_theme reads it first, so the domain's is \
+                     drawn only where the person has chosen none (BR-21o-2)",
+                ),
+                Refreshed::EveryWarmBoot(
+                    "EntityApp::boot_document_read → theme_tokens::adopt_deployment_theme, on a \
+                     served document or a declared none; mirrored to DEPLOYMENT_THEME_LS_KEY \
+                     for the next first paint, never into the person's key",
                 ),
             ),
         ];

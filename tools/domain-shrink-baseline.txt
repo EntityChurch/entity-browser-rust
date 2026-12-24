@@ -62,7 +62,8 @@ src/domain/content_site/paths.rs 712
 src/domain/content_site/prefs.rs 253
 #   raised 2026-12-15: B-374: the fifth publish axis (repositories) — the --repo/--repo-store flags, their --plan term, the axis row and the viewer row, and their gates. The logic is entity_sdk_repos::publish (core-rust 820177ba) and adapters::storage::publisher_repos; what grew is the table rows and the CLI glue the publish pipeline has no SDK home for yet (its signed root is ours)
 #   raised 2026-12-19: B-416: a site carries its look — the theme record's ingest/read/publish/resolve/export plumbing, its warm-sweep currency (ForeignArtifact::SiteTheme), and the new ResolvedPage.look / manifest.theme fields in fixtures (one line each in 10 files). The logic is entity_sdk_site::{blocks,theme,web}; what grew is the app tier's content_site, which moves under B-345
-src/domain/content_site/publish.rs 9296
+#   raised 2026-12-21: B-436/BR-21o-2 (meta -21-o, release blocker): resolver — a pointer sheet resolves for the look (the SDK half, site_look taking a content lookup, is B-437, after core-rust's 0.12.0 cut); publish — --app-theme beside --startup, until publish moves (B-345)
+src/domain/content_site/publish.rs 9378
 #   raised 2026-12-19: B-416: a site carries its look — the theme record's ingest/read/publish/resolve/export plumbing, its warm-sweep currency (ForeignArtifact::SiteTheme), and the new ResolvedPage.look / manifest.theme fields in fixtures (one line each in 10 files). The logic is entity_sdk_site::{blocks,theme,web}; what grew is the app tier's content_site, which moves under B-345
 src/domain/content_site/publish_writer.rs 1079
 #   raised 2026-12-19: B-416: a site carries its look — the theme record's ingest/read/publish/resolve/export plumbing, its warm-sweep currency (ForeignArtifact::SiteTheme), and the new ResolvedPage.look / manifest.theme fields in fixtures (one line each in 10 files). The logic is entity_sdk_site::{blocks,theme,web}; what grew is the app tier's content_site, which moves under B-345
@@ -72,7 +73,8 @@ src/domain/content_site/registry_publish.rs 2116
 #   raised 2026-12-19: B-416: a site carries its look — the theme record's ingest/read/publish/resolve/export plumbing, its warm-sweep currency (ForeignArtifact::SiteTheme), and the new ResolvedPage.look / manifest.theme fields in fixtures (one line each in 10 files). The logic is entity_sdk_site::{blocks,theme,web}; what grew is the app tier's content_site, which moves under B-345
 src/domain/content_site/render.rs 295
 #   raised 2026-12-19: B-416: a site carries its look — the theme record's ingest/read/publish/resolve/export plumbing, its warm-sweep currency (ForeignArtifact::SiteTheme), and the new ResolvedPage.look / manifest.theme fields in fixtures (one line each in 10 files). The logic is entity_sdk_site::{blocks,theme,web}; what grew is the app tier's content_site, which moves under B-345
-src/domain/content_site/resolver.rs 1993
+#   raised 2026-12-21: B-436/BR-21o-2 (meta -21-o, release blocker): resolver — a pointer sheet resolves for the look (the SDK half, site_look taking a content lookup, is B-437, after core-rust's 0.12.0 cut); publish — --app-theme beside --startup, until publish moves (B-345)
+src/domain/content_site/resolver.rs 2111
 src/domain/content_site/session_cache.rs 216
 #   raised 2026-12-19: B-416: a site carries its look — the theme record's ingest/read/publish/resolve/export plumbing, its warm-sweep currency (ForeignArtifact::SiteTheme), and the new ResolvedPage.look / manifest.theme fields in fixtures (one line each in 10 files). The logic is entity_sdk_site::{blocks,theme,web}; what grew is the app tier's content_site, which moves under B-345
 src/domain/content_site/signed_fetch.rs 831
@@ -104,19 +106,20 @@ src/domain/files/device_save.rs 24
 src/domain/files/file_kinds.rs 634
 src/domain/files/file_offer.rs 744
 src/domain/files/file_tree.rs 759
-src/domain/files/folder_sync.rs 2129
+src/domain/files/folder_sync.rs 2121
 src/domain/files/kept_files.rs 324
 src/domain/files/local_files.rs 443
 src/domain/files/mod.rs 50
 src/domain/files/person_files.rs 2753
 src/domain/files/person_files/handler.rs 7
-src/domain/files/three_members_tests.rs 258
+src/domain/files/three_members_tests.rs 257
 src/domain/files/user_files.rs 152
 src/domain/kept.rs 416
 src/domain/mod.rs 37
 src/domain/open_link.rs 373
 #   raised 2026-12-15: B-374: the fifth publish axis (repositories) — the --repo/--repo-store flags, their --plan term, the axis row and the viewer row, and their gates. The logic is entity_sdk_repos::publish (core-rust 820177ba) and adapters::storage::publisher_repos; what grew is the table rows and the CLI glue the publish pipeline has no SDK home for yet (its signed root is ours)
-src/domain/open_target.rs 739
+#   raised 2026-12-21: BLD-3 (B-407 BR-18d-4, meta -21-m): the viewer row for /app/builds, so a link to a release's build opens the Builds window, and its pins against the SDK's BUILDS_KEY and the window's TYPE_NAME. The table is this app's own (which window shows an address); the reading moved to entity_sdk_builds_handler::published.
+src/domain/open_target.rs 758
 src/domain/peer_duties.rs 135
 #   raised 2026-12-19: B-416: a site carries its look — the theme record's ingest/read/publish/resolve/export plumbing, its warm-sweep currency (ForeignArtifact::SiteTheme), and the new ResolvedPage.look / manifest.theme fields in fixtures (one line each in 10 files). The logic is entity_sdk_site::{blocks,theme,web}; what grew is the app tier's content_site, which moves under B-345
 src/domain/publication_probe.rs 1073

@@ -260,7 +260,7 @@ pub fn forget_body(panel: &Element, ask: &crate::shell::views::peer_connections:
 /// desktop and sees nothing. Two acts, and neither is *allow*: **Share…**, which
 /// asks for a name first, and **Ignore**. Hidden when there is nobody.
 fn render_requests(parent: &Element, output: &PeerConnectionsOutput, ctx: &DomCtx) {
-    if output.requests.is_empty() && output.requests_error.is_none() && output.full_access.is_none() {
+    if output.requests.is_empty() && output.requests_errors.is_empty() && output.full_access.is_none() {
         return;
     }
     let card = components::card(&crate::i18n::t("peerconn.requests", &[]));
@@ -287,10 +287,10 @@ fn render_requests(parent: &Element, output: &PeerConnectionsOutput, ctx: &DomCt
             util::append(&card, &close);
         }
     }
-    if let Some(err) = &output.requests_error {
-        // An unreadable list is not an empty one: said, with the reason dim.
-        util::append(&card, &components::error(&crate::i18n::t("sysoverview.devices_error", &[])));
-        util::append(&card, &components::hint_line(err));
+    for err in &output.requests_errors {
+        // An unreadable list is not an empty one: said per computer, by name, with its reason dim (`B-434`).
+        util::append(&card, &components::error(&crate::i18n::t("peerconn.devices_error_on", &[("computer", &err.computer)])));
+        util::append(&card, &components::hint_line(&err.why));
     }
     if !output.requests.is_empty() {
         util::append(&card, &components::hint_line(&crate::i18n::t("peerconn.requests_hint", &[])));
