@@ -1,8 +1,8 @@
 # entity-browser-rust — status
 
-_Updated **2026-12-04**, for **0.11.0**. This release breaks compatibility with 0.10.0: a profile
-it opens cannot be opened by 0.10.0 again, and the two versions cannot connect to each other. Read
-the 0.11.0 section of [`CHANGELOG.md`](../CHANGELOG.md) before upgrading._
+_Updated **2026-12-21**, for **0.12.0**. Upgrading from 0.11.0 is one way: a profile 0.12.0 opens
+is converted once and cannot be opened by 0.11.0 again. Read the 0.12.0 section of
+[`CHANGELOG.md`](../CHANGELOG.md) before upgrading._
 
 This page says where the product is, what was measured and how, and what is open. It cites files,
 symbols and measurements, not commits (see *Why there are no commit pins* below). Re-run a gate
@@ -23,7 +23,10 @@ installed as signed releases, and move files between them and the device. Connec
 peer, chat, and transfer files. Follow publishers and read their feeds, each post checked against
 its author's signature, and post to a feed of their own. Share a folder with a named person, or
 keep one folder in sync across devices, the same folder on each, so that edits on any of them
-reach the others. Arrange
+reach the others. See every peer they have on one map (My Peers), and give or take back full
+access from Permissions. Chat one to one, in closed groups, or in a lobby shared with everyone
+they connect to. Open a terminal on their own desktop computer, browse and build repositories
+there, and find any command from a palette (Alt+K) or the User Guide. Arrange
 windows into desks. Publish a site, a set of apps, a feed and a name registry, each under one
 signed root.
 
@@ -33,9 +36,11 @@ clock, and run a static name registry that issues and revokes bindings (`entity-
 
 ## Gate state
 
-Measured **2026-12-04** on one build: the 0.11.0 candidate, linked against the
-`entity-core-rust` 0.11.0 candidate. Both halves are stamped into the built `index.html`, and
-`make build-pair` bracketed the browser runs.
+**For 0.12.0, measured 2026-12-21:** from a fresh clone of this repository and `entity-core-rust`
+side by side, `make build` and `make test` exit 0, **3366 passed / 0 failed / 45 ignored** across
+70 test binaries; `make lint` exit 0. **The browser suite, the upgrade test and the two-browser
+runs below have not yet been re-run for 0.12.0**; the table is 0.11.0's, measured 2026-12-04 on
+the 0.11.0 candidate linked against the `entity-core-rust` 0.11.0 candidate.
 
 | Gate | Result |
 |---|---|
@@ -50,9 +55,16 @@ Measured **2026-12-04** on one build: the 0.11.0 candidate, linked against the
 **Say which suite you mean.** `make test` does not compile the browser suite at all (it is behind
 the `e2e` feature), so a green `make test` says nothing about that file. `make lint` compiles it.
 
-## What changed since the last snapshot, in one paragraph
+## What changed since the last snapshot
 
-The last version of this page described 0.10.0. In 0.11.0: folders can be shared with a named
+In 0.12.0: My Peers draws every peer you have as a map you click, and Connections is only for
+connecting. Notifications collect under a bell. A command palette and a User Guide reach every
+command. Chat gained closed groups and a shared, signed lobby, and no longer polls. The desktop
+gained a terminal, repositories and builds, and runs without a window as `entity-browser-node`.
+Themes can style sites. Much of the sharing, files, feed and chat logic moved into the shared
+Rust SDK, so the desktop and the page run the same code.
+
+In 0.11.0: folders can be shared with a named
 person and kept in sync across devices. Apps install as signed releases from a catalog, keep
 their saves per publisher, and can hand things to each other; the Apps window can search a name
 registry. Windows can be tiled and grouped onto desks, a reload brings the whole workspace back,
@@ -63,8 +75,13 @@ profile is stored in one IndexedDB database, which is a one-way conversion.
 
 ## Known limits
 
+- **Whether a 0.11.0 peer can still chat and exchange files with 0.12.0 has not been tested.**
+  Upgrade both sides.
+- **My Peers can say a Windows desktop offers a terminal.** It does not: on Windows the desktop
+  runs programs but gives no terminal, and opening one is refused.
+- **A computer you manage but cannot reach still shows its settings as if they could be changed.**
 - **A peer on 0.10.0 cannot connect to this version at all**: the way two peers connect changed,
-  so chat, file transfer and live updates need both sides on 0.11.0. A site or feed a 0.10.0 peer
+  so chat, file transfer and live updates need both sides on 0.11.0 or later. A site or feed a 0.10.0 peer
   published can still be opened and read.
 - **Reaching a peer with no dialable address needs both sides trying within the same two
   minutes.** After a working link drops, the side that stayed keeps listening continuously for

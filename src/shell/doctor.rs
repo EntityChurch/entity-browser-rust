@@ -64,7 +64,16 @@
 //! answer to §7.3's *"a diagnostic the user must remember does not exist"*: a
 //! new window nobody links to would rebuild System Recovery's trap exactly.
 //! The section is **quiet when everything agrees** — one line — and opens up
-//! only when something does not. No user-facing string says "Doctor"; the
+//! only when something does not.
+//!
+//! ⭐ **Its home today is *My Peers*, as the panel of this page's own peer**
+//! (operator 12-21: *"check this peer … when you run it local, you get
+//! information about local"*). System Overview was retitled twice (*Native
+//! peer*, 13-k; *My Peers*, 12-21) and the 09-01 ruling went with neither;
+//! a design then sent it to System Monitor by the word *health*, and the
+//! operator: *"System Monitor is the task monitor."* The checks are THIS
+//! peer's beliefs, so they are its row: a verdict chip on the list, *Check*,
+//! and the panel opens by itself when a check found something. No user-facing string says "Doctor"; the
 //! module keeps the design's name so the code is traceable to the document that
 //! argued for it.
 //!

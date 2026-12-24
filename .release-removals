@@ -6,6 +6,54 @@
 #
 # A comment-only or blank file declares nothing.
 
+# ── The release after 0.11.0 moves the shared logic into the SDK ──────────────
+# The sharing, files, feed, chat and record code that both the page and the
+# desktop backend run moved out of this repository into the Rust SDK, in the
+# `entity-core-rust` repository under `bindings/sdk-conventions/`, so the two run
+# the same code. The application now depends on those packages. Nothing a person
+# or a deployer uses changed with the move.
+#
+# Four workspace packages left, whole:
+files-host
+dispatch
+convention
+files-handler
+#
+# Source files that moved into the SDK packages: records and references
+# (`records`), site formats (`site`), program hosting (`program`), the published
+# layout (`published`), and the desktop's background work (`duties`).
+src/base/embed.rs
+src/base/entity_ref.rs
+src/base/obtained.rs
+src/base/percent.rs
+src/base/site_format.rs
+src/domain/apps/program_host/controls.rs
+src/domain/apps/program_host/descriptor.rs
+src/domain/apps/program_host/input.rs
+src/domain/apps/program_host/sexpr.rs
+src/domain/apps/program_host/shapes.rs
+src/domain/content_site/location.rs
+src/domain/content_site/name_dispatch.rs
+src/domain/content_site/publish_layout.rs
+backend/src/duty.rs
+#
+# Removed outright. `writer_handle.rs` was a second handle onto the same
+# dispatch, folded into the one that remains. `chat/delivery.rs` polled for chat
+# messages several times a second; messages now arrive over the connection's own
+# subscription. The System Peers window was replaced by My Peers
+# (`src/shell/views/system_overview/`).
+src/adapters/entity/writer_handle.rs
+src/shell/views/chat/delivery.rs
+src/shell/views/system_peers
+src/shell/dom/system_peers.rs
+#
+# A test corpus regenerated. The cross-implementation feed fixture's
+# `peer-root` could not be reproduced from its source, and is replaced by
+# `peer-root-curated`, which can. One stored object of `feed-only` changed hash
+# with it.
+tests/fixtures/crossimpl-go-feed/peer-root
+tests/fixtures/crossimpl-go-feed/feed-only/content/00/11/0011f629caa4896b5bb1b2971c85741f3e488862028d9b792c0e116c61c7c1c441
+
 # ── 0.11.0 removes two working documents ──────────────────────────────────────
 # Both were notes written for the people working on this code day to day, and
 # neither read well to anyone else: long, and full of references to records that

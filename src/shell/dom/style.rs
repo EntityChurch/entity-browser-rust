@@ -2250,9 +2250,16 @@ section.window:focus-visible { outline: 2px solid var(--accent, #7aa2f7); outlin
     color: var(--text-muted, #aaa);
 }
 
+/* My Peers' map, drawn twice (`dom/system_overview.rs` `render_map`): three columns, or on a phone an
+   indented tree, which a phone draws large where the columns came out at about 7 px (operator 12-21 (e)). */
+.mp-map-wide { display: block; }
+.mp-map-narrow { display: none; }
+
 /* ---- Responsive: narrow screens / portrait mobile ---- */
 
 @media (max-width: 768px) {
+    .mp-map-wide { display: none; }
+    .mp-map-narrow { display: block; }
     /* Peers: stack heading over a full-width, wrapping create panel
        so the alias input is never squeezed out. */
     .peer-mgmt-header {

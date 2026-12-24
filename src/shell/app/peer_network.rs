@@ -1,10 +1,10 @@
-//! ⭐ **Every connected peer is asked what it serves — app-wide** (`REFERENCE-CONNECTIONS-UI` §3b, the Peer
-//! Network's Capability lens; operator 12-20 (f)).
+//! ⭐ **Every connected peer is asked what it serves — app-wide** (`B-422`, what *My Peers*
+//! shows each peer to be; operator 12-20 (f)).
 //!
 //! Whatever window is open, the system peer asks each peer it is connected to for its handler roster
 //! (`entity_sdk_peer_network::read`, the op the shell's `network` verb calls) when the link to it opens, and again
 //! every [`ASK_AGAIN_MS`] while it stays open: a native peer can start serving a terminal later. The answer is
-//! classed (`classify`) and kept in [`peer_rosters`], which the Peer Network window reads.
+//! classed (`classify`) and kept in [`peer_rosters`], which *My Peers* reads.
 //!
 //! ⛔ **It never dials** (`MODEL-DATA-EXCHANGE-AND-REACH`: a timer may observe): only a peer whose liveness says
 //! *connected* is asked. ⛔ D27: it holds its own watch on the system peer's liveness prefix, so the read answers

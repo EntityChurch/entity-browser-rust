@@ -79,11 +79,6 @@ pub struct PeerConnectionsOutput {
     pub forget_ask: Option<ForgetAsk>,
     /// *Edit* pressed on this node's row: its typed half, open under that row.
     pub node_edit: Option<NodeEdit>,
-    /// ⭐ **Every peer a managed native peer says it gave full access** — B's markers, read with its
-    /// ledger, whoever the peer is to this window (named, saved, or neither). The one list *Take back*
-    /// is pressed from (AUDIT-2026-12-17-a): a browser given full access stopped being a Request and,
-    /// unnamed, had no row anywhere — nothing said it held full access, and nothing could end it.
-    pub full_access_holders: Vec<RequestRow>,
     /// Where the last *Give full access* press has got to.
     pub full_access: Option<FullAccess>,
     /// How that peer is shown (`views::display_name`), never its key.
@@ -91,12 +86,6 @@ pub struct PeerConnectionsOutput {
     /// Is Setup unfolded? Decided once per window, then only by the person
     /// (`PeerConnectionsModel`'s folds).
     pub setup_open: bool,
-    /// **Connected to this desktop before**: unanswered connections the desktop
-    /// is not connected to now (`device_authorizations::earlier`). Listed, never
-    /// counted. Empty off the desktop.
-    pub earlier: Vec<RequestRow>,
-    /// Is that list unfolded? Folded until the person presses it.
-    pub earlier_open: bool,
 }
 
 /// Which part of the list a known row sits in (`REFERENCE-CONNECTIONS-UI` §3).
@@ -253,7 +242,7 @@ pub struct KnownPeer {
     /// connected one too (12-19: the line that outlasts a Reconnect) — the
     /// details line ([`crate::adapters::connectivity::reachability::LastAttempt`]).
     pub last_attempt: Option<crate::adapters::connectivity::reachability::LastAttempt>,
-    /// ⭐ **What it is, by what it serves** (`REFERENCE-CONNECTIONS-UI` §3b): its roster as last read from it,
+    /// ⭐ **What it is, by what it serves** (`B-422`): its roster as last read from it,
     /// classed. `None` until it has been read: the row shows no class rather than a guessed one.
     pub capability: Option<crate::adapters::connectivity::peer_rosters::Roster>,
 }

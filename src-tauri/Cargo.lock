@@ -1266,7 +1266,7 @@ dependencies = [
 
 [[package]]
 name = "entity-browser-backend"
-version = "0.11.0"
+version = "0.12.0"
 dependencies = [
  "ciborium",
  "dirs",
@@ -1306,7 +1306,7 @@ dependencies = [
 
 [[package]]
 name = "entity-browser-host-settings"
-version = "0.11.0"
+version = "0.12.0"
 dependencies = [
  "ciborium",
  "entity-capability",
@@ -1320,7 +1320,7 @@ dependencies = [
 
 [[package]]
 name = "entity-browser-tauri"
-version = "0.11.0"
+version = "0.12.0"
 dependencies = [
  "ciborium",
  "dirs",

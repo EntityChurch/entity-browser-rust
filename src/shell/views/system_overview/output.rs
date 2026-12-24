@@ -37,9 +37,9 @@ pub struct BackendStatusView {
     pub terminal_unavailable: bool,
 }
 
-/// The *Problems* section — Entity Doctor's checks, rendered inside System
-/// Overview rather than in a window of their own (`doctor.rs`, "Where this
-/// appears").
+/// The *Problems* section — Entity Doctor's checks: the panel of *My Peers'*
+/// own row for this page's peer ([`HereCard`]), never a window of their own
+/// (`doctor.rs`, "Where this appears").
 ///
 /// `ran` is not decoration and is not the same as `findings.is_empty()`: an
 /// empty list before the first run and an empty list after a clean run are the
@@ -128,6 +128,38 @@ pub struct SystemOverviewOutput {
     /// The log section is open. Display state, held by the model so a poll's repaint cannot fold it
     /// under a reader.
     pub log_open: bool,
+    /// ⭐ **Every peer this one knows of** (`B-422`): computers first, then browsers, then the unread.
+    pub my_peers: Vec<PeerCard>,
+    /// The selected peer has no management panel here, and why (an i18n key): a browser, a computer
+    /// that gave us no access, or one not asked yet. `None` when the panel below is its own.
+    pub selected_note: Option<&'static str>,
+    /// ⭐ **The peer this page runs, the one you are using** — *You* on the map, and the one the checks
+    /// are about.
+    pub here: HereCard,
+    /// ⭐ The map of the peers that matter now: live, named by you, or managed by you.
+    pub map: PeerMap,
+    /// The same map as an indented tree, top to bottom, for a phone: three columns scaled to a phone's width
+    /// drew 13 px names at about 7 px (operator 12-21 (e)). The stylesheet shows one of the two.
+    pub map_narrow: PeerMap,
+    /// ⭐ Every other peer this app has a record of, folded under the map.
+    pub seen_before: Vec<SeenRow>,
+    /// Is *Seen before* unfolded? Display state.
+    pub seen_open: bool,
+    /// The picked peer's acts; `None` for *You*.
+    pub picked_acts: Option<PickedActs>,
+}
+
+/// ⭐⭐ **This page's own peer on *My Peers* — *You* on the map — and its panel is the checks**
+/// (operator 12-21: *"check this peer … when you run it local, you get information about local"*; NOT
+/// System Monitor, which is the task monitor). The three checks (`doctor.rs`) are this peer's beliefs
+/// about the world, so they are a fact about ONE peer: a badge on its node, its panel when clicked.
+/// ⛔ **Never picked by itself** (operator 12-21 (c): *"pops in right in the middle"*).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct HereCard {
+    /// Its panel (the checks) is the one shown below.
+    pub selected: bool,
+    /// The desktop app's window, not a browser tab: the row says *This window*.
+    pub desktop: bool,
 }
 
 /// The "serve the app from here" row.
@@ -614,4 +646,146 @@ mod pairing_tests {
     fn an_empty_error_is_the_same_absence_as_no_error() {
         assert_eq!(AppServerView::grade(false, None, None, Some("")), AppServerView::Off);
     }
+}
+
+/// ⭐ **What a peer is, to the person looking** (`B-422`, *My Peers*): read from what it serves, never
+/// guessed from an address or this window's OS. `NotKnown` until it has been asked.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum PeerKind {
+    /// A program on a machine: it serves a `host/` handler, or it is the native peer this desktop runs.
+    Computer,
+    /// A browser tab: it serves none.
+    Browser,
+    /// Not asked yet, or it did not say.
+    NotKnown,
+}
+
+/// What this window's peer may do on that peer, as far as this peer knows (`B-422`'s first cut is
+/// local: what WE hold, never what others hold on each other).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MyAccess {
+    /// We read its settings record, which only its manager grant (or full access) covers.
+    Manage,
+    /// Connected and holding no more than what it shares with us.
+    SharesOnly,
+    /// Not connected now and not managed: nothing to say about it.
+    None,
+}
+
+/// One card in *My Peers*.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PeerCard {
+    pub peer_id: String,
+    pub name: String,
+    pub kind: PeerKind,
+    /// The kernel's liveness, in the one vocabulary every window renders.
+    pub link: crate::adapters::connectivity::peer_liveness::ConnDisplay,
+    /// What it serves, as i18n keys (`mypeers.serves_*`), in a fixed order. Empty until asked.
+    pub serves: Vec<&'static str>,
+    pub access: MyAccess,
+    /// The native peer this desktop app runs.
+    pub this_desktop: bool,
+    /// The card whose management panel the window shows below.
+    pub selected: bool,
+    /// You gave it a name (Connections' name record): someone you know, drawn even when not connected.
+    pub named: bool,
+    /// The computers you manage on which it has a session live now, by that computer's own record
+    /// (`BackendAuthObservation.rows`): how it is connected when it is not connected to you.
+    pub via: Vec<String>,
+    /// A computer you manage on which it has a session at all, live or not: where full access is given.
+    pub on_host: Option<String>,
+    /// That computer says it holds full access (its markers).
+    pub full_access_held: bool,
+    /// The map drew it earlier in this window's life: drawn still, faded, where it was, after it drops.
+    pub kept: bool,
+}
+
+/// ⭐ **What can be done to the picked peer** (`DESIGN-2026-12-21-b` §3): the SAME operations Connections'
+/// rows ran (`Action::ReachPeer`, `ConnectionsWriter::set_name`, `Action::ForgetConnection`,
+/// `set_full_access`, and *Share…* = a share is made on a folder, in Files). Its forms open in the panel.
+#[derive(Clone, Debug)]
+pub struct PickedActs {
+    pub peer_id: String,
+    /// This window's peer: what *Reconnect* dials from.
+    pub local: String,
+    pub reach: crate::shell::views::peer_connections::output::RowReach,
+    pub last_attempt: Option<crate::adapters::connectivity::reachability::LastAttempt>,
+    pub connected: bool,
+    /// `"{host}\x1f{peer}"` when a computer you manage holds a session for it, and whether it holds full access.
+    pub full_access: Option<(String, bool)>,
+    /// The desktop's own computer: not forgotten from here.
+    pub this_desktop: bool,
+    pub name_form: Option<crate::shell::views::peer_connections::output::NameForm>,
+    pub forget_ask: Option<crate::shell::views::peer_connections::output::ForgetAsk>,
+    pub share_next: Option<crate::shell::views::peer_connections::output::ShareNext>,
+    /// What the last full-access press did, and whether it failed.
+    pub notice: Option<(String, bool)>,
+}
+
+/// ⭐⭐ **The map** (`DESIGN-2026-12-21-b` §2): *You → your computers → who is on them*, left to right.
+/// Pure data with its geometry decided ([`super::model::peer_map`]), so the renderer only draws.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PeerMap {
+    pub nodes: Vec<MapNode>,
+    pub edges: Vec<MapEdge>,
+    /// The drawing's height in viewBox units.
+    pub height: f32,
+    /// The drawing's width in viewBox units: [`MAP_WIDTH`], or [`TREE_WIDTH`] for the tree.
+    pub width: f32,
+    /// Laid out as an indented tree ([`super::model::tree_layout`]): a link is an elbow from the shallower
+    /// node down to the deeper one.
+    pub tree: bool,
+}
+
+/// The map's width in viewBox units; it scales to the window.
+pub const MAP_WIDTH: f32 = 640.0;
+/// How far a tree level is indented, in viewBox units.
+pub const TREE_INDENT: f32 = 24.0;
+/// The tree's width: three levels and a margin each side. Narrow on purpose, so it is drawn large.
+pub const TREE_WIDTH: f32 = 10.0 + 2.0 * TREE_INDENT + NODE_W + 10.0;
+/// One node's box.
+pub const NODE_W: f32 = 180.0;
+pub const NODE_H: f32 = 34.0;
+
+/// What a node is drawn as.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NodeKind {
+    /// This page's own peer.
+    You,
+    Computer,
+    Browser,
+    NotKnown,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct MapNode {
+    /// The peer id; for *You*, this page's system peer id (what picking it sends).
+    pub id: String,
+    /// The computer it is drawn under (column 2), live or dropped: where the tree puts it.
+    pub parent: Option<String>,
+    pub name: String,
+    pub kind: NodeKind,
+    pub link: crate::adapters::connectivity::peer_liveness::ConnDisplay,
+    /// You manage it (its settings are yours to change).
+    pub manage: bool,
+    pub selected: bool,
+    /// Top-left corner, in viewBox units.
+    pub x: f32,
+    pub y: f32,
+}
+
+/// A link that exists, from a record we hold.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MapEdge {
+    pub from: String,
+    pub to: String,
+    /// Up now (solid) or being dialed (dashed).
+    pub up: bool,
+}
+
+/// One line of *Seen before*: a peer this app has a record of that is not live, not named, not managed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SeenRow {
+    pub peer_id: String,
+    pub name: String,
 }

@@ -21601,6 +21601,10 @@ async fn guide_probe(client: &Client) -> Result<serde_json::Value, Box<dyn std::
                    text: g ? g.textContent : '',
                    terms: g ? g.querySelectorAll('[data-guide-term]').length : 0,
                    hits: g ? [...g.querySelectorAll('[data-guide-hit]')].map(e => e.getAttribute('data-guide-hit')) : [],
+                   shell: g ? [...g.querySelectorAll('[data-guide-shell-line]')].map(e => e.textContent) : [],
+                   shell_toggle: g ? !!g.querySelector('[data-field="guide-shell-toggle"]') : false,
+                   faq: g ? g.querySelectorAll('[data-guide-faq]').length : 0,
+                   back_disabled: g ? !!g.querySelector('[data-field="guide-back"][disabled]') : null,
                };"#,
             vec![],
         )
@@ -21626,15 +21630,19 @@ async fn guide_press(client: &Client, selector: &str) -> Result<bool, Box<dyn st
 /// ⭐ **The User Guide (`MODEL-THE-TOOLSET-COMMANDS-FACES-AND-NOTICES` §5, `B-391`)**, from its top-bar button:
 ///
 /// 1. **The button says *User Guide* and stands right after the bell** (ruled 12-17 (o)); a real click opens the
-///    Guide window on its home page, with the three ways in: Topics · Glossary · Search.
+///    Guide window **on Topics** (operator 12-21), with *Back* idle and the glossary as the last card.
 /// 2. **Topics → Themes**: the topic's steps carry an *Open …* button and **show the command they run**
-///    (`open Theme Editor`), and a step that names a control says the control's own label (*Appearance*).
+///    (`open Theme Editor`), and a step that names a control says the control's own label (*Appearance*). ⛔ **No
+///    shell line shows until the person turns the shell on** (operator 12-21); then the card shows the task in the
+///    shell. The tree topic is there.
 /// 3. **A step runs its command** through the palette's road: pressing it opens a Theme Editor window, and pressing
 ///    it again goes to that one rather than stacking a second (operator 12-18).
-/// 4. **A reload comes back to the page** (`D29`: the page lives in the tree, `windows/{id}/state`).
-/// 5. **The glossary** lists its words; the **top row** goes to Topics and Glossary, and typing `terminal` in its
-///    box from the glossary goes to the results, which find the hosting topic, keeping the box's text and cursor;
-///    Enter opens the first result, and Back from it returns to the results (operator 12-18).
+/// 4. **A reload comes back to the page, and to the shell choice** (`D29`: both live in the tree,
+///    `windows/{id}/state`).
+/// 5. **Back goes up one level** (operator 12-21); the glossary under Topics lists its words; **FAQ &
+///    troubleshooting** in the top row shows its entries with their *Open …* buttons; typing `terminal` in the box
+///    goes to the results, keeping the box's text and cursor; Enter opens the first result, Back from it returns to
+///    the results, and Back again goes up to Topics — never through a history (operator 12-18, 12-21).
 #[tokio::test(flavor = "current_thread")]
 async fn the_user_guide_opens_from_its_button_and_a_step_runs_its_command() -> Result<(), Box<dyn std::error::Error>> {
     let label = "guide";
@@ -21647,7 +21655,7 @@ async fn the_user_guide_opens_from_its_button_and_a_step_runs_its_command() -> R
         wait_for_boot(&client, 30_000).await?;
         close_all_windows(&client).await?;
 
-        // -- 1. The button, beside the bell; a real click opens the Guide ----
+        // -- 1. The button, beside the bell; a real click opens the Guide on Topics --
         let p = guide_probe(&client).await?;
         println!("  [{label}] on arrival: button={} beside_bell={}", p["button"], p["beside_bell"]);
         assert_eq!(p["button"], "User Guide", "[{label}] the top bar's Guide button: {p}");
@@ -21660,23 +21668,35 @@ async fn the_user_guide_opens_from_its_button_and_a_step_runs_its_command() -> R
             p = guide_probe(&client).await?;
             tries += 1;
         }
-        println!("  [{label}] opened: windows={} page={} ways={}", p["windows"], p["page"], p["ways"]);
+        println!("  [{label}] opened: windows={} page={} topics={} ways={}", p["windows"], p["page"], p["topics"], p["ways"]);
         assert!(p["windows"].as_array().is_some_and(|w| w.iter().any(|t| t == "User Guide")), "[{label}] no Guide window: {p}");
-        assert_eq!(p["page"], "", "[{label}] the Guide does not open on its home page: {p}");
-        assert_eq!(p["ways"], serde_json::json!(["topics", "glossary", "search"]), "[{label}] the three ways in: {p}");
+        assert_eq!(p["page"], "topics", "[{label}] the Guide does not open on Topics (operator 12-21): {p}");
+        // `shell::guide::TOPICS` — nine since 12-21 (*Your data and the tree*), and the glossary's card after them.
+        assert_eq!(p["topics"], 9, "[{label}] the topics page: {p}");
+        assert_eq!(p["ways"], serde_json::json!(["glossary"]), "[{label}] the glossary is the last card under Topics: {p}");
+        assert_eq!(p["back_disabled"], true, "[{label}] Back on Topics has nowhere up to go: {p}");
 
         // -- 2. Topics → Themes ------------------------------------------------
-        assert!(guide_press(&client, r#"[data-guide-way="topics"]"#).await?, "[{label}] no Topics card");
-        let p = guide_probe(&client).await?;
-        assert_eq!(p["page"], "topics", "[{label}] Topics did not open: {p}");
-        assert_eq!(p["topics"], 8, "[{label}] the topics page: {p}");
+        assert!(guide_press(&client, r#"[data-guide-topic="tree"]"#).await?, "[{label}] no tree topic");
+        assert_eq!(guide_probe(&client).await?["page"], "topic/tree", "[{label}] the tree topic did not open");
+        assert!(guide_press(&client, r#"[data-guide-level="topics"]"#).await?, "[{label}] no Topics in the top row");
         assert!(guide_press(&client, r#"[data-guide-topic="themes"]"#).await?, "[{label}] no Themes card");
         let p = guide_probe(&client).await?;
-        println!("  [{label}] themes: does={} codes={}", p["does"], p["codes"]);
+        println!("  [{label}] themes: does={} codes={} shell={}", p["does"], p["codes"], p["shell"]);
         assert_eq!(p["page"], "topic/themes", "[{label}] the Themes topic did not open: {p}");
         assert!(p["does"].as_array().is_some_and(|d| d.iter().any(|c| c == "open Theme Editor")), "[{label}] no step runs `open Theme Editor`: {p}");
         assert!(p["codes"].as_array().is_some_and(|d| d.iter().any(|c| c == "open Theme Editor")), "[{label}] the command is not shown: {p}");
         assert!(p["text"].as_str().is_some_and(|t| t.contains("Appearance")), "[{label}] the step does not name the control by its label: {p}");
+        // ⛔ The shell is opt-in (operator 12-21): nothing of it until the person asks.
+        assert_eq!(p["shell"], serde_json::json!([]), "[{label}] shell lines shown before the person turned them on: {p}");
+        assert_eq!(p["shell_toggle"], true, "[{label}] no way to turn the shell on: {p}");
+        assert!(guide_press(&client, r#"[data-field="guide-shell-toggle"]"#).await?, "[{label}] the shell toggle");
+        let p = guide_probe(&client).await?;
+        println!("  [{label}] themes with the shell on: {}", p["shell"]);
+        assert!(
+            p["shell"].as_array().is_some_and(|l| l.iter().any(|c| c == "ls @system/app/entity-browser/site-themes/")),
+            "[{label}] turned on, the Themes topic shows no shell line: {p}"
+        );
 
         // -- 3. A step runs its command -----------------------------------------
         assert!(guide_press(&client, r#"[data-guide-does="open Theme Editor"]"#).await?, "[{label}] no step button");
@@ -21708,22 +21728,29 @@ async fn the_user_guide_opens_from_its_button_and_a_step_runs_its_command() -> R
             p = guide_probe(&client).await?;
             tries += 1;
         }
-        println!("  [{label}] after reload: page={}", p["page"]);
+        println!("  [{label}] after reload: page={} shell={}", p["page"], p["shell"]);
         assert_eq!(p["page"], "topic/themes", "[{label}] the reload lost the Guide's page: {p}");
+        assert!(p["shell"].as_array().is_some_and(|l| !l.is_empty()), "[{label}] the reload forgot the shell was on: {p}");
+        assert!(guide_press(&client, r#"[data-field="guide-shell-toggle"]"#).await?, "[{label}] the shell toggle, off");
+        assert_eq!(guide_probe(&client).await?["shell"], serde_json::json!([]), "[{label}] turned off, shell lines remain");
 
-        // -- 5. The glossary and search ------------------------------------------
+        // -- 5. Back goes up; the glossary; FAQ & troubleshooting; search ---------
         assert!(guide_press(&client, r#"[data-field="guide-back"]"#).await?, "[{label}] no way back");
-        assert!(guide_press(&client, r#"[data-field="guide-back"]"#).await?, "[{label}] no way home");
+        assert_eq!(guide_probe(&client).await?["page"], "topics", "[{label}] Back from a topic is Topics, one press");
         assert!(guide_press(&client, r#"[data-guide-way="glossary"]"#).await?, "[{label}] no Glossary card");
         let p = guide_probe(&client).await?;
         assert_eq!(p["page"], "glossary", "[{label}] {p}");
-        assert_eq!(p["terms"], 12, "[{label}] the glossary's words: {p}");
-        // ⭐ The top row (operator 12-18): the two top levels beside *Back*, and the search box on the same row —
-        // typing in it from the glossary goes straight to the results.
-        assert!(guide_press(&client, r#"[data-guide-level="topics"]"#).await?, "[{label}] no Topics in the top row");
-        assert_eq!(guide_probe(&client).await?["page"], "topics", "[{label}] the top row's Topics did not go there");
-        assert!(guide_press(&client, r#"[data-guide-level="glossary"]"#).await?, "[{label}] no Glossary in the top row");
-        assert_eq!(guide_probe(&client).await?["page"], "glossary", "[{label}] the top row's Glossary did not go there");
+        assert_eq!(p["terms"], 16, "[{label}] the glossary's words (`shell::guide::GLOSSARY`): {p}");
+        assert!(guide_press(&client, r#"[data-field="guide-back"]"#).await?, "[{label}] no way back from the glossary");
+        assert_eq!(guide_probe(&client).await?["page"], "topics", "[{label}] the glossary is under Topics");
+        // ⭐ FAQ & troubleshooting, the other top level (operator 12-21).
+        assert!(guide_press(&client, r#"[data-guide-level="help"]"#).await?, "[{label}] no FAQ in the top row");
+        let p = guide_probe(&client).await?;
+        println!("  [{label}] FAQ: faq={} does={}", p["faq"], p["does"]);
+        assert_eq!(p["page"], "help", "[{label}] the top row's FAQ did not go there: {p}");
+        // `shell::guide::{PROBLEMS, QUESTIONS}` — 4 + 3 at 12-21.
+        assert_eq!(p["faq"], 7, "[{label}] the FAQ entries: {p}");
+        assert!(p["does"].as_array().is_some_and(|d| d.iter().any(|c| c == "open Peer Connections")), "[{label}] an answer has no Open button: {p}");
         client
             .execute(
                 r#"const g = document.getElementById('dom-layer').shadowRoot.querySelector('[data-view="guide"]');
@@ -21736,7 +21763,7 @@ async fn the_user_guide_opens_from_its_button_and_a_step_runs_its_command() -> R
             .await?;
         sleep(Duration::from_millis(400)).await;
         let p = guide_probe(&client).await?;
-        println!("  [{label}] search `terminal` from the glossary: page={} hits={}", p["page"], p["hits"]);
+        println!("  [{label}] search `terminal` from FAQ: page={} hits={}", p["page"], p["hits"]);
         assert_eq!(p["page"], "search", "[{label}] typing in the top row did not go to the results: {p}");
         assert!(p["hits"].as_array().is_some_and(|h| h.iter().any(|x| x == "topic/hosting")), "[{label}] search did not find the hosting topic: {p}");
         let kept = client
@@ -21768,6 +21795,8 @@ async fn the_user_guide_opens_from_its_button_and_a_step_runs_its_command() -> R
         println!("  [{label}] Back from the result: page={} hits={}", p["page"], p["hits"]);
         assert_eq!(p["page"], "search", "[{label}] Back from a result did not return to the results: {p}");
         assert!(p["hits"].as_array().is_some_and(|h| h.iter().any(|x| x == "topic/hosting")), "[{label}] the results were not still there: {p}");
+        assert!(guide_press(&client, r#"[data-field="guide-back"]"#).await?, "[{label}] no Back on the results");
+        assert_eq!(guide_probe(&client).await?["page"], "topics", "[{label}] Back from the results goes up, not back through FAQ");
         Ok::<(), Box<dyn std::error::Error>>(())
     }
     .await;
@@ -32242,16 +32271,17 @@ async fn the_problems_card_is_in_the_browser_and_quiet_until_something_is_actual
         client.goto(&url).await?;
         wait_for_boot(&client, BOOT_BUDGET_MS).await?;
 
-        // Open the window. The palette label is the window's display name; in
-        // `en` that is its type key verbatim.
+        // Open My Peers by its window TYPE, never its caption: this matched the
+        // text '+ System Overview' and went red, unrun, the day 13-k retitled the
+        // window (12-21: the same miss 11-30 (h) named). With nothing managed, its
+        // first row's panel — this browser's checks — is what shows.
         let spawn = client
             .execute(
                 r#"
                 const layer = document.getElementById('dom-layer');
                 const root = layer.shadowRoot || layer;
-                for (const b of root.querySelectorAll('button.spawn-btn')) {
-                    if (b.textContent.trim() === '+ System Overview') { b.click(); return 'clicked'; }
-                }
+                const b = root.querySelector('button.spawn-btn[data-window-type="System Overview"]');
+                if (b) { b.click(); return 'clicked'; }
                 return 'no-system-overview-btn';
                 "#,
                 vec![],
@@ -32260,7 +32290,7 @@ async fn the_problems_card_is_in_the_browser_and_quiet_until_something_is_actual
         assert_eq!(
             spawn.as_str(),
             Some("clicked"),
-            "problems: no '+ System Overview' spawn button — the surface under test is \
+            "problems: no My Peers spawn button (type `System Overview`) — the surface under test is \
              unreachable and nothing below this line measures anything"
         );
 

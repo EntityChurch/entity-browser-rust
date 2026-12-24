@@ -231,6 +231,45 @@ pub fn managed_peers(peers: &Peers, system_pid: &str) -> Vec<String> {
     out
 }
 
+/// ⭐ **The handle a computer's manager grant names: this app's system peer** — what *Give* / *Take back
+/// full access* is sent with, wherever it is pressed (Connections' Requests, My Peers' panel,
+/// Permissions). One home, so no window decides whose handle a grant change goes out on.
+pub fn manager_dispatch(peers: &Peers) -> Option<crate::adapters::entity::dispatch_handle::DispatchHandle> {
+    peers.primary_dispatch_handle()
+}
+
+/// One peer a computer this app manages says it gave full access.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FullAccessHolder {
+    /// The computer (native peer) that gave it.
+    pub host: String,
+    /// B's own key for the session (identity hex).
+    pub key: String,
+    /// The holder's peer id, once B's session record has been read.
+    pub remote_pid: Option<String>,
+}
+
+/// ⭐ **Who holds full access, by each managed computer's own word** (its markers,
+/// `BackendAuthObservation::full_access`; AUDIT-2026-12-17-a, D29) — never this
+/// page's memory of having asked. Permissions lists them (`DESIGN-2026-12-21-b` §4).
+pub fn full_access_holders(peers: &Peers, system_pid: &str) -> Vec<FullAccessHolder> {
+    managed_peers(peers, system_pid)
+        .into_iter()
+        .filter_map(|host| {
+            let path = crate::app_paths::backend_auth_entry_path(crate::app_paths::APP_ID, system_pid, &host);
+            let obs = crate::adapters::desktop::backend_auth::BackendAuthObservation::from_entity(&peers.get_entity(system_pid, &path)?);
+            Some(
+                obs.rows
+                    .iter()
+                    .filter(|r| obs.full_access.contains(&r.peer_id))
+                    .map(|r| FullAccessHolder { host: host.clone(), key: r.peer_id.clone(), remote_pid: r.remote_pid.clone() })
+                    .collect::<Vec<_>>(),
+            )
+        })
+        .flatten()
+        .collect()
+}
+
 /// **Who to ask whether we may read their ledger**: the remote peers the
 /// system peer is connected to NOW, by the kernel's liveness record. This
 /// app's own peers are never asked.

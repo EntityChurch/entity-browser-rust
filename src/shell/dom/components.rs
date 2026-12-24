@@ -455,6 +455,11 @@ pub enum AuthState {
 }
 
 impl ConnState {
+    /// The state's word, as [`conn_chip`] says it — for a surface that draws its own mark (My Peers' map).
+    pub fn word(self) -> String {
+        crate::i18n::t(self.parts().1, &[])
+    }
+
     /// (glyph, word-key, color) — the single definition of how each state looks.
     /// The middle element is an i18n catalog key resolved by [`chip`].
     fn parts(self) -> (&'static str, &'static str, &'static str) {

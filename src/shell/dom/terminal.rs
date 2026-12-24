@@ -18,12 +18,15 @@ use crate::shell::dom::components;
 use crate::shell::dom::theme;
 use crate::shell::dom::util::{self, DomCtx};
 use crate::shell::dom::xterm::Xterm;
+use crate::shell::views::terminal::echo::{Echo, EchoClock};
 use crate::shell::views::terminal::{Offer, HANG_UP_EVENT, OPEN_EVENT};
 
 /// One open shell's screen on the page: an element kept across redraws, and the xterm inside it,
 /// opened the first time the element is on the page (it measures its cells there).
 pub struct Pane {
     session: Rc<Session>,
+    /// Each keystroke to the first output after it (`B-426`): what the status line says of this link.
+    echo: Rc<RefCell<EchoClock>>,
     screen: Element,
     term: RefCell<Option<Xterm>>,
     observer: Option<web_sys::ResizeObserver>,
@@ -55,7 +58,7 @@ impl Pane {
             if let Some(o) = &observer {
                 o.observe(&screen);
             }
-            Pane { session, screen, term: RefCell::new(None), observer, _on_resize: Some(on_resize) }
+            Pane { session, echo: Rc::default(), screen, term: RefCell::new(None), observer, _on_resize: Some(on_resize) }
         })
     }
 
@@ -69,9 +72,13 @@ impl Pane {
             return;
         }
         let Some(el) = self.screen.dyn_ref::<web_sys::HtmlElement>() else { return };
-        let typing = self.session.clone();
+        let (typing, echo) = (self.session.clone(), self.echo.clone());
         let sizing = self.session.clone();
-        match Xterm::open(el, move |bytes| typing.type_bytes(bytes), move |cols, rows| sizing.resize(cols, rows)) {
+        let on_keys = move |bytes: &[u8]| {
+            echo.borrow_mut().typed(crate::base::clock::now_ms());
+            typing.type_bytes(bytes);
+        };
+        match Xterm::open(el, on_keys, move |cols, rows| sizing.resize(cols, rows)) {
             Ok(t) => {
                 t.write(&self.session.output_so_far());
                 t.fit();
@@ -83,11 +90,19 @@ impl Pane {
         }
     }
 
-    /// ⭐ **What the program printed**, onto the screen.
-    pub fn write(&self, bytes: &[u8]) {
-        if let Some(t) = self.term.borrow().as_ref() {
-            t.write(bytes);
+    /// ⭐ **What the program printed**, onto the screen (`pushed`: the doorbell carried it). Returns whether
+    /// the echo the status line shows moved.
+    pub fn write(&self, bytes: &[u8], pushed: bool) -> bool {
+        match self.term.borrow().as_ref() {
+            Some(t) => t.write(bytes),
+            None => return false,
         }
+        self.echo.borrow_mut().shown(crate::base::clock::now_ms(), pushed)
+    }
+
+    /// How long a keystroke takes to come back on this link, once there are enough to say.
+    pub fn echo(&self) -> Option<Echo> {
+        self.echo.borrow().echo()
     }
 
     fn take_focus(&self) {
@@ -163,6 +178,17 @@ pub fn render(
                 State::Failed(_) => "failed",
             });
             util::append(&status, &mark);
+            let echo = pane.borrow().as_ref().filter(|p| p.is_for(s)).and_then(|p| p.echo());
+            if let (State::Running, Some(e)) = (&state, echo) {
+                let line = util::create_element("span");
+                util::set_attr(&line, "style", theme::HINT);
+                util::set_attr(&line, "data-field", "terminal-echo");
+                util::set_attr(&line, "data-road", if e.pushed { "pushed" } else { "read" });
+                util::set_attr(&line, "title", &t("terminal.echo_hint", &[]));
+                let ms = e.ms.to_string();
+                util::set_text(&line, &t(if e.pushed { "terminal.echo" } else { "terminal.echo_read" }, &[("ms", &ms)]));
+                util::append(&status, &line);
+            }
             match &state {
                 State::Running => util::append(
                     &status,

@@ -86,10 +86,10 @@ pub enum Notice {
     OutputRefused(String),
 }
 
-/// What changed, for the window: the program printed (onto the screen) or the state (redraw).
+/// What changed, for the window: the program printed (`true`: the doorbell carried it) or the state.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Change {
-    Output(Vec<u8>),
+    Output(Vec<u8>, bool),
     State,
 }
 
@@ -240,8 +240,8 @@ impl Session {
         self.inner.borrow().shown.clone()
     }
 
-    /// Keep `bytes` as printed, and hand them to the window.
-    fn printed(&self, bytes: Vec<u8>) {
+    /// Keep `bytes` as printed, and hand them to the window; `pushed`: the doorbell carried them.
+    fn printed(&self, bytes: Vec<u8>, pushed: bool) {
         {
             let mut i = self.inner.borrow_mut();
             i.shown.extend_from_slice(&bytes);
@@ -250,7 +250,7 @@ impl Session {
                 i.shown.drain(..over);
             }
         }
-        (self.on_change)(Change::Output(bytes));
+        (self.on_change)(Change::Output(bytes, pushed));
     }
 
     /// ⭐ **Open the doorbell once the process exists**: a subscription on the native peer to the
@@ -361,7 +361,7 @@ impl Session {
             f.event(path.as_deref(), entity.as_ref())
         };
         match follow {
-            Follow::Bytes(bytes) => self.printed(bytes),
+            Follow::Bytes(bytes) => self.printed(bytes, true),
             Follow::Read => self.ring(),
             Follow::Ended => {
                 let s = self.clone();
@@ -427,7 +427,7 @@ impl Session {
                 if !printed.is_empty() {
                     let arm = s.inner.borrow_mut().pacing.took();
                     s.pace(arm);
-                    s.printed(printed);
+                    s.printed(printed, false);
                 }
                 if ended {
                     s.finish().await;

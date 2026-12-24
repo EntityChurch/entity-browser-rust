@@ -75,7 +75,54 @@ pub fn render(container: &Element, output: &SharingOutput, ctx: &DomCtx) {
         util::append(&wrapper, &line);
     }
 
+    render_full_access(&wrapper, output, ctx);
+
     util::append(container, &wrapper);
+}
+
+/// ⭐ **Full access** (`DESIGN-2026-12-21-b` §4; was Connections' card): every peer a computer you
+/// manage says holds it, by the computer's own markers, with *Take back* and what it answered. Hidden
+/// when nobody holds it and nothing was just done.
+fn render_full_access(parent: &Element, output: &SharingOutput, ctx: &DomCtx) {
+    if output.full_access.is_empty() && output.full_access_notice.is_none() {
+        return;
+    }
+    let card = components::card(&crate::i18n::t("peerconn.full_access_held", &[]));
+    card.set_attribute("data-field", "full-access").ok();
+    card.set_attribute("data-key", "sharing-full-access").ok();
+    if let Some((said, failed)) = &output.full_access_notice {
+        let el = if *failed { components::error(said) } else { components::success(said) };
+        el.set_attribute("data-field", "full-access-notice").ok();
+        util::append(&card, &el);
+        let close = components::button(ctx, &crate::i18n::t("btn.dismiss", &[]), ButtonKind::Small, crate::shell::views::sharing::FULL_ACCESS_DISMISS_EVENT);
+        util::append(&card, &close);
+    }
+    if !output.full_access.is_empty() {
+        util::append(&card, &components::hint_line(&crate::i18n::t("peerconn.full_access_card_hint", &[])));
+    }
+    for h in &output.full_access {
+        let row = util::create_element("div");
+        row.set_attribute("style", theme::BTN_ROW).ok();
+        row.set_attribute("data-field", "full-access-holder").ok();
+        row.set_attribute("data-key", &format!("fa|{}|{}", h.on, h.peer)).ok();
+        let label = util::create_element("span");
+        util::set_text(&label, &crate::i18n::t("sharing.full_access_on", &[("peer", &h.peer), ("computer", &h.on)]));
+        util::append(&row, &label);
+        if let Some(value) = &h.take {
+            let take = components::button_value(
+                ctx,
+                &crate::i18n::t("peerconn.full_access_take", &[]),
+                ButtonKind::Secondary,
+                crate::shell::views::sharing::FULL_ACCESS_TAKE_EVENT,
+                value,
+            );
+            take.set_attribute("data-field", "full-access-take").ok();
+            take.set_attribute("title", &crate::i18n::t("peerconn.full_access_take_hint", &[])).ok();
+            util::append(&row, &take);
+        }
+        util::append(&card, &row);
+    }
+    util::append(parent, &card);
 }
 
 fn render_row(row: &ShareRow, owner: &str, ctx: &DomCtx) -> Element {

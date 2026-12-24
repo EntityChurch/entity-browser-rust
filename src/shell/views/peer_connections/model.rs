@@ -620,7 +620,6 @@ impl PeerConnectionsModel {
         let mut on_host: Vec<(String, String)> = Vec::new();
         // ⭐ …and the ones B says it gave full access, by its markers (AUDIT-2026-12-17-a, D29).
         let mut held_full: Vec<String> = Vec::new();
-        let mut full_access_holders: Vec<RequestRow> = Vec::new();
         for managed in crate::adapters::desktop::device_authorizations::managed_peers(peers, &sys) {
             let path = crate::app_paths::backend_auth_entry_path(crate::app_paths::APP_ID, &sys, &managed);
             let Some(obs) = peers
@@ -640,16 +639,6 @@ impl PeerConnectionsModel {
                     .filter(|r| obs.full_access.contains(&r.peer_id))
                     .filter_map(|r| r.remote_pid.clone()),
             );
-            full_access_holders.extend(obs.rows.iter().filter(|r| obs.full_access.contains(&r.peer_id)).map(|r| RequestRow {
-                label: r
-                    .remote_pid
-                    .as_deref()
-                    .map(|pid| row_label(crate::adapters::connectivity::connections::read_name(peers, pid).as_deref(), None, pid))
-                    .unwrap_or_else(|| crate::i18n::t("peerconn.request_checking", &[])),
-                key: r.peer_id.clone(),
-                host: managed.clone(),
-                remote_pid: r.remote_pid.clone(),
-            }));
             let as_row = |r: crate::adapters::desktop::peer_auth::PeerAuthRow| RequestRow {
                 label: r
                     .remote_pid
@@ -696,7 +685,7 @@ impl PeerConnectionsModel {
         known_peers.retain(|kp| {
             !requests.iter().chain(earlier.iter()).any(|r| r.remote_pid.as_deref() == Some(kp.remote_pid.as_str()))
         });
-        // ⭐ Native peers first in every group (§3b): the ones that keep things when browsers close. Stable, so
+        // ⭐ Native peers first in every group (`B-422`): the ones that keep things when browsers close. Stable, so
         // the order within a class is what it was.
         known_peers.sort_by_key(|kp| native_rank(kp.capability.as_ref()));
 
@@ -804,10 +793,10 @@ impl PeerConnectionsModel {
 
         // Read once, into locals: a guard taken inside the literal below lives to
         // the end of the statement, and a second one would wait on it forever.
-        let (setup_open, earlier_open) = {
+        let setup_open = {
             let st = self.inner.lock().unwrap();
             let mut folds = self.folds.lock().unwrap();
-            (*folds.setup.get_or_insert(st.setup.unwrap_or(in_force.is_none())), st.earlier)
+            *folds.setup.get_or_insert(st.setup.unwrap_or(in_force.is_none()))
         };
         let full_access = self.full_access.lock().unwrap().clone();
         let full_access_name = full_access.as_ref().map_or_else(String::new, |f| {
@@ -845,14 +834,11 @@ impl PeerConnectionsModel {
                 refused: ask.refused,
             }),
             setup_open,
-            earlier,
-            earlier_open,
             share_next: self.share_next.lock().unwrap().clone().map(|peer| ShareNext {
                 name: crate::shell::views::display_name(peers, &peer),
                 peer,
             }),
             full_access_name,
-            full_access_holders,
             full_access,
             forget_ask: match &panel {
                 Some(Panel::Forget(peer)) => known_peers_ask(&known_peers, peer.clone()),
@@ -933,7 +919,7 @@ impl PeerConnectionsModel {
     pub fn full_access(&self, peers: &Peers, value: &str, take: bool, dirty: crate::adapters::entity::window_watch::DirtyFlag) {
         let Some((host, peer)) = value.split_once('\u{1f}') else { return };
         // The system peer's handle: the peer B's manager grant names.
-        let Some(d) = peers.primary_dispatch_handle() else { return };
+        let Some(d) = crate::adapters::desktop::device_authorizations::manager_dispatch(peers) else { return };
         *self.full_access.lock().unwrap() =
             Some(if take { FullAccess::Taking(peer.to_string()) } else { FullAccess::Giving(peer.to_string()) });
         let (host, slot, asked, peer) = (host.to_string(), self.full_access.clone(), peer.to_string(), peer.to_string());
@@ -1019,14 +1005,6 @@ impl PeerConnectionsModel {
         self.persist_state(peers);
     }
 
-    /// Fold or unfold *Connected to this desktop before*, and record it.
-    pub fn toggle_earlier(&self, peers: &Peers) {
-        {
-            let mut st = self.inner.lock().unwrap();
-            st.earlier = !st.earlier;
-        }
-        self.persist_state(peers);
-    }
 
     pub fn close_share_next(&self) {
         *self.share_next.lock().unwrap() = None;
@@ -1352,7 +1330,7 @@ mod connector_row_tests {
     }
 }
 
-/// Where a row sorts by what it is (§3b): native access first, then a browser peer, then one not read yet.
+/// Where a row sorts by what it is (`B-422`): native access first, then a browser peer, then one not read yet.
 pub fn native_rank(capability: Option<&crate::adapters::connectivity::peer_rosters::Roster>) -> u8 {
     use crate::adapters::connectivity::peer_rosters::{PeerClass, Roster};
     match capability {
@@ -1430,16 +1408,7 @@ mod tests {
         );
     }
 
-    /// A reachable backend shows up **without any remembered-registry row**.
-    ///
-    /// This is the path that actually matters on the desktop, and the one the
-    /// old code could not produce. `connections::add` runs only on a MANUAL
-    /// connect or the shell verb; the boot auto-connect goes through
-    /// `maintain-peer`, which writes no registry row. So on a machine whose
-    /// system backend is up and connected, the registry is empty and the device
-    /// list rendered nothing at all — the user sees an empty window while the
-    /// link is fine. Metadata + the kernel read-model is what knows.
-    /// ⭐ **The Peer Network's Capability lens** (`REFERENCE-CONNECTIONS-UI` §3b): a row carries what the peer
+    /// ⭐ **What a peer is, by what it serves** (`B-422`): a row carries what the peer
     /// said it serves, and shows nothing before it said; native peers sort ahead of browser peers, then the unread.
     #[test]
     fn a_row_carries_what_the_peer_serves_and_native_peers_come_first() {
@@ -1478,6 +1447,15 @@ mod tests {
         assert_eq!(ranks, [0, 1, 2], "native, then a browser peer, then one not read");
     }
 
+    /// A reachable backend shows up **without any remembered-registry row**.
+    ///
+    /// This is the path that actually matters on the desktop, and the one the
+    /// old code could not produce. `connections::add` runs only on a MANUAL
+    /// connect or the shell verb; the boot auto-connect goes through
+    /// `maintain-peer`, which writes no registry row. So on a machine whose
+    /// system backend is up and connected, the registry is empty and the device
+    /// list rendered nothing at all — the user sees an empty window while the
+    /// link is fine. Metadata + the kernel read-model is what knows.
     #[test]
     fn a_reachable_backend_appears_even_with_an_empty_registry() {
         let mut peers = crate::adapters::entity::peers::PeerHost::new(Peers::new_direct());
@@ -1567,14 +1545,12 @@ mod tests {
         let first = model.render_output(&peers, &dials, &attempt, false);
         assert!(model.inner.lock().unwrap().setup.is_none(), "the first render's guess is not a press");
         model.toggle_setup(&peers);
-        model.toggle_earlier(&peers);
         tokio::time::sleep(std::time::Duration::from_millis(30)).await;
 
         let mut again = PeerConnectionsModel::new(7, pid);
         again.initialize(&peers);
         let out = again.render_output(&peers, &dials, &attempt, false);
         assert_eq!(out.setup_open, !first.setup_open, "Setup's fold did not come back");
-        assert!(out.earlier_open, "the earlier list's fold did not come back");
     }
 
     /// The connect outcome reaches the render output, so the window can report

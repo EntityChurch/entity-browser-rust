@@ -5,8 +5,8 @@
 //! its search box. A step's *Open …* button pushes the palette's own road (`Action::PaletteRun`) from the DOM, so
 //! the Guide runs commands without holding one.
 //!
-//! **One durable fact: the page** ([`GuideViewState`], `D29`) — a reload comes back to the topic a person was
-//! reading. The search text is the box's draft, kept for this session only: what a person typed into a search is
+//! **Two durable facts: the page, and whether the person turned the shell on** ([`GuideViewState`], `D29`) — a
+//! reload comes back to the topic a person was reading, and a person who opted into the shell is not asked again. The search text is the box's draft, kept for this session only: what a person typed into a search is
 //! not something they expect back (`REFERENCE-WHERE-STATE-LIVES`, *exempt*).
 
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -28,8 +28,10 @@ pub const PAGE_EVENT: &str = "guide_page";
 pub const SEARCH_EVENT: &str = "guide_search";
 /// Enter in the search box: the value is what is typed.
 pub const SEARCH_ENTER_EVENT: &str = "guide_search_enter";
-/// *Back*: the page the person came from.
+/// *Back*: up one level ([`GuideWindow::handle_action`]).
 pub const BACK_EVENT: &str = "guide_back";
+/// *Show / Hide shell commands*: the value is `on` or `off`.
+pub const SHELL_EVENT: &str = "guide_shell";
 /// The search box's draft id.
 pub const SEARCH_FIELD: &str = "guide-search";
 
@@ -37,10 +39,12 @@ pub const SEARCH_FIELD: &str = "guide-search";
 /// reused window id, out (AP42).
 pub const STATE_TYPE: &str = "app/state/user_guide_view";
 
-/// What the window keeps in the tree: the page's key.
+/// What the window keeps in the tree: the page's key, and the shell opt-in.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct GuideViewState {
     pub page: String,
+    /// ⛔ **Off unless the person turned it on** (operator 12-21). A record without the key is off.
+    pub shell: bool,
 }
 
 impl GuideViewState {
@@ -51,20 +55,17 @@ impl GuideViewState {
         let Ok(value) = ciborium::from_reader::<ciborium::Value, _>(entity.data.as_slice()) else {
             return Self::default();
         };
-        let page = value
-            .as_map()
-            .and_then(|m| m.iter().find(|(k, _)| k.as_text() == Some("page")))
-            .and_then(|(_, v)| v.as_text())
-            .unwrap_or("")
-            .to_string();
-        Self { page }
+        let field = |name: &str| value.as_map().and_then(|m| m.iter().find(|(k, _)| k.as_text() == Some(name))).map(|(_, v)| v);
+        let page = field("page").and_then(|v| v.as_text()).unwrap_or("").to_string();
+        let shell = field("shell").and_then(|v| v.as_bool()).unwrap_or(false);
+        Self { page, shell }
     }
 
     pub fn to_entity(&self) -> Entity {
-        let data = entity_ecf::to_ecf(&entity_ecf::Value::Map(vec![(
-            entity_ecf::Value::Text("page".into()),
-            entity_ecf::text(&self.page),
-        )]));
+        let data = entity_ecf::to_ecf(&entity_ecf::Value::Map(vec![
+            (entity_ecf::Value::Text("page".into()), entity_ecf::text(&self.page)),
+            (entity_ecf::Value::Text("shell".into()), entity_ecf::Value::Bool(self.shell)),
+        ]));
         Entity::new(STATE_TYPE, data).unwrap()
     }
 }
@@ -79,10 +80,11 @@ pub struct GuideWindow {
     hydrated: Arc<AtomicBool>,
     /// The search box's text, for the results (exempt: a search is not kept).
     query: String,
-    /// The pages the person came through, for *Back* (operator 12-18: back from a search result must return to
-    /// the results, not to the topic list). This session's only — exempt like the search: what a reload brings
-    /// back is the page, and *Back* from there goes up.
-    history: Vec<Page>,
+    /// ⭐ **The top level a page below one was opened from**, for *Back* — one page, never a history (operator 12-21:
+    /// *"it builds a whole stack of where you've ever clicked"*). It is what keeps 12-18's ruling: a topic opened from
+    /// the results goes back to the results, not to Topics. This session's only — exempt like the search: after a
+    /// reload, *Back* goes [`Page::up`].
+    parent: Option<Page>,
 }
 
 impl GuideWindow {
@@ -94,7 +96,7 @@ impl GuideWindow {
             state: Arc::new(Mutex::new(GuideViewState::default())),
             hydrated: Arc::new(AtomicBool::new(false)),
             query: String::new(),
-            history: Vec::new(),
+            parent: None,
         }
     }
 
@@ -114,6 +116,11 @@ impl GuideWindow {
     /// The page shown now.
     pub fn page(&self) -> Page {
         Page::from_key(&self.state.lock().unwrap().page)
+    }
+
+    /// Did the person turn the shell on?
+    pub fn shell(&self) -> bool {
+        self.state.lock().unwrap().shell
     }
 
     fn state_path(&self) -> String {
@@ -156,31 +163,43 @@ impl GuideWindow {
         )
     }
 
-    /// Go to `page` from the one shown, remembering it for *Back*.
+    /// Go to `page` from the one shown. A top level forgets where the person was; a page below one remembers the
+    /// top level it was opened from, for *Back*.
     fn visit(&mut self, page: Page, peers: &Peers) -> bool {
         let from = self.page();
         if !self.go(page, peers) {
             return false;
         }
-        self.history.push(from);
+        self.parent = if page.is_top() {
+            None
+        } else if from.is_top() {
+            Some(from)
+        } else {
+            self.parent.or(Some(from.up()))
+        };
         true
     }
 
     /// Show `page`, and keep it. `false` when it is the page already shown.
     fn go(&mut self, page: Page, peers: &Peers) -> bool {
-        let page = page.key();
         {
             let mut state = self.state.lock().unwrap();
-            if state.page == page {
+            let key = page.key();
+            if state.page == key {
                 return false;
             }
-            state.page = page.clone();
+            state.page = key;
         }
-        // The window's own view state, written over what is there (`B-178`); a press SETS the page, so a re-applied
-        // press is the same act, and one made while the record is still being read is applied to it, never dropped
-        // (`rewrite_act`, `B-193`).
-        peers.rewrite_act(&self.peer_id, self.state_path(), move |_| Some(GuideViewState { page: page.clone() }.to_entity()));
+        self.keep(peers);
         true
+    }
+
+    /// Write the view state. The window's own, written over what is there (`B-178`); a press SETS it, so a
+    /// re-applied press is the same act, and one made while the record is still being read is applied to it, never
+    /// dropped (`rewrite_act`, `B-193`).
+    fn keep(&self, peers: &Peers) {
+        let state = self.state.lock().unwrap().clone();
+        peers.rewrite_act(&self.peer_id, self.state_path(), move |_| Some(state.to_entity()));
     }
 
     #[cfg(test)]
@@ -223,11 +242,23 @@ impl WindowView for GuideWindow {
                     return;
                 }
             }
+            // ⭐ Up one level (operator 12-21), or to the top level this page was opened from; nothing from Topics.
             BACK_EVENT => {
-                let to = self.history.pop().unwrap_or_else(|| self.page().up());
+                let to = self.parent.take().unwrap_or_else(|| self.page().up());
                 if !self.go(to, peers) {
                     return;
                 }
+            }
+            SHELL_EVENT => {
+                let on = value == "on";
+                {
+                    let mut state = self.state.lock().unwrap();
+                    if state.shell == on {
+                        return;
+                    }
+                    state.shell = on;
+                }
+                self.keep(peers);
             }
             // The box sits on every page's top row beside *Back* (operator 12-18: *"so you can jump right in"*):
             // typing in it from a topic or the glossary takes the person to the results.
@@ -244,7 +275,7 @@ impl WindowView for GuideWindow {
                     return;
                 }
                 let to = if self.page() == Page::Search {
-                    match crate::shell::guide::search(&self.query).first() {
+                    match crate::shell::guide::search(&self.query, self.shell()).first() {
                         Some(hit) => hit.page,
                         None => return,
                     }
@@ -265,7 +296,7 @@ impl WindowView for GuideWindow {
 
     #[cfg(target_arch = "wasm32")]
     fn render_dom(&self, container: &web_sys::Element, _peers: &Peers, ctx: &crate::shell::dom::DomCtx) {
-        crate::shell::dom::guide::render(container, ctx, self.page(), &self.query);
+        crate::shell::dom::guide::render(container, ctx, self.page(), &self.query, self.shell());
     }
 }
 
@@ -277,13 +308,21 @@ mod tests {
         Action::WindowEvent { window_id: 1, event: PAGE_EVENT.into(), value: page.into() }
     }
 
-    /// **`D29`**: the page a person was reading comes back on the window that reopens at the same id.
+    fn ev(event: &str, v: &str) -> Action {
+        Action::WindowEvent { window_id: 1, event: event.into(), value: v.into() }
+    }
+
+    /// **`D29`**: the page a person was reading, and the shell opt-in, come back on the window that reopens at the
+    /// same id.
     #[tokio::test]
-    async fn the_page_survives_a_reopen() {
+    async fn the_page_and_the_shell_choice_survive_a_reopen() {
         let peers = Peers::new_direct();
         let pid = peers.primary_peer_id().to_string();
         let mut w = GuideWindow::new(1, pid.clone());
+        assert_eq!(w.page(), Page::Topics, "the Guide opens on Topics (operator 12-21)");
+        assert!(!w.shell(), "the shell is off until the person turns it on");
         w.handle_action(&go("topic/themes"), &peers);
+        w.handle_action(&ev(SHELL_EVENT, "on"), &peers);
         assert_eq!(w.page(), Page::Topic(crate::shell::guide::topic("themes").unwrap()));
         drop(w);
         tokio::time::sleep(std::time::Duration::from_millis(20)).await;
@@ -291,13 +330,29 @@ mod tests {
         let mut reopened = GuideWindow::new(1, pid.clone());
         reopened.initialize(&peers);
         assert_eq!(reopened.page().key(), "topic/themes", "the topic comes back");
+        assert!(reopened.shell(), "and the shell stays on");
 
-        reopened.handle_action(&go(""), &peers);
+        reopened.handle_action(&go("help"), &peers);
+        reopened.handle_action(&ev(SHELL_EVENT, "off"), &peers);
         drop(reopened);
         tokio::time::sleep(std::time::Duration::from_millis(20)).await;
         let mut again = GuideWindow::new(1, pid);
         again.initialize(&peers);
-        assert_eq!(again.page(), Page::Home, "and going home is kept too");
+        assert_eq!(again.page(), Page::Help, "a top level is kept too");
+        assert!(!again.shell(), "and turning the shell off is kept");
+    }
+
+    /// A record from before 12-21 — no `shell` key, the home page's `""` — is Topics with the shell off.
+    #[test]
+    fn a_record_from_before_opens_on_topics_with_the_shell_off() {
+        let old = Entity::new(
+            STATE_TYPE,
+            entity_ecf::to_ecf(&entity_ecf::Value::Map(vec![(entity_ecf::Value::Text("page".into()), entity_ecf::text(""))])),
+        )
+        .unwrap();
+        let s = GuideViewState::from_entity(&old);
+        assert!(!s.shell);
+        assert_eq!(Page::from_key(&s.page), Page::Topics);
     }
 
     /// **AP42** — another window type's state at a reused id is not ours.
@@ -307,51 +362,64 @@ mod tests {
         let pid = peers.primary_peer_id().to_string();
         let foreign = Entity::new(
             crate::shell::views::system_monitor::STATE_TYPE,
-            GuideViewState { page: "glossary".into() }.to_entity().data,
+            GuideViewState { page: "glossary".into(), shell: true }.to_entity().data,
         )
         .expect("well-formed");
         peers.seed_write(&pid, crate::app_paths::window_state_path(crate::app_paths::APP_ID, &pid, 1), foreign);
         let mut w = GuideWindow::new(1, pid);
         w.initialize(&peers);
-        assert_eq!(w.page(), Page::Home, "not ours, so not adopted");
+        assert_eq!(w.page(), Page::Topics, "not ours, so not adopted");
+        assert!(!w.shell());
         assert_eq!(w.hydrate_durable_for_test(&peers).await, crate::shell::windowing::window::Hydration::NonePersisted);
     }
 
-    /// **Back returns where the person came from, and Enter searches** (operator 12-18: *"I can't hit enter on it
-    /// … you have to go and retype to get it to repopulate"*).
+    /// ⭐ **Back goes UP, never through a history** (operator 12-21: *"you'd think the back would just take you back
+    /// to the … higher level menu … it builds a whole stack"*) — and a topic opened from the results still goes back
+    /// to them (operator 12-18).
     #[test]
-    fn back_returns_to_the_results_and_enter_opens_the_first_hit() {
+    fn back_goes_up_one_level_and_a_result_goes_back_to_the_results() {
         let peers = Peers::new_direct();
         let mut w = GuideWindow::new(1, peers.primary_peer_id().to_string());
-        let ev = |event: &str, v: &str| Action::WindowEvent { window_id: 1, event: event.into(), value: v.into() };
+        // Topic after topic after FAQ: one Back is Topics, not the topic before.
+        w.handle_action(&go("topic/themes"), &peers);
+        w.handle_action(&go("help"), &peers);
+        w.handle_action(&go("topic/peers"), &peers);
+        w.handle_action(&ev(BACK_EVENT, ""), &peers);
+        assert_eq!(w.page(), Page::Help, "a topic opened from FAQ goes back to FAQ");
+        w.handle_action(&ev(BACK_EVENT, ""), &peers);
+        assert_eq!(w.page(), Page::Topics, "FAQ goes up to Topics, not to the topic before it");
+        w.handle_action(&ev(BACK_EVENT, ""), &peers);
+        assert_eq!(w.page(), Page::Topics, "Topics is the top: Back stays");
         w.handle_action(&go("glossary"), &peers);
+        w.handle_action(&ev(BACK_EVENT, ""), &peers);
+        assert_eq!(w.page(), Page::Topics, "the glossary is under Topics");
+
+        // Search: Enter goes to the results, Enter there opens the first; Back is the results, then Topics.
+        w.handle_action(&go("topic/themes"), &peers);
         w.handle_action(&ev(SEARCH_ENTER_EVENT, "terminal"), &peers);
-        assert_eq!(w.page(), Page::Search, "Enter from the glossary goes to the results");
-        let first = crate::shell::guide::search("terminal").first().map(|h| h.page).expect("a hit for `terminal`");
+        assert_eq!(w.page(), Page::Search, "Enter from a topic goes to the results");
+        let first = crate::shell::guide::search("terminal", false).first().map(|h| h.page).expect("a hit for `terminal`");
         w.handle_action(&ev(SEARCH_ENTER_EVENT, "terminal"), &peers);
         assert_eq!(w.page(), first, "Enter on the results opens the first");
         w.handle_action(&ev(BACK_EVENT, ""), &peers);
-        assert_eq!(w.page(), Page::Search, "Back from a result is the results, not the topic list");
+        assert_eq!(w.page(), Page::Search, "Back from a result is the results");
         assert_eq!(w.query, "terminal", "and they are still there");
         w.handle_action(&ev(BACK_EVENT, ""), &peers);
-        assert_eq!(w.page(), Page::Glossary, "then where the search started");
-        w.handle_action(&ev(BACK_EVENT, ""), &peers);
-        assert_eq!(w.page(), Page::Home, "with no history left, Back goes up");
+        assert_eq!(w.page(), Page::Topics, "then up, not to the topic the search started on");
         w.handle_action(&ev(SEARCH_ENTER_EVENT, "  "), &peers);
-        assert_eq!(w.page(), Page::Home, "Enter on a blank box moves nothing");
+        assert_eq!(w.page(), Page::Topics, "Enter on a blank box moves nothing");
     }
 
     #[test]
     fn the_codec_round_trips_and_typing_a_search_goes_to_the_results() {
-        let s = GuideViewState { page: "topic/peers".into() };
+        let s = GuideViewState { page: "topic/peers".into(), shell: true };
         assert_eq!(GuideViewState::from_entity(&s.to_entity()), s);
         let peers = Peers::new_direct();
         let mut w = GuideWindow::new(1, peers.primary_peer_id().to_string());
-        let search = |v: &str| Action::WindowEvent { window_id: 1, event: SEARCH_EVENT.into(), value: v.into() };
-        w.handle_action(&search(" "), &peers);
-        assert_eq!(w.page(), Page::Home, "a blank box moves no page");
+        w.handle_action(&ev(SEARCH_EVENT, " "), &peers);
+        assert_eq!(w.page(), Page::Topics, "a blank box moves no page");
         w.handle_action(&go("glossary"), &peers);
-        w.handle_action(&search("theme"), &peers);
+        w.handle_action(&ev(SEARCH_EVENT, "theme"), &peers);
         assert_eq!(w.query, "theme");
         assert_eq!(w.page(), Page::Search, "typing in the top row's box from any page goes to the results");
     }

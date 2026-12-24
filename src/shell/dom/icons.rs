@@ -98,14 +98,12 @@ pub fn tool_icon(tool: Tool) -> Element {
     span
 }
 
-/// The User Guide's big icons (`crate::shell::guide::Icon`): a way in or a topic. Sized by `.guide-icon` in
+/// The User Guide's big icons (`crate::shell::guide::Icon`): a topic, or the glossary. Sized by `.guide-icon` in
 /// `dom/style.rs`, in the accent colour.
 pub fn guide_icon(icon: crate::shell::guide::Icon) -> Element {
     use crate::shell::guide::Icon;
     let d = match icon {
-        Icon::Topics => r#"<path d="M3 5h6a3 3 0 0 1 3 3v12a2 2 0 0 0-2-2H3zM21 5h-6a3 3 0 0 0-3 3v12a2 2 0 0 1 2-2h7z"/>"#,
         Icon::Glossary => r#"<path d="M3 19l4-13 4 13M4.4 15h5.2M14 9h7M14 13h7M14 17h5"/>"#,
-        Icon::Search => r#"<circle cx="11" cy="11" r="7"/><path d="M20 20l-4-4"/>"#,
         Icon::Start => r#"<circle cx="12" cy="12" r="9"/><path d="M15.5 8.5l-2 5-5 2 2-5z"/>"#,
         Icon::Apps => {
             r#"<rect x="4" y="4" width="6" height="6" rx="1.5"/><rect x="14" y="4" width="6" height="6" rx="1.5"/><rect x="4" y="14" width="6" height="6" rx="1.5"/><rect x="14" y="14" width="6" height="6" rx="1.5"/>"#
@@ -123,6 +121,8 @@ pub fn guide_icon(icon: crate::shell::guide::Icon) -> Element {
         Icon::Hosting => {
             r#"<rect x="4" y="4" width="16" height="7" rx="1.5"/><rect x="4" y="13" width="16" height="7" rx="1.5"/><path d="M8 7.5h.01M8 16.5h.01"/>"#
         }
+        // A tree: a root and three branches, each ending at an entity.
+        Icon::Tree => r#"<circle cx="6" cy="5" r="2"/><circle cx="18" cy="12" r="2"/><circle cx="18" cy="19" r="2"/><circle cx="18" cy="5" r="2"/><path d="M6 7v12h10M6 12h10M8 5h8"/>"#,
         Icon::System => {
             r#"<path d="M4 6h10M18 6h2M4 12h4M12 12h8M4 18h12"/><circle cx="16" cy="6" r="2"/><circle cx="10" cy="12" r="2"/><circle cx="18" cy="18" r="2"/>"#
         }

@@ -12,16 +12,60 @@ downloading the artifact.
 
 ## [Unreleased]
 
+### ⚠ Changed in ways that can break an existing profile
+
+**Upgrading from 0.11.0 is one way.** On first start, this version converts
+what a 0.11.0 profile stored, once, in the browser and on the desktop: the files
+in your own folders (to the current file format, which records each part's
+size) and your kept conversations (each now stored on its own). Nothing is lost
+and there is nothing to do, but a profile this version has opened cannot be
+opened by 0.11.0 again. No command, flag, `make` verb or `/entity-deployment.json`
+key was removed.
+
 ### Added
 
-- **Desktop: a Terminal window.** Turn on *Terminal* in the Native peer window
+- **My Peers.** One window for every peer you have, drawn as a map read left to
+  right: this device, the computers it reaches, and who is on each. Click a peer
+  to see what it is, whether you manage it, how it is connected, and to
+  *Reconnect*, *Name…*, *Share…*, give or take back full access, or *Forget…*.
+  Peers you have only seen before are folded at the bottom. A ⚠ on *This
+  browser* counts problems found here; it never opens by itself. On a phone the
+  map is drawn as a tree, top to bottom, at a size you can read. Each peer shows
+  an icon: a screen for one that offers its disk or runs programs, a globe for a
+  browser. A peer that disconnects stays on the map, faded, where it was.
+  A computer is said to offer a terminal only when its own settings say so;
+  otherwise it *runs programs*.
+- **Permissions** (the window that was *Sharing*) lists every peer with full
+  access, which computer gave it, and *Take back*.
+- **Notifications.** A bell on the top bar counts what is new, and the
+  Notifications window holds it. A chat message to you, a folder shared with
+  you, and a peer connecting or disconnecting reach it. Per kind, you choose whether it is
+  counted, only listed, or off.
+- **The command palette** (Alt+K, or from the top bar): a search over every
+  command, which runs what you pick.
+- **The User Guide**: a window of topics on each task, searchable, each with the
+  same task as a shell command.
+- **Chat: groups and the lobby.** *New group* makes a closed group; a group
+  shared with you can be joined from the bell. Everyone you connect to shares a
+  lobby room, listed first. Each lobby message is signed by its author and
+  checked by every peer that holds it.
+- **Themes for sites.** The Theme Editor shows every theme as the app and as a
+  site, and makes site themes; any site can be shown in any site theme.
+- **Builds.** The Builds window builds a repository version from its
+  `.entity/build.toml` on the desktop, follows its log while it runs, and lists
+  each output's files and the versions it was built from.
+- **A desktop with no window:** `make node` builds `entity-browser-node`, the
+  desktop backend as one program with the app inside, served to your browser.
+- **Name registries** can be pinned by their address.
+- **Desktop: a Terminal window.** Turn on *Terminal* for a computer in My Peers
   and the Terminal window opens your shell on that computer, with colours,
   cursor keys, paste and resizing. It is off until you turn it on, and the
   setting says plainly that a shell can do anything your account can. Closing
-  the window ends the shell.
+  the window ends the shell. Once you have typed a few keys, it shows how long a
+  key takes to appear over your link.
 - **Desktop on Windows:** the backend offers files, sharing, chat and signaling.
-  It offers no Terminal and no builds there, and the Native peer window shows no
-  Terminal switch.
+  It offers no Terminal and no builds there, and My Peers shows no Terminal
+  switch for it.
 - **Desktop:** only one backend runs per data folder, and a second start is
   refused before it opens a port. When the backend stops answering, the window
   says since when and offers *Retry*. If the desktop app cannot start and there
@@ -64,9 +108,10 @@ downloading the artifact.
 - **Shared folders** sync when a connection opens and on a timer that never
   dials anyone by itself. A request to sync is never refused.
 - **Files are written in the new file-bundle format.** A file's type and date
-  are stored beside it in the folder. ⚠ **Not yet safe for an existing profile:**
-  the stored form of a large file changed, and files kept by 0.11.0 cannot yet
-  be opened by this build. This must be fixed before this version is released.
+  are stored beside it in the folder, and the stored form of a large file
+  records each part's size.
+- **Connections is for connecting:** requests, this device, connecting and
+  setup. Your peers are listed in My Peers.
 - **Connections:** a remote that refuses with 403 has its grant renewed on the
   open connection, and a refusal that persists pauses the retries for 30
   seconds instead of retrying at once. A refused chat follow renews and tries

@@ -118,7 +118,6 @@ src/shell/views/peer_connections/mod.rs handle 1
 src/shell/views/peer_connections/mod.rs spawn 1
 src/shell/views/peer_connections/mod.rs spawn-via 4
 src/shell/views/peer_connections/mod.rs spawner-def 2
-src/shell/views/peer_connections/model.rs handle 1
 src/shell/views/peer_connections/model.rs spawner-def 1
 src/shell/views/peer_connections/model.rs write 1
 src/shell/views/programs/mod.rs seed 1

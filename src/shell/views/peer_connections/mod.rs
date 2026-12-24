@@ -555,11 +555,6 @@ impl WindowView for PeerConnectionsWindow {
                         self.watch.mark_dirty();
                         false
                     }
-                    "earlier_toggle" => {
-                        self.model.toggle_earlier(peers);
-                        self.watch.mark_dirty();
-                        false
-                    }
                     "share_next_close" => {
                         self.model.close_share_next();
                         self.watch.mark_dirty();

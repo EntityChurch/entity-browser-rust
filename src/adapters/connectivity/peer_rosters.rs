@@ -1,5 +1,5 @@
-//! ⭐ **What each connected peer serves, as last read from it** — the Peer Network's Capability lens
-//! (`REFERENCE-CONNECTIONS-UI` §3b; operator 12-20 (f): *"classify the different peers when you connect to them"*).
+//! ⭐ **What each connected peer serves, as last read from it** — what *My Peers* shows each peer to be
+//! (`B-422`; operator 12-20 (f): *"classify the different peers when you connect to them"*).
 //!
 //! The fact is the peer's own handler roster, read over the link by `entity_sdk_peer_network::read` and classed by
 //! its `classify`, which the shell's `network` verb calls too. The reading runs app-wide

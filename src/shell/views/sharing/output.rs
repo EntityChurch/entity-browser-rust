@@ -133,4 +133,19 @@ pub struct SharingOutput {
     /// Set after a take-back, so the surface says what happened rather than
     /// only showing a row disappear.
     pub notice: Option<String>,
+    /// ⭐ **Full access** (`DESIGN-2026-12-21-b` §4): who a computer you manage says holds it.
+    pub full_access: Vec<FullAccessRow>,
+    /// What the last *Take back* did: the words, and whether it failed. Session-only, like `notice`.
+    pub full_access_notice: Option<(String, bool)>,
+}
+
+/// One holder of full access on one computer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FullAccessRow {
+    /// Who holds it: the name you gave, else its short id; *checking* until B's record is read.
+    pub peer: String,
+    /// The computer that gave it.
+    pub on: String,
+    /// `"{host}\x1f{peer_id}"` for *Take back*; `None` until the holder's peer id is known.
+    pub take: Option<String>,
 }

@@ -56,6 +56,10 @@ pub const TYPE_NAME: &str = "Sharing"; // i18n-ignore — identity key
 
 /// Take a share back. Value is `share::Share::id`.
 pub const TAKE_BACK_EVENT: &str = "sharing_take_back";
+/// Take full access back (`DESIGN-2026-12-21-b` §4). Value is `"{host}\x1f{peer_id}"`.
+pub const FULL_ACCESS_TAKE_EVENT: &str = "sharing_full_access_take";
+/// Dismiss what the last *Take back* said.
+pub const FULL_ACCESS_DISMISS_EVENT: &str = "sharing_full_access_dismiss";
 
 pub struct SharingWindow {
     peer_id: String,
@@ -67,6 +71,8 @@ pub struct SharingWindow {
     notice: Rc<RefCell<Option<String>>>,
     /// A take-back being answered from the tree (`B-176` item 4).
     share_ack: RefCell<Option<crate::shell::monitor::save_ack::ShareAck>>,
+    /// What the last full-access *Take back* did, and whether it failed. Session-only: it is about the click.
+    full_access_notice: Rc<RefCell<Option<(String, bool)>>>,
 }
 
 /// [`SharingWindow`]'s notice line, where a take-back is answered once the
@@ -96,6 +102,7 @@ impl SharingWindow {
             watch: WindowWatch::new(),
             notice: Rc::new(RefCell::new(None)),
             share_ack: RefCell::new(None),
+            full_access_notice: Rc::new(RefCell::new(None)),
         }
     }
 
@@ -128,6 +135,8 @@ impl SharingWindow {
                 // system peer whichever peer this window is bound to.
                 let sys_pid = pm.system_peer_id().to_string();
                 pm.watch_prefix(&mut window.watch, &sys_pid, crate::app_paths::peer_names_prefix(crate::app_paths::APP_ID, &sys_pid));
+                // ⭐ `D27` for *Full access*: each managed computer's ledger mirror, where its markers land.
+                pm.watch_prefix(&mut window.watch, &sys_pid, crate::app_paths::backend_auth_prefix(crate::app_paths::APP_ID, &sys_pid));
                 Box::new(window)
             },
         }
@@ -205,7 +214,52 @@ impl SharingWindow {
                 },
             ),
             notice: self.notice.borrow().clone(),
+            full_access: Self::full_access_rows(peers),
+            full_access_notice: self.full_access_notice.borrow().clone(),
         }
+    }
+
+    /// Who holds full access, in the words Connections' rows used (`row_label`), and on which computer.
+    fn full_access_rows(peers: &Peers) -> Vec<output::FullAccessRow> {
+        let sys = peers.system_peer_id().to_string();
+        crate::adapters::desktop::device_authorizations::full_access_holders(peers, &sys)
+            .into_iter()
+            .map(|h| output::FullAccessRow {
+                peer: h
+                    .remote_pid
+                    .as_deref()
+                    .map(|pid| {
+                        crate::shell::views::peer_connections::model::row_label(
+                            crate::adapters::connectivity::connections::read_name(peers, pid).as_deref(),
+                            None,
+                            pid,
+                        )
+                    })
+                    .unwrap_or_else(|| crate::i18n::t("peerconn.request_checking", &[])),
+                on: crate::shell::views::display_name(peers, &h.host),
+                take: h.remote_pid.map(|pid| format!("{}\u{1f}{pid}", h.host)),
+            })
+            .collect()
+    }
+
+    /// *Take back* full access: B's own op, then what it answered, said here.
+    fn take_full_access(&self, peers: &Peers, value: &str) {
+        let Some((host, peer)) = value.split_once('\u{1f}') else { return };
+        let Some(d) = crate::adapters::desktop::device_authorizations::manager_dispatch(peers) else { return };
+        let name = crate::shell::views::display_name(peers, peer);
+        *self.full_access_notice.borrow_mut() =
+            Some((crate::i18n::t("peerconn.full_access_taking", &[("peer", &name)]), false));
+        let (host, peer, slot, dirty) = (host.to_string(), peer.to_string(), self.full_access_notice.clone(), self.watch.flag());
+        crate::shell::windowing::act::act(
+            async move { entity_browser_host_settings::access::set_full_access(&d, &host, &peer, false).await },
+            move |r| {
+                *slot.borrow_mut() = Some(match r {
+                    Ok(()) => (crate::i18n::t("peerconn.full_access_taken", &[("peer", &name)]), false),
+                    Err(why) => (crate::i18n::t("peerconn.full_access_failed", &[("peer", &name), ("why", &why)]), true),
+                });
+                dirty.mark();
+            },
+        );
     }
 
     /// Take one share back: withdraw the record, and — for a file — the offer
@@ -366,8 +420,17 @@ impl WindowView for SharingWindow {
         let Action::WindowEvent { event, value, .. } = action else {
             return;
         };
-        if event.as_str() == TAKE_BACK_EVENT {
-            self.take_back(peers, value);
+        match event.as_str() {
+            TAKE_BACK_EVENT => self.take_back(peers, value),
+            FULL_ACCESS_TAKE_EVENT => {
+                self.take_full_access(peers, value);
+                self.watch.mark_dirty();
+            }
+            FULL_ACCESS_DISMISS_EVENT => {
+                *self.full_access_notice.borrow_mut() = None;
+                self.watch.mark_dirty();
+            }
+            _ => {}
         }
     }
 

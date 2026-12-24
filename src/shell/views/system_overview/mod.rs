@@ -1,7 +1,14 @@
-//! The **Native peer** window (type key *System Overview*, kept for saved layouts; title
-//! `window.system_overview`). One peer, one question: *is the native peer running, and what does it
-//! offer other devices?* (`DESIGN-2026-12-13-k` §3.1). Problems, its status and on/off, its settings
-//! (B's own record, `B-376`), its shared folder, and its log, folded.
+//! ⭐⭐ **My Peers** (type key *System Overview*, kept for saved layouts; title `window.system_overview`;
+//! `B-422`). It was the *Native peer* window, about ONE native peer (`DESIGN-2026-12-13-k` §2). The
+//! operator, 12-21: *"I have 5 computers, I have 3 more on top with browsers. How do I manage all that?"*
+//! ⇒ every peer this one knows of, one card each (computers, then browsers), and the picked one's
+//! panel below: its status, its settings (its own record, `B-376`), and, for the native peer this
+//! desktop runs, run/quit, its folder and its log. ⛔ **Connections is for connecting; this is not it.**
+//!
+//! ⭐⭐ **A map you click** (`DESIGN-2026-12-21-b`; operator 12-21 (c): *"the whole point is a network
+//! view"*): *You → your computers → who is on them*, then the picked peer's panel. *You* is this page's
+//! own peer; its panel is the checks (*Problems*, `doctor.rs`) — a badge on its node, never a card that
+//! opens by itself, and not System Monitor, which is the task monitor.
 //!
 //! In a plain browser holding the settings grant it shows the settings; running B, quitting, the
 //! log and the folder are the desktop process's (Tauri IPC) and stay there.
@@ -29,8 +36,23 @@ use model::SystemOverviewModel;
 /// site is a window that silently cannot be opened the day somebody renames it.
 pub const TYPE_NAME: &str = "System Overview"; // i18n-ignore — identity key; display via window.system_overview
 
+/// Show one peer's panel (`B-422`, *My Peers*); `value` is its peer id.
+pub const SELECT_PEER_EVENT: &str = "mypeers_select";
+
 /// Re-run the health checks. Raised by the *Problems* card's own button.
 pub const HEALTH_RECHECK_EVENT: &str = "health_recheck";
+/// Fold or unfold *Seen before* under the map. Display state only.
+pub const SEEN_TOGGLE_EVENT: &str = "mypeers_seen_toggle";
+/// The picked peer's acts (`DESIGN-2026-12-21-b` §3). `value` is the peer id unless said.
+pub const NAME_OPEN_EVENT: &str = "mypeers_name_open";
+/// `"{peer}\x1f{name}"`.
+pub const NAME_SAVE_EVENT: &str = "mypeers_name_save";
+pub const SHARE_OPEN_EVENT: &str = "mypeers_share_open";
+pub const FORGET_ASK_EVENT: &str = "mypeers_forget_ask";
+/// `"{host}\x1f{peer}\x1f{1|0}"`: give (1) or take back (0).
+pub const FULL_ACCESS_EVENT: &str = "mypeers_full_access";
+/// Close the open form, or what the last press said.
+pub const PANEL_CLOSE_EVENT: &str = "mypeers_panel_close";
 /// Apply a remedy. `value` is the remedy's stable key
 /// ([`crate::shell::doctor::Remedy::key`]) — resolved through `Remedy::from_key`,
 /// which returns `None` for anything unrecognised rather than guessing.
@@ -96,6 +118,9 @@ pub struct SystemOverviewWindow {
     /// re-spawning the probe every frame.
     #[cfg(target_arch = "wasm32")]
     needs_health: std::rc::Rc<std::cell::Cell<bool>>,
+    /// The peer rosters' counter at the last repaint (`peer_rosters::generation`): what a peer serves
+    /// lands in memory, not the tree, so the tick repaints on it moving (`B-422`).
+    rosters_seen: u64,
 }
 
 impl SystemOverviewWindow {
@@ -109,6 +134,7 @@ impl SystemOverviewWindow {
             health: std::rc::Rc::new(std::cell::RefCell::new(HealthState::default())),
             #[cfg(target_arch = "wasm32")]
             needs_health: std::rc::Rc::new(std::cell::Cell::new(true)),
+            rosters_seen: 0,
         }
     }
 
@@ -177,6 +203,12 @@ impl SystemOverviewWindow {
                     &mut window.watch,
                     &sys_pid,
                     crate::app_paths::peers_registry_prefix(crate::app_paths::APP_ID, &sys_pid),
+                );
+                // ⭐ `D27` for the map's names and *Name…* (`DESIGN-2026-12-21-b`): a rename repaints it.
+                pm.watch_prefix(
+                    &mut window.watch,
+                    &sys_pid,
+                    crate::app_paths::peer_names_prefix(crate::app_paths::APP_ID, &sys_pid),
                 );
                 // Kick the background poll loop (status + log tail). No-op in a
                 // browser (guards on `is_tauri`); ends when the window closes.
@@ -257,6 +289,10 @@ impl WindowView for SystemOverviewWindow {
             return;
         }
         match event.as_str() {
+            SELECT_PEER_EVENT => {
+                self.model.select(value);
+                self.watch.mark_dirty();
+            }
             LOG_TOGGLE_EVENT => {
                 self.model.toggle_log();
                 self.watch.mark_dirty();
@@ -310,6 +346,34 @@ impl WindowView for SystemOverviewWindow {
             "sb_quit" => {
                 #[cfg(target_arch = "wasm32")]
                 self.model.quit();
+            }
+            SEEN_TOGGLE_EVENT => {
+                self.model.toggle_seen();
+                self.watch.mark_dirty();
+            }
+            NAME_OPEN_EVENT => {
+                self.model.open_name(value);
+                self.watch.mark_dirty();
+            }
+            NAME_SAVE_EVENT => {
+                self.model.save_name(peers, value);
+                self.watch.mark_dirty();
+            }
+            SHARE_OPEN_EVENT => {
+                self.model.share(peers, value);
+                self.watch.mark_dirty();
+            }
+            FORGET_ASK_EVENT => {
+                self.model.ask_forget(value);
+                self.watch.mark_dirty();
+            }
+            FULL_ACCESS_EVENT => {
+                self.model.full_access(peers, value, self.watch.flag());
+                self.watch.mark_dirty();
+            }
+            PANEL_CLOSE_EVENT => {
+                self.model.close_panel();
+                self.watch.mark_dirty();
             }
             HEALTH_RECHECK_EVENT => {
                 #[cfg(target_arch = "wasm32")]
@@ -374,6 +438,15 @@ impl WindowView for SystemOverviewWindow {
                 let _ = value;
             }
             _ => {}
+        }
+    }
+
+    /// What a peer serves lands in memory, not the tree: repaint when the rosters' counter moves (`B-422`).
+    fn tick(&mut self, _peers: &Peers) {
+        let rosters = crate::adapters::connectivity::peer_rosters::global().generation();
+        if rosters != self.rosters_seen {
+            self.rosters_seen = rosters;
+            self.watch.mark_dirty();
         }
     }
 

@@ -7,6 +7,8 @@
 //! window admits, only while it serves `host/process`. No record says so ⇒ the window says where
 //! to turn it on, and offers nothing.
 
+pub mod echo;
+
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -97,17 +99,18 @@ impl TerminalWindow {
         let pane = Rc::downgrade(&self.pane);
         let on_change = move |change: Change| match change {
             Change::State => dirty.mark(),
-            Change::Output(bytes) => {
+            Change::Output(bytes, pushed) => {
                 #[cfg(target_arch = "wasm32")]
                 if let Some(pane) = pane.upgrade() {
                     if let Ok(p) = pane.try_borrow() {
-                        if let Some(p) = p.as_ref() {
-                            p.write(&bytes);
+                        // The echo's figure moved: the status line says it.
+                        if p.as_ref().is_some_and(|p| p.write(&bytes, pushed)) {
+                            dirty.mark();
                         }
                     }
                 }
                 #[cfg(not(target_arch = "wasm32"))]
-                let _ = (&pane, bytes);
+                let _ = (&pane, bytes, pushed);
             }
         };
         // Opened at a nominal size; the pane measures itself and resizes as soon as it is drawn.

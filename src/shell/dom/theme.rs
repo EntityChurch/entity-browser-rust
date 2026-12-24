@@ -588,6 +588,13 @@ pub const GUIDE_STEPS: &str = "margin:0;padding-inline-start:20px;display:flex;f
 pub const GUIDE_STEP: &str = "display:flex;flex-wrap:wrap;align-items:center;gap:8px;min-width:0;overflow-wrap:anywhere";
 /// The command a step's button runs, shown so a person can type it next time.
 pub const GUIDE_COMMAND: &str = "font-family:var(--font-mono,monospace);font-size:11px;color:var(--text-dim,#888)";
+/// A task card's *In the shell* block: set apart from the steps by a rule above it.
+pub const GUIDE_SHELL: &str =
+    "margin-top:12px;padding-top:10px;border-top:1px solid var(--border,#333);display:flex;flex-direction:column;gap:4px;min-width:0";
+/// Its label.
+pub const GUIDE_SHELL_LABEL: &str = "font-size:11px;font-weight:600;text-transform:uppercase;letter-spacing:.04em;color:var(--text-dim,#888)";
+/// One line a person types: the terminal's face, wrapping a long path rather than widening the card.
+pub const GUIDE_SHELL_LINE: &str = "display:block;font-family:var(--font-mono,monospace);font-size:12px;padding:3px 8px;border-radius:4px;background:var(--input-bg,#0e0e1e);color:var(--text,#e0e0e0);overflow-wrap:anywhere;user-select:all";
 
 // -- Theme Editor samples (`dom::theme_editor`, 12-19 (f)) --
 
@@ -646,3 +653,48 @@ font-family:var(--font-mono,monospace);font-size:12px;line-height:1.45;white-spa
 box-sizing:border-box;margin:4px 0;resize:vertical;tab-size:2";
 /// The site editor's sample page stays in view while the values beside it scroll.
 pub const THEME_SAMPLE_STICKY: &str = "position:sticky;top:8px;align-self:start";
+
+// --- My Peers' map (`DESIGN-2026-12-21-b` §2) ---------------------------------------------------
+// SVG paints through `style`, because a presentation attribute cannot read a CSS variable.
+
+/// The map itself: full width, its height from the viewBox. Which of the two drawings shows is the
+/// stylesheet's (`.mp-map-wide`, `.mp-map-narrow`), so neither sets `display` here.
+pub const MAP_SVG: &str = "width:100%;max-width:640px;height:auto;margin:4px 0 8px 0;\
+background:var(--surface-sunken,#14161a);border:1px solid var(--border,#333);border-radius:6px";
+/// The tree, on a phone: a narrow viewBox drawn at up to 300 px, so a name reads at about 16 px.
+pub const MAP_SVG_TREE: &str = "width:100%;max-width:300px;height:auto;margin:4px 0 8px 0;\
+background:var(--surface-sunken,#14161a);border:1px solid var(--border,#333);border-radius:6px";
+/// A peer's box.
+pub const MAP_NODE: &str = "fill:var(--surface,#1e2126);stroke:var(--border-strong,#555);stroke-width:1.2;cursor:pointer";
+/// The picked peer's box.
+pub const MAP_NODE_PICKED: &str = "fill:var(--selected-bg,#24324a);stroke:var(--accent,#4a90d9);stroke-width:2.5;cursor:pointer";
+/// *You*.
+pub const MAP_NODE_YOU: &str = "fill:var(--accent,#4a90d9);stroke:var(--accent,#4a90d9);stroke-width:1.2;cursor:pointer";
+/// *You*, picked.
+pub const MAP_NODE_YOU_PICKED: &str = "fill:var(--accent,#4a90d9);stroke:var(--text,#e0e0e0);stroke-width:2.5;cursor:pointer";
+/// Not asked what it is yet: dashed.
+pub const MAP_NODE_UNKNOWN: &str = "fill:var(--surface,#1e2126);stroke:var(--border-strong,#555);stroke-width:1.2;\
+stroke-dasharray:4 3;cursor:pointer";
+/// A node's name.
+pub const MAP_TEXT: &str = "fill:var(--text,#e0e0e0);font-size:13px;font-family:var(--font-ui,sans-serif);pointer-events:none";
+/// *You*'s name, on the accent.
+pub const MAP_TEXT_YOU: &str = "fill:var(--accent-text,#fff);font-size:13px;font-weight:600;font-family:var(--font-ui,sans-serif);\
+pointer-events:none";
+/// The link dot: connected, connecting, not connected.
+pub const MAP_DOT_UP: &str = "fill:var(--status-ok,#4c4)";
+pub const MAP_DOT_DIALING: &str = "fill:var(--status-warn,#fc9)";
+pub const MAP_DOT_DOWN: &str = "fill:var(--text-faint,#666)";
+/// A link up now, and one being dialed.
+pub const MAP_EDGE_UP: &str = "fill:none;stroke:var(--status-ok,#4c4);stroke-width:1.6;opacity:0.8";
+pub const MAP_EDGE_DIALING: &str = "fill:none;stroke:var(--status-warn,#fc9);stroke-width:1.6;stroke-dasharray:5 4";
+/// A peer not reached now: drawn, faded.
+pub const MAP_GROUP_DOWN: &str = "opacity:0.55";
+/// The checks' badge on *You*.
+pub const MAP_BADGE: &str = "fill:var(--status-warn,#fc9);stroke:var(--surface-sunken,#14161a);stroke-width:2";
+pub const MAP_BADGE_TEXT: &str = "fill:var(--bg,#111);font-size:11px;font-weight:700;font-family:var(--font-ui,sans-serif);pointer-events:none";
+/// What a peer is, drawn beside its name (a screen, a globe, a question mark): line art in the dim text colour.
+pub const MAP_ICON: &str = "fill:none;stroke:var(--text-dim,#888);stroke-width:1.4;pointer-events:none";
+pub const MAP_ICON_TEXT: &str = "fill:var(--text-dim,#888);stroke:none;font-size:12px;font-weight:700;\
+font-family:var(--font-ui,sans-serif)";
+/// The manage mark (⚙) on a computer you manage.
+pub const MAP_MARK: &str = "fill:var(--text-dim,#888);font-size:12px;pointer-events:none";
