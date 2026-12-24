@@ -167,6 +167,26 @@ pub const EXPECT_READS: u32 = 10;
 thread_local! {
     /// The last press of **Build** in this tab: how many there have been, and on which host.
     static PRESSES: RefCell<(u64, String)> = const { RefCell::new((0, String::new())) };
+    /// The last build a press started: how many, on which host, and its record's path ([`started`]).
+    static STARTED: RefCell<(u64, String, String)> = const { RefCell::new((0, String::new(), String::new())) };
+}
+
+/// ⭐ **A press started the build whose record is at `at` on `host`** (`app/builds/started/{id}`): an
+/// open Builds window on that host follows the record while it is walking, not a fixed number of
+/// reads (`B-406`). A step can wait minutes before its first run — its image built on a machine that
+/// never built it — and the window stopped looking after half a minute (measured on a fresh store,
+/// 12-18 (d): sixteen minutes of *no runs yet*).
+pub fn started(host: &str, at: &str) {
+    STARTED.with(|b| {
+        let mut b = b.borrow_mut();
+        b.0 += 1;
+        b.1 = host.to_string();
+        b.2 = at.to_string();
+    });
+}
+
+fn last_started() -> (u64, String, String) {
+    STARTED.with(|b| b.borrow().clone())
 }
 
 /// **Build was pressed for `host`** (the Repositories window): an open Builds window on it reads the
@@ -342,6 +362,10 @@ pub struct State {
     pub follow: bool,
     /// List reads left while a press of **Build** has no run going yet ([`EXPECT_READS`]).
     pub expect: u32,
+    /// ⭐ The build a press started on this host, followed while its record says it is walking
+    /// ([`started`]): its record's path, and the record as last read.
+    pub build_at: Option<String>,
+    pub build: Option<entity_sdk_builds_handler::Started>,
 }
 
 impl State {
@@ -363,6 +387,8 @@ pub struct BuildsWindow {
     state: Rc<RefCell<State>>,
     /// The last press of **Build** this window has answered ([`pressed`]).
     seen_press: u64,
+    /// The last build started this window has answered ([`started`]).
+    seen_started: u64,
     /// ⭐ The grant this page held on the host when the window last read it (`grant_follower`): a
     /// changed one reads again (AUDIT-2026-12-17-a).
     seen_grant: Option<String>,
@@ -428,14 +454,22 @@ impl BuildsWindow {
                         repos: Vec::new(),
                         follow: true,
                         expect: 0,
+                        build_at: None,
+                        build: None,
                     })),
                     seen_press: last_press().0,
+                    seen_started: last_started().0,
                     seen_grant,
                     picked: false,
                 };
                 // Opened after a press (the Repositories window's *Open Builds*): watch for its runs.
                 if pressed_here {
                     window.state.borrow_mut().expect = EXPECT_READS;
+                }
+                // …and follows the build that press started, when its answer has landed already.
+                let (n, on, at) = last_started();
+                if n > 0 && on == window.state.borrow().host {
+                    window.state.borrow_mut().build_at = Some(at);
                 }
                 // The hosts the picker offers come and go: the native peers this device manages by
                 // their ledger, the connected ones by the connections record. Primed here, so the
@@ -851,7 +885,7 @@ fn watch_list(d: &DispatchHandle, host: &str, state: &Rc<RefCell<State>>, dirty:
         if any_going {
             s.expect = 0;
         }
-        if s.watching || !(any_going || s.expect > 0) || s.host != host {
+        if s.watching || !(any_going || s.expect > 0 || s.build_at.is_some()) || s.host != host {
             return;
         }
         s.expect = s.expect.saturating_sub(1);
@@ -906,10 +940,73 @@ fn reread_list(d: &DispatchHandle, host: &str, state: &Rc<RefCell<State>>, dirty
                 open_and_read(&d, &host, at, &state, &dirty);
             }
             follow_build(&d, &host, &state, &dirty);
+            reread_build(&d, &host, &state, &dirty);
             watch_list(&d, &host, &state, &dirty);
             dirty.mark();
         },
     );
+}
+
+/// ⭐ **The build a press started, read again with the list** ([`started`]): kept for the line that
+/// says a step is being got ready, and let go once it is no longer walking — then the list is read
+/// [`EXPECT_READS`] more times, for its last run's end. A runner not offered yet is read again too: a
+/// host told no probe image checks it on the first step's own image (`B-406`).
+fn reread_build(d: &DispatchHandle, host: &str, state: &Rc<RefCell<State>>, dirty: &DirtyFlag) {
+    let (at, runner_none) = {
+        let s = state.borrow();
+        (s.build_at.clone(), matches!(s.runner, Load::Ready(None)))
+    };
+    if runner_none {
+        let (d, asked, host, weak, dirty) = (d.clone(), host.to_string(), host.to_string(), Rc::downgrade(state), dirty.clone());
+        act(async move { client::offered(&d, &asked, ENV_CONTAINER).await }, move |read| {
+            let Some(state) = weak.upgrade() else { return };
+            let mut s = state.borrow_mut();
+            if s.host == host {
+                if let Ok(Some(o)) = read {
+                    s.runner = Load::Ready(Some(o));
+                    dirty.mark();
+                }
+            }
+        });
+    }
+    let Some(at) = at else { return };
+    let (d, asked, host, weak, dirty) = (d.clone(), host.to_string(), host.to_string(), Rc::downgrade(state), dirty.clone());
+    act(
+        async move { entity_sdk_builds_handler::read_started(&d, &asked, &at).await },
+        move |read| {
+            let Some(state) = weak.upgrade() else { return };
+            let mut s = state.borrow_mut();
+            if s.host != host {
+                return;
+            }
+            match read {
+                Ok(Some(record)) => {
+                    if record.state != entity_sdk_builds_handler::State::Walking {
+                        s.build_at = None;
+                        s.expect = EXPECT_READS;
+                    }
+                    s.build = Some(record);
+                }
+                // Gone, or not readable: nothing to follow.
+                _ => s.build_at = None,
+            }
+            dirty.mark();
+        },
+    );
+}
+
+/// ⭐ **The step a walking build is getting ready**: the first still pending, when no run is going —
+/// its image fetched or built before its run exists. `None` while a run is going, or when the build
+/// is not walking.
+pub fn preparing(state: &State) -> Option<String> {
+    let b = state.build.as_ref().filter(|b| b.state == entity_sdk_builds_handler::State::Walking)?;
+    if matches!(&state.runs, Load::Ready(rows) if rows.iter().any(|r| going(&r.run))) {
+        return None;
+    }
+    b.steps
+        .iter()
+        .find(|s| s.state == entity_sdk_builds_handler::StepState::Pending)
+        .map(|s| s.step.clone())
 }
 
 /// ⭐ **While the window follows the build, open the newest run going** when nothing is open, or when
@@ -922,14 +1019,30 @@ fn follow_build(d: &DispatchHandle, host: &str, state: &Rc<RefCell<State>>, dirt
         if !s.follow || s.host != host {
             return;
         }
-        let Some(newest) = newest_going(rows) else { return };
+        // ⭐ The build this window follows names its running step's run: that one first, whatever else
+        // reads as going (`B-406`: a stale `starting` no-op held the window for a whole build).
+        let named = named_run(s.build.as_ref(), rows);
+        let Some(newest) = named.or_else(|| newest_going(rows)) else { return };
         let open_going = s.open.as_ref().is_some_and(|o| rows.iter().any(|r| r.at == o.at && going(&r.run)));
         let same = s.open.as_ref().is_some_and(|o| o.at == newest.at);
-        (!open_going && !same).then(|| newest.at.clone())
+        let switch = if named.is_some() { !same } else { !open_going && !same };
+        switch.then(|| newest.at.clone())
     };
     if let Some(at) = next {
         open_and_read(d, host, at, state, dirty);
     }
+}
+
+/// The run a walking build's record names for its running step, while the list holds it going.
+pub fn named_run<'a>(build: Option<&entity_sdk_builds_handler::Started>, rows: &'a [RunRow]) -> Option<&'a RunRow> {
+    let b = build.filter(|b| b.state == entity_sdk_builds_handler::State::Walking)?;
+    let at = b
+        .steps
+        .iter()
+        .find(|st| st.state == entity_sdk_builds_handler::StepState::Running)?
+        .run
+        .as_deref()?;
+    rows.iter().find(|r| r.at == at && going(&r.run))
 }
 
 /// The host's repositories as `(id, name)`, from its catalog.
@@ -972,6 +1085,22 @@ impl WindowView for BuildsWindow {
     /// follow the build. Cheap: one thread-local read a frame.
     fn tick(&mut self, peers: &Peers) {
         self.follow_grants(peers);
+        let (n, on, at) = last_started();
+        if n != self.seen_started {
+            self.seen_started = n;
+            if on == self.state.borrow().host {
+                {
+                    let mut s = self.state.borrow_mut();
+                    s.build_at = Some(at);
+                    s.follow = true;
+                }
+                if let Some(d) = self.road(peers) {
+                    let (state, dirty) = (self.state.clone(), self.watch.flag());
+                    reread_build(&d, &on, &state, &dirty);
+                    watch_list(&d, &on, &state, &dirty);
+                }
+            }
+        }
         let (n, host) = last_press();
         if n == self.seen_press {
             return;
@@ -1150,42 +1279,113 @@ mod tests {
         assert_eq!(step_of("entity-browser-rust-deps", &[]), None, "catalog unread");
     }
 
+    fn run_row(at: &str, state: &str, started_at: u64) -> RunRow {
+        use entity_sdk_workload::records::{Isolation, Resources, Run};
+        let run = Run {
+            id: at.into(),
+            description: Hash::compute("test", b"d"),
+            idempotency_key: String::new(),
+            attempt: 1,
+            lifecycle: String::new(),
+            runner: BTreeMap::new(),
+            system: String::new(),
+            sandbox: false,
+            hermetic: false,
+            isolation: Isolation { network: true, files: true, privilege: true },
+            instance: "fresh".into(),
+            presented: 1,
+            inputs: BTreeMap::new(),
+            limit_ms: None,
+            given: Resources::default(),
+            started_at,
+            state: state.into(),
+            ended_at: None,
+            exit_code: None,
+            ended_by: None,
+            limit: None,
+            outputs: BTreeMap::new(),
+            log: None,
+            reason: None,
+        };
+        RunRow { at: at.into(), instance: "i".into(), run }
+    }
+
     /// The run followed is the newest still going; none when nothing is going.
     #[test]
     fn the_run_followed_is_the_newest_going() {
-        use entity_sdk_workload::records::{Isolation, Resources, Run};
-        let row = |at: &str, state: &str, started_at: u64| {
-            let run = Run {
-                id: at.into(),
-                description: Hash::compute("test", b"d"),
-                idempotency_key: String::new(),
-                attempt: 1,
-                lifecycle: String::new(),
-                runner: BTreeMap::new(),
-                system: String::new(),
-                sandbox: false,
-                hermetic: false,
-                isolation: Isolation { network: true, files: true, privilege: true },
-                instance: "fresh".into(),
-                presented: 1,
-                inputs: BTreeMap::new(),
-                limit_ms: None,
-                given: Resources::default(),
-                started_at,
-                state: state.into(),
-                ended_at: None,
-                exit_code: None,
-                ended_by: None,
-                limit: None,
-                outputs: BTreeMap::new(),
-                log: None,
-                reason: None,
-            };
-            RunRow { at: at.into(), instance: "i".into(), run }
-        };
-        let rows = vec![row("a", "ended", 30), row("b", "running", 10), row("c", "starting", 20)];
+        let rows = vec![run_row("a", "ended", 30), run_row("b", "running", 10), run_row("c", "starting", 20)];
         assert_eq!(newest_going(&rows).map(|r| r.at.as_str()), Some("c"));
         assert!(newest_going(&rows[..1]).is_none());
+    }
+
+    /// ⭐ `B-406`: a walking build whose next step has no run yet is *being got ready* (its image fetched
+    /// or built first, minutes on a cold machine), and the window says which step; not while a run is
+    /// going, and not once the build has ended. Falsify: `preparing` ignoring the runs ⇒ the second
+    /// assertion reads `Some`, RED; ignoring the record's state ⇒ the third, RED.
+    #[test]
+    fn a_walking_build_with_no_run_going_is_getting_its_next_step_ready() {
+        use entity_sdk_builds_handler::{Started, State as Walk, Step, StepState};
+        let step = |name: &str, state| Step { step: name.into(), state, run: None, why: None };
+        let record = |state| Started {
+            id: "b".into(),
+            repository: "r".into(),
+            version: Hash::compute("test", b"v"),
+            key: "k".into(),
+            by: "p".into(),
+            started_at: 1,
+            state,
+            why: None,
+            steps: vec![step("deps", StepState::Ran), step("app", StepState::Pending)],
+        };
+        let mut s = State {
+            host: "B".into(),
+            runner: Load::Ready(None),
+            runs: Load::Ready(vec![run_row("a", "ended", 1)]),
+            open: None,
+            details_open: false,
+            watching: false,
+            repos: Vec::new(),
+            follow: true,
+            expect: 0,
+            build_at: Some("at".into()),
+            build: Some(record(Walk::Walking)),
+        };
+        assert_eq!(preparing(&s).as_deref(), Some("app"));
+        s.runs = Load::Ready(vec![run_row("a", "running", 1)]);
+        assert_eq!(preparing(&s), None, "a run is going: it shows itself");
+        s.runs = Load::Ready(vec![run_row("a", "ended", 1)]);
+        s.build = Some(record(Walk::Ended));
+        assert_eq!(preparing(&s), None, "the build has ended");
+    }
+
+    /// ⭐ `B-406`: the run a walking build names for its running step is the one followed, even when an
+    /// older run still reads as going. Falsify: `named_run` ignoring the record ⇒ `None`, RED.
+    #[test]
+    fn the_run_followed_is_the_one_the_build_names() {
+        use entity_sdk_builds_handler::{Started, State as Walk, Step, StepState};
+        let rows = vec![run_row("app", "running", 20), run_row("probe", "starting", 10)];
+        let b = |state| Started {
+            id: "b".into(),
+            repository: "r".into(),
+            version: Hash::compute("test", b"v"),
+            key: "k".into(),
+            by: "p".into(),
+            started_at: 1,
+            state,
+            why: None,
+            steps: vec![Step { step: "app".into(), state: StepState::Running, run: Some("app".into()), why: None }],
+        };
+        assert_eq!(named_run(Some(&b(Walk::Walking)), &rows).map(|r| r.at.as_str()), Some("app"));
+        assert!(named_run(Some(&b(Walk::Ended)), &rows).is_none());
+        assert!(named_run(None, &rows).is_none());
+    }
+
+    /// A build a press started is recorded with its host and its record's path.
+    #[test]
+    fn a_started_build_is_counted_with_its_host_and_record() {
+        let (before, _, _) = last_started();
+        started("B", "/B/app/builds/started/x");
+        assert_eq!(last_started(), (before + 1, "B".to_string(), "/B/app/builds/started/x".to_string()));
     }
 
     /// A press of **Build** is seen once by the window that has not answered it.

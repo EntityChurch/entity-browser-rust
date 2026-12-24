@@ -128,6 +128,10 @@ pub const BTN_SECONDARY: &str = "background:var(--surface,#2a2a4e);\
 pub const BTN_SMALL: &str = "background:var(--surface,#2a2a4e);color:var(--text-muted,#c0c0c0);\
     border:1px solid var(--border-strong,#444);\
     padding:4px 12px;border-radius:3px;cursor:pointer";
+/// [`BTN_SMALL`] marked as the place the person is in (`ButtonKind::SmallCurrent`): the accent border, full text.
+pub const BTN_SMALL_CURRENT: &str = "background:var(--surface,#2a2a4e);color:var(--text,#e2e2ea);\
+    border:1px solid var(--accent,#7c6cf0);\
+    padding:4px 12px;border-radius:3px;cursor:pointer";
 
 /// Destructive action button (Delete/Forget) — outlined in the error color,
 /// never solid: a destructive action is never styled as the group's primary
@@ -545,3 +549,34 @@ pub const TERM_ANSI: [&str; 16] = [
 /// The terminal's default foreground and background, as tokens.
 pub const TERM_FG: &str = "var(--term-fg,#d0d0d0)";
 pub const TERM_BG: &str = "var(--term-bg,#0a0a12)";
+
+// --- The User Guide (`dom/guide.rs`, toolset model §5) ---------------------
+
+/// The Guide's page: a column, wide enough to read, never wider than the window, centred in a wide one.
+pub const GUIDE_SURFACE: &str = "padding:16px;display:flex;flex-direction:column;gap:12px;min-width:0;max-width:920px;\
+    width:100%;box-sizing:border-box;margin-inline:auto";
+/// The row at the top of every page but home: back, the two top levels, and the search box.
+pub const GUIDE_ROW: &str = "display:flex;flex-wrap:wrap;align-items:center;gap:8px";
+/// The search box's place in that row: it takes what the buttons leave, and wraps under them when narrow.
+pub const GUIDE_ROW_SEARCH: &str = "flex:1 1 180px;min-width:0;display:flex";
+
+/// The greeting and a topic's intro: the page's first sentence, a little larger than body text.
+pub const GUIDE_GREETING: &str = "margin:0;font-size:14px;line-height:1.5;color:var(--text,#e2e2ea);overflow-wrap:anywhere";
+/// The big cards' grid: as many columns as fit, every card in a row one height (S9: one column on a phone).
+pub const GUIDE_GRID: &str = "display:grid;grid-template-columns:repeat(auto-fill,minmax(180px,1fr));grid-auto-rows:1fr;gap:12px";
+/// [`super::components::card_button`]: icon, title, a line — the Apps card's shape, pressable as a whole.
+pub const GUIDE_CARD: &str = "display:flex;flex-direction:column;align-items:flex-start;gap:8px;height:100%;min-height:44px;\
+    text-align:start;cursor:pointer;box-sizing:border-box;padding:16px;border-radius:14px;\
+    border:1px solid var(--border,#2a2a3e);background:var(--surface,#1a1a26);color:var(--text,#e2e2ea);font-family:inherit";
+/// A big card's title.
+pub const GUIDE_CARD_TITLE: &str = "font-size:16px;font-weight:600;line-height:1.3";
+/// A big card's line under the title.
+pub const GUIDE_CARD_ABOUT: &str = "font-size:12.5px;line-height:1.45;color:var(--text-muted,#9aa3b2);overflow-wrap:anywhere";
+/// A topic's heading row: its icon beside its title.
+pub const GUIDE_TOPIC_HEAD: &str = "display:flex;align-items:center;gap:12px;min-width:0";
+/// A task's numbered steps.
+pub const GUIDE_STEPS: &str = "margin:0;padding-inline-start:20px;display:flex;flex-direction:column;gap:10px";
+/// One step: its sentence, then its button and the command it runs, wrapping in a narrow window.
+pub const GUIDE_STEP: &str = "display:flex;flex-wrap:wrap;align-items:center;gap:8px;min-width:0;overflow-wrap:anywhere";
+/// The command a step's button runs, shown so a person can type it next time.
+pub const GUIDE_COMMAND: &str = "font-family:var(--font-mono,monospace);font-size:11px;color:var(--text-dim,#888)";

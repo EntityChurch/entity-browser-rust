@@ -100,6 +100,14 @@ pub struct SettingsState {
     /// instead of spawning a duplicate. Off by default (preserves the
     /// historical multi-instance behavior).
     pub singleton_windows: bool,
+    /// ⭐ **Show the top bar's warning bars** (operator 12-18: *"if we think it's something we would want, you add the
+    /// setting, default it to what we want, and allow the user to change it"*). **On by default.** Off hides every
+    /// bar across the top of the page (`data-top-bar`); each one is still a standing entry in the notification
+    /// centre for as long as it holds (model §6), so nothing is lost by turning them off.
+    pub top_banners: bool,
+    /// ⭐ **The command palette** — Alt+K and its top-bar button. **On by default** (same ruling). Off: the key does
+    /// nothing and the button is hidden. The User Guide's steps still run: they use the palette's runner, not its face.
+    pub command_palette: bool,
     /// Re-open the previous session's windows at boot
     /// ([`crate::shell::app::EntityApp::restore_windows`]).
     ///
@@ -183,6 +191,8 @@ impl Default for SettingsState {
             auto_connect: false,
             show_inspector: true,
             singleton_windows: false,
+            top_banners: true,
+            command_palette: true,
             // ON — see the field's note on why this one defaults to the NEW
             // behaviour while every other bool here defaults to the old.
             restore_windows: true,
@@ -241,6 +251,16 @@ impl SettingsState {
                         state.singleton_windows = b;
                     }
                 }
+                Some("top_banners") => {
+                    if let Some(b) = v.as_bool() {
+                        state.top_banners = b;
+                    }
+                }
+                Some("command_palette") => {
+                    if let Some(b) = v.as_bool() {
+                        state.command_palette = b;
+                    }
+                }
                 Some("restore_windows") => {
                     if let Some(b) = v.as_bool() {
                         state.restore_windows = b;
@@ -295,6 +315,8 @@ impl SettingsState {
             "show_inspector" => entity_ecf::bool_val(self.show_inspector),
             "singleton_windows" => entity_ecf::bool_val(self.singleton_windows),
             "restore_windows" => entity_ecf::bool_val(self.restore_windows),
+            "top_banners" => entity_ecf::bool_val(self.top_banners),
+            "command_palette" => entity_ecf::bool_val(self.command_palette),
             "status_gauges" => entity_ecf::bool_val(self.status_gauges),
             "windowing_mode" => entity_ecf::text(&self.windowing_mode),
             "tile_preset" => entity_ecf::text(&self.tile_preset),
@@ -403,6 +425,18 @@ impl SettingsModel {
     pub fn toggle_status_gauges(&self, peers: &Peers) {
         let on = !self.read_state(peers).status_gauges;
         self.change(move |state| state.status_gauges = on, peers);
+    }
+
+    /// Flip [`SettingsState::top_banners`].
+    pub fn toggle_top_banners(&self, peers: &Peers) {
+        let on = !self.read_state(peers).top_banners;
+        self.change(move |state| state.top_banners = on, peers);
+    }
+
+    /// Flip [`SettingsState::command_palette`].
+    pub fn toggle_command_palette(&self, peers: &Peers) {
+        let on = !self.read_state(peers).command_palette;
+        self.change(move |state| state.command_palette = on, peers);
     }
 
     pub fn toggle_singleton_windows(&self, peers: &Peers) {
@@ -836,6 +870,8 @@ impl SettingsModel {
             show_inspector: state.show_inspector,
             auto_connect: state.auto_connect,
             singleton_windows: state.singleton_windows,
+            top_banners: state.top_banners,
+            command_palette: state.command_palette,
             restore_windows: state.restore_windows,
             status_gauges: state.status_gauges,
             unsaved_limit: {
@@ -1149,6 +1185,21 @@ mod tests {
         );
     }
 
+    /// The two top-bar settings (operator 12-18) are ON when a stored profile predates them: an absent field keeps
+    /// today's behaviour, the bars and the palette.
+    #[test]
+    fn top_banners_and_the_palette_default_on_and_an_older_record_keeps_them() {
+        let d = SettingsState::default();
+        assert!(d.top_banners && d.command_palette);
+        let older = Entity::new(
+            "app/state/setting",
+            entity_ecf::to_ecf(&entity_ecf::cbor_map! { "theme" => entity_ecf::text("light") }),
+        )
+        .unwrap();
+        let read = SettingsState::from_entity(&older);
+        assert!(read.top_banners && read.command_palette, "an older record has neither field: both stay on");
+    }
+
     #[test]
     fn state_round_trip() {
         let s = SettingsState {
@@ -1165,6 +1216,9 @@ mod tests {
             // Non-default on purpose: a round trip through the default value
             // proves nothing about the field being carried.
             status_gauges: false,
+            // Both default ON: carried only if a round trip keeps an OFF.
+            top_banners: false,
+            command_palette: false,
             windowing_mode: crate::shell::windowing::windowing_mode::WindowingMode::Solo.key().into(),
             tile_preset: crate::shell::windowing::tiling::TilePreset::Grid.key().into(),
             new_window_at: crate::shell::windowing::window_order::NewWindowAt::Last.key().into(),
@@ -1208,6 +1262,9 @@ mod tests {
             // Non-default on purpose: a round trip through the default value
             // proves nothing about the field being carried.
             status_gauges: false,
+            // Both default ON: carried only if a round trip keeps an OFF.
+            top_banners: false,
+            command_palette: false,
             windowing_mode: crate::shell::windowing::windowing_mode::WindowingMode::Solo.key().into(),
             tile_preset: crate::shell::windowing::tiling::TilePreset::Grid.key().into(),
             new_window_at: crate::shell::windowing::window_order::NewWindowAt::Last.key().into(),

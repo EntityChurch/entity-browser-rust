@@ -527,6 +527,7 @@ fn render_banner(
             id: BANNER_ID,
             field: "device-auth-banner",
             data: &[("data-pending", pending.to_string())],
+            title: &crate::i18n::t("notice.device_waiting_label", &[]),
             text: &crate::i18n::t("deviceauth.connected", &[]),
             button_label: &crate::i18n::t("deviceauth.review", &[]),
             button_field: "device-auth-review",

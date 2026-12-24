@@ -32,6 +32,9 @@ pub enum ButtonKind {
     Primary,
     Secondary,
     Small,
+    /// [`ButtonKind::Small`], marked as the place the person is in — a section in a row of sections (the User
+    /// Guide's top row). Set `aria-current` beside it, so the mark is not only a colour.
+    SmallCurrent,
     Destructive,
     /// No chrome of its own — a row, a list entry, a crumb: something a person
     /// presses that reads as text until hovered. Styled by `.btn-plain` in
@@ -45,6 +48,7 @@ impl ButtonKind {
             ButtonKind::Primary => theme::BTN_PRIMARY,
             ButtonKind::Secondary => theme::BTN_SECONDARY,
             ButtonKind::Small => theme::BTN_SMALL,
+            ButtonKind::SmallCurrent => theme::BTN_SMALL_CURRENT,
             ButtonKind::Destructive => theme::BTN_DESTRUCTIVE,
             ButtonKind::Plain => "",
         }
@@ -674,6 +678,29 @@ pub fn card(title: &str) -> Element {
         util::append(&g, &subheading(title));
     }
     g
+}
+
+/// ⭐ **A big card that is one press** — the User Guide's ways in and its topics (toolset model §5: *big icon
+/// cards*). A real `<button>`, so a keyboard and a screen reader reach it; `icon` on top, `title`, then `about` in
+/// one or two lines. A press is the window event `event` with `value`. Lay several out in [`theme::GUIDE_GRID`].
+pub fn card_button(ctx: &util::DomCtx, icon: Element, title: &str, about: &str, event: &str, value: &str) -> Element {
+    let b = util::create_element("button");
+    b.set_attribute("type", "button").ok();
+    b.set_attribute("class", "card-button").ok();
+    b.set_attribute("style", theme::GUIDE_CARD).ok();
+    util::append(&b, &icon);
+    let head = util::create_element("span");
+    head.set_attribute("style", theme::GUIDE_CARD_TITLE).ok();
+    util::set_text(&head, title);
+    util::append(&b, &head);
+    if !about.is_empty() {
+        let line = util::create_element("span");
+        line.set_attribute("style", theme::GUIDE_CARD_ABOUT).ok();
+        util::set_text(&line, about);
+        util::append(&b, &line);
+    }
+    ctx.on_window_event(&b, "click", event, value);
+    b
 }
 
 // --- Collapsible disclosure (S8) -------------------------------------------

@@ -28,6 +28,11 @@ fn last_run(scrollback: &[Arc<ScrollbackEntry>]) -> Vec<Arc<ScrollbackEntry>> {
     scrollback[start..].to_vec()
 }
 
+/// A palette `open` goes to the open window (`crate::shell::command_palette::as_navigation`).
+fn navigations(follow: Vec<Action>, primary: &str) -> Vec<Action> {
+    follow.into_iter().map(|a| crate::shell::command_palette::as_navigation(a, primary)).collect()
+}
+
 fn failed(rows: &[Arc<ScrollbackEntry>]) -> bool {
     rows.iter().any(|e| matches!(e.as_ref(), ScrollbackEntry::Error(_) | ScrollbackEntry::ErrorText(_)))
 }
@@ -44,7 +49,7 @@ impl EntityApp {
         });
         runner.model.handle_submit(line, peers, PALETTE_RUNNER_ID, runner.watch.flag());
         runner.watch.take_dirty(); // shown below; an async result marks it again
-        let follow = runner.model.drain_pending_actions();
+        let follow = navigations(runner.model.drain_pending_actions(), peers.primary_peer_id());
         let rows = last_run(&runner.model.render_output().scrollback);
         let close = !follow.is_empty() && !failed(&rows);
         tracing::info!(line, follow = follow.len(), close, "palette: ran");
@@ -78,7 +83,7 @@ impl EntityApp {
         if !runner.watch.take_dirty() {
             return;
         }
-        let follow = runner.model.drain_pending_actions();
+        let follow = navigations(runner.model.drain_pending_actions(), self.peer_manager.primary_peer_id());
         let rows = last_run(&runner.model.render_output().scrollback);
         if let Some(dom) = self.dom.as_ref() {
             dom.action_sink().extend(follow);

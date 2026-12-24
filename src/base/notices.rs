@@ -9,14 +9,13 @@
 //! This table is what `B-392` (the notification centre) builds against. It records,
 //! per banner id, the class, where the model puts it, and what the code does
 //! **today** — so the distance between the two is a number that may only go down
-//! ([`tests::notices_that_disagree_with_their_class_only_go_down`]).
+//! ([`tests::every_notice_agrees_with_its_class`]).
 //!
 //! In-window notices (`files-notice`, `feed-notice`, …) stay local to their window
 //! and are out of scope (§6.9); so are the static-export page's own ids.
 
-// ⛔ Read by its two gates only, until `B-392`'s notification centre reads it at run time (a
-// reader now would change banner behaviour the model's §6 amendment still waits on). Remove
-// this line in the commit that adds that reader.
+// [`dismissible`] reads the class at run time (12-17 (n)); a row's placement, today's shape and `about` are read
+// by its gates only, until `B-392`'s centre reads them. Remove this line in the commit that adds that reader.
 #![cfg_attr(not(test), allow(dead_code))]
 
 /// §6.1's two populations.
@@ -29,14 +28,16 @@ pub enum NoticeClass {
 }
 
 /// Where the model puts a notice (§6.2–§6.4; the placement of the three host facts ruled
-/// by the operator 12-17 (i): only *this tab doesn't save* is a top banner).
+/// by the operator 12-17 (i): only *this tab doesn't save* is a top banner; and 12-17 (o): a
+/// standing fact is an entry in the notification centre, never a label on the top bar).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Placement {
     /// The top bar — only a fact that blocks work, or an event the person's own
     /// settings say should interrupt (§6.4).
     TopBanner,
-    /// A quiet standing fact: shown while it holds, counted by nothing (§6.2: first arrival is quiet).
-    Indicator,
+    /// A quiet standing fact, listed in the notification centre while it holds: counted by nothing,
+    /// never dismissed (§6.2: first arrival is quiet; ruled 12-17 (o): not on the top bar).
+    Standing,
     /// The notification centre (§6.1).
     Centre,
     /// Answers something the person just did (§6.2: *action refused*).
@@ -49,21 +50,26 @@ pub struct NoticeRow {
     pub id: &'static str,
     pub class: NoticeClass,
     pub belongs: Placement,
-    /// What the code does today: a top banner a person can dismiss?
+    /// Where the code shows it today.
+    pub shown_today: Placement,
+    /// What the code does today: can a person dismiss it?
     pub dismissible_today: bool,
     /// What it says, in one line, for a reader of this table.
     pub about: &'static str,
 }
 
 impl NoticeRow {
-    /// Does today's shape obey the class? A fact must not be dismissible; an event
-    /// must not sit in the top bar (today every app-wide notice is a top banner).
+    /// Does today's shape obey the model? Shown where it belongs, and a fact never dismissible.
     pub fn agrees_with_its_class(&self) -> bool {
-        match self.class {
-            NoticeClass::Fact => !self.dismissible_today,
-            NoticeClass::Event => false,
-        }
+        self.shown_today == self.belongs && !(self.class == NoticeClass::Fact && self.dismissible_today)
     }
+}
+
+/// ⭐ **May the person dismiss the notice `id`?** Only an event (§6.1): a fact holds while true, and a
+/// dismissed fact hides one that still holds. Derived from the class, so a banner cannot be given a
+/// dismiss its class forbids. An id not in [`APP_NOTICES`] keeps one (the gate makes that id red anyway).
+pub fn dismissible(id: &str) -> bool {
+    APP_NOTICES.iter().find(|r| r.id == id).is_none_or(|r| r.class == NoticeClass::Event)
 }
 
 use NoticeClass::*;
@@ -71,23 +77,27 @@ use Placement::*;
 
 /// Every app-wide notice id in `src/`. A new one is red until it is classed here.
 pub const APP_NOTICES: &[NoticeRow] = &[
-    NoticeRow { id: "backend-silent-banner", class: Fact, belongs: TopBanner, dismissible_today: false,
+    NoticeRow { id: "backend-silent-banner", class: Fact, belongs: TopBanner, shown_today: TopBanner, dismissible_today: false,
         about: "the native peer (B) has gone silent" },
-    NoticeRow { id: "device-auth-banner", class: Fact, belongs: TopBanner, dismissible_today: false,
+    NoticeRow { id: "device-auth-banner", class: Fact, belongs: TopBanner, shown_today: TopBanner, dismissible_today: false,
         about: "a device is waiting to be authorized" },
-    NoticeRow { id: "save-failing-banner", class: Fact, belongs: TopBanner, dismissible_today: false,
+    NoticeRow { id: "save-failing-banner", class: Fact, belongs: TopBanner, shown_today: TopBanner, dismissible_today: false,
         about: "saving is failing: writes are not reaching disk" },
-    NoticeRow { id: "storage-banner", class: Fact, belongs: TopBanner, dismissible_today: true,
-        about: "this tab does not save (a second tab, or storage the browser may evict) — §6.8" },
-    NoticeRow { id: "insecure-origin-banner", class: Fact, belongs: Indicator, dismissible_today: true,
+    NoticeRow { id: "storage-banner", class: Fact, belongs: TopBanner, shown_today: TopBanner, dismissible_today: false,
+        about: "this tab does not save (a second tab, memory only, or storage that failed to start) — §6.8" },
+    NoticeRow { id: "evictable-fact", class: Fact, belongs: Standing, shown_today: Standing, dismissible_today: false,
+        about: "saved, but the browser has not granted persistent storage: it may be cleared" },
+    NoticeRow { id: "insecure-origin-fact", class: Fact, belongs: Standing, shown_today: Standing, dismissible_today: false,
         about: "this origin is not secure: no OPFS, camera or offline shell" },
-    NoticeRow { id: "no-webrtc-banner", class: Fact, belongs: Indicator, dismissible_today: true,
+    NoticeRow { id: "no-webrtc-fact", class: Fact, belongs: Standing, shown_today: Standing, dismissible_today: false,
         about: "this browser cannot make direct peer connections" },
-    NoticeRow { id: "create-refused-banner", class: Event, belongs: Toast, dismissible_today: true,
+    NoticeRow { id: "research-fact", class: Fact, belongs: Standing, shown_today: Standing, dismissible_today: false,
+        about: "experimental research software: read the specs, test it, contribute (always)" },
+    NoticeRow { id: "action-refused-toast", class: Event, belongs: Toast, shown_today: Toast, dismissible_today: true,
         about: "an action the person just took was refused" },
-    NoticeRow { id: "update-banner", class: Event, belongs: Centre, dismissible_today: true,
+    NoticeRow { id: "update-event", class: Event, belongs: Centre, shown_today: Centre, dismissible_today: true,
         about: "a newer build is available" },
-    NoticeRow { id: "watchdog-banner", class: Event, belongs: Centre, dismissible_today: true,
+    NoticeRow { id: "watchdog-event", class: Event, belongs: Centre, shown_today: Centre, dismissible_today: true,
         about: "the page stalled" },
 ];
 
@@ -96,11 +106,13 @@ mod tests {
     use super::*;
     use std::collections::BTreeSet;
 
-    /// How many rows still disagree with their class. ⛔ **Only goes down**: lower it in
-    /// the commit that moves a notice to its place (`B-392`).
-    const DISAGREEING_CEILING: usize = 6;
 
-    /// Every `"…-banner"` id the source shows, outside tests and the static-export
+    /// Strings with a notice's suffix that name no element. `?watchdog-banner=1` is the query switch that opts
+    /// into the stall event (`shell/app/start.rs`); it kept its name when the banner became `watchdog-event`
+    /// (12-17 (o)), because a URL a person was told to type is not renamed under them.
+    const NOT_NOTICES: &[&str] = &["watchdog-banner"];
+
+    /// Every `"…-banner"`, `"…-fact"`, `"…-event"` and `"…-toast"` id the source shows, outside tests and the static-export
     /// page (whose ids belong to a published site, not this app).
     fn banner_ids_in_source() -> BTreeSet<String> {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
@@ -126,18 +138,24 @@ mod tests {
                 // Code before the test module only: a test's fixture is not a notice. (Not the
                 // first `#[cfg(test)]`: a test-only item above the code would cut real ids.)
                 let src = src.split("#[cfg(test)]\nmod ").next().unwrap_or("");
-                let mut rest = src;
-                while let Some(i) = rest.find("-banner\"") {
-                    let head = &rest[..i];
-                    if let Some(q) = head.rfind('"') {
-                        let id = &head[q + 1..];
-                        if !id.is_empty()
-                            && id.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
-                        {
-                            out.insert(format!("{id}-banner"));
+                for suffix in ["-banner", "-fact", "-event", "-toast"] {
+                    let needle = format!("{suffix}\"");
+                    let mut rest = src;
+                    while let Some(i) = rest.find(&needle) {
+                        let head = &rest[..i];
+                        if let Some(q) = head.rfind('"') {
+                            let id = &head[q + 1..];
+                            // `"data-fact"` is an attribute's name, not a notice.
+                            if !id.is_empty()
+                                && id != "data"
+                                && !NOT_NOTICES.contains(&format!("{id}{suffix}").as_str())
+                                && id.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+                            {
+                                out.insert(format!("{id}{suffix}"));
+                            }
                         }
+                        rest = &rest[i + 1..];
                     }
-                    rest = &rest[i + 1..];
                 }
             }
         }
@@ -156,15 +174,24 @@ mod tests {
         assert!(stale.is_empty(), "classed notices the source no longer shows: {stale:?}");
     }
 
-    /// The ratchet `B-392` lowers: a dismissible fact, or an event in the top bar.
+    /// A fact is never dismissible, by the class — the runtime reads [`dismissible`], so this pins it.
     #[test]
-    fn notices_that_disagree_with_their_class_only_go_down() {
+    fn a_fact_is_never_dismissible_and_an_event_is() {
+        for r in APP_NOTICES {
+            assert_eq!(dismissible(r.id), r.class == Event, "`{}`", r.id);
+            if r.class == Fact {
+                assert!(!r.dismissible_today, "`{}` is a fact and says it is dismissible today", r.id);
+            }
+        }
+        assert!(!dismissible("storage-banner"), "this tab doesn't save: no dismiss (ruled 12-17 (i))");
+    }
+
+    /// Every notice is where §6 puts it, and no fact is dismissible. Was a ratchet that `B-392` lowered 6 → 3 → 0
+    /// (12-17 (i)–(o)); at 0 it is the rule a new notice must meet — class it, then show it where its class says.
+    #[test]
+    fn every_notice_agrees_with_its_class() {
         let disagreeing: Vec<&str> =
             APP_NOTICES.iter().filter(|r| !r.agrees_with_its_class()).map(|r| r.id).collect();
-        assert!(
-            disagreeing.len() <= DISAGREEING_CEILING,
-            "{} notices disagree with their class (ceiling {DISAGREEING_CEILING}): {disagreeing:?}",
-            disagreeing.len()
-        );
+        assert!(disagreeing.is_empty(), "notices shown other than where their class puts them: {disagreeing:?}");
     }
 }

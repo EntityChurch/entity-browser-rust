@@ -475,6 +475,7 @@ help:
 	@echo "    host-run             run the container-built binary NATIVE (mutable hosts only)"
 	@echo "                         REPOS=\"<dir> …\": B versions each as a repository at start"
 	@echo "    appimage             portable self-contained AppImage (single bundle)"
+	@echo "    node                 B with no window: the native peer as one binary, app embedded (B-398)"
 	@echo "  dist (ADR-0023 Mode 1 — the shippable artifacts):"
 	@echo "    dist        installers for THIS host → artifacts/  (linux: deb+rpm+AppImage)"
 	@echo "    dist-web    the browser SPA tarball → artifacts/    (host-independent)"
@@ -845,8 +846,13 @@ native:
 # is tested and clippy-gated the day it is added, with no list to remember.
 MEMBER_PKGS := $(shell python3 tools/members.py --packages)
 
+# ⛔ `tools/tree-still.sh`: a green from a tree that moved mid-run is about no single tree (12-18 (a): the third
+# session to edit the tree under its own gate). The run is marked before cargo starts and checked after it passes.
+TREE_STILL_STAMP := target/tree-still/test
 test: image
+	@tools/tree-still.sh mark $(TREE_STILL_STAMP)
 	$(call RUN,cargo test $(foreach p,$(MEMBER_PKGS),&& cargo test -p $(p)))
+	@tools/tree-still.sh check $(TREE_STILL_STAMP)
 
 # One test binary / one test name, in-container — the narrow loop for iterating
 # on a single gate without paying for all 14 binaries. Mirrors `make e2e-worker`'s
@@ -2206,9 +2212,14 @@ desktop-probe: wasm
 # land in PRESS_OUT. Needs a Wayland session's runtime dir, `kwin_wayland`, `WebKitWebDriver` and
 # Python selenium on the host; B runs this repository's build on the host's podman, as it does for you.
 # Every process it starts is bounded by PRESS_BOUND seconds, the display and the driver included.
+# ⭐ **A machine that never built here** (`B-406`): `FRESH_STORE=1` gives podman an empty store under
+# PRESS_OUT, so B pulls its runner and builds the step's image from the version's `Dockerfile`; `SRC=<dir>`
+# is what B versions as this repository (a fresh `git clone`); `PRESS_BUILD_S` is how long the driver waits
+# for the build (default 2400). All pass through the environment.
 #
 #   make desktop-press
 #   make desktop-press PRESS=layout PRESS_OUT=~/.cache/scratch/press-layout PRESS_BOUND=300
+#   make desktop-press FRESH_STORE=1 SRC=~/.cache/scratch/fresh/clone PRESS_BOUND=10800 PRESS_BUILD_S=10200
 PRESS ?= build
 PRESS_OUT ?= $(HOME)/.cache/scratch/desktop-press
 PRESS_BOUND ?= 2400
@@ -3096,6 +3107,16 @@ host-run: tauri-port-preflight tauri
 	@echo "==> running the container-built binary NATIVELY on the host"
 	@$(if $(strip $(REPOS)),$(_repos_host_links) && echo "==> B versions at start: $(REPOS)",true)
 	$(_repos_host_env)$(TAURI_BIN)
+
+# **B with no window** (`B-398`): `entity-browser-node`, the native peer as a program of its own, with
+# the release app embedded (`node/build.rs` reads `dist/`, which `wasm-release` has just written). It
+# links no graphics stack, so the window's GPU-library collisions (`B-383`) cannot reach it; a browser
+# on `http://localhost:<app-server port>/` is its window. Staged as `artifacts/entity-browser-node_<v>_linux_x64`.
+#   make node                 # then: ./artifacts/entity-browser-node_<v>_linux_x64   (Ctrl-C stops it)
+node: wasm-release
+	$(call RUN,touch node/build.rs && cargo build --release -p entity-browser-node)
+	@mkdir -p artifacts && cp -f target/release/entity-browser-node artifacts/entity-browser-node_$(DIST_VERSION)_linux_x64
+	@echo "  staged  artifacts/entity-browser-node_$(DIST_VERSION)_linux_x64  ($$(du -h artifacts/entity-browser-node_$(DIST_VERSION)_linux_x64 | cut -f1))"
 
 # Build a portable **AppImage** — a single self-contained file bundling the
 # binary + webkit2gtk + every runtime lib (Tauri's bundler). This is the
@@ -4107,7 +4128,7 @@ dist-version-check:
 define check_native_toolchain
 	@if [ "$(NATIVE)" = "1" ]; then \
 	  command -v cargo >/dev/null 2>&1 || { echo "dist-native needs a host Rust toolchain (rustup.rs); or drop NATIVE=1 to build in the container."; exit 1; }; \
-	  cargo tauri --version >/dev/null 2>&1 || { echo "dist-native needs the Tauri CLI:  cargo install --locked tauri-cli --version '^2'"; exit 1; }; \
+	  cargo tauri --version >/dev/null 2>&1 || { echo "dist-native needs the Tauri CLI:  cargo install --locked tauri-cli --version 2.12.6  (the image's; older bundlers over-bundle libwayland, B-398)"; exit 1; }; \
 	  command -v trunk >/dev/null 2>&1 || { echo "dist-native needs Trunk:  cargo install --locked trunk@0.21.14  (+ rustup target add wasm32-unknown-unknown)"; exit 1; }; \
 	fi
 endef
@@ -4179,5 +4200,5 @@ publish publish-bare publish-serve:
 	@exit 1
 
 .PHONY: e2e-webrtc-vanish
-.PHONY: e2e-webrtc-file program-fixtures native test lint wasm wasm-release wasm-test-protocol wasm-measurement e2e-worker e2e-phases e2e-webrtc e2e-webrtc-chat e2e-webrtc-meet e2e-webrtc-nat tauri tauri-run host-run appimage tauri-bundle tauri-bundle-run serve build-serve check-dist site site-dist site-bare site-serve dist dist-preflight dist-web dist-native dist-web-native publish publish-bare publish-serve e2e-webrtc-advertised e2e-webrtc-traverse e2e-webrtc-idle e2e-webrtc-lan fleet-probe builds-manifest
+.PHONY: e2e-webrtc-file program-fixtures native test lint wasm wasm-release wasm-test-protocol wasm-measurement e2e-worker e2e-phases e2e-webrtc e2e-webrtc-chat e2e-webrtc-meet e2e-webrtc-nat tauri tauri-run host-run node appimage tauri-bundle tauri-bundle-run serve build-serve check-dist site site-dist site-bare site-serve dist dist-preflight dist-web dist-native dist-web-native publish publish-bare publish-serve e2e-webrtc-advertised e2e-webrtc-traverse e2e-webrtc-idle e2e-webrtc-lan fleet-probe builds-manifest
 

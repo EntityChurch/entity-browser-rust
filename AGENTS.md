@@ -246,8 +246,8 @@ must reach what a window does. Gate `tools/domain-shrink-ratchet.py` (`B-345`).
   forwarders) and ⛔ **the edge is one-way, shell → backend.** A windowless binary over the same
   crate is the point (`DESIGN-2026-11-26-i`: assets · state · fatal exit — ⚠ that third seam is
   **startup refusal**, `B-130`, not shutdown). ⛔⛔ **It is a LIBRARY: no `[[bin]]`, and it calls
-  `tokio::spawn` without creating a runtime** — a headless binary must supply process, runtime and
-  signal handling, and none exists (`specs/MODEL-NATIVE-HOST-RUNTIME.md` §0).
+  `tokio::spawn` without creating a runtime** — `node/` (`make node`) supplies process, runtime
+  and signals: B, windowless (`B-398`; `specs/MODEL-NATIVE-HOST-RUNTIME.md` §0).
   `tools/e2e/` + `tests/e2e_worker.rs` — Worker E2E.
 - `entity-sdk-dispatch` — the arm-agnostic floor: `DispatchHandle`,
   `fence`, `remote_read`, re-exported by `adapters::entity` at the old paths. ⚠ **CONTINGENT** — its

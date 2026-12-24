@@ -83,6 +83,14 @@ downloading the artifact.
   among them. The AppImage carried its own Wayland client libraries, which did
   not match the system's graphics driver; it now uses the system's. *Open in
   browser* in the tray did nothing from an AppImage, and now opens your browser.
+- **Builds work on a computer that has never built here.** Before each step, the
+  desktop gets the image that step runs on: the one it already has, or one pulled
+  by its digest, or one built from the repository's own `Dockerfile`. Until now a
+  build failed to start unless that exact image had been built on that machine.
+  Builds no longer need a `workload_runner` line in `config.toml` either: the
+  desktop serves them on rootless podman, and checks that podman works on the
+  first build's own image. A build file names where its image comes from in
+  `[image]` (`containerfile`, `pull`).
 - **Builds:** saving a file from a build says it is reading the file until the
   download starts, and the download's link stays valid while the browser reads
   it (it was withdrawn at once). A program has no *Show* button (it is not text).

@@ -102,6 +102,9 @@ const CARE: &[(&str, Care)] = &[
     ("access_log", Care::Hydrates),
     ("files", Care::Hydrates),
     ("system_monitor", Care::Hydrates),
+    // `B-391`, 12-18: the User Guide's page — a control the person operates (a card, a way back), so it renders
+    // from memory and records to the tree, for the reason the three above give.
+    ("guide", Care::Hydrates),
     // -- Self-healing: re-read per use, so a cold read costs one frame. -----
     ("games", Care::ReReads("view_state")),
     ("programs", Care::ReReads("render_dom")),

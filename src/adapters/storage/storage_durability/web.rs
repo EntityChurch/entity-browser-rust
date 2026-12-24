@@ -149,7 +149,14 @@ pub fn show_storage_banner(status: BootStorageStatus, in_tauri: bool) {
             ("durability.secondary_tab", "#3a2e10", "#9a7d22")
         }
     };
-    inject_banner(&crate::i18n::t(key, &[]), bg, border);
+    let msg = crate::i18n::t(key, &[]);
+    inject_banner(&msg, bg, border);
+    // And in the centre, which holds every fact (`notice_centre::show_blocking`).
+    crate::adapters::browser::notice_centre::show_blocking(
+        "storage-banner",
+        &crate::i18n::t("notice.not_saving_label", &[]),
+        &msg,
+    );
 }
 
 /// The format a newer build saved this profile in, when this build cannot read
@@ -224,39 +231,45 @@ pub const NEWER_PROFILE_ID: &str = "newer-profile-refused";
 /// eviction-protected.
 ///
 /// Caller contract: only invoke in `DurableWorker` mode and only when the
-/// grant was not `Some(true)`. No-op styling/leak story identical to
-/// [`show_storage_banner`] (inline-onclick dismiss, no Rust `Closure`).
-pub fn show_evictable_banner() {
-    inject_banner(
+/// grant was not `Some(true)`.
+///
+/// ⭐ **A standing fact in the notification centre, not the "not saved" banner** (toolset model §6, ruled
+/// 12-17 (i)): this tab DOES save, so the one fact that keeps a top banner —
+/// *this tab doesn't save* — is not this one. It holds for as long as the grant
+/// is missing and blocks nothing.
+pub fn show_evictable_fact() {
+    crate::adapters::browser::notice_centre::show(
+        "evictable-fact",
+        &crate::i18n::t("notice.evictable_label", &[]),
         &crate::i18n::t("durability.evictable", &[]),
-        "#2e2a14",
-        "#7d6b22",
     );
 }
 
-/// The shared "not saved" / durability banner (one id, since the storage and
-/// evictable variants are mutually exclusive).
+/// The "not saved" banner: one id for the three ways a tab does not save.
 fn inject_banner(msg: &str, bg: &str, border: &str) {
     inject_banner_with_id("storage-banner", msg, bg, border);
 }
 
-/// 1a durability/capability gate (MAP §10): a transient banner shown when
-/// `CreatePeerWithMode` is refused, so the failure is never silent (D13). Its
-/// own id, so it coexists with a secondary-tab "not saved" banner — which is
-/// precisely the situation that triggers it. Red/warning styled (a blocked
-/// action, distinct from the amber "still works, just not saved" notices).
-pub fn show_action_refused_banner(reason: &str) {
-    inject_banner_with_id(
-        "create-refused-banner",
+/// 1a durability/capability gate (MAP §10): shown when `CreatePeerWithMode` is
+/// refused, so the failure is never silent (D13). ⭐ **A toast, not a banner**
+/// (toolset model §6.2): it answers something the person just did, so it says so
+/// where they are looking and goes, and never takes the top bar. Its own id, so it
+/// coexists with a secondary-tab "not saved" banner — which is precisely the
+/// situation that triggers it.
+pub fn show_action_refused(reason: &str) {
+    crate::adapters::browser::toast::show(
+        "action-refused-toast",
         &crate::i18n::t("storage.peer_not_created", &[("reason", reason)]),
-        "#4a1e1e",
-        "#a23a3a",
     );
 }
 
-/// Inject a dismissible boot-level banner with the given DOM `id`. Idempotent
-/// per id (never stacks the same banner) — distinct ids let, e.g., a secondary-
-/// tab "not saved" banner and a "create refused" banner coexist.
+/// Inject a boot-level banner with the given DOM `id`. Idempotent per id (never
+/// stacks the same banner) — distinct ids let, e.g., a secondary-tab "not saved"
+/// banner and a "create refused" banner coexist.
+///
+/// ⭐ **Whether it carries a dismiss is the notice's CLASS, not the caller's
+/// choice** (`base::notices::dismissible`): a fact is never dismissed — it
+/// holds while true (toolset model §6.1); an event may be.
 pub(crate) fn inject_banner_with_id(id: &str, msg: &str, bg: &str, border: &str) {
     let Some(doc) = web_sys::window().and_then(|w| w.document()) else {
         return;
@@ -269,6 +282,9 @@ pub(crate) fn inject_banner_with_id(id: &str, msg: &str, bg: &str, border: &str)
         return;
     };
     banner.set_id(id);
+    // A bar across the top: Settings → Appearance can hide every one (`shell::dom::top_bar_prefs`); the centre
+    // still lists it.
+    let _ = banner.set_attribute("data-top-bar", "");
     let _ = banner.set_attribute(
         "style",
         &format!(
@@ -283,7 +299,9 @@ pub(crate) fn inject_banner_with_id(id: &str, msg: &str, bg: &str, border: &str)
         let _ = text.set_attribute("style", "flex:1;");
         let _ = banner.append_child(&text);
     }
-    if let Ok(btn) = doc.create_element("button") {
+    let dismiss = crate::base::notices::dismissible(id);
+    let btn = if dismiss { doc.create_element("button").ok() } else { None };
+    if let Some(btn) = btn {
         btn.set_text_content(Some(&crate::i18n::t("btn.dismiss", &[])));
         let _ = btn.set_attribute(
             "style",
@@ -408,12 +426,18 @@ fn render_save_banner(verdict: &SaveVerdict) {
         existing.remove();
     }
     let msg = match verdict {
-        SaveVerdict::Ok => return,
+        SaveVerdict::Ok => {
+            crate::adapters::browser::notice_centre::remove_blocking(SAVE_BANNER_ID);
+            return;
+        }
         SaveVerdict::Full => crate::i18n::t("durability.save_full", &[]),
         SaveVerdict::Failing { reason, .. } => crate::i18n::t("durability.save_failing", &[("reason", reason)]),
     };
     let Ok(banner) = doc.create_element("div") else { return };
     banner.set_id(SAVE_BANNER_ID);
+    // A bar across the top: Settings → Appearance can hide every one (`shell::dom::top_bar_prefs`); the centre
+    // still lists it.
+    let _ = banner.set_attribute("data-top-bar", "");
     let _ = banner.set_attribute("data-field", "save-failing-banner");
     let _ = banner.set_attribute(
         "data-verdict",
@@ -427,6 +451,11 @@ fn render_save_banner(verdict: &SaveVerdict) {
          font:13px/1.4 system-ui,-apple-system,sans-serif;",
     );
     banner.set_text_content(Some(&msg));
+    crate::adapters::browser::notice_centre::show_blocking(
+        SAVE_BANNER_ID,
+        &crate::i18n::t("notice.save_failing_label", &[]),
+        &msg,
+    );
     if let Some(layout) = doc.get_element_by_id("app-layout") {
         let _ = layout.insert_before(&banner, layout.first_child().as_ref());
     } else if let Some(body) = doc.body() {

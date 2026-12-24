@@ -502,6 +502,10 @@ pub async fn start() -> Result<(), JsValue> {
     // mechanism, same reason — a precondition that fails on a user's machine
     // owes a surface, not a row in a preflight nobody opens.
     crate::adapters::connectivity::readiness::warn_if_no_webrtc_api();
+    // Standing facts in the notification centre, not banners (toolset model §6, ruled 12-17 (i), (o)): the
+    // two above, the evictable one below, and this pinned one — experimental research software, always present,
+    // never counted.
+    crate::adapters::browser::notice_centre::show_research();
 
     // C5a + C5d: ask for persistent (non-evictable) storage for this origin,
     // then make Worker mode honest about the result. persist() is
@@ -526,7 +530,7 @@ pub async fn start() -> Result<(), JsValue> {
         wasm_bindgen_futures::spawn_local(async move {
             let granted = crate::adapters::storage::storage_durability::request_persistent_storage().await;
             if durable_evictable && !in_tauri && granted != Some(true) {
-                crate::adapters::storage::storage_durability::show_evictable_banner();
+                crate::adapters::storage::storage_durability::show_evictable_fact();
             }
         });
     }

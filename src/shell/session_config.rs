@@ -1151,7 +1151,7 @@ pub fn boot_default() -> SessionConfig {
 /// (`CreatePeerWithMode`) and the UI gate, so both agree.
 ///
 /// Returns an **i18n key**, not display text: the refusal is shown to the user
-/// as a banner (`show_action_refused_banner`), so the caller resolves it with
+/// as a banner (`show_action_refused`), so the caller resolves it with
 /// `t()` at the point of display. Keeping the key `&'static str` also lets the
 /// tracing log and the unit tests assert on a stable identifier rather than on
 /// prose that a copy-edit would break.

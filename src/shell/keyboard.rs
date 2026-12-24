@@ -156,6 +156,7 @@ pub const FIELDS: &[FieldBinding] = &[
     FieldBinding { place: "window.shell", keys: "Tab", what: "keyboard.field.complete", source: "src/shell/dom/shell.rs", literals: &["Tab"] }, // i18n-ignore — key names
     FieldBinding { place: "window.shell", keys: "Ctrl+L", what: "keyboard.field.clear", source: "src/shell/dom/shell.rs", literals: &["l", "L"] }, // i18n-ignore — key names
     FieldBinding { place: "window.chat", keys: "Enter", what: "keyboard.field.send", source: "src/shell/dom/chat.rs", literals: &["Enter"] }, // i18n-ignore — key names
+    FieldBinding { place: "window.user_guide", keys: "Enter", what: "keyboard.field.guide_search", source: "src/shell/dom/guide.rs", literals: &["Enter"] }, // i18n-ignore — key names
     FieldBinding { place: "window.chain_trace", keys: "Enter", what: "keyboard.field.trace", source: "src/shell/dom/chain_trace.rs", literals: &["Enter"] }, // i18n-ignore — key names
     FieldBinding { place: "window.files", keys: "Enter · Esc", what: "keyboard.field.form", source: "src/shell/dom/files.rs", literals: &["Enter", "Escape"] }, // i18n-ignore — key names
     FieldBinding { place: "window.site_browser", keys: "Esc", what: "keyboard.field.close_image", source: "src/shell/dom/content_site.rs", literals: &["Escape"] }, // i18n-ignore — key names

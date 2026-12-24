@@ -644,8 +644,9 @@ pub fn collect(peers: &crate::adapters::entity::peers::Peers, bound_peer_id: &st
 /// A banner rather than a refusal, deliberately: the rest of the app works
 /// perfectly on an insecure origin (the tree, the site browser, publishing),
 /// and refusing to boot over a limitation would be a bigger lie than saying
-/// nothing. Dismissible, idempotent, no Rust `Closure` (D12) — the same
-/// primitive the storage banners use.
+/// nothing. A **standing fact in the notification centre** (toolset model §6,
+/// ruled 12-17 (i) and (o)): it holds for as long as the page runs here and
+/// blocks no work — so no top banner, no label on the bar, and no dismiss.
 #[cfg(target_arch = "wasm32")]
 pub fn warn_if_insecure_origin() {
     let Some(win) = web_sys::window() else { return };
@@ -661,11 +662,10 @@ pub fn warn_if_insecure_origin() {
          availability is engine-specific and is measured by the `net` preflight. \
          Use https:// in production."
     );
-    crate::adapters::storage::storage_durability::inject_banner_with_id(
-        "insecure-origin-banner",
+    crate::adapters::browser::notice_centre::show(
+        "insecure-origin-fact",
+        &crate::i18n::t("notice.insecure_origin_label", &[]),
         &crate::i18n::t("readiness.insecure_origin", &[("origin", &origin)]),
-        "#4a1e1e",
-        "#a23a3a",
     );
 }
 
@@ -722,11 +722,11 @@ pub fn warn_if_no_webrtc_api() {
          other and nothing connects'. On the Linux desktop the cause is that WebKitGTK is \
          built without the WebRTC bindings."
     );
-    crate::adapters::storage::storage_durability::inject_banner_with_id(
-        "no-webrtc-banner",
+    // A standing fact in the notification centre, like the insecure origin's (model §6): everything with an address still works.
+    crate::adapters::browser::notice_centre::show(
+        "no-webrtc-fact",
+        &crate::i18n::t("notice.no_webrtc_label", &[]),
         &crate::i18n::t("readiness.no_webrtc_api", &[]),
-        "#4a1e1e",
-        "#a23a3a",
     );
 }
 

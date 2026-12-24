@@ -115,6 +115,22 @@ fn render_appearance(parent: &Element, output: &SettingsOutput, ctx: &DomCtx) {
         ),
     );
 
+    // The top bar (operator 12-18): its warning bars and the command palette, each a setting with today's
+    // behaviour as the default, and each with a line saying what off leaves.
+    for (field, on, event, label, hint) in [
+        ("top_banners", output.top_banners, "toggle_top_banners", "settings.top_banners", "settings.top_banners.hint"),
+        (
+            "command_palette",
+            output.command_palette,
+            "toggle_command_palette",
+            "settings.command_palette",
+            "settings.command_palette.hint",
+        ),
+    ] {
+        util::append(&card, &components::checkbox(ctx, field, on, event, &format!(" {}", crate::i18n::t(label, &[]))));
+        util::append(&card, &components::hint_line(&crate::i18n::t(hint, &[])));
+    }
+
     util::append(parent, &card);
 }
 

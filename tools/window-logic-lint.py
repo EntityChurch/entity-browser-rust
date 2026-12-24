@@ -27,7 +27,7 @@ first), in two populations:
 | kind | the call |
 |---|---|
 | `spawn` | `spawn_local`, `run_local` |
-| `spawn-via` | any other spawner: `spawn_*(` (`spawn_task`, `spawn_tracked`, `spawn_after`), `write_now`, `future_to_promise` |
+| `spawn-via` | any other spawner: `spawn_*(` (`spawn_task`, `spawn_tracked`, `spawn_after`), `write_now`, `future_to_promise` — not `spawn_hydration`, a window's own view state |
 | `spawner-def` | a window file DEFINING a spawner (`fn spawn*`, `fn run_*`) — how `spawn_task` hid |
 | `handle` | `.primary_dispatch_handle(`, `.worker_proxy_handle*(`, `DispatchExt::from_dispatch(` |
 | `dispatch` | `.dispatch_handle(` (counted with the old `.writer_handle_for(`, the same call since `B-345` S5) |
@@ -94,7 +94,10 @@ WRITES = {
 }
 KINDS = {
     "spawn": re.compile(r"\b(?:spawn_local|run_local)\s*\("),
-    "spawn-via": re.compile(r"(?<!fn )\b(?:spawn_(?!local\b)\w+|write_now|future_to_promise)\s*(?:::<[^>]*>)?\s*\("),
+    # `spawn_hydration` is not counted: it is the shared AP41 correction of a window's OWN view state, which the
+    # hydration census REQUIRES of every window that keeps one (`tests/window_hydration_census.rs`) — the same
+    # converse as `seed_state_if_absent` and a `rewrite` on its `state_path` (12-18 (a)).
+    "spawn-via": re.compile(r"(?<!fn )\b(?:spawn_(?!local\b|hydration\b)\w+|write_now|future_to_promise)\s*(?:::<[^>]*>)?\s*\("),
     "spawner-def": re.compile(r"\bfn\s+(?:spawn(?:_\w+)?|run_\w+)\b"),
     "handle": re.compile(r"\.(?:primary_dispatch_handle|worker_proxy_handle\w*)\s*\(|\b(?:DispatchHandle|DispatchExt)::from_dispatch\s*\("),
     "dispatch": re.compile(r"\.dispatch_handle\s*\("),

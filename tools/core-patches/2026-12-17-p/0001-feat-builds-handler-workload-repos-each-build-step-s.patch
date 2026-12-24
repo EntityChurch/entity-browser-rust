@@ -1,0 +1,495 @@
+From 1191beea3ffbcdc4a5a1f2dfdc863ce64e8b5d3f Mon Sep 17 00:00:00 2001
+From: Entity Dev <dev@example.invalid>
+Date: Thu, 17 Dec 2026 19:20:22 -0600
+Subject: [PATCH] =?UTF-8?q?feat(builds-handler,workload,repos):=20each=20b?=
+ =?UTF-8?q?uild=20step's=20apply=20dispatched=20armed=20with=20the=20calle?=
+ =?UTF-8?q?r's=20kept=20capability;=20the=20per-step=20re-check=20deleted?=
+ =?UTF-8?q?=20(build-file=20Am.=203,=20BR-17h-1)=20=E2=80=94=20HELD:=20the?=
+ =?UTF-8?q?=20supervisor=20refuses=20the=20step's=20input=20(WL-7=20row=20?=
+ =?UTF-8?q?1),=20arch's?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Signed-off-by: Entity Dev <dev@example.invalid>
+---
+ .../builds-handler/src/build_op.rs            | 172 ++++++------------
+ .../sdk-conventions/builds-handler/src/lib.rs |  33 +++-
+ bindings/sdk-conventions/repos/src/build.rs   |  15 +-
+ .../sdk-conventions/workload/src/client.rs    |  60 +++++-
+ 4 files changed, 148 insertions(+), 132 deletions(-)
+
+diff --git a/bindings/sdk-conventions/builds-handler/src/build_op.rs b/bindings/sdk-conventions/builds-handler/src/build_op.rs
+index 2e5cec74..9bc012b9 100644
+--- a/bindings/sdk-conventions/builds-handler/src/build_op.rs
++++ b/bindings/sdk-conventions/builds-handler/src/build_op.rs
+@@ -18,29 +18,21 @@
+ //! A refusal names what failed, and nothing is written. Then the record is written, the walk is
+ //! spawned, and the answer is `202` with the record.
+ //!
+-//! ## ⭐ Every step is checked again (Am. 2 §10.2, `BF-12`/`BF-13`)
++//! ## ⭐ Every step is applied on the caller's capability (Am. 2 §10.2, Am. 3, `BF-12`/`BF-13`)
+ //!
+ //! The capability that admitted `build` is **kept with its chain** (core §6.5) for the walk, and
+-//! **before each step** it is verified again in this peer's frame — every link's signature, validity
+-//! and this peer's revocation markers, by the kernel's own predicate
+-//! ([`entity_protocol::stored_capability_verifies`], core §5.1) — and the step's `apply` is judged
+-//! against it once more ([`door_step`]). **A grant revoked or narrowed during a build refuses the
+-//! next step**: the record ends `failed` at that step, its `why` opening with the code.
+-//!
+-//! ⚠ **Interim, and how it differs from §10.2's wording.** §10.2 makes each step's `apply` *for the
+-//! caller*, admitted at the supervisor on the kept capability (core §6.8 row 1). The kernel's
+-//! in-process road does not yet carry an armed principal's passing entries, so the supervisor
+-//! refuses every such `apply` at its kind step whatever the caller holds (browser-rust BR-17e-2,
+-//! measured 12-17 (l)). Until it does, this body makes that decision through the core's own check
+-//! (core §5.2's last sentence) and the step is applied as the host's own act. When the road exists,
+-//! each step is dispatched armed with the kept capability instead, and this re-check is the
+-//! supervisor's.
++//! **each step's `apply` is dispatched armed with it** through this handler's own `execute_fn`
++//! ([`Armed`]): the dispatcher judges it after this handler's grant, verifying it again in
++//! this peer's frame (every link's signature, validity and this peer's revocation markers), and the
++//! supervisor selects among the caller's passing entries (core §5.2, §6.2, §6.8 row 1). **A grant
++//! revoked or narrowed during a build refuses the next step there**: the record ends `failed` at
++//! that step, its `why` opening with the code. The door's own judgement ([`door_step`]) is the
++//! same rule read early, so a build that could not finish is refused before anything is written.
+ //!
+ //! **A repeat** of one caller's key answers its build (`200`), and the same key for another version is
+ //! refused. **On the host's restart** a build still `walking` is ended `failed` ([`fail_interrupted`]);
+ //! building again resumes, because every step that succeeded is found and reused.
+ 
+-use std::collections::HashMap;
+ use std::sync::Arc;
+ use std::time::{SystemTime, UNIX_EPOCH};
+ 
+@@ -48,15 +40,15 @@ use entity_capability::{
+     check_caller_path, check_permission_passing, resolve_granter_peer_id, CapabilityToken,
+     ConstraintDeclaration, ResourceTarget, ServeBound,
+ };
+-use entity_entity::Entity;
+ use entity_handler::{ActAuthority, HandlerContext, HandlerResult};
+ use entity_hash::Hash;
+ use entity_sdk::PeerContext;
+ use entity_sdk_content_handler::refuse;
+ use entity_sdk_dispatch::dispatch_handle::DispatchHandle;
++use entity_sdk_dispatch::op_error::OpError;
+ use entity_sdk_repos::build::{self, BuildError, Outputs, PlannedStep, Prepared};
+ use entity_sdk_repos::records::RepoId;
+-use entity_sdk_workload::client::instance_path;
++use entity_sdk_workload::client::{instance_path, Armed};
+ use entity_sdk_workload::records::OP_APPLY;
+ 
+ use crate::record::{started_id, started_path, Started, State, Step, StepState, STARTED};
+@@ -69,13 +61,14 @@ pub(crate) enum Asker {
+     Host,
+     /// A caller: its peer id, its token, the frame its token's paths are read in, this handler's
+     /// serve bound (the ceiling a row-1 check judges under), and the capability as it arrived, with
+-    /// the chain and identities that came with it — what each step verifies again (core §6.5).
++    /// the chain and identities that came with it, armed through this call's own `execute_fn`: what
++    /// each step is applied on (core §6.5).
+     Caller {
+         by: String,
+         token: Box<CapabilityToken>,
+         granter: Option<String>,
+         ceiling: Option<ServeBound>,
+-        kept: Option<Kept>,
++        kept: Option<Box<Armed>>,
+     },
+     /// Neither: refused, as an absent authority has no grants.
+     Nobody,
+@@ -102,9 +95,13 @@ impl Asker {
+                     kept: ctx
+                         .capability_hash
+                         .and_then(|h| ctx.included.get(&h).cloned())
+-                        .map(|capability| Kept {
+-                            capability: Box::new(capability),
+-                            included: ctx.included.clone(),
++                        .zip(ctx.execute_fn.clone())
++                        .map(|(capability, execute)| {
++                            Box::new(Armed {
++                                execute,
++                                capability,
++                                included: ctx.included.values().cloned().collect(),
++                            })
+                         }),
+                 }
+             }
+@@ -113,22 +110,6 @@ impl Asker {
+     }
+ }
+ 
+-/// ⭐ **The capability that admitted `build`, kept for its walk** (core §6.5): the entity under the
+-/// hash the dispatcher computed, and everything its request carried, which is where the chain's links
+-/// and identities came from. Each step verifies it again ([`recheck`]).
+-#[derive(Clone)]
+-pub(crate) struct Kept {
+-    capability: Box<Entity>,
+-    included: HashMap<Hash, Entity>,
+-}
+-
+-/// What each step is checked against again: the kept capability, read as the door read it.
+-struct StepAuthority {
+-    kept: Kept,
+-    token: Box<CapabilityToken>,
+-    granter: Option<String>,
+-}
+-
+ /// ⭐ **The body of `build`**, after the request was read.
+ pub(crate) async fn serve(
+     peer: Arc<PeerContext>,
+@@ -205,25 +186,18 @@ pub(crate) async fn serve(
+     if let Err(why) = door(&asker, &local_pid, &prepared) {
+         return refuse(403, "capability_denied", &why);
+     }
+-    // Every step is checked again on the capability that admitted this; one that cannot be kept
+-    // cannot be checked, and the build is refused before anything is written.
+-    let authority = match asker {
++    // Every step is applied on the capability that admitted this; one that cannot be kept cannot
++    // be applied on, and the build is refused before anything is written.
++    let armed = match asker {
+         Asker::Caller {
+-            token,
+-            granter,
+-            kept: Some(kept),
+-            ..
+-        } => Some(StepAuthority {
+-            kept,
+-            token,
+-            granter,
+-        }),
++            kept: Some(kept), ..
++        } => Some(*kept),
+         Asker::Caller { kept: None, .. } => {
+             return refuse(
+                 403,
+                 "capability_denied",
+                 "the capability you presented did not arrive whole, so its steps could not be \
+-                 checked again; nothing was started",
++                 applied on it; nothing was started",
+             )
+         }
+         Asker::Host | Asker::Nobody => None,
+@@ -257,7 +231,7 @@ pub(crate) async fn serve(
+     if let Err(e) = peer.store().put_async(&at, entity.clone()).await {
+         return refuse(500, "storage_error", &e.to_string());
+     }
+-    tokio::spawn(walk(peer, local_pid, at, record, prepared, key, authority));
++    tokio::spawn(walk(peer, at, record, prepared, key, armed));
+     HandlerResult::error(STATUS_ACCEPTED, entity)
+ }
+ 
+@@ -280,8 +254,8 @@ fn door(asker: &Asker, local_pid: &str, prepared: &Prepared) -> Result<(), Strin
+     Ok(())
+ }
+ 
+-/// One step's `apply`, judged against the caller's entries: at the door for every step, and again
+-/// before each step is applied ([`recheck`]).
++/// One step's `apply`, judged against the caller's entries at the door, as the supervisor will judge
++/// it when the step is applied armed.
+ fn door_step(
+     token: &CapabilityToken,
+     granter: Option<&str>,
+@@ -323,46 +297,6 @@ fn door_step(
+     Ok(())
+ }
+ 
+-/// ⭐ **Before a step: is the kept capability still good here, and does it still admit this step?**
+-/// (Am. 2 §10.2, core §5.1.) `Err` is the step's `why`, opening with the code the wire would answer
+-/// for the same capability (`capability_revoked`, `capability_expired`, …).
+-async fn recheck(
+-    peer: &PeerContext,
+-    local_pid: &str,
+-    authority: &StepAuthority,
+-    step: &PlannedStep,
+-) -> Result<(), String> {
+-    let kernel = peer.peer();
+-    match entity_protocol::stored_capability_verifies(
+-        local_pid,
+-        peer.identity_hash(),
+-        kernel.content_store().as_ref(),
+-        kernel.location_index().as_ref(),
+-        &authority.kept.capability,
+-        &authority.kept.included,
+-    )
+-    .await
+-    {
+-        Err(e) => Err(format!(
+-            "storage_error: the permission this build runs on could not be read again before \
+-             step `{}`: {e}",
+-            step.step
+-        )),
+-        Ok(Err(code)) => Err(format!(
+-            "{code}: the permission this build runs on no longer holds here; step `{}` was not \
+-             started",
+-            step.step
+-        )),
+-        Ok(Ok(())) => door_step(
+-            &authority.token,
+-            authority.granter.as_deref(),
+-            local_pid,
+-            step,
+-        )
+-        .map_err(|why| format!("capability_denied: {why}")),
+-    }
+-}
+-
+ /// Could the caller read the repository versioned at `prefix` itself: `fetch` on it, as a remote
+ /// reader of a version does.
+ fn may_read(asker: &Asker, local_pid: &str, prefix: &str) -> Result<(), String> {
+@@ -405,35 +339,28 @@ fn refused_by(e: &BuildError) -> HandlerResult {
+     }
+ }
+ 
+-/// ⭐ **The walk**: each step in order, the caller's kept capability checked again before it
+-/// ([`recheck`]), the record written as each starts and ends; the first that does not succeed ends
+-/// the build `failed`, naming it. Applied as the host's own act (the module doc's *Interim*).
++/// ⭐ **The walk**: each step in order, applied armed with the caller's kept capability (the host's
++/// own act when the host asked), the record written as each starts and ends; the first that does not
++/// succeed ends the build `failed`, naming it.
+ async fn walk(
+     peer: Arc<PeerContext>,
+-    local_pid: String,
+     at: String,
+     mut record: Started,
+     prepared: Prepared,
+     key: String,
+-    authority: Option<StepAuthority>,
++    armed: Option<Armed>,
+ ) {
+     let dispatch = DispatchHandle::Direct(peer.clone());
+     let mut outputs = Outputs::new();
+-    let planned = prepared.steps();
+     for name in prepared.order() {
+-        if let Some(authority) = &authority {
+-            let Some(step) = planned.iter().find(|s| s.step == name) else {
+-                let why = format!("step `{name}` is not in the plan");
+-                return fail(&peer, &at, &mut record, &name, None, why).await;
++        let stepped =
++            match build::step(&dispatch, armed.as_ref(), &prepared, &outputs, &name, &key).await {
++                Ok(s) => s,
++                Err(e) => {
++                    let why = not_started(&name, &e);
++                    return fail(&peer, &at, &mut record, &name, None, why).await;
++                }
+             };
+-            if let Err(why) = recheck(&peer, &local_pid, authority, step).await {
+-                return fail(&peer, &at, &mut record, &name, None, why).await;
+-            }
+-        }
+-        let stepped = match build::step(&dispatch, &prepared, &outputs, &name, &key).await {
+-            Ok(s) => s,
+-            Err(e) => return fail(&peer, &at, &mut record, &name, None, e.to_string()).await,
+-        };
+         let run = Some(stepped.run.run_path.clone());
+         if let Some(s) = record.step_mut(&name) {
+             s.state = if stepped.run.reused {
+@@ -460,6 +387,25 @@ async fn walk(
+     put(&peer, &at, &record).await;
+ }
+ 
++/// Why step `name` was not started. A refusal opens with its code (`capability_revoked`, …), so the
++/// record says what the wire would.
++fn not_started(name: &str, e: &BuildError) -> String {
++    match e {
++        BuildError::Apply(OpError::Answered {
++            code: Some(code),
++            message,
++            ..
++        }) => format!(
++            "{code}: step `{name}` was not started{}",
++            message
++                .as_deref()
++                .map(|m| format!(" ({m})"))
++                .unwrap_or_default()
++        ),
++        other => other.to_string(),
++    }
++}
++
+ async fn fail(
+     peer: &PeerContext,
+     at: &str,
+diff --git a/bindings/sdk-conventions/builds-handler/src/lib.rs b/bindings/sdk-conventions/builds-handler/src/lib.rs
+index 4f0e410e..5410731d 100644
+--- a/bindings/sdk-conventions/builds-handler/src/lib.rs
++++ b/bindings/sdk-conventions/builds-handler/src/lib.rs
+@@ -130,15 +130,30 @@ pub async fn install_on(
+              outputs' files, to a caller who may read the run",
+         )
+         // What `build`'s door may judge a caller against: reading a repository's versions here.
+-        .with_internal_scope(vec![GrantEntry {
+-            readable: true,
+-            handlers: PathScope::new(vec!["system/revision".into()]),
+-            resources: PathScope::new(vec![format!("/{peer_id}/*")]),
+-            operations: IdScope::new(vec!["fetch".into()]),
+-            peers: None,
+-            constraints: None,
+-            allowances: None,
+-        }]);
++        // And what its walk may dispatch: each step's `apply`, always armed with the caller's
++        // capability, which authorizes it (core §6.2: such a grant authorizes nothing by itself).
++        .with_internal_scope(vec![
++            GrantEntry {
++                readable: true,
++                handlers: PathScope::new(vec!["system/revision".into()]),
++                resources: PathScope::new(vec![format!("/{peer_id}/*")]),
++                operations: IdScope::new(vec!["fetch".into()]),
++                peers: None,
++                constraints: None,
++                allowances: None,
++            },
++            GrantEntry {
++                readable: true,
++                handlers: PathScope::new(vec![entity_sdk_workload::PATTERN.into()]),
++                resources: PathScope::new(vec![entity_sdk_workload::client::instance_path(
++                    peer_id, "*",
++                )]),
++                operations: IdScope::new(vec![entity_sdk_workload::records::OP_APPLY.into()]),
++                peers: None,
++                constraints: None,
++                allowances: None,
++            },
++        ]);
+     ctx.register_handler(spec, body(Arc::downgrade(ctx), peer_id.to_string()))
+         .await
+         .map_err(|e| {
+diff --git a/bindings/sdk-conventions/repos/src/build.rs b/bindings/sdk-conventions/repos/src/build.rs
+index ef42cf66..f533954e 100644
+--- a/bindings/sdk-conventions/repos/src/build.rs
++++ b/bindings/sdk-conventions/repos/src/build.rs
+@@ -328,8 +328,13 @@ pub async fn prepare(
+ /// versions of other repositories, and `outputs` of the steps before it. A run of its instance that
+ /// already succeeded with the same stack and inputs stands for it and nothing is applied; otherwise
+ /// it is applied under `{key}-{name}` (`key` itself for a file of one step).
++///
++/// `armed` sends that `apply` for a caller ([`client::Armed`]): the host walking a build applies
++/// each step on the capability that admitted it (build-file Am. 2 §10.2). Every read stays
++/// `dispatch`'s.
+ pub async fn step(
+     dispatch: &DispatchHandle,
++    armed: Option<&client::Armed>,
+     prepared: &Prepared,
+     outputs: &Outputs,
+     name: &str,
+@@ -412,9 +417,11 @@ pub async fn step(
+                 }),
+                 supplied: supplied.entities,
+             };
+-            let applied = client::apply_job(dispatch, author, &instance, &ask)
+-                .await
+-                .map_err(BuildError::Apply)?;
++            let applied = match armed {
++                Some(armed) => client::apply_job_armed(armed, author, &instance, &ask).await,
++                None => client::apply_job(dispatch, author, &instance, &ask).await,
++            }
++            .map_err(BuildError::Apply)?;
+             let at = format!("{}{}", client::runs_prefix(author, &instance), applied.run);
+             (at, Some(applied), None)
+         }
+@@ -476,7 +483,7 @@ pub async fn start(
+     let mut walked: Vec<StepRun> = Vec::new();
+     let mut last = None;
+     for name in prepared.order() {
+-        let stepped = step(dispatch, &prepared, &outputs, &name, key).await?;
++        let stepped = step(dispatch, None, &prepared, &outputs, &name, key).await?;
+         if prepared.is_taken(&name) {
+             settle(dispatch, &prepared, &mut outputs, &stepped).await?;
+         }
+diff --git a/bindings/sdk-conventions/workload/src/client.rs b/bindings/sdk-conventions/workload/src/client.rs
+index e870c085..fb975bcf 100644
+--- a/bindings/sdk-conventions/workload/src/client.rs
++++ b/bindings/sdk-conventions/workload/src/client.rs
+@@ -19,6 +19,7 @@ use entity_entity::Entity;
+ use entity_hash::Hash;
+ use entity_local_files::BundleEntry;
+ use entity_sdk_dispatch::dispatch_handle::DispatchHandle;
++use entity_sdk_dispatch::error::DispatchError;
+ use entity_sdk_dispatch::op_error::OpError;
+ use entity_sdk_dispatch::remote_read::{
+     empty_params, listing_children, remote_execute, resource_opts,
+@@ -82,6 +83,18 @@ pub struct JobAsk {
+     pub supplied: Vec<Entity>,
+ }
+ 
++/// ⭐ **A caller's capability, carried by a handler that acts for it** (core §6.2, §6.8 row 1): the
++/// handler's own `execute_fn` and the capability that admitted the caller, with the entities its
++/// chain arrived with. An `apply` sent [`armed`](apply_job_armed) is judged by the dispatcher on
++/// that capability after the handler's own grant, and the supervisor selects among the caller's
++/// passing entries, never the host's. A capability revoked since refuses it there.
++#[derive(Clone)]
++pub struct Armed {
++    pub execute: entity_handler::ExecuteFn,
++    pub capability: Entity,
++    pub included: Vec<Entity>,
++}
++
+ /// What the host answered an `apply`.
+ #[derive(Debug, Clone, PartialEq, Eq)]
+ pub struct Applied {
+@@ -167,7 +180,41 @@ pub async fn apply_job(
+     name: &str,
+     ask: &JobAsk,
+ ) -> Result<Applied, OpError> {
+-    let params = apply_params(
++    let params = job_params(ask)?;
++    let mut opts = resource_opts(&instance_path(host, name));
++    opts.included = ask.supplied.clone();
++    let r = remote_execute(dispatch, handler_uri(host), OP_APPLY.into(), params, opts).await?;
++    applied(&r)
++}
++
++/// ⭐ **[`apply_job`], sent armed** through the handler that acts for a caller ([`Armed`]): the
++/// caller's capability rides as the dispatch's principal, the supplied entities and its chain in
++/// `included`.
++pub async fn apply_job_armed(
++    armed: &Armed,
++    host: &str,
++    name: &str,
++    ask: &JobAsk,
++) -> Result<Applied, OpError> {
++    let params = job_params(ask)?;
++    let mut opts = resource_opts(&instance_path(host, name));
++    opts.capability = Some(armed.capability.clone());
++    opts.included = ask.supplied.clone();
++    opts.included.extend(armed.included.iter().cloned());
++    let r = (armed.execute)(handler_uri(host), OP_APPLY.into(), params, opts)
++        .await
++        .map_err(|e| {
++            OpError::Dispatch(DispatchError::Peer {
++                status: None,
++                code: None,
++                text: e.to_string(),
++            })
++        })?;
++    applied(&r)
++}
++
++fn job_params(ask: &JobAsk) -> Result<Entity, OpError> {
++    apply_params(
+         &ask.description,
+         "job",
+         &ask.inputs,
+@@ -175,14 +222,15 @@ pub async fn apply_job(
+         ask.timeout_ms,
+         ask.build.as_ref(),
+     )
+-    .map_err(OpError::Invalid)?;
+-    let mut opts = resource_opts(&instance_path(host, name));
+-    opts.included = ask.supplied.clone();
+-    let r = remote_execute(dispatch, handler_uri(host), OP_APPLY.into(), params, opts).await?;
++    .map_err(OpError::Invalid)
++}
++
++/// An `apply`'s answer: `202` a new run, `200` a repeated key, anything else the host's refusal.
++fn applied(r: &entity_handler::HandlerResult) -> Result<Applied, OpError> {
+     let repeated = match r.status {
+         202 => false,
+         200 => true,
+-        _ => return Err(OpError::answered(&r)),
++        _ => return Err(OpError::answered(r)),
+     };
+     let m = decode(&r.result, TYPE_APPLIED).map_err(OpError::Malformed)?;
+     Ok(Applied {
+-- 
+2.51.1
+

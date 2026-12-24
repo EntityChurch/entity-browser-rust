@@ -290,6 +290,23 @@ impl Palette {
     }
 }
 
+/// ⭐ **The palette GOES TO a window; it does not stack one** (operator, 12-18: the Guide's *Open Settings*
+/// *"keeps opening a new settings window instead of going to the one that exists"*). The `open` verb asks its
+/// embedding to spawn, and a Shell window keeps that meaning — typing `open Shell` there is how a second one is
+/// made. The palette, and the Guide that runs its steps through it (§5), are navigation: an `open` on the
+/// palette's own peer becomes [`Action::OpenWindow`] — the open one is shown, whichever peer it is bound to, and
+/// only when there is none is one spawned (the menu's Apps key and the File Manager links already work this way).
+/// An `open … @peer` named a peer, so it stays a spawn on that peer, under the singleton setting as before.
+pub fn as_navigation(action: crate::shell::action::Action, primary: &str) -> crate::shell::action::Action {
+    use crate::shell::action::Action;
+    match action {
+        Action::SpawnWindow { type_name, peer_id, target: None } if peer_id.as_deref().is_none_or(|p| p == primary) => {
+            Action::OpenWindow { type_name }
+        }
+        other => other,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -309,6 +326,32 @@ mod tests {
 
     /// The entries are the registry's: every offered command or sub-op has one, and nothing else is offered. A
     /// command this face cannot run is absent, never offered and failed.
+    /// ⭐ **The palette's `open` goes to the open window** (operator 12-18). The real verb through the palette's own
+    /// model, so a change on either side — the verb's request, or what the palette makes of it — shows here.
+    #[test]
+    fn the_palettes_open_shows_the_open_window_and_a_named_peer_still_spawns() {
+        use crate::adapters::entity::peers::Peers;
+        use crate::shell::action::Action;
+        let peers = Peers::new_direct();
+        let primary = peers.primary_peer_id().to_string();
+        let model = crate::shell::views::shell::model::ShellModel::for_palette(primary.clone());
+        model.handle_submit("open Settings", &peers, crate::shell::views::shell::model::PALETTE_RUNNER_ID, crate::adapters::entity::window_watch::WindowWatch::new().flag());
+        let follow: Vec<Action> = model.drain_pending_actions().into_iter().map(|a| as_navigation(a, &primary)).collect();
+        assert!(
+            matches!(follow.as_slice(), [Action::OpenWindow { type_name: "Settings" }]),
+            "the palette's `open Settings` must show the open one: {follow:?}"
+        );
+
+        let named = Action::SpawnWindow { type_name: "Settings", peer_id: Some("another-peer".into()), target: None };
+        assert!(matches!(as_navigation(named, &primary), Action::SpawnWindow { .. }), "`@peer` named a peer: a spawn there");
+        let aimed = Action::SpawnWindow {
+            type_name: "Entity Tree",
+            peer_id: None,
+            target: Some(crate::base::entity_ref::EntityRef::live("x", "y")),
+        };
+        assert!(matches!(as_navigation(aimed, &primary), Action::SpawnWindow { .. }), "an aimed open keeps its address");
+    }
+
     #[test]
     fn every_offered_command_and_sub_op_has_an_entry_and_nothing_else() {
         let r = Registry::shell();

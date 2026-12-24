@@ -7,14 +7,20 @@
 # is the version being built; `core` is whatever version of entity-core-rust B holds (`make host-run
 # REPOS=". ../entity-core-rust"`), recorded in the run.
 #
-# The image is named by its OCI manifest digest and must be held by the host's podman (`--pull=never`).
+# The image is named by its OCI manifest digest, the one `make image` built from `Dockerfile` here. The
+# runner never pulls (`--pull=never`); B, the host, fetches first (`B-406`): the digest if its podman holds
+# it, else the image built from this version's `Dockerfile` (`[image]`), which on another machine may come
+# out under another digest. The run records the one it ran on.
 
 [steps.deps]
 command = ["sh", "/in/src/tools/build-on-b/fetch.sh"]
 network = true
 
 [steps.deps.environment.container]
-oci = "sha256:c49aa13589ab356316b32bd30dccbcbc99946e47f551a1de560c8473a42325ac"
+oci = "sha256:790a10b1b100c07264a3b23ffc46ba54cd77e7a52a4c8c9ed462815e761d7703"
+
+[steps.deps.image]
+containerfile = "Dockerfile"
 
 [steps.deps.mounts.src]
 dir = "in"
@@ -35,7 +41,10 @@ repository = "entity-core-rust"
 command = ["sh", "/in/src/tools/build-on-b/build.sh"]
 
 [steps.app.environment.container]
-oci = "sha256:c49aa13589ab356316b32bd30dccbcbc99946e47f551a1de560c8473a42325ac"
+oci = "sha256:790a10b1b100c07264a3b23ffc46ba54cd77e7a52a4c8c9ed462815e761d7703"
+
+[steps.app.image]
+containerfile = "Dockerfile"
 
 [steps.app.mounts.src]
 dir = "in"

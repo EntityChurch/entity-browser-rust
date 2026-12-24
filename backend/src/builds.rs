@@ -1,13 +1,16 @@
-//! ⭐ **Builds on this host — `host/workload`, served only when the person names a runner**
+//! ⭐ **Builds on this host — `host/workload`, always served, on the runners a probe shows work**
 //! (arch `-15-q` BR-15q-1; WORKLOAD §4.1, the runner draft §22; core-rust `entity-sdk-workload`).
 //!
 //! The supervisor, its podman driver and its records are core-rust's (G10). This module only decides
-//! **whether B serves it, on what, and to whom**, as `terminal` does for `host/process`:
+//! **on what B serves it, and to whom**:
 //!
-//! - **Off by default.** On when B's `config.toml` names a runner, `workload_runner =
-//!   "<repository>@sha256:<digest>"`: the image podman holds locally (`--pull=never`) that the no-op
-//!   probe runs on (RUNNER 15.2, R-11e-2). Until that probe passes every `apply` is refused, and the
-//!   log says so at start rather than the first caller finding out. Read at start, like the terminal.
+//! - ⭐ **On by default, nothing to configure** (`B-406`, the operator 12-17: *"it does the probes and
+//!   then it supports the runners it can do"*). B serves rootless podman with no image of its own; the
+//!   no-op probe R-11e-2 asks for runs on the image the FIRST build step names, once that image is
+//!   held, and only then is the runner offered. Which images a build runs on is the repository's to
+//!   say, never the host's. A machine with no working podman serves and refuses each step with the
+//!   probe's reason. A `config.toml` that still names `workload_runner = "<repository>@sha256:<digest>"`
+//!   (the old opt-in) probes on that image at start as well; it is no longer needed.
 //! - **To the manager only**, as entries in its one policy entry ([`grant_entries`]): `apply` and
 //!   `stop` for `container-stack` over B's instances, and the reads of what a build leaves — the run
 //!   records under `host/workload/`, the kept runs and build records under `app/builds/`, and the
@@ -27,6 +30,11 @@
 //!   and reach, and the repository reads — answers `202` with a record at `app/builds/started/`, and
 //!   applies the steps as its own act. The manager's entries for it are
 //!   `entity_sdk_builds_handler::build_grants`.
+//!
+//! - ⭐ **The host fetches the images** (RUNNER §2; `entity_sdk_workload::images`): before each step of
+//!   a build the step's image is made held — held, else pulled, else built from the recipe the build
+//!   file's `[image]` names in the version. The runner itself never pulls. A machine that never ran
+//!   `make image` builds (`B-406`).
 //!
 //! ⚠ **Which machine it acts on** (`memory/containers-and-the-host`): under `make tauri-run` B runs
 //! inside the build image, which has no podman, so the probe fails and B serves and refuses;
@@ -51,26 +59,44 @@ pub struct Served {
     /// `app/builds`: what a kept run printed and made, served through the run.
     _bytes: RegisteredHandler,
     pub supervisor: Arc<Supervisor>,
-    /// The runner the probe runs on, as the person named it.
+    /// What the runner is, for a log line: the probe image a `config.toml` named, or `rootless podman`.
     pub runner: String,
+    /// A `config.toml` named a probe image, so there is a probe to run at start.
+    probe_at_start: bool,
     /// What one run may hold here, and the longest it may run (RUNNER 15.1/15.2): the driver's.
     ceilings: Resources,
     time_ms: Option<u64>,
 }
 
-/// Install the supervisor on B over rootless podman, the runner `reference` names, and probe it in
-/// the background. Refused when the reference is not `<repository>@sha256:<64 hex>`.
-pub async fn install(ctx: &Arc<PeerContext>, reference: &str, scratch: PathBuf) -> Result<Served, String> {
-    let driver = entity_sdk_workload::podman::PodmanDriver::from_reference(reference)
-        .map_err(|e| format!("workload_runner: {e}"))?;
+/// Install the supervisor on B over rootless podman, and with it the host's fetch of each step's image.
+/// `reference`, when a `config.toml` names one, is a probe image (`<repository>@sha256:<64 hex>`,
+/// refused otherwise) probed at start; with or without it, a first apply's own image is probed when no
+/// probe has passed. `scratch` holds the runs; `images` is where a version is laid out to build a step's
+/// image, and each build's log.
+pub async fn install(
+    ctx: &Arc<PeerContext>,
+    reference: Option<&str>,
+    scratch: PathBuf,
+    images: PathBuf,
+) -> Result<Served, String> {
+    let driver = match reference {
+        Some(r) => entity_sdk_workload::podman::PodmanDriver::from_reference(r)
+            .map_err(|e| format!("workload_runner: {e}"))?,
+        None => entity_sdk_workload::podman::PodmanDriver::on_host(),
+    };
     let (ceilings, time_ms) = (driver.ceilings().clone(), driver.time_ms());
-    install_with(ctx, Arc::new(driver), reference, scratch, ceilings, time_ms).await
+    let images = Arc::new(entity_sdk_workload::podman::PodmanImages::new(images));
+    let runner = reference.map_or_else(|| "rootless podman".to_string(), |r| format!("rootless podman, probe image {r}"));
+    let mut served = install_with(ctx, Arc::new(driver), images, &runner, scratch, ceilings, time_ms).await?;
+    served.probe_at_start = reference.is_some();
+    Ok(served)
 }
 
 /// [`install`] over any driver.
 async fn install_with(
     ctx: &Arc<PeerContext>,
     driver: Arc<dyn Driver>,
+    images: Arc<entity_sdk_workload::podman::PodmanImages>,
     runner: &str,
     scratch: PathBuf,
     ceilings: Resources,
@@ -78,34 +104,49 @@ async fn install_with(
 ) -> Result<Served, String> {
     std::fs::create_dir_all(&scratch).map_err(|e| format!("builds: {}: {e}", scratch.display()))?;
     let supervisor = Supervisor::new(ctx, driver.clone(), scratch);
+    supervisor.probe_on_first_apply(ceilings.clone(), time_ms);
     let registered = entity_sdk_workload::install_on(ctx, supervisor.clone()).await?;
-    let bytes = entity_sdk_builds_handler::install_on(ctx, ctx.peer_id()).await.map_err(|e| e.to_string())?;
-    log::info!("builds: host/workload served on {runner}; probing it");
-    Ok(Served { _registered: registered, _bytes: bytes, supervisor, runner: runner.to_string(), ceilings, time_ms })
+    let bytes = entity_sdk_builds_handler::install_with_images(ctx, ctx.peer_id(), images)
+        .await
+        .map_err(|e| e.to_string())?;
+    log::info!("builds: host/workload served on {runner}; a build's first step probes it on its own image");
+    Ok(Served {
+        _registered: registered,
+        _bytes: bytes,
+        supervisor,
+        runner: runner.to_string(),
+        probe_at_start: false,
+        ceilings,
+        time_ms,
+    })
 }
 
-/// [`probe`] on a task of its own: B serves meanwhile, and the outcome is logged.
+/// [`probe`] on a task of its own, when a `config.toml` named a probe image: B serves meanwhile, and the
+/// outcome is logged. With none, there is nothing to probe until a build's first step.
 pub fn spawn_probe(served: &Served) {
+    if !served.probe_at_start {
+        return;
+    }
     let (supervisor, ceilings, time_ms, runner) =
         (served.supervisor.clone(), served.ceilings.clone(), served.time_ms, served.runner.clone());
     tokio::spawn(async move {
         match supervisor.probe(ceilings, time_ms).await {
-            Ok(_) => log::info!("builds: the runner {runner} passed its probe; builds are admitted"),
-            Err(e) => log::warn!("builds: the runner {runner} failed its probe, and every apply is refused until it passes: {e}"),
+            Ok(_) => log::info!("builds: {runner} passed its probe; builds are admitted"),
+            Err(e) => log::warn!("builds: {runner} failed its probe at start; a build's first step probes again on its own image: {e}"),
         }
     });
 }
 
-/// R-11e-2: the no-op run that must pass before any `apply` is admitted. Awaited by the caller that
-/// wants to know (a test, or B's start task), never on the path that opens the listener.
+/// R-11e-2: the no-op run on the probe image a `config.toml` named. Awaited by the caller that wants
+/// to know (a test, or B's start task), never on the path that opens the listener.
 pub async fn probe(served: &Served) -> Result<(), String> {
     match served.supervisor.probe(served.ceilings.clone(), served.time_ms).await {
         Ok(_) => {
-            log::info!("builds: the runner {} passed its probe; builds are admitted", served.runner);
+            log::info!("builds: {} passed its probe; builds are admitted", served.runner);
             Ok(())
         }
         Err(e) => {
-            log::warn!("builds: the runner {} failed its probe, and every apply is refused until it passes: {e}", served.runner);
+            log::warn!("builds: {} failed its probe; a build's first step probes again on its own image: {e}", served.runner);
             Err(e)
         }
     }

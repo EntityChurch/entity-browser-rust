@@ -1,0 +1,24 @@
+[package]
+name = "entity-browser-node"
+version = "0.11.0"
+edition = "2021"
+license = "Apache-2.0"
+description = "Entity Browser — the native peer (B) as a program of its own, with no window"
+
+# ⭐ **B without the window** (`B-398`). `backend/` is a library and supplies no process, no runtime and
+# no signal handling (`MODEL-NATIVE-HOST-RUNTIME` §0); this binary supplies the three, and nothing else.
+# What it runs is what `src-tauri`'s `setup` runs, minus the window, the tray and the IPC forwarders.
+# ⛔ **No graphics stack may enter this manifest**: the point is a peer that runs on any Linux, and every
+# library WebKitGTK shares with the host's driver is what made the AppImage's window blank (`B-383`).
+# ⛔ No new crates either: a logger is twenty lines (`main.rs`), and the app's files are embedded by
+# `build.rs` with `include_bytes!`.
+
+[[bin]]
+name = "entity-browser-node"
+path = "src/main.rs"
+
+[dependencies]
+entity-browser-backend = { path = "../backend" }
+log = "0.4"
+# `signal` for SIGTERM/SIGINT; the rest is what `backend` already selects, declared rather than inherited.
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "signal", "time"] }

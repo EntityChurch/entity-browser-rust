@@ -18,8 +18,6 @@ src/shell/app/actions.rs seed 2
 src/shell/app/actions.rs spawn 5
 src/shell/app/actions.rs spawn-via 1
 src/shell/app/authorization.rs spawn 1
-# RAISED BY HAND 12-17 (m), `B-390`: one `.dispatch_handle(` (`palette_read_composition`) feeding `act(DispatchHandle::discover_handler_bindings)`, the SDK's composition read, so the palette marks a handler its peer lacks (the same road as Repositories and Builds).
-src/shell/app/palette.rs dispatch 1
 src/shell/app/boot.rs dispatch 1
 src/shell/app/boot.rs handle 2
 src/shell/app/boot.rs spawn-via 2
@@ -34,6 +32,7 @@ src/shell/app/mod.rs handle 1
 src/shell/app/mod.rs spawn 6
 src/shell/app/mod.rs spawn-via 1
 src/shell/app/mod.rs spawner-def 2
+src/shell/app/palette.rs dispatch 1
 src/shell/app/peer_hosting.rs handle 3
 src/shell/app/peer_hosting.rs spawn 8
 src/shell/app/peer_hosting.rs spawn-via 1
@@ -67,15 +66,14 @@ src/shell/dom/games.rs write-other 1
 src/shell/dom/scanner.rs spawn 3
 src/shell/dom/util.rs spawn 1
 src/shell/views/access_log/mod.rs spawn-via 1
-src/shell/views/access_log/model.rs spawn-via 1
 src/shell/views/access_log/model.rs spawner-def 1
 src/shell/views/access_log/model.rs write 1
+src/shell/views/builds/mod.rs dispatch 1
 src/shell/views/chain_trace/mod.rs spawn-via 1
-src/shell/views/chain_trace/model.rs spawn-via 1
 src/shell/views/chain_trace/model.rs spawner-def 1
 src/shell/views/chain_trace/model.rs write 1
 src/shell/views/chat/mod.rs dispatch 2
-src/shell/views/chat/mod.rs spawn-via 3
+src/shell/views/chat/mod.rs spawn-via 2
 src/shell/views/chat/mod.rs write 1
 src/shell/views/chat/model.rs write 1
 src/shell/views/content_site/mod.rs spawn-via 1
@@ -83,12 +81,10 @@ src/shell/views/content_site/model.rs spawn 1
 src/shell/views/content_site/model.rs spawner-def 1
 src/shell/views/content_site/model.rs write 1
 src/shell/views/entity_tree/mod.rs spawn-via 1
-src/shell/views/entity_tree/model.rs spawn-via 1
 src/shell/views/entity_tree/model.rs spawner-def 1
 src/shell/views/entity_tree/model.rs write 1
 src/shell/views/execute_console/mod.rs spawn-via 1
 src/shell/views/execute_console/model.rs spawn 1
-src/shell/views/execute_console/model.rs spawn-via 1
 src/shell/views/execute_console/model.rs spawner-def 1
 src/shell/views/execute_console/model.rs write 1
 src/shell/views/feed/model.rs dispatch 3
@@ -97,7 +93,6 @@ src/shell/views/file_transfer/mod.rs spawn 3
 src/shell/views/files/mod.rs dispatch 28
 src/shell/views/files/mod.rs remove 8
 src/shell/views/files/mod.rs spawn 21
-src/shell/views/files/mod.rs spawn-via 1
 src/shell/views/files/mod.rs write 5
 src/shell/views/games/install.rs spawn 3
 src/shell/views/games/mod.rs dispatch 21
@@ -115,7 +110,6 @@ src/shell/views/knowledge_base/mod.rs spawn 1
 src/shell/views/knowledge_base/mod.rs spawn-via 1
 src/shell/views/knowledge_base/mod.rs write-other 3
 src/shell/views/knowledge_base/model.rs remove 1
-src/shell/views/knowledge_base/model.rs spawn-via 1
 src/shell/views/knowledge_base/model.rs spawner-def 1
 src/shell/views/knowledge_base/model.rs write 1
 src/shell/views/peer_connections/mod.rs handle 1
@@ -123,20 +117,15 @@ src/shell/views/peer_connections/mod.rs spawn 1
 src/shell/views/peer_connections/mod.rs spawn-via 4
 src/shell/views/peer_connections/mod.rs spawner-def 2
 src/shell/views/peer_connections/model.rs handle 1
-src/shell/views/peer_connections/model.rs spawn-via 1
 src/shell/views/peer_connections/model.rs spawner-def 1
 src/shell/views/peer_connections/model.rs write 1
 src/shell/views/programs/mod.rs seed 1
 src/shell/views/query_console/mod.rs spawn-via 1
-src/shell/views/query_console/model.rs spawn-via 1
 src/shell/views/query_console/model.rs spawner-def 1
 src/shell/views/query_console/model.rs write 1
 src/shell/views/registry_browser/model.rs dispatch 1
 src/shell/views/registry_browser/model.rs spawn-via 2
-# RAISED BY HAND 12-14 (g), `B-374`: one `.dispatch_handle(` (`ReposWindow::road`) feeding `act(entity_sdk_repos::…)`, the SDK op the `repo` verb calls (AGENTS.md: the window calls it directly).
 src/shell/views/repos/mod.rs dispatch 1
-# RAISED BY HAND 12-16 (b), `B-381`: one `.dispatch_handle(` (`BuildsWindow::road`) feeding `act(entity_sdk_workload::client::…)`, the SDK ops the `workload` verb calls (the same road as Repositories, above).
-src/shell/views/builds/mod.rs dispatch 1
 src/shell/views/sharing/mod.rs dispatch 1
 src/shell/views/sharing/mod.rs remove 1
 src/shell/views/shell/binding.rs dispatch 1
@@ -156,10 +145,7 @@ src/shell/views/site_editor/model.rs spawner-def 1
 src/shell/views/site_editor/model.rs write-other 4
 src/shell/views/storage/mod.rs spawn 2
 src/shell/views/system_monitor/mod.rs spawn 1
-src/shell/views/system_monitor/mod.rs spawn-via 1
 src/shell/views/system_monitor/mod.rs write 1
-# RAISED BY HAND 12-13 (f), `B-376`: one `.dispatch_handle(` feeding `act(entity_browser_host_settings::set(…))`,
-# which replaced four IPC `spawn_local`s in model.rs (7 → 3 below). The handle is how `act` reaches the verb.
 src/shell/views/system_overview/mod.rs dispatch 1
 src/shell/views/system_overview/mod.rs spawn 1
 src/shell/views/system_overview/model.rs spawn 3

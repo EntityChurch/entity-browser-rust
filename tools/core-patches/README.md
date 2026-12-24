@@ -21,7 +21,10 @@ in `src/` may depend on the symbols a patch adds until it has landed in their
 tree — see "the ordering" below, which is the whole reason this directory is not
 a vendor fork.
 
-⭐ **No live file since 2026-12-09 (l).** The last pin patch (`B-345-read-for-write-on-311d17a6.patch`, `B-345`
+⭐ **Live: `2026-12-17-p/`** — `BR-17h-1`, each build step applied armed with the caller's capability, on core-rust
+`3d84c9f8`. **Held, not routed**: in our lane, but it fails `build_on_the_host` and `BF-12` because the supervisor
+refuses the step's input (the caller may not `get` the held bundle; WORKLOAD §4.2 row 1), which is arch's to rule.
+Before it: ⭐ **no live file from 2026-12-09 (l).** The last pin patch (`B-345-read-for-write-on-311d17a6.patch`, `B-345`
 phase 2's `HostPeer::read_for_write`) was deleted when our tree began running at their `dev` again (`B-349`).
 `K-72-experiment.patch` is a measurement kept for its record.
 

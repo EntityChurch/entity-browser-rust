@@ -151,6 +151,8 @@ impl WindowView for SettingsWindow {
                 "toggle_inspector" => self.model.toggle_inspector(peers),
                 "toggle_autoconnect" => self.model.toggle_autoconnect(peers),
                 "toggle_singleton_windows" => self.model.toggle_singleton_windows(peers),
+                "toggle_top_banners" => self.model.toggle_top_banners(peers),
+                "toggle_command_palette" => self.model.toggle_command_palette(peers),
                 "toggle_restore_windows" => self.model.toggle_restore_windows(peers),
                 "set_windowing_mode" => self.model.set_windowing_mode(peers, value),
                 "set_tile_preset" => self.model.set_tile_preset(peers, value),

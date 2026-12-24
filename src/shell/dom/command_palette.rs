@@ -71,6 +71,46 @@ pub fn wire_top_bar_button(face: &PaletteFace, closures: &ClosureVec) {
     util::listen(&btn, "click", move |_| f.toggle(), closures);
 }
 
+/// **The top bar's bell** (`#notice-bell`, light DOM in `index.html`): the notification centre's button
+/// (toolset model §6, ruled 12-17 (o)). The centre is a native popover the bell targets, so there is no listener
+/// here — only the icon, its translated name and the centre's title. Beside the palette's button because both are
+/// the top bar's right-hand group; the entries are `crate::adapters::browser::notice_centre`'s.
+pub fn wire_bell() {
+    let name = crate::i18n::t("notice.centre", &[]);
+    if let Some(title) = util::get_element_by_id("notice-centre-title") {
+        util::set_text(&title, &name);
+    }
+    let Some(btn) = util::get_element_by_id("notice-bell") else { return };
+    util::set_attr(&btn, "aria-label", &name);
+    util::set_attr(&btn, "title", &name);
+    util::clear_children(&btn);
+    util::append(&btn, &crate::shell::dom::icons::tool_icon(crate::shell::dom::icons::Tool::Bell));
+}
+
+/// **The top bar's User Guide button** (`#guide-toggle`, beside the bell — ruled 12-17 (o); toolset model §5): an
+/// icon and the words *User Guide*, because the operator asked for a button that says so. A press shows the open
+/// Guide or opens one (`Action::OpenWindow`), the same as the menu.
+pub fn wire_guide_button(inbox: Inbox<Action>, repaint: RepaintFn, closures: &ClosureVec) {
+    let Some(btn) = util::get_element_by_id("guide-toggle") else { return };
+    let name = crate::i18n::window_title(crate::shell::views::guide::TYPE_NAME);
+    util::set_attr(&btn, "aria-label", &name);
+    util::set_attr(&btn, "title", &name);
+    util::clear_children(&btn);
+    util::append(&btn, &crate::shell::dom::icons::tool_icon(crate::shell::dom::icons::Tool::Guide));
+    let label = util::create_element("span");
+    util::set_text(&label, &name);
+    util::append(&btn, &label);
+    util::listen(
+        &btn,
+        "click",
+        move |_| {
+            inbox.push(Action::OpenWindow { type_name: crate::shell::views::guide::TYPE_NAME });
+            repaint();
+        },
+        closures,
+    );
+}
+
 impl PaletteFace {
     /// Make the palette's elements under `root`, hidden, and attach its listeners into `closures`.
     pub fn build(root: &Element, inbox: Inbox<Action>, repaint: RepaintFn, closures: &ClosureVec) -> Self {

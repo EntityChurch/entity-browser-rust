@@ -743,14 +743,14 @@ async fn start_backend_peer(
         None
     };
 
-    // `host/workload` for builds, only when this peer's `config.toml` names a runner (arch `-15-q`).
-    // A runner named and not served is refused, as the terminal is; one whose probe fails is served
-    // and refuses every apply, which the probe's own log line says (`crate::builds`).
+    // `host/workload` for builds, always (`B-406`): on rootless podman, offered once a no-op passes on
+    // the image a build's first step names (`crate::builds`). A `config.toml` that names a
+    // `workload_runner` adds a probe at start on that image. Without a peer folder there is no scratch.
     let peer_dir = sqlite_path.as_deref().and_then(|p| p.parent()).map(Path::to_path_buf);
-    let builds = match peer_dir.as_deref().and_then(persistence::workload_runner) {
-        Some(runner) => {
-            let scratch = peer_dir.as_deref().expect("a runner is read from the folder").join("workload-runs");
-            let served = crate::builds::install(&ctx, &runner, scratch)
+    let builds = match peer_dir.as_deref() {
+        Some(dir) => {
+            let runner = persistence::workload_runner(dir);
+            let served = crate::builds::install(&ctx, runner.as_deref(), dir.join("workload-runs"), dir.join("workload-images"))
                 .await
                 .map_err(|e| format!("Failed to install host/workload on the backend peer: {e}"))?;
             crate::builds::spawn_probe(&served);

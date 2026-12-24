@@ -75,6 +75,10 @@ pub enum Tool {
     Search,
     /// The command palette's button: a prompt and a line.
     Commands,
+    /// The notification centre's button: a bell.
+    Bell,
+    /// The User Guide's button: an open book.
+    Guide,
 }
 
 pub fn tool_icon(tool: Tool) -> Element {
@@ -85,8 +89,45 @@ pub fn tool_icon(tool: Tool) -> Element {
         }
         Tool::Search => r#"<circle cx="11" cy="11" r="7"/><path d="M20 20l-4-4"/>"#,
         Tool::Commands => r#"<path d="M5 7l5 5-5 5M12 18h7"/>"#,
+        Tool::Bell => r#"<path d="M6 16V11a6 6 0 0 1 12 0v5l2 2H4zM10 20a2 2 0 0 0 4 0"/>"#,
+        Tool::Guide => r#"<path d="M3 5h6a3 3 0 0 1 3 3v12a2 2 0 0 0-2-2H3zM21 5h-6a3 3 0 0 0-3 3v12a2 2 0 0 1 2-2h7z"/>"#,
     };
     let span = util::create_element_with_class("span", "fm-tool-icon");
+    span.set_attribute("aria-hidden", "true").ok();
+    span.set_inner_html(&svg(d));
+    span
+}
+
+/// The User Guide's big icons (`crate::shell::guide::Icon`): a way in or a topic. Sized by `.guide-icon` in
+/// `dom/style.rs`, in the accent colour.
+pub fn guide_icon(icon: crate::shell::guide::Icon) -> Element {
+    use crate::shell::guide::Icon;
+    let d = match icon {
+        Icon::Topics => r#"<path d="M3 5h6a3 3 0 0 1 3 3v12a2 2 0 0 0-2-2H3zM21 5h-6a3 3 0 0 0-3 3v12a2 2 0 0 1 2-2h7z"/>"#,
+        Icon::Glossary => r#"<path d="M3 19l4-13 4 13M4.4 15h5.2M14 9h7M14 13h7M14 17h5"/>"#,
+        Icon::Search => r#"<circle cx="11" cy="11" r="7"/><path d="M20 20l-4-4"/>"#,
+        Icon::Start => r#"<circle cx="12" cy="12" r="9"/><path d="M15.5 8.5l-2 5-5 2 2-5z"/>"#,
+        Icon::Apps => {
+            r#"<rect x="4" y="4" width="6" height="6" rx="1.5"/><rect x="14" y="4" width="6" height="6" rx="1.5"/><rect x="4" y="14" width="6" height="6" rx="1.5"/><rect x="14" y="14" width="6" height="6" rx="1.5"/>"#
+        }
+        Icon::Themes => {
+            r#"<path d="M12 3a9 9 0 1 0 0 18 2 2 0 0 0 1.5-3.3 2 2 0 0 1 1.5-3.3h2.2A4.8 4.8 0 0 0 21 9.6C21 5.9 17 3 12 3z"/><circle cx="7.5" cy="11" r="1"/><circle cx="10" cy="7" r="1"/><circle cx="15" cy="7.5" r="1"/>"#
+        }
+        Icon::Peers => {
+            r#"<circle cx="6" cy="6" r="2.5"/><circle cx="18" cy="6" r="2.5"/><circle cx="12" cy="18" r="2.5"/><path d="M8.5 6h7M7.3 8.2l3.5 7.6M16.7 8.2l-3.5 7.6"/>"#
+        }
+        Icon::Sharing => {
+            r#"<circle cx="18" cy="5" r="2.5"/><circle cx="6" cy="12" r="2.5"/><circle cx="18" cy="19" r="2.5"/><path d="M8.2 10.8l7.6-4.6M8.2 13.2l7.6 4.6"/>"#
+        }
+        Icon::Making => r#"<path d="M8 7l-5 5 5 5M16 7l5 5-5 5M14 4l-4 16"/>"#,
+        Icon::Hosting => {
+            r#"<rect x="4" y="4" width="16" height="7" rx="1.5"/><rect x="4" y="13" width="16" height="7" rx="1.5"/><path d="M8 7.5h.01M8 16.5h.01"/>"#
+        }
+        Icon::System => {
+            r#"<path d="M4 6h10M18 6h2M4 12h4M12 12h8M4 18h12"/><circle cx="16" cy="6" r="2"/><circle cx="10" cy="12" r="2"/><circle cx="18" cy="18" r="2"/>"#
+        }
+    };
+    let span = util::create_element_with_class("span", "guide-icon");
     span.set_attribute("aria-hidden", "true").ok();
     span.set_inner_html(&svg(d));
     span

@@ -123,8 +123,10 @@
 # commit. A version bumped without its digest fails the build, which is the
 # intended behaviour — the pin is the thing that makes the bump deliberate.
 #
-# rust:1.94.1-bookworm, resolved 2026-09-11.
-FROM rust:1.94.1-bookworm@sha256:6ae102bdbf528294bc79ad6e1fae682f6f7c2a6e6621506ba959f9685b308a55
+# rust:1.94.1-bookworm, resolved 2026-09-11. Fully qualified (2026-12-17): a short name resolves only
+# where registries.conf aliases it (Fedora does; Debian and Ubuntu define no alias and no search
+# registry by default), and B builds this file on whatever machine it runs on.
+FROM docker.io/library/rust:1.94.1-bookworm@sha256:6ae102bdbf528294bc79ad6e1fae682f6f7c2a6e6621506ba959f9685b308a55
 
 # binaryen provides wasm-opt, which Trunk invokes for release builds
 # (index.html `data-wasm-opt="z"`). Debug builds skip it.
@@ -337,9 +339,17 @@ RUN apt-get update \
 #
 # EXACT, not '^2'. A caret range is a floating input: two builds of this file a
 # week apart got different CLIs, silently, and the image could not say which one
-# it carried. 2.11.4 is what the pre-pin image resolved to, so this pin changes
-# nothing today and stops it moving tomorrow. Bump deliberately.
-RUN cargo install --locked --target-dir /tmp/ct tauri-cli --version 2.11.4 \
+# it carried. Bump deliberately.
+#
+# 2.11.4 -> 2.12.6 (2026-12-17, B-398): its bundler (2.10.x, tauri#16062) moves to
+# linuxdeploy 07333c6 and a GTK plugin that stops bundling libwayland, libxkbcommon
+# and libxcb — the AppImage that drew a blank window on Mesa 25+ hosts
+# (tauri#15976, #15665; ours, Fedora 43, 12-17 (e)). linuxdeploy is now a release
+# named by commit and the plugin scripts are embedded in the crate, so two of the
+# moving downloads `tools/build-on-b/fetch.sh` mirrors are gone. Not 2.13.x: it
+# ships a prebuilt GStreamer `.so` from Tauri's repo in every deb/rpm, for a
+# feature (`assetProtocol` media) we do not use.
+RUN cargo install --locked --target-dir /tmp/ct tauri-cli --version 2.12.6 \
     && rm -rf /tmp/ct /usr/local/cargo/.global-cache
 
 # --- Windows cross-build toolchain (`make dist DIST_OS=windows`) -------------

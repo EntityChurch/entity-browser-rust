@@ -769,6 +769,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "entity-browser-node"
+version = "0.11.0"
+dependencies = [
+ "entity-browser-backend",
+ "log",
+ "tokio",
+]
+
+[[package]]
 name = "entity-browser-rust"
 version = "0.11.0"
 dependencies = [
@@ -1486,6 +1495,7 @@ dependencies = [
  "entity-handler",
  "entity-hash",
  "entity-local-files",
+ "entity-protocol",
  "entity-sdk",
  "entity-sdk-content-handler",
  "entity-sdk-dispatch",

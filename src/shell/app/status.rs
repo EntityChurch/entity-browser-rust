@@ -142,6 +142,10 @@ impl Status {
         if settings_recheck_due(self.settings_checked_ms, now) {
             self.settings_checked_ms = now;
             self.sync_gauge_hold(peers);
+            // The top bar's two settings, on the same clock (a person flips them by hand).
+            let sys = peers.system_peer_id();
+            let s = crate::shell::views::settings::model::read_state_for(peers, sys);
+            crate::shell::dom::top_bar_prefs::apply(s.top_banners, s.command_palette);
         }
 
         // With no hold the sampler answers an empty history, `segments` omits

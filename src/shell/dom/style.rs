@@ -515,6 +515,30 @@ select optgroup {
     outline-offset: 2px;
 }
 
+/* The User Guide's big cards (`components::card_button`) and icons (`icons::guide_icon`). */
+.card-button {
+    transition: border-color 0.12s ease, background 0.12s ease, transform 0.06s ease;
+}
+.card-button:hover {
+    border-color: var(--accent, #8ab4f8);
+    background: var(--surface-hover, #24243a);
+}
+.card-button:active {
+    transform: translateY(1px);
+}
+.card-button:focus-visible {
+    outline: 2px solid var(--accent, #8ab4f8);
+    outline-offset: 2px;
+}
+.guide-icon {
+    display: inline-flex;
+    color: var(--accent, #8ab4f8);
+}
+.guide-icon svg {
+    width: 36px;
+    height: 36px;
+}
+
 .spawn-btn {
     display: block;
     width: 100%;

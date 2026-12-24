@@ -353,7 +353,8 @@ try:
 
     seen_open = None
     last_len = -1
-    deadline = time.time() + 40 * 60
+    # A cold machine builds the step's image first (`FRESH_STORE=1`, `B-406`): PRESS_BUILD_S raises the wait.
+    deadline = time.time() + int(os.environ.get("PRESS_BUILD_S", 40 * 60))
     while time.time() < deadline:
         st = js("""const o=R.querySelector('[data-field="builds-open"]');
                    const rows=[...R.querySelectorAll('[data-field="builds-run-row"]')].map(r=>r.innerText.replace(/\\s+/g,' ').trim());
@@ -364,8 +365,11 @@ try:
                            state:o?[...o.querySelectorAll('td')].slice(0,2).map(t=>t.innerText).join(' | '):null,
                            live_len: live?live.innerText.length:null, live_tail: live?live.innerText.slice(-160):null,
                            log_text: lg?lg.innerText.slice(0,160):null, box, rows,
-                           build_line: (R.querySelector('[data-field="repos-build-state"]')||{}).innerText||null};""")
-        key = (st["head"], st["state"])
+                           build_line: (R.querySelector('[data-field="repos-build-state"]')||{}).innerText||null,
+                           preparing: (R.querySelector('[data-field="builds-preparing"]')||{}).innerText||null,
+                           runner: (R.querySelector('[data-field="builds-runner"]')||{}).innerText||null};""")
+        # `B-406`: a step getting its image ready shows a line before its run exists; it is watched too.
+        key = (st["head"], st["state"], st["preparing"], len(st["rows"]))
         if key != seen_open:
             log("open changed", **st)
             shot("open-" + (st["head"] or "none").replace(" ", "_").replace("/", "_")[:60])
@@ -375,6 +379,11 @@ try:
         last_len = st["live_len"] if st["live_len"] is not None else last_len
         rows = st["rows"]
         going = [r for r in rows if "Running" in r or "Starting" in r]
+        # B walks the build and the line follows B's record (`repos.build_ended`): its word ends the press.
+        if st["build_line"] and " built this version" in st["build_line"]:
+            log("all ended", **st)
+            shot("ended")
+            break
         # The card's title is upper-cased by its style, and innerText reads it so.
         if rows and not going and st["head"] and "STEP APP" in st["head"].upper().replace("\u2068", "").replace("\u2069", "") \
                 and "Running" not in (st["state"] or ""):

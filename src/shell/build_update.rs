@@ -368,7 +368,7 @@ fn report(outcome: &UpdateCheck) {
                 available = %available,
                 "a newer build is available — offering a reload"
             );
-            show_update_banner();
+            show_update_event();
         }
         UpdateCheck::PinnedDeliberately { available } => tracing::info!(
             outcome = outcome.label(),
@@ -386,58 +386,20 @@ fn report(outcome: &UpdateCheck) {
     }
 }
 
-/// The banner. Reload + Dismiss, inline-onclick so there is no Rust `Closure`
-/// to own or leak (D12 / AP1) — the `watchdog.rs` / `storage_durability.rs`
-/// pattern, and the same id the old `index.html` banner used so the two can
-/// never stack during a partial rollout.
+/// ⭐ **An event in the notification centre, not a top banner** (toolset model §6.2, `B-392`): a newer
+/// build is something that happened, and reloading is the person's call at their convenience. Unseen until
+/// the centre is opened, so the bell counts it; Reload + Dismiss, inline handlers (no closure, D12 / AP1).
+/// Idempotent by id, so a re-check that finds the same build does not stack it.
 #[cfg(target_arch = "wasm32")]
-fn show_update_banner() {
-    let Some(doc) = web_sys::window().and_then(|w| w.document()) else {
-        return;
-    };
-    if doc.get_element_by_id("update-banner").is_some() {
-        return; // never stack
+fn show_update_event() {
+    if web_sys::window().and_then(|w| w.document()).and_then(|d| d.get_element_by_id("update-event")).is_some() {
+        return; // already offered — and if the person dismissed it, the next check offers it again
     }
-    let Ok(banner) = doc.create_element("div") else {
-        return;
-    };
-    banner.set_id("update-banner");
-    let _ = banner.set_attribute(
-        "style",
-        "display:flex;align-items:center;gap:12px;padding:8px 14px;background:#13283a;\
-         color:#eee;border-bottom:1px solid #2f6ea3;\
-         font:13px/1.4 system-ui,-apple-system,sans-serif;",
+    crate::adapters::browser::notice_centre::show_event(
+        "update-event",
+        &crate::i18n::t("update.available", &[]),
+        Some((&crate::i18n::t("btn.reload", &[]), "location.reload()")),
     );
-    if let Ok(text) = doc.create_element("span") {
-        text.set_text_content(Some(&crate::i18n::t("update.available", &[])));
-        let _ = text.set_attribute("style", "flex:1;");
-        let _ = banner.append_child(&text);
-    }
-    if let Ok(btn) = doc.create_element("button") {
-        btn.set_text_content(Some(&crate::i18n::t("btn.reload", &[])));
-        let _ = btn.set_attribute(
-            "style",
-            "padding:3px 12px;cursor:pointer;background:#2f6ea3;color:#fff;\
-             border:1px solid #4a90c2;border-radius:4px;font-size:12px;",
-        );
-        let _ = btn.set_attribute("onclick", "location.reload()");
-        let _ = banner.append_child(&btn);
-    }
-    if let Ok(btn) = doc.create_element("button") {
-        btn.set_text_content(Some(&crate::i18n::t("btn.dismiss", &[])));
-        let _ = btn.set_attribute(
-            "style",
-            "padding:3px 10px;cursor:pointer;background:transparent;color:#eee;\
-             border:1px solid currentColor;border-radius:4px;font-size:12px;",
-        );
-        let _ = btn.set_attribute("onclick", "this.parentNode && this.parentNode.remove()");
-        let _ = banner.append_child(&btn);
-    }
-    if let Some(layout) = doc.get_element_by_id("app-layout") {
-        let _ = layout.insert_before(&banner, layout.first_child().as_ref());
-    } else if let Some(body) = doc.body() {
-        let _ = body.insert_before(&banner, body.first_child().as_ref());
-    }
 }
 
 #[cfg(target_arch = "wasm32")]

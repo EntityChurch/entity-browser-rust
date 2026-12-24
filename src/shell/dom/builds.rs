@@ -42,6 +42,12 @@ pub fn render(container: &Element, ctx: &DomCtx, state: &State, hosts: &[(String
     util::append(&bar, &components::button(ctx, &t("btn.refresh", &[]), ButtonKind::Secondary, REFRESH_EVENT));
     util::append(&body, &bar);
     let host = name(&state.host);
+    // A walking build's next step before its run exists: its image may be built first (`B-406`).
+    if let Some(step) = crate::shell::views::builds::preparing(state) {
+        let line = components::hint_line(&t("builds.preparing", &[("host", &host), ("step", &step)]));
+        util::set_attr(&line, "data-field", "builds-preparing");
+        util::append(&body, &line);
+    }
     if let Some(open) = &state.open {
         util::append(&body, &opened(ctx, state, open, &host));
     }

@@ -21,3 +21,7 @@ pub mod watchdog;
 #[cfg(target_arch = "wasm32")]
 pub mod keyboard_viewport;
 pub mod frame_wedge;
+// The notification centre: the top bar's bell and what it lists (toolset model §6).
+pub mod notice_centre;
+// A toast: an event that answers what the person just did (toolset model §6.2).
+pub mod toast;

@@ -11,7 +11,10 @@
 # bare `cargo test` / `cargo clippy` at this root reaches a member (there IS a root package here
 # and no `default-members`) is a MEASUREMENT, and the gate names the package explicitly rather
 # than trusting the default.
-members = ["worker", "backend", "host-settings"]
+#
+# `node/` is B as a program of its own, no window (`B-398`): a binary over `backend/`, and the only
+# member here that is one. `make node` builds it with the app embedded.
+members = ["worker", "backend", "host-settings", "node"]
 exclude = ["src-tauri"]
 
 [package]

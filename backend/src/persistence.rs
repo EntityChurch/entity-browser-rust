@@ -162,10 +162,10 @@ pub const DEFAULT_ENABLED: bool = true;
 /// out (the operator, 12-13).
 pub const DEFAULT_TERMINAL: bool = false;
 
-/// **The runner this peer builds on, if its `config.toml` names one** (`workload_runner =
-/// "<repository>@sha256:<digest>"`, `crate::builds`). Absent, empty or unreadable: no builds. Read at
-/// start, like `terminal`; the reference is checked when the driver is made, so a malformed one is
-/// refused there with its reason, never read as *off*.
+/// **A probe image for builds, if this peer's `config.toml` names one** (`workload_runner =
+/// "<repository>@sha256:<digest>"`, `crate::builds`). No longer needed (`B-406`): builds are served
+/// either way, and with none the no-op probe runs on a build's own first image. Read at start; the
+/// reference is checked when the driver is made, so a malformed one is refused there with its reason.
 pub fn workload_runner(dir: &Path) -> Option<String> {
     peer_folders::read_config(dir)?
         .get("workload_runner")?

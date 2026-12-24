@@ -15920,6 +15920,37 @@ async fn site_toggle_visible(client: &Client) -> Result<bool, Box<dyn std::error
     Ok(v.as_bool().unwrap_or(false))
 }
 
+/// ⭐ **The centre lists the top bar's *doesn't save* fact too** (12-17 (o), the operator in a second tab: the banner
+/// said it and the centre was empty — *"we still want the notification centre to show this stuff"*). Asserts the
+/// entry is there, marked blocking, right after the pin, folded, and says the banner's sentence.
+async fn assert_centre_lists_the_storage_fact(client: &Client, label: &str) -> Result<(), Box<dyn std::error::Error>> {
+    let p = client
+        .execute(
+            r#"const list = document.getElementById('notice-centre-list');
+               const e = document.getElementById('storage-banner-in-centre');
+               if (!list || !e) return { present: false, ids: list ? [...list.children].map(x => x.id) : null };
+               return {
+                   present: true,
+                   in_centre: !!e.closest('#notice-centre'),
+                   blocking: e.hasAttribute('data-blocking'),
+                   folded: !!e.querySelector('details') && !e.querySelector('details').open,
+                   body: (e.querySelector('.notice-entry-body') || {}).textContent || '',
+                   ids: [...list.children].map(x => x.id),
+               };"#,
+            vec![],
+        )
+        .await?;
+    println!("  [{label}] centre: {p}");
+    assert_eq!(p["present"], true, "[{label}] the centre does not list the 'doesn't save' fact: {p}");
+    assert_eq!(p["in_centre"], true, "[{label}] the entry is not inside the centre: {p}");
+    assert_eq!(p["blocking"], true, "[{label}] the entry is not marked blocking: {p}");
+    assert_eq!(p["folded"], true, "[{label}] the fact is not folded to its title: {p}");
+    assert!(p["body"].as_str().is_some_and(|b| b.contains("already open in another tab")), "[{label}] sentence: {p}");
+    assert_eq!(p["ids"][0], "research-fact", "[{label}] the pin is not first: {p}");
+    assert_eq!(p["ids"][1], "storage-banner-in-centre", "[{label}] the blocking fact is not right after the pin: {p}");
+    Ok(())
+}
+
 /// Read the boot storage-banner text (empty string when no banner present).
 async fn banner_text(client: &Client) -> Result<String, Box<dyn std::error::Error>> {
     let v = client
@@ -15989,6 +16020,12 @@ async fn second_tab_detects_secondary_and_warns() -> Result<(), Box<dyn std::err
          in another tab' banner — not a silent ephemeral downgrade. Got: \
          {tab2_banner:?}"
     );
+    // ⭐ A fact holds while true: *this tab doesn't save* carries no dismiss (toolset model §6, ruled 12-17 (i)).
+    let buttons = client
+        .execute(r#"const b = document.getElementById('storage-banner'); return b ? b.querySelectorAll('button').length : -1;"#, vec![])
+        .await?;
+    assert_eq!(buttons, serde_json::json!(0), "the 'not saved' banner must have no dismiss (or no banner: -1): {buttons}");
+    assert_centre_lists_the_storage_fact(&client, "worker tab 2").await?;
 
     // Cleanup: close tab 2, return to tab 1, end the session.
     client.close_window().await.ok();
@@ -16070,6 +16107,7 @@ async fn second_tab_detects_secondary_on_direct_idb() -> Result<(), Box<dyn std:
          must render the 'already open in another tab' banner — not silently open \
          the shared IndexedDB db and race. Got: {tab2_banner:?}"
     );
+    assert_centre_lists_the_storage_fact(&client, "idb tab 2").await?;
 
     // --- 1a durability gate (MAP §10): peer creation is REFUSED in this
     // ephemeral secondary tab — closes S-1 (shared-vault multi-writer race) and
@@ -16137,14 +16175,14 @@ async fn second_tab_detects_secondary_on_direct_idb() -> Result<(), Box<dyn std:
     // The banner is boot-level light DOM (outside the shadow root).
     let refused = client
         .execute(
-            r#"return document.getElementById('create-refused-banner') ? true : false;"#,
+            r#"return document.getElementById('action-refused-toast') ? true : false;"#,
             vec![],
         )
         .await?;
     assert_eq!(
         refused.as_bool(),
         Some(true),
-        "a refused create must surface the honest 'create-refused-banner' (D13) \
+        "a refused create must surface the honest 'action-refused-toast' (D13; a toast since 12-17 (o)) \
          rather than failing silently"
     );
 
@@ -16393,7 +16431,7 @@ async fn watchdog_detects_a_stalled_frame() -> Result<(), Box<dyn std::error::Er
     // No freeze yet → no watchdog banner.
     let pre = client
         .execute(
-            r#"return document.getElementById('watchdog-banner') ? true : false;"#,
+            r#"return document.getElementById('watchdog-event') ? true : false;"#,
             vec![],
         )
         .await?;
@@ -16415,14 +16453,14 @@ async fn watchdog_detects_a_stalled_frame() -> Result<(), Box<dyn std::error::Er
     // The main thread processes the queued freeze report and paints: polled, not slept on.
     poll_json(
         &client,
-        r#"return document.getElementById('watchdog-banner') ? true : false;"#,
+        r#"return document.getElementById('watchdog-event') ? true : false;"#,
         ASYNC_ROUND_TRIP_BUDGET,
         |v| v.as_bool() == Some(true),
     )
     .await?;
     let banner = client
         .execute(
-            r#"return document.getElementById('watchdog-banner') ? true : false;"#,
+            r#"return document.getElementById('watchdog-event') ? true : false;"#,
             vec![],
         )
         .await?;
@@ -16432,6 +16470,32 @@ async fn watchdog_detects_a_stalled_frame() -> Result<(), Box<dyn std::error::Er
         "after a ~4s main-thread stall the watchdog should surface the reload \
          banner (src/adapters/browser/watchdog.rs). It did not appear."
     );
+
+    // ⭐ An event in the notification centre (model §6, 12-17 (o)): counted on the bell while unseen, never a
+    // top banner; opening the centre marks it seen and clears the count; it keeps its Reload and its dismiss.
+    let probe = r#"const e = document.getElementById('watchdog-event');
+        const bell = document.getElementById('notice-bell');
+        return {
+            in_centre: !!(e && e.closest('#notice-centre')),
+            unseen: !!(e && e.hasAttribute('data-unseen')),
+            buttons: e ? e.querySelectorAll('button').length : 0,
+            count: bell.getAttribute('data-count'),
+            open: document.getElementById('notice-centre').matches(':popover-open'),
+            banners: [...document.querySelectorAll('#app-layout > div[id$="-banner"]')].map(b => b.id),
+        };"#;
+    let p = client.execute(probe, vec![]).await?;
+    println!("  [watchdog] the event: {p}");
+    assert_eq!(p["in_centre"], true, "the stall is not an entry in the centre: {p}");
+    assert_eq!(p["unseen"], true, "a new event starts seen: {p}");
+    assert_eq!(p["buttons"], 2, "the event lost its Reload or its dismiss: {p}");
+    assert_eq!(p["count"], "1", "the bell does not count the unseen event: {p}");
+    assert_eq!(p["banners"], serde_json::json!([]), "the stall put up a top banner: {p}");
+    client.find(fantoccini::Locator::Css("#notice-bell")).await?.click().await?;
+    sleep(Duration::from_millis(300)).await;
+    let p = client.execute(probe, vec![]).await?;
+    assert_eq!(p["open"], true, "the bell did not open the centre: {p}");
+    assert_eq!(p["unseen"], false, "opening the centre did not mark the event seen: {p}");
+    assert!(p["count"].is_null(), "opening the centre did not clear the bell's count: {p}");
 
     let log = capture_log(&client).await?;
     assert!(
@@ -20637,6 +20701,299 @@ async fn palette_probe(client: &Client) -> Result<serde_json::Value, Box<dyn std
             vec![],
         )
         .await?)
+}
+
+/// ⭐ **The notification centre** (`MODEL-THE-TOOLSET-COMMANDS-FACES-AND-NOTICES` §6, ruled 12-17 (i) and (o)):
+/// the top bar holds a bell, never labels; a standing fact is an entry in the centre, never dismissed.
+///
+/// 1. **No labels on the top bar**: no `<details>` and no `#notice-indicators` in `#status-bar` (the operator,
+///    12-17 (o): *the top bar is prime real estate; info goes in the notification panel*).
+/// 2. **The bell is there and named**, and the centre is **closed on arrival** (first arrival is quiet).
+/// 3. **The pinned research entry is first**, and nothing in the centre can be dismissed: no button in it.
+/// 4. **A real click on the bell opens it**, each fact **folded to its title** (12-17 (o) remark: not the long
+///    text every time); a click on the title shows the sentence; **Escape closes it**; a second click on the bell
+///    closes it too, and the next open starts folded again.
+/// 5. No top banner on a plain boot here (a secure `localhost`, a browser with WebRTC, a tab that saves).
+#[tokio::test(flavor = "current_thread")]
+async fn the_notification_centre_holds_the_standing_facts_and_the_top_bar_only_its_bell(
+) -> Result<(), Box<dyn std::error::Error>> {
+    const ESC: &str = "\u{E00C}";
+    let label = "centre";
+    let (client, _server) = setup().await?;
+    let url = format!("http://localhost:{}/?log=trace", http_server_port());
+    let r = async {
+        client.goto(&url).await?;
+        wipe_all_storage(&client).await?;
+        client.goto(&url).await?;
+        wait_for_boot(&client, 30_000).await?;
+        let probe = r#"const bar = document.getElementById('status-bar');
+            const bell = document.getElementById('notice-bell');
+            const c = document.getElementById('notice-centre');
+            if (!bar || !bell || !c) return null;
+            const list = document.getElementById('notice-centre-list');
+            const first = list.firstElementChild;
+            const r = document.getElementById('research-fact');
+            const body = r && r.querySelector('.notice-entry-body');
+            return {
+                bar_labels: [...bar.querySelectorAll('details')].filter(d => !d.closest('#notice-centre')).length
+                    + (document.getElementById('notice-indicators') ? 1 : 0),
+                title_visible: r ? r.querySelector('.notice-entry-title').getBoundingClientRect().height > 0 : null,
+                folded: [...list.querySelectorAll(':scope > [data-class="fact"]')].every(e => e.querySelector('details') && !e.querySelector('details').open),
+                bell_name: bell.getAttribute('aria-label'),
+                bell_icon: !!bell.querySelector('svg'),
+                title: document.getElementById('notice-centre-title').textContent,
+                open: c.matches(':popover-open'),
+                ids: [...list.children].map(e => e.id),
+                first_pinned: !!(first && first.hasAttribute('data-pinned')),
+                buttons: c.querySelectorAll('button').length,
+                // `checkVisibility`, not a rect: Firefox lays out a closed <details>'s content (content-visibility).
+                body_visible: body ? body.checkVisibility() : null,
+                body: body ? body.textContent : null,
+                banners: [...document.querySelectorAll('#app-layout > div[id$="-banner"]')].map(b => b.id),
+            };"#;
+        let p = client.execute(probe, vec![]).await?;
+        println!("  [{label}] on arrival: {p}");
+        assert!(!p.is_null(), "[{label}] no bell or no centre in the page");
+        assert_eq!(p["bar_labels"], 0, "[{label}] a label stands on the top bar: {p}");
+        assert_eq!(p["bell_name"], "Notifications", "[{label}] the bell's name: {p}");
+        assert_eq!(p["bell_icon"], true, "[{label}] the bell has no icon: {p}");
+        assert_eq!(p["title"], "Notifications", "[{label}] the centre's title: {p}");
+        assert_eq!(p["open"], false, "[{label}] first arrival is quiet: the centre starts closed: {p}");
+        assert_eq!(p["body_visible"], false, "[{label}] a closed centre shows its entries: {p}");
+        assert_eq!(p["ids"][0], "research-fact", "[{label}] the research entry is not first: {p}");
+        assert_eq!(p["first_pinned"], true, "[{label}] the first entry is not pinned: {p}");
+        assert_eq!(p["buttons"], 0, "[{label}] something in the centre can be dismissed: {p}");
+        assert_eq!(p["banners"], serde_json::json!([]), "[{label}] a plain boot here put up a top banner: {p}");
+
+        let bell = || client.find(fantoccini::Locator::Css("#notice-bell"));
+        bell().await?.click().await?;
+        sleep(Duration::from_millis(300)).await;
+        let p = client.execute(probe, vec![]).await?;
+        println!("  [{label}] bell pressed: open={} body={}", p["open"], p["body"]);
+        assert_eq!(p["open"], true, "[{label}] the bell did not open the centre: {p}");
+        assert_eq!(p["title_visible"], true, "[{label}] the open centre does not show the pin's title: {p}");
+        assert_eq!(p["folded"], true, "[{label}] a fact opens unfolded — the long text every time: {p}");
+        assert_eq!(p["body_visible"], false, "[{label}] a folded fact shows its sentence: {p}");
+        client.find(fantoccini::Locator::Css("#research-fact summary")).await?.click().await?;
+        sleep(Duration::from_millis(200)).await;
+        let p = client.execute(probe, vec![]).await?;
+        assert_eq!(p["body_visible"], true, "[{label}] a click on the title does not show the sentence: {p}");
+        assert!(p["body"].as_str().is_some_and(|b| b.contains("research software")), "[{label}] the sentence: {p}");
+
+        type_keys(&client, ESC).await?;
+        let p = client.execute(probe, vec![]).await?;
+        assert_eq!(p["open"], false, "[{label}] Escape did not close the centre: {p}");
+
+        bell().await?.click().await?;
+        sleep(Duration::from_millis(300)).await;
+        let p = client.execute(probe, vec![]).await?;
+        assert_eq!(p["open"], true, "[{label}] the bell did not re-open it: {p}");
+        assert_eq!(p["folded"], true, "[{label}] a re-opened centre kept a fact unfolded: {p}");
+        bell().await?.click().await?;
+        sleep(Duration::from_millis(300)).await;
+        let p = client.execute(probe, vec![]).await?;
+        assert_eq!(p["open"], false, "[{label}] a second press on the bell did not close it: {p}");
+        Ok::<(), Box<dyn std::error::Error>>(())
+    }
+    .await;
+    client.close().await.ok();
+    r
+}
+
+/// The User Guide's state as the page shows it: the top-bar button, the open Guide window's page and what is on it.
+async fn guide_probe(client: &Client) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
+    Ok(client
+        .execute(
+            r#"const btn = document.getElementById('guide-toggle');
+               const bell = document.getElementById('notice-bell');
+               const root = document.getElementById('dom-layer').shadowRoot;
+               const g = root.querySelector('[data-view="guide"]');
+               return {
+                   button: btn ? btn.textContent : null,
+                   // The centre's popover <div> sits between them in the markup; what a person sees is the next BUTTON.
+                   beside_bell: (() => { const bs = [...document.querySelectorAll('#status-bar > button')];
+                                         return bs.indexOf(btn) === bs.indexOf(bell) + 1 && bs.indexOf(bell) >= 0; })(),
+                   windows: [...root.querySelectorAll('section.window')].map(s => s.getAttribute('data-window-type')),
+                   page: g ? g.getAttribute('data-page') : null,
+                   ways: g ? [...g.querySelectorAll('[data-guide-way]')].map(e => e.getAttribute('data-guide-way')) : [],
+                   topics: g ? g.querySelectorAll('[data-guide-topic]').length : 0,
+                   does: g ? [...g.querySelectorAll('[data-guide-does]')].map(e => e.getAttribute('data-guide-does')) : [],
+                   codes: g ? [...g.querySelectorAll('code')].map(e => e.textContent) : [],
+                   text: g ? g.textContent : '',
+                   terms: g ? g.querySelectorAll('[data-guide-term]').length : 0,
+                   hits: g ? [...g.querySelectorAll('[data-guide-hit]')].map(e => e.getAttribute('data-guide-hit')) : [],
+               };"#,
+            vec![],
+        )
+        .await?)
+}
+
+/// Press the element `selector` inside the User Guide (in the shadow root).
+async fn guide_press(client: &Client, selector: &str) -> Result<bool, Box<dyn std::error::Error>> {
+    let v = client
+        .execute(
+            r#"const g = document.getElementById('dom-layer').shadowRoot.querySelector('[data-view="guide"]');
+               const e = g && g.querySelector(arguments[0]);
+               if (!e) return false;
+               e.click();
+               return true;"#,
+            vec![serde_json::json!(selector)],
+        )
+        .await?;
+    sleep(Duration::from_millis(400)).await;
+    Ok(v == serde_json::json!(true))
+}
+
+/// ⭐ **The User Guide (`MODEL-THE-TOOLSET-COMMANDS-FACES-AND-NOTICES` §5, `B-391`)**, from its top-bar button:
+///
+/// 1. **The button says *User Guide* and stands right after the bell** (ruled 12-17 (o)); a real click opens the
+///    Guide window on its home page, with the three ways in: Topics · Glossary · Search.
+/// 2. **Topics → Themes**: the topic's steps carry an *Open …* button and **show the command they run**
+///    (`open Theme Editor`), and a step that names a control says the control's own label (*Appearance*).
+/// 3. **A step runs its command** through the palette's road: pressing it opens a Theme Editor window, and pressing
+///    it again goes to that one rather than stacking a second (operator 12-18).
+/// 4. **A reload comes back to the page** (`D29`: the page lives in the tree, `windows/{id}/state`).
+/// 5. **The glossary** lists its words; the **top row** goes to Topics and Glossary, and typing `terminal` in its
+///    box from the glossary goes to the results, which find the hosting topic, keeping the box's text and cursor;
+///    Enter opens the first result, and Back from it returns to the results (operator 12-18).
+#[tokio::test(flavor = "current_thread")]
+async fn the_user_guide_opens_from_its_button_and_a_step_runs_its_command() -> Result<(), Box<dyn std::error::Error>> {
+    let label = "guide";
+    let (client, _server) = setup().await?;
+    let url = format!("http://localhost:{}/?log=trace", http_server_port());
+    let r = async {
+        client.goto(&url).await?;
+        wipe_all_storage(&client).await?;
+        client.goto(&url).await?;
+        wait_for_boot(&client, 30_000).await?;
+        close_all_windows(&client).await?;
+
+        // -- 1. The button, beside the bell; a real click opens the Guide ----
+        let p = guide_probe(&client).await?;
+        println!("  [{label}] on arrival: button={} beside_bell={}", p["button"], p["beside_bell"]);
+        assert_eq!(p["button"], "User Guide", "[{label}] the top bar's Guide button: {p}");
+        assert_eq!(p["beside_bell"], true, "[{label}] the Guide's button is not right after the bell: {p}");
+        client.find(fantoccini::Locator::Css("#guide-toggle")).await?.click().await?;
+        let mut p = guide_probe(&client).await?;
+        let mut tries = 0;
+        while p["page"].is_null() && tries < 30 {
+            sleep(Duration::from_millis(200)).await;
+            p = guide_probe(&client).await?;
+            tries += 1;
+        }
+        println!("  [{label}] opened: windows={} page={} ways={}", p["windows"], p["page"], p["ways"]);
+        assert!(p["windows"].as_array().is_some_and(|w| w.iter().any(|t| t == "User Guide")), "[{label}] no Guide window: {p}");
+        assert_eq!(p["page"], "", "[{label}] the Guide does not open on its home page: {p}");
+        assert_eq!(p["ways"], serde_json::json!(["topics", "glossary", "search"]), "[{label}] the three ways in: {p}");
+
+        // -- 2. Topics → Themes ------------------------------------------------
+        assert!(guide_press(&client, r#"[data-guide-way="topics"]"#).await?, "[{label}] no Topics card");
+        let p = guide_probe(&client).await?;
+        assert_eq!(p["page"], "topics", "[{label}] Topics did not open: {p}");
+        assert_eq!(p["topics"], 8, "[{label}] the topics page: {p}");
+        assert!(guide_press(&client, r#"[data-guide-topic="themes"]"#).await?, "[{label}] no Themes card");
+        let p = guide_probe(&client).await?;
+        println!("  [{label}] themes: does={} codes={}", p["does"], p["codes"]);
+        assert_eq!(p["page"], "topic/themes", "[{label}] the Themes topic did not open: {p}");
+        assert!(p["does"].as_array().is_some_and(|d| d.iter().any(|c| c == "open Theme Editor")), "[{label}] no step runs `open Theme Editor`: {p}");
+        assert!(p["codes"].as_array().is_some_and(|d| d.iter().any(|c| c == "open Theme Editor")), "[{label}] the command is not shown: {p}");
+        assert!(p["text"].as_str().is_some_and(|t| t.contains("Appearance")), "[{label}] the step does not name the control by its label: {p}");
+
+        // -- 3. A step runs its command -----------------------------------------
+        assert!(guide_press(&client, r#"[data-guide-does="open Theme Editor"]"#).await?, "[{label}] no step button");
+        let mut p = guide_probe(&client).await?;
+        let mut tries = 0;
+        while !p["windows"].as_array().is_some_and(|w| w.iter().any(|t| t == "Theme Editor")) && tries < 30 {
+            sleep(Duration::from_millis(200)).await;
+            p = guide_probe(&client).await?;
+            tries += 1;
+        }
+        println!("  [{label}] after the step: windows={}", p["windows"]);
+        assert!(p["windows"].as_array().is_some_and(|w| w.iter().any(|t| t == "Theme Editor")), "[{label}] the step opened no Theme Editor: {p}");
+        // ⭐ Pressed again, it GOES TO that window — never a second one (operator 12-18, *Open Settings*).
+        assert!(guide_press(&client, r#"[data-guide-does="open Theme Editor"]"#).await?, "[{label}] no step button, twice");
+        sleep(Duration::from_millis(600)).await;
+        let p = guide_probe(&client).await?;
+        let editors = p["windows"].as_array().map_or(0, |w| w.iter().filter(|t| *t == "Theme Editor").count());
+        println!("  [{label}] after the step again: windows={}", p["windows"]);
+        assert_eq!(editors, 1, "[{label}] a second press stacked another Theme Editor: {p}");
+
+        // -- 4. A reload comes back to the page ----------------------------------
+        sleep(Duration::from_millis(1500)).await; // let the page's record land
+        client.goto(&url).await?;
+        wait_for_boot(&client, 30_000).await?;
+        let mut p = guide_probe(&client).await?;
+        let mut tries = 0;
+        while p["page"] != "topic/themes" && tries < 40 {
+            sleep(Duration::from_millis(250)).await;
+            p = guide_probe(&client).await?;
+            tries += 1;
+        }
+        println!("  [{label}] after reload: page={}", p["page"]);
+        assert_eq!(p["page"], "topic/themes", "[{label}] the reload lost the Guide's page: {p}");
+
+        // -- 5. The glossary and search ------------------------------------------
+        assert!(guide_press(&client, r#"[data-field="guide-back"]"#).await?, "[{label}] no way back");
+        assert!(guide_press(&client, r#"[data-field="guide-back"]"#).await?, "[{label}] no way home");
+        assert!(guide_press(&client, r#"[data-guide-way="glossary"]"#).await?, "[{label}] no Glossary card");
+        let p = guide_probe(&client).await?;
+        assert_eq!(p["page"], "glossary", "[{label}] {p}");
+        assert_eq!(p["terms"], 12, "[{label}] the glossary's words: {p}");
+        // ⭐ The top row (operator 12-18): the two top levels beside *Back*, and the search box on the same row —
+        // typing in it from the glossary goes straight to the results.
+        assert!(guide_press(&client, r#"[data-guide-level="topics"]"#).await?, "[{label}] no Topics in the top row");
+        assert_eq!(guide_probe(&client).await?["page"], "topics", "[{label}] the top row's Topics did not go there");
+        assert!(guide_press(&client, r#"[data-guide-level="glossary"]"#).await?, "[{label}] no Glossary in the top row");
+        assert_eq!(guide_probe(&client).await?["page"], "glossary", "[{label}] the top row's Glossary did not go there");
+        client
+            .execute(
+                r#"const g = document.getElementById('dom-layer').shadowRoot.querySelector('[data-view="guide"]');
+                   const i = g.querySelector('[data-field="guide-row"] input[data-field="guide-search"]');
+                   i.focus();
+                   i.value = 'terminal';
+                   i.dispatchEvent(new Event('input', { bubbles: true }));"#,
+                vec![],
+            )
+            .await?;
+        sleep(Duration::from_millis(400)).await;
+        let p = guide_probe(&client).await?;
+        println!("  [{label}] search `terminal` from the glossary: page={} hits={}", p["page"], p["hits"]);
+        assert_eq!(p["page"], "search", "[{label}] typing in the top row did not go to the results: {p}");
+        assert!(p["hits"].as_array().is_some_and(|h| h.iter().any(|x| x == "topic/hosting")), "[{label}] search did not find the hosting topic: {p}");
+        let kept = client
+            .execute(
+                r#"const g = document.getElementById('dom-layer').shadowRoot.querySelector('[data-view="guide"]');
+                   const i = g.querySelector('input[data-field="guide-search"]');
+                   return !!i && i.value === 'terminal' && document.getElementById('dom-layer').shadowRoot.activeElement === i;"#,
+                vec![],
+            )
+            .await?;
+        assert_eq!(kept, serde_json::json!(true), "[{label}] the box lost its text or the cursor when the results came up");
+
+        // ⭐ Enter opens the first result, and Back returns to the results (operator 12-18: *"I can't hit enter on
+        // it … you have to go and retype to get it to repopulate"*).
+        client
+            .execute(
+                r#"const g = document.getElementById('dom-layer').shadowRoot.querySelector('[data-view="guide"]');
+                   const i = g.querySelector('input[data-field="guide-search"]');
+                   i.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));"#,
+                vec![],
+            )
+            .await?;
+        sleep(Duration::from_millis(400)).await;
+        let p = guide_probe(&client).await?;
+        println!("  [{label}] Enter on the results: page={}", p["page"]);
+        assert_eq!(p["page"], "topic/hosting", "[{label}] Enter did not open the first result: {p}");
+        assert!(guide_press(&client, r#"[data-field="guide-back"]"#).await?, "[{label}] no Back on the result");
+        let p = guide_probe(&client).await?;
+        println!("  [{label}] Back from the result: page={} hits={}", p["page"], p["hits"]);
+        assert_eq!(p["page"], "search", "[{label}] Back from a result did not return to the results: {p}");
+        assert!(p["hits"].as_array().is_some_and(|h| h.iter().any(|x| x == "topic/hosting")), "[{label}] the results were not still there: {p}");
+        Ok::<(), Box<dyn std::error::Error>>(())
+    }
+    .await;
+    client.close().await.ok();
+    r
 }
 
 /// ⭐ **The command palette (`MODEL-THE-TOOLSET-COMMANDS-FACES-AND-NOTICES` §4b, `B-390`), with real keys.**
@@ -32388,6 +32745,19 @@ async fn a_new_bundle_prompts_and_an_unchanged_one_stays_quiet(
             "RED — the prompt offers no way to take the update. Its whole purpose is the \
              reload; a notice with no action is a nag. Banner: {banner:?}"
         );
+        // An event in the centre (model §6, 12-17 (o)): unseen, so the bell counts it, and the top bar holds no banner.
+        let where_ = client
+            .execute(
+                "const e = document.getElementById('update-event'); \
+                 return { in_centre: !!(e && e.closest('#notice-centre')), \
+                          count: document.getElementById('notice-bell').getAttribute('data-count'), \
+                          banners: [...document.querySelectorAll('#app-layout > div[id$=\"-banner\"]')].map(b => b.id) };",
+                vec![],
+            )
+            .await?;
+        assert_eq!(where_["in_centre"], true, "the update is not an entry in the notification centre: {where_}");
+        assert_eq!(where_["count"], "1", "the bell does not count the unseen update: {where_}");
+        assert_eq!(where_["banners"], serde_json::json!([]), "the update put up a top banner: {where_}");
         println!("  update: a moved bundle raises the prompt, with a Reload ✓");
 
         // ── 3. It is the app's banner, not the shell's ──────────────────────
@@ -32422,7 +32792,7 @@ async fn update_banner_text(
 ) -> Result<Option<String>, Box<dyn std::error::Error>> {
     let v = client
         .execute(
-            "const b = document.getElementById('update-banner'); \
+            "const b = document.getElementById('update-event'); \
              return b ? b.textContent : null;",
             vec![],
         )
@@ -36480,7 +36850,7 @@ async fn a_real_wedge_stops_the_heartbeat_and_reports_itself(
                 return s.indexOf('frozen-frame watchdog') !== -1
                     && s.indexOf('stopped rendering') !== -1;
             }).length,
-            watchdog_banner: !!document.getElementById('watchdog-banner'),
+            watchdog_banner: !!document.getElementById('watchdog-event'),
             reports: w ? w.reports : -1,
             recovered: w ? w.recovered : -1,
             banner: !!bar,

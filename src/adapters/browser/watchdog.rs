@@ -294,58 +294,17 @@ fn on_freeze_detected(gap_ms: f64) {
     // threshold) is worse than the brief hitch it reports.
     let show_banner = STATE.with(|s| s.borrow().as_ref().map(|st| st.show_banner).unwrap_or(false));
     if show_banner {
-        show_reload_banner();
+        show_reload_event();
     }
 }
 
-/// A dismissible "hit a snag — Reload" banner. Reload boots clean (durable
-/// Worker tree intact). Inline-onclick handlers — no Rust `Closure` to leak
-/// (D12 / AP1), same pattern as `storage_durability`.
-fn show_reload_banner() {
-    let Some(doc) = web_sys::window().and_then(|w| w.document()) else {
-        return;
-    };
-    if doc.get_element_by_id("watchdog-banner").is_some() {
-        return; // never stack
-    }
-    let Ok(banner) = doc.create_element("div") else {
-        return;
-    };
-    banner.set_id("watchdog-banner");
-    let _ = banner.set_attribute(
-        "style",
-        "display:flex;align-items:center;gap:12px;padding:8px 14px;background:#3a1e2e;\
-         color:#eee;border-bottom:1px solid #9a4d7d;\
-         font:13px/1.4 system-ui,-apple-system,sans-serif;",
+/// *The app hit a snag — Reload* (opt-in, `?watchdog-banner=1`). ⭐ **An event in the notification centre,
+/// not a top banner** (toolset model §6.2, `B-392`): the stall has already recovered by the time this runs, so it
+/// is something that happened. Unseen until the centre opens; Reload + Dismiss, inline (no closure, D12 / AP1).
+fn show_reload_event() {
+    crate::adapters::browser::notice_centre::show_event(
+        "watchdog-event",
+        &crate::i18n::t("watchdog.snag", &[]),
+        Some((&crate::i18n::t("btn.reload", &[]), "location.reload()")),
     );
-    if let Ok(text) = doc.create_element("span") {
-        text.set_text_content(Some(&crate::i18n::t("watchdog.snag", &[])));
-        let _ = text.set_attribute("style", "flex:1;");
-        let _ = banner.append_child(&text);
-    }
-    if let Ok(btn) = doc.create_element("button") {
-        btn.set_text_content(Some(&crate::i18n::t("btn.reload", &[])));
-        let _ = btn.set_attribute(
-            "style",
-            "padding:3px 10px;cursor:pointer;background:transparent;color:#eee;\
-             border:1px solid currentColor;border-radius:4px;font-size:12px;",
-        );
-        let _ = btn.set_attribute("onclick", "location.reload()");
-        let _ = banner.append_child(&btn);
-    }
-    if let Ok(btn) = doc.create_element("button") {
-        btn.set_text_content(Some(&crate::i18n::t("btn.dismiss", &[])));
-        let _ = btn.set_attribute(
-            "style",
-            "padding:3px 10px;cursor:pointer;background:transparent;color:#eee;\
-             border:1px solid currentColor;border-radius:4px;font-size:12px;",
-        );
-        let _ = btn.set_attribute("onclick", "this.closest('#watchdog-banner').remove()");
-        let _ = banner.append_child(&btn);
-    }
-    if let Some(layout) = doc.get_element_by_id("app-layout") {
-        let _ = layout.insert_before(&banner, layout.first_child().as_ref());
-    } else if let Some(body) = doc.body() {
-        let _ = body.insert_before(&banner, body.first_child().as_ref());
-    }
 }

@@ -23,6 +23,7 @@ pub mod feed;
 pub mod event_log;
 #[cfg(target_arch = "wasm32")]
 pub mod games;
+pub mod guide;
 pub mod execute_console;
 pub mod file_transfer;
 pub mod keybinds;
@@ -56,6 +57,7 @@ pub mod builds;
 pub mod repos;
 pub mod theme;
 pub mod theme_editor;
+pub mod top_bar_prefs;
 pub mod util;
 pub mod view_state;
 pub mod wire_recorder;
@@ -522,6 +524,10 @@ impl DomRenderer {
         let keyboard_closures = crate::shell::windowing::window::new_closure_vec();
         // The same palette from the top bar's button: a phone has no Alt (model §4b).
         command_palette::wire_top_bar_button(&command_palette, &keyboard_closures);
+        // The notification centre's bell, first of the top bar's right-hand group (model §6).
+        command_palette::wire_bell();
+        // The User Guide's button, beside the bell (model §5, ruled 12-17 (o)).
+        command_palette::wire_guide_button(pending_actions.clone(), repaint.clone(), &keyboard_closures);
         if let Some(html) = util::document().document_element() {
             let (inbox, rp) = (pending_actions.clone(), repaint.clone());
             let palette = command_palette.clone();
@@ -551,7 +557,13 @@ impl DomRenderer {
                     use crate::shell::keyboard::Command;
                     inbox.push(match cmd {
                         // The palette is this renderer's own: it opens with no frame in between.
-                        Command::OpenPalette => return palette.toggle(),
+                        Command::OpenPalette => {
+                            // Off in Settings: the key does nothing (`top_bar_prefs`).
+                            if top_bar_prefs::palette_on() {
+                                palette.toggle();
+                            }
+                            return;
+                        }
                         Command::OpenApps => Action::OpenWindow { type_name: crate::shell::views::games::TYPE_NAME },
                         Command::NextWindow => Action::StepWindow { forward: true },
                         Command::PreviousWindow => Action::StepWindow { forward: false },

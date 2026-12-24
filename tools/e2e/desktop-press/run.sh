@@ -16,10 +16,16 @@
 #   bus; on the private one every run fails `crun: sd-bus call … Input/output error`.
 # - `CONTAINERS_STORAGE_CONF`: the WebView's `XDG_DATA_HOME` is moved, which would move podman's
 #   images too; this points podman back at the host's store, where the build image is.
+#   ⭐ `FRESH_STORE=1` points it at an EMPTY store under OUT instead: a machine that never ran `make image`
+#   and holds no image, so B must pull its probe's runner and build each step's image (`B-406`). ⚠ That
+#   store is OUT's, gigabytes once built: `podman --storage-opt …` cannot remove it, `rm -rf` after
+#   `podman unshare` can (`podman unshare rm -rf OUT/containers`).
+# - `SRC=<dir>`: what B versions as this repository (default: this checkout). A fresh `git clone` is what
+#   a person on another machine has.
 # - `TAURI_WEBVIEW_AUTOMATION=true` + `WebKitWebDriver` with `browserName: wry`: WebDriver into wry.
-# - TWO launches on a fresh OUT: a B serves builds only when its `config.toml` names a runner, and B makes
-#   its own peer folder (one written ahead of it is left alone, and B takes `system-backend-2`). The
-#   first launch (`boot`) lets it; the runner is added to the folder B made, and B reads it at start.
+# - ONE launch: B serves builds with nothing configured (`B-406`), and probes on the build's own image.
+#   `WORKLOAD_RUNNER=<repo>@sha256:<digest>` restores the old path — a first launch (`boot`) so B makes
+#   its own folder (one written ahead of it is left alone), then the probe image added to its config.
 set -eu
 PHASE=$1
 BIN=$(readlink -f "$2")
@@ -29,15 +35,27 @@ HERE=$(cd "$(dirname "$0")" && pwd)
 REPO=$(cd "$HERE/../../.." && pwd)
 PIN=$(cat "$REPO/tools/core-rust.pin")
 CORE=${CORE_DIR:-$HOME/.cache/entity-browser-core-pin/$PIN}
-RUNNER=${WORKLOAD_RUNNER:-docker.io/library/alpine@sha256:5291449c3df73caf6ed85e649dec1b9e818b39a5d8c871e97afc13e9cd5e8fa8}
+RUNNER=${WORKLOAD_RUNNER:-}
+# The `save` repository's image, pulled by its digest when podman does not hold it (`[image] pull`).
+SAVE_IMAGE=docker.io/library/alpine@sha256:5291449c3df73caf6ed85e649dec1b9e818b39a5d8c871e97afc13e9cd5e8fa8
 WD_PORT=${WD_PORT:-4490}
 APP_PORT=${APP_PORT:-8590}
 PEER_PORT=${PEER_PORT:-4590}
 SOCK=wayland-desktop-press-$$
 
 [ -d "$CORE" ] || { echo "desktop-press: no core-rust export at $CORE (run any make verb once)"; exit 2; }
+# ⛔ A port already listening is another press's: its WebKitWebDriver outlives its desktop (bounded, not ended),
+# and the wait below for "the port listens" passed at once and drove THAT desktop, its data and its runs
+# (12-18 (a): a second press measured the first one's build). Refused, naming the knob.
+for p in "$WD_PORT" "$APP_PORT" "$PEER_PORT"; do
+  if ss -ltn | grep -q "[:.]$p "; then
+    echo "desktop-press: port $p is already listening (another press, bounded by its own timeout); pick free ones: WD_PORT= APP_PORT= PEER_PORT="
+    exit 2
+  fi
+done
 mkdir -p "$OUT/repos" "$OUT/entity" "$OUT/xdg-data" "$OUT/xdg-cache" "$OUT/shim" "$OUT/logs"
-ln -sfn "$REPO" "$OUT/repos/entity-browser-rust"
+SRC=$(cd "${SRC:-$REPO}" && pwd)
+ln -sfn "$SRC" "$OUT/repos/entity-browser-rust"
 # `save` (12-17 (e)): a repository whose build takes seconds on the runner image B already holds, making one
 # text file and one program, so the Builds window's Show and Save can be pressed on each.
 if [ "$PHASE" = save ]; then
@@ -47,7 +65,10 @@ if [ "$PHASE" = save ]; then
 command = ["sh", "-c", "echo hello from the save press > /out/hello.txt && cp /bin/busybox /out/prog && chmod 0755 /out/prog"]
 
 [environment.container]
-oci = "${RUNNER#*@}"
+oci = "${SAVE_IMAGE#*@}"
+
+[image]
+pull = "${SAVE_IMAGE%@*}"
 
 [mounts.src]
 dir = "in"
@@ -59,11 +80,18 @@ at = "/out"
 EOF
 fi
 ln -sfn "$CORE" "$OUT/repos/entity-core-rust"
+if [ "${FRESH_STORE:-}" = 1 ]; then
+  mkdir -p "$OUT/containers/storage" "$OUT/containers/run"
+  graph="$OUT/containers/storage" run="$OUT/containers/run"
+  echo "desktop-press: FRESH_STORE — podman starts empty at $graph"
+else
+  graph=$(podman info --format '{{.Store.GraphRoot}}') run=$(podman info --format '{{.Store.RunRoot}}')
+fi
 cat > "$OUT/storage.conf" <<EOF
 [storage]
 driver = "overlay"
-graphroot = "$(podman info --format '{{.Store.GraphRoot}}')"
-runroot = "$(podman info --format '{{.Store.RunRoot}}')"
+graphroot = "$graph"
+runroot = "$run"
 EOF
 cat > "$OUT/shim/podman" <<EOF
 #!/bin/sh
@@ -87,15 +115,17 @@ timeout "$BOUND" dbus-run-session -- env -u DISPLAY \
 for _ in $(seq 1 50); do ss -ltn | grep -q "127.0.0.1:$WD_PORT " && break; sleep 0.2; done
 
 drive() { OUT="$OUT" WD_PORT="$WD_PORT" APP_PORT="$APP_PORT" PEER_PORT="$PEER_PORT" GRID="${GRID:-}" timeout "$BOUND" python3 "$HERE/drive.py" "$1" "$OUT/app.sh"; }
-# The folder B made for itself: the one the desktop manages.
-b_config() { grep -l '^managed_by = "tauri"' "$OUT"/entity/peers/*/config.toml 2>/dev/null | head -1; }
-if [ -z "$(b_config)" ]; then
-  echo "desktop-press: first launch, so B makes its folder"
-  drive boot
-  sleep 3
+if [ -n "$RUNNER" ]; then
+  # The folder B made for itself: the one the desktop manages.
+  b_config() { grep -l '^managed_by = "tauri"' "$OUT"/entity/peers/*/config.toml 2>/dev/null | head -1; }
+  if [ -z "$(b_config)" ]; then
+    echo "desktop-press: first launch, so B makes its folder"
+    drive boot
+    sleep 3
+  fi
+  cfg=$(b_config)
+  [ -n "$cfg" ] || { echo "desktop-press: B made no peer folder under $OUT/entity/peers"; exit 2; }
+  grep -q '^workload_runner' "$cfg" || echo "workload_runner = \"$RUNNER\"" >> "$cfg"
 fi
-cfg=$(b_config)
-[ -n "$cfg" ] || { echo "desktop-press: B made no peer folder under $OUT/entity/peers"; exit 2; }
-grep -q '^workload_runner' "$cfg" || echo "workload_runner = \"$RUNNER\"" >> "$cfg"
-echo "desktop-press: $PHASE — B ($cfg) builds on $RUNNER; its log is $OUT/logs/desktop.log, screenshots $OUT/shots/"
+echo "desktop-press: $PHASE — B builds on rootless podman${RUNNER:+, probe image $RUNNER}; its log is $OUT/logs/desktop.log, screenshots $OUT/shots/"
 drive "$PHASE"

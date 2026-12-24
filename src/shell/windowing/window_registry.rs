@@ -82,6 +82,7 @@ pub fn standard_window_types() -> Vec<WindowType> {
         crate::shell::views::terminal::TerminalWindow::window_type(),
         crate::shell::views::repos::ReposWindow::window_type(),
         crate::shell::views::builds::BuildsWindow::window_type(),
+        crate::shell::views::guide::GuideWindow::window_type(),
     ]
 }
 
@@ -145,6 +146,9 @@ pub fn window_groups() -> Vec<(WindowCategory, Vec<&'static str>)> {
             // Fifteen windows sat here until 12-13 and the operator called the
             // result *"out of control"*; the rest are under Advanced.
             vec![
+                // ⭐ The User Guide (`B-391`): its own button on the top bar is the way in; listed here too, so the
+                // menu holds every window a person can open.
+                "User Guide", // i18n-ignore — identity key
                 "System Overview",
                 // ⭐ A shell on the native peer (`B-375`), beside the window that turns it on.
                 "Terminal",
@@ -247,7 +251,8 @@ mod tests {
         // 30 → 31: Terminal — a shell on a native peer over `host/process` (`B-375`).
         // 31 → 32: Repositories — any peer's repositories, read live (`B-374`).
         // 32 → 33: Builds — what a host built and ran, every run with its settings (`B-381`).
-        assert_eq!(meta.len(), 33, "the standard roster is 33 windows");
+        // 33 → 34: User Guide — topics, the glossary and search (`B-391`, toolset model §5).
+        assert_eq!(meta.len(), 34, "the standard roster is 34 windows");
         // **System-scoped, and it was already so while it sat in the Apps &
         // Content menu.** A registry pin is deployment infrastructure read from
         // the durable `SessionConfig`, not a property of whichever peer a window

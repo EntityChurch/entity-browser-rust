@@ -467,7 +467,7 @@ impl EntityApp {
                         self.writers.event_log
                             .log(crate::i18n::t("peercreate.log", &[("reason", &reason)]));
                         #[cfg(target_arch = "wasm32")]
-                        crate::adapters::storage::storage_durability::show_action_refused_banner(&reason);
+                        crate::adapters::storage::storage_durability::show_action_refused(&reason);
                     } else {
                         match mode {
                             crate::base::peer_mode::PeerMode::Frontend => {

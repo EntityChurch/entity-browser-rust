@@ -263,6 +263,8 @@ one too.
 shares no code with the app: a binary inside the app's package would compile the app's library too. It
 declares the Worker peer's extension set in its manifest, and links with the app's memory limits
 (`build-support/wasm_memory.rs`). `src-tauri/` is the desktop shell, a separate Cargo project.
+`node/` is the native peer with no window (`entity-browser-node`): a binary over `backend/` that supplies the
+process, the runtime and the signals, and embeds `dist/` at build time. It links no graphics library.
 
 Code names an item through its part — `crate::adapters::entity::peers::Peers` — so a `use` line says
 which way its edge goes. Two names are also re-exported at the crate root because they are vocabulary:

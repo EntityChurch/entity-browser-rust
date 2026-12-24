@@ -1,14 +1,15 @@
-//! **Builds on B are served when its `config.toml` names a runner, and the manager may start one**
-//! (arch `-15-q` BR-15q-1): `host/workload` is installed, the manager's grant admits its `apply`
+//! **Builds on B are served with nothing configured, and the manager may start one** (arch `-15-q`
+//! BR-15q-1; `B-406`): `host/workload` is installed, the manager's grant admits its `apply`
 //! over a real connection under enforcement (the refusal that comes back is the supervisor's, never
 //! a capability denial), a stranger is denied, and a repository version B holds as a bundle is one
 //! the manager may read as an input (§4.2 row 1).
 //!
-//! The whole product road: `Backend::load` → a runner named in the peer's `config.toml` →
+//! The whole product road: `Backend::load` → a peer folder whose `config.toml` names no runner →
 //! `start_backend_peer` with the manager named → a WebSocket connection.
 //!
 //! ⛔ **Falsify** by dropping `crate::builds::grant_entries` from the manager grant (`Bridges`): the
-//! manager's apply is then `403 capability_denied`, as the stranger's is.
+//! manager's apply is then `403 capability_denied`, as the stranger's is. Serve builds only when a
+//! runner is named (the old opt-in) ⇒ the manager's apply finds no handler, RED.
 //!
 //! Its own test binary because it sets process-wide environment.
 
@@ -22,10 +23,6 @@ use entity_sdk::{PeerContext, PeerContextBuilder};
 use entity_sdk_dispatch::dispatch_handle::DispatchHandle;
 use entity_sdk_dispatch::remote_read::{remote_execute, resource_opts};
 use entity_sdk_repos::records::{BranchName, Repo, RepoId};
-
-/// A reference in the form the driver takes, to an image no host holds: the probe cannot pass, so
-/// every apply that reaches the supervisor is refused there, which is what the row needs to see.
-const RUNNER: &str = "localhost/entity-browser-test-runner@sha256:0000000000000000000000000000000000000000000000000000000000000000";
 
 fn field(resp: &impl serde::Serialize, key: &str) -> String {
     serde_json::to_value(resp).expect("serializes")[key].as_str().expect(key).to_owned()
@@ -72,7 +69,7 @@ async fn apply(d: &DispatchHandle, b: &str, name: &str) -> (u32, String) {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_runner_named_in_config_is_served_and_the_manager_alone_may_apply() {
+async fn builds_are_served_with_nothing_configured_and_the_manager_alone_may_apply() {
     let tmp = tempfile::tempdir().expect("tempdir");
     std::env::set_var("ENTITY_DATA_DIR", tmp.path().join("peers"));
     std::env::set_var("HOME", tmp.path());
@@ -86,7 +83,7 @@ async fn a_runner_named_in_config_is_served_and_the_manager_alone_may_apply() {
     let stranger = caller(94);
     let backend = Backend::load();
     let b = field(&backend.create_backend_peer(Some("builds".into())).expect("create"), "peer_id");
-    // The person names a runner in B's own folder.
+    // Nothing is configured: B's own folder names no runner.
     // `{data root}/peers/{name}/` (`entity_sdk::peer_folders`), the data root being `ENTITY_DATA_DIR`.
     let folder = std::fs::read_dir(tmp.path().join("peers").join("peers"))
         .expect("the data root")
@@ -94,10 +91,8 @@ async fn a_runner_named_in_config_is_served_and_the_manager_alone_may_apply() {
         .map(|e| e.path())
         .find(|p| p.join(entity_sdk::peer_folders::CONFIG).is_file())
         .expect("B's folder");
-    entity_sdk::peer_folders::update_config(&folder, |t| {
-        t.insert("workload_runner".into(), entity_sdk::peer_folders::Value::String(RUNNER.into()));
-    })
-    .expect("config written");
+    let config = std::fs::read_to_string(folder.join(entity_sdk::peer_folders::CONFIG)).unwrap();
+    assert!(!config.contains("workload_runner"), "{config}");
 
     let started = backend.start_backend_peer(b.clone(), manager.peer_id().to_string()).await.expect("start");
     let on_b = backend.peer_context_for_test(&b).expect("B runs");
@@ -126,7 +121,7 @@ async fn a_runner_named_in_config_is_served_and_the_manager_alone_may_apply() {
     let (m, s) = (DispatchHandle::Direct(manager.clone()), DispatchHandle::Direct(stranger.clone()));
 
     // The manager's apply reaches the supervisor: refused there, because nothing names that
-    // description, never for want of a grant.
+    // description (so there is no image to probe on), never for want of a grant.
     let (status, code) = apply(&m, &b, "first").await;
     assert_ne!(code, "capability_denied", "the manager is granted apply ({status} {code})");
     assert!((400..500).contains(&status) && status != 403, "the supervisor's refusal: {status} {code}");

@@ -1,0 +1,23 @@
+# B with no window, as a user service (`B-398`). Install:
+#   install -Dm755 entity-browser-node_<v>_linux_x64 ~/.local/bin/entity-browser-node
+#   install -Dm644 entity-browser-node.service ~/.config/systemd/user/entity-browser-node.service
+#   systemctl --user daemon-reload && systemctl --user enable --now entity-browser-node
+#   journalctl --user -u entity-browser-node -f      # where the app server's address is printed
+# To run it with no login session open: `loginctl enable-linger`.
+# ⛔ Do not run it beside the desktop app: both are B, on the same ports, and the second refuses to start.
+[Unit]
+Description=Entity Browser native peer (B), no window
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+ExecStart=%h/.local/bin/entity-browser-node
+# SIGTERM is a clean stop (the port mapping is closed, exit 0).
+KillSignal=SIGTERM
+TimeoutStopSec=15
+# A crash restarts; a refusal to run (exit 1: a port taken, no app built in) would only refuse again.
+Restart=on-failure
+RestartPreventExitStatus=1
+
+[Install]
+WantedBy=default.target

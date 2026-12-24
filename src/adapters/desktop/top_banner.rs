@@ -4,10 +4,11 @@
 //! `B-223`).
 //!
 //! Present while the fact holds, **gone when it does not**, and replaced in
-//! place by id. ⛔ Not `storage_durability::inject_banner_with_id`: that one is
-//! idempotent in the add direction only and carries a *dismiss*. Neither fits a
-//! live fact — a dismissed banner would hide a fact that still holds, and one
-//! that could not be removed would go on claiming it after it stopped.
+//! place by id — and **listed in the notification centre for exactly as long**
+//! (toolset model §6.4: the banner escalates what the centre holds). ⛔ Not `storage_durability::inject_banner_with_id`: that one is
+//! idempotent in the add direction only — a boot-time fact that cannot stop
+//! holding, or an event with a *dismiss* (`base::notices::dismissible`). A live
+//! fact that comes and goes needs removing when it stops, which is this file.
 //!
 //! ⚠ **No dismiss, and a way to ACT instead**: the button is what the fact asks
 //! of a person. Its closure is returned, OWNED by the caller — the banner lives
@@ -24,6 +25,8 @@ pub struct TopBanner<'a> {
     pub field: &'a str,
     /// Extra `data-*` attributes a gate reads (`("data-pending", "2")`).
     pub data: &'a [(&'a str, String)],
+    /// Its one-line title in the notification centre, which lists it too (`notice_centre::show_blocking`).
+    pub title: &'a str,
     pub text: &'a str,
     pub button_label: &'a str,
     /// `data-field` on the button.
@@ -36,6 +39,7 @@ pub fn remove(id: &str) {
     if let Some(existing) = web_sys::window().and_then(|w| w.document()).and_then(|d| d.get_element_by_id(id)) {
         existing.remove();
     }
+    crate::adapters::browser::notice_centre::remove_blocking(id);
 }
 
 /// Draw `banner`, replacing any banner with its id, at the top of the layout.
@@ -43,9 +47,13 @@ pub fn remove(id: &str) {
 #[cfg(target_arch = "wasm32")]
 pub fn show(banner: &TopBanner<'_>, on_click: std::rc::Rc<dyn Fn()>) -> Option<wasm_bindgen::closure::Closure<dyn FnMut()>> {
     remove(banner.id);
+    crate::adapters::browser::notice_centre::show_blocking(banner.id, banner.title, banner.text);
     let doc = web_sys::window().and_then(|w| w.document())?;
     let el = doc.create_element("div").ok()?;
     el.set_id(banner.id);
+    // A bar across the top: Settings → Appearance can hide every one (`shell::dom::top_bar_prefs`); the centre
+    // still lists it.
+    let _ = el.set_attribute("data-top-bar", "");
     let _ = el.set_attribute("data-field", banner.field);
     for (k, v) in banner.data {
         let _ = el.set_attribute(k, v);

@@ -155,6 +155,7 @@ impl BackendSilence {
                     id: BANNER_ID,
                     field: "backend-silent-banner",
                     data: &[("data-since", at.to_string())],
+                    title: &crate::i18n::t("notice.backend_silent_label", &[]),
                     text: &crate::i18n::t("backendsilent.since", &[("time", &when(at))]),
                     button_label: &crate::i18n::t("backendsilent.retry", &[]),
                     button_field: "backend-silent-retry",

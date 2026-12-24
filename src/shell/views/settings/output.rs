@@ -29,6 +29,10 @@ pub struct SettingsOutput {
     pub auto_connect: bool,
     /// Whether single-instance ("immutable") windows are enabled.
     pub singleton_windows: bool,
+    /// Whether the warning bars across the top show (`SettingsState::top_banners`).
+    pub top_banners: bool,
+    /// Whether the command palette's key and button are offered (`SettingsState::command_palette`).
+    pub command_palette: bool,
     /// Whether boot re-opens the previous session's windows. Read only on the
     /// boot path, so its control carries a hint saying the change applies next
     /// time — a toggle with no visible effect otherwise reads as one that did

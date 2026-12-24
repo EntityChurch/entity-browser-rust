@@ -22,6 +22,9 @@ pub mod event_log_cache;
 #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))] // its listener and panel are wasm-only (`dom`); native builds it for `step` and the tests
 pub mod command_palette;
 pub mod keyboard;
+// The User Guide's pages as data (toolset model §5). Its icons and DOM are wasm-only (`dom`); native builds it for the tests.
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+pub mod guide;
 pub mod monitor;
 pub mod windowing;
 pub mod session_config;

@@ -501,9 +501,7 @@ impl ReposWindow {
                 let building = match done {
                     Ok(s) => Building::OnHost(Box::new(s)),
                     Err(e) if no_build_file(&e) => Building::NoBuildFile,
-                    // 403: the host checked this device's grant and it lacks what the build needs; 404:
-                    // the host serves no builds (no runner named, so no `app/builds`).
-                    Err(e) if matches!(e.status(), Some(403 | 404)) => Building::Refused,
+                    Err(e) if serves_no_builds(&e) => Building::Refused,
                     Err(e) => Building::Failed(e.to_string()),
                 };
                 let walking = walking_at(&building, &r.whose);
@@ -514,6 +512,8 @@ impl ReposWindow {
                     }
                 });
                 if let Some(at) = walking {
+                    // An open Builds window follows the same record (`B-406`).
+                    crate::shell::views::builds::started(&r.whose, &at);
                     follow_build(r, id, version, at);
                 }
             },
@@ -643,10 +643,23 @@ fn walking_at(b: &Building, host: &str) -> Option<String> {
     }
 }
 
-/// The host refused because the version holds no build file (`404`, naming it).
+/// The host refused because the version holds no build file: `404` with exactly that error's words.
+/// ⛔ Not *mentions the build file*: a missing input's words name it too (`.entity/build.toml: input
+/// …`), and that build has a file — its input is what is missing (12-17 (p)).
 fn no_build_file(e: &entity_sdk_dispatch::op_error::OpError) -> bool {
     matches!(e, entity_sdk_dispatch::op_error::OpError::Answered { status: 404, message: Some(m), .. }
-        if m.contains(entity_sdk_repos::build::BUILD_FILE))
+        if *m == entity_sdk_repos::build::BuildError::NoBuildFile.to_string())
+}
+
+/// The host does not build for this device: `403` (its grant lacks what the build needs) or a `404`
+/// that is not `app/builds`' own (no runner named, so no handler). ⛔ `app/builds` answers its own
+/// `404 not_found` naming what is missing (a repository, an input); that is said as it is.
+fn serves_no_builds(e: &entity_sdk_dispatch::op_error::OpError) -> bool {
+    match e.status() {
+        Some(403) => true,
+        Some(404) => e.code() != Some("not_found"),
+        _ => false,
+    }
 }
 
 /// ⭐ **Follow a build its host walks**: read its record again every [`BUILD_EVERY_MS`] while the same
@@ -1168,6 +1181,24 @@ mod tests {
         assert!(unserved_live(Some(old), None) && !unserved_live(None, None));
         // Unchanged since: the older version's blob is the head's, so it is served.
         assert!(!unserved_live(Some(old), Some(old)));
+    }
+
+    /// 12-17 (p): a missing input named the build file in its words, and was said as *no build file*;
+    /// a missing repository was said as *does not build for this device*.
+    #[test]
+    fn a_build_refusal_is_said_as_what_it_is() {
+        use entity_sdk_dispatch::op_error::OpError;
+        use entity_sdk_repos::build::BuildError;
+        let answered = |status, code: &str, m: String| OpError::Answered { status, code: Some(code.into()), message: Some(m) };
+        let none = answered(404, "not_found", BuildError::NoBuildFile.to_string());
+        let input = answered(404, "not_found", BuildError::Input("core".into(), "no repository `core` here".into()).to_string());
+        let repo = answered(404, "not_found", "there is no repository `demo` here".into());
+        let no_handler = answered(404, "handler_not_found", "app/builds".into());
+        let grant = answered(403, "capability_denied", "you may not run builds here (step `app`)".into());
+        assert!(no_build_file(&none) && !serves_no_builds(&none));
+        assert!(!no_build_file(&input) && !serves_no_builds(&input), "{input}");
+        assert!(!no_build_file(&repo) && !serves_no_builds(&repo));
+        assert!(serves_no_builds(&no_handler) && serves_no_builds(&grant));
     }
 
     #[test]
