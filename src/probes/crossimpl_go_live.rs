@@ -496,8 +496,8 @@ impl BinSource for LiveOrigin {
             // value, which is the seam this arc keeps meeting.
             Ok((200, body)) => Ok(body),
             Ok((s, _)) if s == 404 || s == 410 => Err(PollError::NotFound(s)),
-            Ok((s, _)) => Err(PollError::Decode(format!("HTTP {s}"))),
-            Err(e) => Err(PollError::Decode(e)),
+            Ok((s, _)) => Err(PollError::Faulted(s)),
+            Err(e) => Err(PollError::Unheard(e)),
         };
         Box::pin(std::future::ready(r))
     }

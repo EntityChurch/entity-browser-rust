@@ -135,7 +135,7 @@ impl AssetHost {
                     wasm_bindgen_futures::spawn_local(async move {
                         let held_index = held_asset_index(&host, &bundle, &index_path).await;
                         let src = crate::domain::content_site::http_poll::FetchBinSource;
-                        let outcome = foreign_cache::ensure_current(&src, &host.writer, held, &origin, &what).await;
+                        let outcome = foreign_cache::ensure_current(&src, &host.writer, held, &origin, &what, entity_sdk::exchange::Trigger::Need).await;
                         let (state, how) = match outcome {
                             Currency::Fetched(ent) => match AssetIndex::from_entity(&ent) {
                                 Ok(i) => (BundleState::Ready(Rc::new(i)), "fetched"),
@@ -155,10 +155,28 @@ impl AssetHost {
                             // Not reachable for an asset index (`ForeignArtifact::signed_key`
                             // is `None` for it); if it ever is, the root said not bound.
                             Currency::Unbound => (BundleState::Failed(Refusal::NotFound), "unbound"),
-                            Currency::Unavailable(e) => match held_index {
+                            // A timer's answer; an app opening asks on need, so never here.
+                            Currency::NotLooked => match held_index {
+                                Some(i) => (BundleState::Ready(i), "not-looked-held-copy"),
+                                None => (BundleState::Failed(Refusal::Unavailable("not looked".into())), "not-looked"),
+                            },
+                            // The held copy stands whatever the source's outcome.
+                            // Without one: what the source chose (absent, or a
+                            // pointer whose body it withholds, DX §20-1) is
+                            // *withheld*; bytes that came and did not decode are
+                            // *unreadable*; the rest is *unreachable*.
+                            Currency::Unavailable(o) => match held_index {
                                 Some(i) => (BundleState::Ready(i), "origin-silent-held-copy"),
-                                None if e.is_terminal() => (BundleState::Failed(Refusal::NotFound), "withheld"),
-                                None => (BundleState::Failed(Refusal::Unavailable(e.to_string())), "unreachable"),
+                                None if o.is_terminal() => (BundleState::Failed(Refusal::NotFound), "withheld"),
+                                None => {
+                                    let words = crate::domain::content_site::foreign_cache::outcome_words(&o);
+                                    match o {
+                                        entity_sdk::exchange::AttemptOutcome::Unreadable(_) => {
+                                            (BundleState::Failed(Refusal::Unreadable(words)), "unreadable")
+                                        }
+                                        _ => (BundleState::Failed(Refusal::Unavailable(words)), "unreachable"),
+                                    }
+                                }
                             },
                         };
                         report_settled(&host.source, &bundle, how, &state);

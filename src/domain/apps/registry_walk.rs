@@ -411,13 +411,16 @@ pub async fn run_pass(src: &dyn crate::domain::content_site::http_poll::BinSourc
                                 // that has not moved costs one small request.
                                 let art = ForeignArtifact::ApplicationCatalog { peer: target.peer_id.clone() };
                                 let h = held.get(&target.peer_id).copied().unwrap_or_else(HeldHash::none);
-                                match ensure_current(src, &writer, h, origin, &art).await {
+                                match ensure_current(src, &writer, h, origin, &art, entity_sdk::exchange::Trigger::Need).await {
                                     Currency::Fetched(_) | Currency::Unchanged => Carries::Apps,
-                                    Currency::Unavailable(e) => Carries::Unknown(format!("catalog: {e:?}")),
+                                    // Whatever the source's outcome, the held copy stands (`B-326`).
+                                    Currency::Unavailable(o) => Carries::Unknown(format!("catalog: {}", crate::domain::content_site::foreign_cache::outcome_words(&o))),
                                     Currency::NotKept(e) => Carries::Unknown(format!("catalog not kept: {e}")),
                                     // The probe said yes and the root, asked a moment
                                     // later, says not bound: the publisher dropped it.
                                     Currency::Unbound => Carries::NoApps,
+                                    // A timer's answer; this pass runs on need.
+                                    Currency::NotLooked => Carries::Unknown("catalog: not looked".into()),
                                 }
                             }
                             Publishes::No => Carries::NoApps,

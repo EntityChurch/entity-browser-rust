@@ -79,7 +79,7 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 # ⛔ Every tree product code lives in, not `src/` alone: S3 and S4.1 (`DESIGN-2026-11-27-j`) moved
 # the folder loop into `files-host/`, and a scan of `src/` went blind to it — the `folder_sync kept`
 # row read as retired because its code had left the scan, not because the debt was paid.
-SCANNED = ["src", "files-host/src", "convention/src", "files-handler/src", "backend/src", "dispatch/src"]
+SCANNED = ["src", "files-host/src", "exchange-host/src", "convention/src", "files-handler/src", "backend/src", "dispatch/src"]
 BASELINE = ROOT / "tools" / "fidelity-lint-baseline.txt"
 
 # `.rewrite(` is `Peers::rewrite` (`B-178`), the bound write over a read: its

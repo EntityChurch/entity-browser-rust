@@ -486,6 +486,18 @@ pub fn share_policy_ledger_path(app_id: &str, peer_id: &str, policy_key: &str) -
     format!("{}{}", share_policy_ledger_prefix(app_id, peer_id), policy_key)
 }
 
+/// Every conversation this peer keeps current (`B-333`, DX §20-6): one record
+/// per conversation and other member, `{conversation_id}/{other}`, of type
+/// [`crate::chat::CONVERSATION_KEEP_TYPE`]. Host-local, like the folder members.
+pub fn conversation_keeps_prefix(app_id: &str, peer_id: &str) -> String {
+    format!("/{}/app/{}/conversation-keeps/", peer_id, app_id)
+}
+
+/// One keep: this peer keeps `other`'s side of `conversation_id` current.
+pub fn conversation_keep_path(app_id: &str, peer_id: &str, conversation_id: &str, other: &str) -> String {
+    format!("{}{}/{}", conversation_keeps_prefix(app_id, peer_id), conversation_id, other)
+}
+
 /// The peers this peer pulls each of its folders from (`DESIGN-2026-11-27-s` §3): one
 /// record per `(folder, remote)` at `{prefix}{folder_id}/{remote_peer_id}`. ⭐ **Both
 /// prefixes are `files/{folder_id}/`**, the local one here and the same id at the remote
@@ -735,9 +747,27 @@ pub fn conversation_messages_prefix(author: &str, conversation_id: &str) -> Stri
     format!("/{}/app/chat/{}/messages/", author, conversation_id)
 }
 
+/// The conversation id [`conversation_messages_prefix`] built `prefix` from, for
+/// `author`; `None` for any other path. Its one inverse, so a reader of a
+/// conversation share never re-spells the layout (`B-323`).
+pub fn conversation_of_messages_prefix<'a>(author: &str, prefix: &'a str) -> Option<&'a str> {
+    let id = prefix.strip_prefix('/')?.strip_prefix(author)?.strip_prefix("/app/chat/")?.strip_suffix("/messages/")?;
+    (!id.is_empty() && !id.contains('/')).then_some(id)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_conversation_prefix_reads_back_to_its_id_and_nothing_else_does() {
+        let p = conversation_messages_prefix("PA", "c0ffee");
+        assert_eq!(conversation_of_messages_prefix("PA", &p), Some("c0ffee"));
+        assert_eq!(conversation_of_messages_prefix("PB", &p), None, "another author's prefix");
+        assert_eq!(conversation_of_messages_prefix("PA", "/PA/app/chat/c0ffee/"), None);
+        assert_eq!(conversation_of_messages_prefix("PA", "/PA/app/chat/a/b/messages/"), None);
+        assert_eq!(conversation_of_messages_prefix("PA", "/PA/app/chat//messages/"), None);
+    }
 
     #[test]
     fn workspace_path_builds_correctly() {

@@ -1403,6 +1403,7 @@ impl EntityApp {
                         &system_pid,
                         warm_targets,
                     ),
+                    entity_sdk::exchange::Trigger::Startup,
                 );
             }
             // Make the origin writers reach every reader. Both production
@@ -1422,6 +1423,26 @@ impl EntityApp {
             // Runs after the adopt loop, so the source is final before it is
             // copied. See `origins::mirror_to_all_local_peers` for the bound.
             crate::domain::content_site::origins::mirror_to_all_local_peers(&self.peer_manager).await;
+            // `B-333` (DX §20-6): once per local peer, every conversation our share
+            // kept gets its own keep, so taking a share back no longer stops
+            // reading. Spawned, and read awaited inside: nothing here waits on it,
+            // and a cold store cannot pass for *no conversations*.
+            for pid in self.peer_manager.peer_ids() {
+                let Some(writer) = self.peer_manager.writer_handle_for(&pid) else { continue };
+                crate::adapters::entity::writer_handle::fence::spawn_tracked(async move {
+                    match crate::domain::kept::seed_conversation_keeps(writer, pid.clone()).await {
+                        crate::domain::kept::Seeded::Already => true,
+                        crate::domain::kept::Seeded::Done(n) => {
+                            tracing::info!(peer = %pid, keeps = n, "conversation keeps seeded from the shares that kept them (B-333)");
+                            true
+                        }
+                        crate::domain::kept::Seeded::NotYet(why) => {
+                            tracing::warn!(peer = %pid, why = %why, "conversation keeps not seeded yet; the next start-up tries again (B-333)");
+                            false
+                        }
+                    }
+                });
+            }
             // (1.4) Provision the home site — thin-lens, not eager warehouse
             // (boot-closure reframe). The bundled demo is seeded
             // ONLY when `home_site` is the LOCAL demo (empty/system peer +

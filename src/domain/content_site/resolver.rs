@@ -1670,6 +1670,7 @@ mod tests {
             held,
             origin,
             &what,
+            entity_sdk::exchange::Trigger::Need,
         ));
         assert!(
             matches!(verdict, Currency::Unchanged),

@@ -46,7 +46,7 @@ use entity_entity::Entity;
 
 use crate::domain::content_site::http_poll::{poll_error_for_io, BinSource, Freshness, PollError};
 use crate::domain::content_site::publish_layout::PublishLayout;
-use crate::domain::content_site::signed_fetch::{PinnedPublisher, SignedFetchError, SignedSession};
+use crate::domain::content_site::signed_fetch::{key_in_root, PinnedPublisher, SignedFetchError, SignedSession};
 use crate::domain::content_site::signed_root::TRANSPORT_PROFILE_REL;
 use crate::domain::feed::MirrorSubject;
 use crate::domain::feed::feed_mirror::{plan_mirror, GatherError, MirrorPlan};
@@ -105,6 +105,13 @@ pub struct PublishedTree {
 }
 
 impl PublishedTree {
+    /// Test-only: the pinned session and the directory it reads, so a probe can
+    /// ask the root what it declares and binds without a second pin.
+    #[cfg(test)]
+    pub(crate) fn session_and_base(&self) -> (&SignedSession, &Path) {
+        (&self.session, &self.base)
+    }
+
     /// Pin `author` at `base` — the directory a publish wrote, i.e. `{out}` or
     /// `{out}/{prefix}`, the level that holds `{peer}/`, `content/` and
     /// `sites/`.
@@ -212,7 +219,7 @@ impl FeedSource for PublishedTree {
     /// keys relative to whatever prefix this publisher declared. Those are the
     /// same string only while the prefix is the universal tree, which is why
     /// every gather in this tree worked until one pointed at a publisher who
-    /// had narrowed it. See [`SignedSession::declared_prefix`].
+    /// had narrowed it. [`key_in_root`] maps it (§3.3's three shapes).
     fn get(
         &self,
         relative_key: String,
@@ -233,7 +240,11 @@ impl FeedSource for PublishedTree {
                     p
                 }
             };
-            let key = SignedSession::key_under_prefix(&relative_key, &prefix);
+            // A root that does not cover the key does not carry it: absent,
+            // and not a resolve of some other key (`B-334`).
+            let Some(key) = key_in_root(&prefix, &session.pin().peer_id, &relative_key) else {
+                return Ok(None);
+            };
             match session.resolve(&DirOrigin(base), &key).await {
                 Ok(e) => Ok(Some(e)),
                 Err(SignedFetchError::Absent) => Ok(None),
@@ -438,6 +449,23 @@ mod tests {
         for c in &plan.carried {
             assert_eq!(c.peer, author, "a carried body left its author's namespace");
         }
+    }
+
+    /// ⭐ **A publisher that declared the universal tree (`"/"`) is read too**
+    /// (`B-334`). Its keys are fully qualified, so a reader that took `"/"` as
+    /// *no prefix* asked for `app/feed/index` and missed every key, reporting a
+    /// verified tree with no feed: the most confident wrong answer available.
+    #[test]
+    fn a_gather_reads_a_publisher_that_declared_the_universal_tree() {
+        let (dir, author) = crate::domain::feed::feed_publish::tests::published_dir_universal(3);
+        let tree = PublishedTree::open(dir.path(), &author).expect("the author pins");
+        let declared = block_on(tree.session.declared_prefix(&DirOrigin(tree.base.clone())))
+            .expect("the root declares a prefix");
+        assert_eq!(declared, "/", "the fixture is not the universal shape; this gate would be vacuous");
+
+        let plan = block_on(gather_timeline(dir.path(), &author, "2SomeGatherer", 100))
+            .expect("the gather plans");
+        assert_eq!(plan.entry_count(), 3, "the universal tree's feed was not found under its fully qualified keys");
     }
 
     /// ⛔ **The anti-vacuity arm: a tree whose signed root does not hold is not

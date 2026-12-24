@@ -3,6 +3,7 @@
 AP101  # entity-workbench-go's catalog
 AP102  # entity-workbench-go's catalog
 AP106  # entity-workbench-go's catalog
+B-473  # entity-system-architecture's backlog: the GUIDE-RESOLUTION section written from B-331's spike (-08-m A-08g-9)
 # Candidate disciplines: named by AGENTS.md and the charter, not ratified, so no `**D<n> —` entry.
 D22  # candidate (AGENTS.md)
 D30  # the next free number, reserved by AP73 and AP74 as what each would become. ⚠ D28 and D29 were

@@ -6,24 +6,35 @@ gate runs in `make test` with no Go toolchain on the host.
 
 | | |
 |---|---|
-| produced by | `entity-workbench-go` `dev` @ `779616d` |
-| delivered in | their `ROUTING-2026-09-15-c-entity-browser-rust-corridor-one-is-cut-both-ways-…` |
-| read by | `src/probes/crossimpl_feed.rs` (four gates, `make test`) |
+| produced by | `entity-workbench-go` `dev` @ `fa1ce43` (re-vendored 2026-12-08 (h); first vendored at `779616d`) |
+| delivered in | their `ROUTING-2026-09-15-c-entity-browser-rust-corridor-one-is-cut-both-ways-…`; re-cut per their `ROUTING-2026-12-08-g-entity-browser-rust-BR-08I-1-IS-FIXED-…` |
+| read by | `src/probes/crossimpl_feed.rs` (`make test`) |
 | publisher | `2KAoCfAP6ZZyLmS9wYz4rUmpehd4JMeek32NLN58R3ehpi` |
 
 Re-cut — deterministic, so a copy can be checked rather than trusted:
 
 ```sh
-cd ../entity-workbench-go && go run ./publish/cmd/crossimpl-feed -out /tmp/corridor
-diff -r /tmp/corridor tests/fixtures/crossimpl-go-feed   # README.md aside
+cd ../entity-workbench-go && go run ./publish/cmd/crossimpl-feed -out ~/.cache/scratch/corridor
+diff -r ~/.cache/scratch/corridor/feed-only tests/fixtures/crossimpl-go-feed/feed-only
+diff -r ~/.cache/scratch/corridor/peer-root-curated tests/fixtures/crossimpl-go-feed/peer-root-curated
 ```
+
+⛔ **Their `peer-root` cut is not vendored: it has never been reproducible.** A whole-peer scan commits the
+peer's own bootstrap capabilities and their signatures, which are stamped at mint, so four runs of identical code
+give four roots (their measurement, reproduced here). The generator prints `reproducible: yes|NO` per cut. Until
+2026-12-08 (h) we vendored it, and it also declared `"/"` over keys relative to its peer (their `BR-08i-1`, fixed at
+`94fd701`); our reader's mirror defect hid that (`B-334`/`B-336`).
 
 ## Two cuts, because one measures neither rule
 
-| cut | declared prefix | bindings | entities | entry signatures committed |
+| cut | declared prefix | bindings | root | entry signatures committed |
 |---|---|---|---|---|
-| `peer-root/` | `/` | 438 | 459 | **34 / 34** |
-| `feed-only/` | `app/feed/` | 37 | 42 | **0 / 34** |
+| `peer-root-curated/` | `/{peer}/` | 71 | `de4cfaf4…a7a6189` | **34 / 34** |
+| `feed-only/` | `app/feed/` | 37 | `6ab44c0e…4636a9` | **0 / 34** |
+
+**The re-vendor moved one entity in `feed-only`, and why:** its root's `system/signature` lost the `algorithm`
+field (core `0.8.3.31`: *`algorithm` is gone*; our emitter already omits it). Manifest, trie root and every entry
+are byte-identical to `779616d`.
 
 The pair is **`FEED-14`** (arch's `A-36` proposal §4.5): a feed published over a
 prefix that excludes the signature location, read by a static reader with no
@@ -31,13 +42,8 @@ second channel, must yield **zero attributed entries** — with the same feed
 published over the peer root yielding **every** entry attributed as the
 anti-vacuity arm.
 
-⚠ **Neither cut is a recommended shape.** `peer-root/` is the `A-36` fix
-measured, and measuring it is what produced `entity-workbench-go`'s `A-38`: the
-widening that commits the signatures also commits that peer's device
-declarations, folder declarations with local filesystem paths, and capability
-policy table. Their product refuses that prefix without an explicit
-acknowledgement. This fixture peer holds a feed and nothing private, which is
-the case the guard is not for.
+`peer-root-curated/` is the peer root with the content set chosen rather than derived from the prefix
+(`FEED-15`): the signatures are in it and the peer's private bindings, which this cut's peer does hold, are not.
 
 ## Why 34 entries
 

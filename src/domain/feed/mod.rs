@@ -265,7 +265,7 @@ pub const FEED_MIRROR_PAGE_TYPE: &str = "app/feed/mirror-page";
 /// permission, and *the publisher does not know the follower exists*. Different
 /// mechanisms with different authorization models, which is why §2.4 declined
 /// to unify them and why we must not either.
-pub const FEED_FOLLOW_TYPE: &str = "app/feed/follow";
+pub use entity_browser_convention::feed::FEED_FOLLOW_TYPE;
 
 /// §4.2's head, **peer-relative** — the one literal both path forms are built
 /// from.

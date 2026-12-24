@@ -97,6 +97,15 @@ impl WriterHandle {
         }
     }
 
+    /// The peer whose tree this handle writes.
+    pub fn peer_id(&self) -> String {
+        match self {
+            WriterHandle::Direct(ctx) => ctx.peer_id().to_string(),
+            #[cfg(target_arch = "wasm32")]
+            WriterHandle::Worker { peer_id, .. } => peer_id.clone(),
+        }
+    }
+
     /// Fire-and-forget write at `path`. Direct: the dispatched put, spawned;
     /// its refusal or halt is logged. Worker: spawns `proxy.put` on the local
     /// runtime; the consumer-side `tree` reflects the value once the worker

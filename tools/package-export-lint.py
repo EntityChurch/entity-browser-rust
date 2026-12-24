@@ -51,12 +51,12 @@ BASELINE = ROOT / "tools" / "package-export-baseline.txt"
 # ⛔ LIBRARY packages whose API another crate here consumes. `worker/` is deliberately
 # absent: it is a binary that shares no code with anything (its manifest says so), so
 # every `pub` in it is internal and the question this asks is not about it.
-PACKAGES = ["dispatch", "files-handler", "backend", "convention", "files-host"]
+PACKAGES = ["dispatch", "files-handler", "backend", "convention", "files-host", "exchange-host"]
 
 # Every tree that could name an export. ⛔ `src-tauri` is workspace-excluded and is STILL
 # a consumer — the exclusion is a cargo fact, not a dependency fact (11-26 (i) corrected
 # `share-prefix-check`'s stated reason for exactly this confusion).
-CONSUMER_DIRS = ["src", "tests", "tools", "worker", "files-handler", "backend", "dispatch", "convention", "files-host", "src-tauri"]
+CONSUMER_DIRS = ["src", "tests", "tools", "worker", "files-handler", "backend", "dispatch", "convention", "files-host", "exchange-host", "src-tauri"]
 
 # ⛔ **Bare `pub` ONLY.** A `pub(crate)` item is still inside one crate's dead-code
 # analysis, so rustc reports it and this must not: a gate that re-reports what the

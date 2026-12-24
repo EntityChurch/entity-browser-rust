@@ -251,7 +251,7 @@ fn classify_err(e: SignedFetchError) -> Publishes {
     match e {
         SignedFetchError::Absent => Publishes::No,
         SignedFetchError::Transport(d) => Publishes::Unknown(Unknown::Unreachable(d)),
-        SignedFetchError::IncompleteWalk(d) => Publishes::Unknown(Unknown::Withheld(d)),
+        SignedFetchError::IncompleteWalk(d) => Publishes::Unknown(Unknown::Withheld(d.to_string())),
         SignedFetchError::Verify(d) => Publishes::Unknown(Unknown::Unproven(d)),
         SignedFetchError::Declined(d) => Publishes::Unknown(Unknown::OurFloor(d)),
         SignedFetchError::Budget => Publishes::Unknown(Unknown::Exhausted),
@@ -367,7 +367,7 @@ mod tests {
         assert_eq!(classify_key(Err(SignedFetchError::Absent)), Publishes::No);
         for e in [
             SignedFetchError::Transport("down".into()),
-            SignedFetchError::IncompleteWalk("cut".into()),
+            SignedFetchError::IncompleteWalk(crate::domain::content_site::signed_fetch::Withheld { missing: "cut".into(), declared_by: None, detail: "404".into() }),
             SignedFetchError::Verify("bad sig".into()),
             SignedFetchError::Declined("seq rollback".into()),
             SignedFetchError::Budget,
@@ -388,17 +388,18 @@ mod tests {
     #[test]
     fn a_refusal_names_whose_problem_it_is() {
         let cases = [
-            (SignedFetchError::Transport("x".into()), "origin"),
-            (SignedFetchError::IncompleteWalk("x".into()), "origin"),
-            (SignedFetchError::Verify("x".into()), "publisher"),
-            (SignedFetchError::Declined("x".into()), "reader"),
+            (SignedFetchError::Transport("x".into()), "origin", "x"),
+            // A withheld closure's detail is its cut point and what the origin said.
+            (SignedFetchError::IncompleteWalk(crate::domain::content_site::signed_fetch::Withheld { missing: "x".into(), declared_by: None, detail: "404".into() }), "origin", "x: 404"),
+            (SignedFetchError::Verify("x".into()), "publisher", "x"),
+            (SignedFetchError::Declined("x".into()), "reader", "x"),
         ];
-        for (e, party) in cases {
+        for (e, party, detail) in cases {
             let Publishes::Unknown(u) = classify_key(Err(e.clone())) else {
                 panic!("{e:?} should establish nothing");
             };
             assert_eq!(u.party(), party, "{e:?} points a reader at the wrong party");
-            assert_eq!(u.detail(), "x", "the detail must survive for the log line");
+            assert_eq!(u.detail(), detail, "the detail must survive for the log line");
         }
         // `Budget` carries no detail from the fetcher, so it supplies its own —
         // an empty detail would render as a refusal that will not say why.

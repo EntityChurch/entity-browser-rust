@@ -74,7 +74,8 @@ fn outcome(c: &Currency) -> String {
         Currency::Unchanged => "bound (held)".into(),
         Currency::Unbound => "NOT BOUND".into(),
         Currency::NotKept(e) => format!("not kept: {e}"),
-        Currency::Unavailable(e) => format!("unavailable: {e:?}"),
+        Currency::Unavailable(o) => format!("unavailable: {o:?}"),
+        Currency::NotLooked => "not looked".into(),
     }
 }
 
@@ -134,7 +135,7 @@ async fn one_domain(domain: &str, src: &Curl) -> (Vec<String>, bool) {
         asked.push(&s.apps_peer);
         let art = ForeignArtifact::ApplicationCatalog { peer: s.apps_peer.clone() };
         lines.push(format!("   {} @ {origin}: signed root says {}", s.apps_peer, signed(src, &art, origin).await));
-        let got = ensure_current(src, &writer, held_hash(&peers, &me, &art), origin, &art).await;
+        let got = ensure_current(src, &writer, held_hash(&peers, &me, &art), origin, &art, entity_sdk::exchange::Trigger::Need).await;
         lines.push(format!("      §2.4 catalog {}", outcome(&got)));
         if let Some(e) = peers.get_entity(&me, &application::catalog_path(&s.apps_peer)) {
             if let Ok(cat) = ApplicationCatalog::from_entity(&e) {
@@ -149,7 +150,7 @@ async fn one_domain(domain: &str, src: &Curl) -> (Vec<String>, bool) {
         for set in paths::APP_SETS {
             let art = ForeignArtifact::AppCatalog { peer: s.apps_peer.clone(), set: set.to_string() };
             let root = signed(src, &art, origin).await;
-            let got = ensure_current(src, &writer, held_hash(&peers, &me, &art), origin, &art).await;
+            let got = ensure_current(src, &writer, held_hash(&peers, &me, &art), origin, &art, entity_sdk::exchange::Trigger::Need).await;
             lines.push(format!("      per-set {set}: signed root says {root}; {}", outcome(&got)));
             if let Some(e) = peers.get_entity(&me, &paths::catalog_path(&s.apps_peer, set)) {
                 *declared.entry(s.apps_peer.clone()).or_default() += DeployedCatalog::from_entity(&e).entries.len();

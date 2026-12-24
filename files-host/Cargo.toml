@@ -29,6 +29,8 @@ ciborium = "0.2"
 entity-entity = { path = "../../entity-core-rust/core/entity" }
 entity-hash = { path = "../../entity-core-rust/core/hash" }
 entity-store = { path = "../../entity-core-rust/core/store" }
+# `port::link_open_in_tree`: the kernel's liveness record, `system/peer/status` (FILES A13-1, `B-320`).
+entity-peer = { path = "../../entity-core-rust/core/peer", default-features = false }
 # `blob::chunk_hashes_of` reads the blob wire shape through the content extension.
 entity-content = { path = "../../entity-core-rust/extensions/content" }
 tracing = "0.1"

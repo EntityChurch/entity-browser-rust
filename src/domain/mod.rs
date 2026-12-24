@@ -12,6 +12,8 @@ pub mod files;
 pub mod share;
 /// The words for `share`'s decisions; app-side, as `share` leaves the app.
 pub mod share_words;
+/// ⭐ What this peer keeps current: the kept set, derived from its declarations (`B-323`).
+pub mod kept;
 // What this peer keeps doing whatever is drawn: share policy, take-back, kept-folder sync.
 pub mod peer_duties;
 // `APP-CONVENTION-FEED` — the entry, the index and the subscription record.

@@ -35,7 +35,7 @@ src/domain/content_site/name_dispatch.rs dead=1 unused=0
 src/domain/content_site/named_site.rs dead=3 unused=0
 src/domain/content_site/publish_layout.rs dead=3 unused=0
 src/domain/content_site/session_cache.rs dead=1 unused=0
-src/domain/content_site/signed_fetch.rs dead=5 unused=0
+src/domain/content_site/signed_fetch.rs dead=4 unused=0
 src/domain/feed/feed_compose.rs dead=2 unused=0
 src/domain/feed/feed_route.rs dead=1 unused=0
 src/domain/feed/mod.rs dead=1 unused=0
@@ -44,6 +44,7 @@ src/domain/files/mod.rs dead=1 unused=0
 src/domain/files/user_files.rs dead=2 unused=0
 src/domain/open_link.rs dead=1 unused=0
 src/domain/open_target.rs dead=4 unused=0
+src/domain/share/conversation.rs dead=1 unused=0
 src/lib.rs dead=1 unused=1
 src/shell/app/mod.rs dead=1 unused=0
 src/shell/build_update.rs dead=1 unused=0

@@ -484,7 +484,7 @@ fn warm_site_writes(
 ///
 /// [`origins::list_origins`]: crate::domain::content_site::origins::list_origins
 #[cfg(target_arch = "wasm32")]
-pub fn warm_peer_sites(peers: &Peers, me: &str, targets: Vec<(String, String)>) {
+pub fn warm_peer_sites(peers: &Peers, me: &str, targets: Vec<(String, String)>, trigger: entity_sdk::exchange::Trigger) {
     use crate::domain::content_site::foreign_cache::{self, Currency, ForeignArtifact};
     use crate::domain::content_site::http_poll::{fetch_sites_list, FetchBinSource};
     // Don't warm MY own peer (its sites are owned/local, not fetched over HTTP).
@@ -527,6 +527,7 @@ pub fn warm_peer_sites(peers: &Peers, me: &str, targets: Vec<(String, String)>) 
                     pin,
                     &origin,
                     &what,
+                    trigger,
                 )
                 .await
                 {
@@ -581,10 +582,12 @@ pub fn warm_peer_sites(peers: &Peers, me: &str, targets: Vec<(String, String)>) 
                             prov.to_entity(),
                         );
                     }
-                    Currency::Unavailable(e) => tracing::debug!(peer = %peer, site = %site, error = ?e,
+                    Currency::Unavailable(o) => tracing::debug!(peer = %peer, site = %site, outcome = ?o,
                         "warm_peer_sites: manifest check failed — the copy we hold stands"),
                     // A manifest is not resolved through the root yet (`B-280`'s second half).
                     Currency::Unbound => tracing::info!(peer = %peer, site = %site, "warm_peer_sites: the signed root does not bind this manifest"),
+                    // A timer's answer; both callers warm at start-up or on a person's act.
+                    Currency::NotLooked => {}
                 }
             }
             // Info-level so the effect is observable (and e2e-assertable): the
@@ -603,7 +606,7 @@ pub fn warm_peer_sites(peers: &Peers, me: &str, targets: Vec<(String, String)>) 
 /// path is a browser `fetch()` (WASM). Validated on the Worker arm via
 /// `make e2e-worker`, not the native suite.
 #[cfg(not(target_arch = "wasm32"))]
-pub fn warm_peer_sites(_peers: &Peers, _me: &str, _targets: Vec<(String, String)>) {}
+pub fn warm_peer_sites(_peers: &Peers, _me: &str, _targets: Vec<(String, String)>, _trigger: entity_sdk::exchange::Trigger) {}
 
 /// A `system/query/expression` filtered to the site-manifest type with no path
 /// prefix → the whole universal tree. Mirrors `query_console`'s

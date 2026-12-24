@@ -80,6 +80,11 @@ pub struct RootProjector {
     /// checks it (as in go's `publish.Opts.At`) — the claim is the publisher's
     /// own, which is why this is a deliberate opt-in and not the default.
     published_at: Option<u64>,
+    /// Test-only: sign the §3.3 **universal** shape (prefix `"/"`, trie keys
+    /// fully qualified) instead of ours (`/{peer}/`), so a reader is gated
+    /// against a publisher that is not us (`B-334`).
+    #[cfg(test)]
+    universal: bool,
 }
 
 impl RootProjector {
@@ -99,6 +104,8 @@ impl RootProjector {
             bindings: BTreeMap::new(),
             extra_blobs: BTreeSet::new(),
             published_at: None,
+            #[cfg(test)]
+            universal: false,
         })
     }
 
@@ -109,6 +116,24 @@ impl RootProjector {
     pub fn with_published_at(mut self, published_at: Option<u64>) -> Self {
         self.published_at = published_at;
         self
+    }
+
+    /// Test-only: declare the universal tree — see the field.
+    #[cfg(test)]
+    pub(crate) fn universal(mut self) -> Self {
+        self.universal = true;
+        self
+    }
+
+    /// The §3.3a prefix this root declares, and the trie keys relative to it:
+    /// ours is `/{peer}/` over the peer-relative bindings as recorded.
+    fn signed_shape(&self) -> (String, std::borrow::Cow<'_, BTreeMap<String, Hash>>) {
+        #[cfg(test)]
+        if self.universal {
+            let keys = self.bindings.iter().map(|(k, h)| (format!("/{}/{k}", self.peer_id), *h)).collect();
+            return ("/".to_string(), std::borrow::Cow::Owned(keys));
+        }
+        (format!("/{}/", self.peer_id), std::borrow::Cow::Borrowed(&self.bindings))
     }
 
     pub fn peer_id(&self) -> &str {
@@ -329,22 +354,18 @@ impl RootProjector {
         // the consumer's rollback floor cannot see a rollback at all.
         self.adopt_prior_head(base)?;
 
-        let root = entity_tree::trie::build_trie(shared.content_store.as_ref(), &self.bindings)
+        let (prefix, keys) = self.signed_shape();
+        let root = entity_tree::trie::build_trie(shared.content_store.as_ref(), &keys)
             .map_err(|e| format!("trie builds: {e}"))?;
         // ⭐ `K-3`: pinned instant → byte-reproducible head. The prefix is the
-        // one `publish_root` itself defaults to, restated here because the `_at`
-        // variant has no defaulting overload. The `_async` forms, run to the
-        // end: the synchronous ones are them polled once, and a head write whose
-        // cascade would wait binds the head and still reports failure
-        // (`entity-core-rust` `-19-a` §4.2).
+        // one `publish_root` itself defaults to, named once in `signed_shape`.
+        // The `_async` forms, run to the end: the synchronous ones are them
+        // polled once, and a head write whose cascade would wait binds the head
+        // and still reports failure (`entity-core-rust` `-19-a` §4.2).
         let head = run_to_end(async {
             match self.published_at {
-                Some(at) => {
-                    self.peer
-                        .publish_root_with_prefix_at_async(root, format!("/{}/", self.peer_id), at)
-                        .await
-                }
-                None => self.peer.publish_root_async(root).await,
+                Some(at) => self.peer.publish_root_with_prefix_at_async(root, prefix, at).await,
+                None => self.peer.publish_root_with_prefix_async(root, prefix).await,
             }
         })?
         .map_err(|e| format!("publishes a signed root: {e}"))?;

@@ -89,7 +89,7 @@ impl WindowView for RegistryBrowserWindow {
         }
         match event.as_str() {
             "registry_browse" => self.model.browse(),
-            "registry_resolve" => self.model.resolve(value),
+            "registry_resolve" => self.model.resolve(peers, value),
             // `peer_id \x1f origin`. Split rather than `split_whitespace` so an
             // EMPTY origin survives as an empty second field — that is
             // same-origin, a legitimate and common answer, not a missing one.

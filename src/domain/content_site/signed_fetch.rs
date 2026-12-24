@@ -213,11 +213,35 @@ pub enum SignedFetchError {
     /// means this origin serves no published root for this publisher at all,
     /// which is an unreachable publisher, not a short walk.
     ///
+    /// ⭐ **DX §20-1's `incomplete`** (arch `-08-m` `A-08g-4`): terminal at this
+    /// origin, and it does not end a walk over other sources. It carries the
+    /// cut point ([`Withheld`]).
+    ///
     /// [`Transport`]: Self::Transport
-    IncompleteWalk(String),
+    IncompleteWalk(Withheld),
     /// The pump did not converge. A structural bug or a pathological tree —
     /// reported rather than spun on.
     Budget,
+}
+
+/// Where an origin's committed closure was cut (DX §20-1, `EXTENSION-TREE` §3.8
+/// R3): what its signed root names and it did not serve.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Withheld {
+    /// R3's `missing_hash` (hex); for a signature, which one.
+    pub missing: String,
+    /// R3's `declared_by`, where this fetch can see it. **Usually `None`**: the
+    /// pump is handed the hashes the kernel's walk missed, never the node that
+    /// named them.
+    pub declared_by: Option<String>,
+    /// What the origin answered.
+    pub detail: String,
+}
+
+impl std::fmt::Display for Withheld {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}: {}", self.missing, self.detail)
+    }
 }
 
 /// Whose defect a terminal published-root failure is.
@@ -263,6 +287,7 @@ struct PumpState {
     signature_misses: Arc<Mutex<BTreeSet<Hash>>>,
 }
 
+#[derive(Clone)]
 struct PumpFetcher {
     /// Shared, because the manifest is the one MUTABLE artifact — it advances
     /// with `seq` on every republish — and it is refreshed per resolve while the
@@ -323,11 +348,65 @@ impl ContentFetcher for PumpFetcher {
 ///    tree, so the second page of a site costs the leaf and little else.
 ///    Measured: **5 fetches for the first page, 2 for the next** on the same
 ///    site.
+/// 3. **Whether this publisher has proved it signs, and over what** (`B-326`,
+///    DX §20-3): [`Self::verified_prefix`]. Once it has, a root that later
+///    fails to arrive is not a reason to read anything weaker for a key under
+///    that prefix. This tab's half only: the durable half is the reader's
+///    persisted floor (`cache::PublishedRootFloor`).
 pub struct SignedSession {
     pin: PinnedPublisher,
     state: PumpState,
     manifest: Arc<Mutex<Vec<u8>>>,
-    client: PublishedRootClient<PumpFetcher>,
+    /// In a cell so a persisted floor can be seeded into it
+    /// ([`Self::seed_floor`]): the kernel's `with_floor` consumes the client.
+    /// Borrowed only around synchronous kernel calls, never across an await.
+    client: std::cell::RefCell<PublishedRootClient<PumpFetcher>>,
+    /// The declared prefix of the last root that verified: what *seen signing*
+    /// covers (DX §20-3's scope). `None` before one has.
+    verified_prefix: std::cell::RefCell<Option<String>>,
+}
+
+/// A root that verified, and what it binds at one key — **with no floor
+/// applied** ([`SignedSession::resolve_unfloored`]): ordering `seq` is the
+/// reader's (DX §20-3, arch `-08-m` `A-08g-2`).
+#[derive(Debug, Clone)]
+pub struct RootAnswer {
+    pub seq: u64,
+    /// The root's declared prefix (`EXTENSION-TREE` §3.3a).
+    pub prefix: String,
+    /// Whether the key is under [`Self::prefix`]. A root does not speak for a
+    /// key outside it, so it is no stronger witness there (§20-3's scope).
+    pub covered: bool,
+    /// The verified leaf; `None` = the root does not bind the key (or does not
+    /// cover it).
+    pub entity: Option<Entity>,
+}
+
+/// ⭐ **The trie key a root declaring `prefix` binds `publisher`'s
+/// `peer_relative_key` under, or `None` if the root does not cover it**
+/// (`EXTENSION-TREE` §3.3's three shapes, §3.3a):
+///
+/// | `prefix` | absolute form | key for `apps/x` |
+/// |---|---|---|
+/// | `"system/"` (peer-relative) | `/{peer}/system/` | not covered |
+/// | `"/{peer}/"` (ours) | `/{peer}/` | `apps/x` |
+/// | `"/"` (universal) | empty: the trim is a no-op | `/{peer}/apps/x` |
+pub fn key_in_root(prefix: &str, publisher: &str, peer_relative_key: &str) -> Option<String> {
+    let full = format!("/{publisher}/{}", peer_relative_key.trim_start_matches('/'));
+    let absolute = if prefix == "/" {
+        String::new()
+    } else if prefix.starts_with('/') {
+        prefix.to_string()
+    } else {
+        format!("/{publisher}/{prefix}")
+    };
+    let absolute = if absolute.is_empty() || absolute.ends_with('/') { absolute } else { format!("{absolute}/") };
+    full.strip_prefix(&absolute).map(str::to_string)
+}
+
+/// Whether a root declaring `prefix` covers `publisher`'s `peer_relative_key`.
+pub fn prefix_covers(prefix: &str, publisher: &str, peer_relative_key: &str) -> bool {
+    key_in_root(prefix, publisher, peer_relative_key).is_some()
 }
 
 impl SignedSession {
@@ -340,11 +419,142 @@ impl SignedSession {
             pin.key_type,
             Some(pin.peer_id.clone()),
         );
-        Self { pin, state, manifest, client }
+        Self {
+            pin,
+            state,
+            manifest,
+            client: std::cell::RefCell::new(client),
+            verified_prefix: std::cell::RefCell::new(None),
+        }
+    }
+
+    /// ⭐ **Seed the floor with one the reader persisted** (DX §20-3, `B-326`):
+    /// the floor this session's floored calls enforce becomes the higher of the
+    /// two. Never lowers it.
+    pub fn seed_floor(&self, seq: u64) {
+        let mut client = self.client.borrow_mut();
+        if client.floor().is_some_and(|f| f >= seq) {
+            return;
+        }
+        let fresh = PublishedRootClient::new(
+            PumpFetcher { manifest: Arc::clone(&self.manifest), state: self.state.clone() },
+            self.pin.pubkey.clone(),
+            self.pin.key_type,
+            Some(self.pin.peer_id.clone()),
+        );
+        *client = fresh.with_floor(seq);
+    }
+
+    /// The floor this session enforces: the highest `seq` accepted, or seeded.
+    pub fn floor(&self) -> Option<u64> {
+        self.client.borrow().floor()
+    }
+
+    /// The declared prefix of the last root that verified in this session.
+    pub fn verified_prefix(&self) -> Option<String> {
+        self.verified_prefix.borrow().clone()
+    }
+
+    /// ⭐ **Prove the root, then walk it, and apply no floor** (DX §20-3; the
+    /// kernel's two halves, core-rust `8c411c4f`). The caller orders
+    /// [`RootAnswer::seq`] against the floor it keeps, so an older root is an
+    /// answer (*behind*), not a refusal, and a floor kept in the reader's own
+    /// state governs. A key the root does not cover is not walked.
+    ///
+    /// Errors as [`Self::resolve`]'s, except that `SeqRollback` cannot arise
+    /// and an absent key is `Ok` with no entity.
+    pub async fn resolve_unfloored<S: BinSource + ?Sized>(
+        &self,
+        src: &S,
+        peer_relative_key: &str,
+    ) -> Result<RootAnswer, SignedFetchError> {
+        let bytes = src
+            .get(self.pin.manifest_url(), Freshness::Mutable)
+            .await
+            .map_err(|e| SignedFetchError::Transport(format!("manifest: {e}")))?;
+        match self.manifest.lock() {
+            Ok(mut m) => *m = bytes,
+            Err(_) => return Err(SignedFetchError::Transport("manifest slot poisoned".into())),
+        }
+        for _ in 0..MAX_ROUNDS {
+            // One synchronous borrow per round: the proof, then the walk under it.
+            let round = {
+                let client = self.client.borrow();
+                match client.fetch_verified_root() {
+                    Err(PublishedRootError::Fetch(_)) => None,
+                    Err(e) => return Err(classify_root_error(e)),
+                    Ok(root) => {
+                        let prefix = root.data().prefix.clone();
+                        self.note_prefix(&prefix);
+                        let seq = root.seq();
+                        let Some(key) = key_in_root(&prefix, &self.pin.peer_id, peer_relative_key) else {
+                            return Ok(RootAnswer { seq, prefix, covered: false, entity: None });
+                        };
+                        match client.resolve_in(&root, &key) {
+                            Ok(Some(entity)) => {
+                                return Ok(RootAnswer { seq, prefix, covered: true, entity: Some(entity) })
+                            }
+                            Err(e) if !matches!(e, PublishedRootError::Fetch(_)) => {
+                                return Err(classify_root_error(e))
+                            }
+                            // A miss inside the walk, or a genuine absence: the
+                            // miss log separates them, as in `resolve`.
+                            _ => Some((seq, prefix)),
+                        }
+                    }
+                }
+            };
+            let content_wanted = drain(&self.state.content_misses);
+            let signature_wanted = drain(&self.state.signature_misses);
+            if content_wanted.is_empty() && signature_wanted.is_empty() {
+                return match round {
+                    Some((seq, prefix)) => Ok(RootAnswer { seq, prefix, covered: true, entity: None }),
+                    None => Err(SignedFetchError::Transport(
+                        "the root could not be read and nothing was outstanding".into(),
+                    )),
+                };
+            }
+            self.pump_signatures(src, signature_wanted).await?;
+            for want in content_wanted {
+                let bytes = src
+                    .get(self.pin.layout.content_url(&want), Freshness::Immutable)
+                    .await
+                    .map_err(|e| declared_fetch_error(want.to_hex(), None, e))?;
+                // Verified before caching, for `resolve`'s reason.
+                if let Err(e) = crate::domain::content_site::http_poll::verify_and_decode(&bytes, &want) {
+                    return Err(SignedFetchError::Verify(format!(
+                        "content {}: {e:?} — the origin served bytes that do not hash to the \
+                         address its own signed root committed to",
+                        want.to_hex()
+                    )));
+                }
+                if let Ok(mut c) = self.state.content.lock() {
+                    c.insert(want, bytes);
+                }
+            }
+        }
+        Err(SignedFetchError::Budget)
     }
 
     pub fn pin(&self) -> &PinnedPublisher {
         &self.pin
+    }
+
+    /// Note what the kernel's answer proves: any `Ok` came from a verified root,
+    /// and a rollback is refused only against a floor a verified root set. The
+    /// prefix is re-read from the proof (manifest and signature are cached by
+    /// then, so it fetches nothing).
+    fn note_root(&self, r: &Result<Option<Entity>, PublishedRootError>) {
+        if matches!(r, Ok(_) | Err(PublishedRootError::SeqRollback { .. })) {
+            let proved = self.client.borrow().fetch_verified_root();
+            if let Ok(root) = proved {
+                self.note_prefix(&root.data().prefix);
+            }
+        }
+    }
+
+    fn note_prefix(&self, prefix: &str) {
+        *self.verified_prefix.borrow_mut() = Some(prefix.to_string());
     }
 
     /// **The prefix this publisher's signed root DECLARES** (§3.3a) — the thing
@@ -355,9 +565,11 @@ impl SignedSession {
     /// [`Self::resolve`] takes a key **relative to the declared prefix**, and
     /// several conventions pin their addresses as **absolute peer-relative
     /// paths**: `APP-CONVENTION-FEED` §4.2 pins `{peer}/app/feed/index` by hand.
-    /// The two agree exactly while a publisher declares the universal tree, and
+    /// The two agree exactly while a publisher declares `/{its peer}/`, and
     /// **our own emitter always does**, so nothing in this repo could notice
-    /// they are different questions.
+    /// they are different questions. (The universal tree, `"/"`, does NOT
+    /// agree: its keys are fully qualified. [`key_in_root`] maps all three of
+    /// §3.3's shapes; `B-334` was a mapper that read `"/"` as *no prefix*.)
     ///
     /// Against a publisher who declared `app/feed/`, the committed key is
     /// `index` and a reader asking for the pinned `app/feed/index` misses every
@@ -394,8 +606,12 @@ impl SignedSession {
         // is exactly one signature to want); the bound is `resolve`'s, for the
         // same reason.
         for _ in 0..MAX_ROUNDS {
-            match self.client.fetch_root() {
-                Ok(root) => return Ok(root.prefix),
+            let fetched = self.client.borrow().fetch_root();
+            match fetched {
+                Ok(root) => {
+                    self.note_prefix(&root.prefix);
+                    return Ok(root.prefix);
+                }
                 Err(e) if !matches!(e, PublishedRootError::Fetch(_)) => {
                     return Err(classify_root_error(e))
                 }
@@ -430,24 +646,6 @@ impl SignedSession {
         Ok(())
     }
 
-    /// Map an address a **convention** pins — absolute and peer-relative — onto
-    /// the key space *this* publisher's trie was built over.
-    ///
-    /// Pure, and separate from [`Self::declared_prefix`] so the rule is gated
-    /// without a publish: `/` (the universal tree) and `""` both mean *no
-    /// prefix*, and a declared prefix that the pinned path does not start with
-    /// is left alone rather than mangled — that publisher simply does not carry
-    /// this key, and reporting it as absent is the honest answer.
-    #[cfg_attr(target_arch = "wasm32", allow(dead_code))] // native-only: feed_gather walks under the declared prefix
-    pub fn key_under_prefix(pinned_peer_relative: &str, declared_prefix: &str) -> String {
-        let p = declared_prefix.trim_start_matches('/');
-        if p.is_empty() {
-            return pinned_peer_relative.to_string();
-        }
-        let p = if p.ends_with('/') { p.to_string() } else { format!("{p}/") };
-        pinned_peer_relative.strip_prefix(&p).unwrap_or(pinned_peer_relative).to_string()
-    }
-
     /// Resolve `relative_key` from the signed tree.
     ///
     /// `relative_key` is peer-relative — `sites/{site}/pages/{slug}`, the same
@@ -456,7 +654,7 @@ impl SignedSession {
     /// ⚠ **Relative to the publisher's DECLARED PREFIX**, which is the same
     /// thing only while that prefix is the universal tree. If your key came
     /// from a convention that pins an absolute address, put it through
-    /// [`Self::key_under_prefix`] first — see [`Self::declared_prefix`].
+    /// [`key_in_root`] first — see [`Self::declared_prefix`].
     pub async fn resolve<S: BinSource + ?Sized>(
         &self,
         src: &S,
@@ -476,7 +674,9 @@ impl SignedSession {
         }
 
         for _ in 0..MAX_ROUNDS {
-            match self.client.resolve(relative_key) {
+            let resolved = self.client.borrow().resolve(relative_key);
+            self.note_root(&resolved);
+            match resolved {
                 Ok(Some(entity)) => return Ok(entity),
                 // A verification failure is TERMINAL. Only a fetch error
                 // re-enters the pump; anything else is the origin failing to
@@ -508,7 +708,7 @@ impl SignedSession {
                 let bytes = src
                     .get(self.pin.layout.content_url(&want), Freshness::Immutable)
                     .await
-                    .map_err(|e| declared_fetch_error(&want.to_hex(), e))?;
+                    .map_err(|e| declared_fetch_error(want.to_hex(), None, e))?;
                 // **Verify before caching, or a corrupted INTERIOR node reads
                 // as "that name is not bound".**
                 //
@@ -597,7 +797,7 @@ impl SignedSession {
         let bytes = src
             .get(self.pin.layout.content_url(hash), Freshness::Immutable)
             .await
-            .map_err(|e| declared_fetch_error(&hash.to_hex(), e))?;
+            .map_err(|e| declared_fetch_error(hash.to_hex(), None, e))?;
         let entity =
             crate::domain::content_site::http_poll::verify_and_decode(&bytes, hash).map_err(|e| {
                 SignedFetchError::Verify(format!(
@@ -712,8 +912,12 @@ impl SignedSession {
             // `fetch_root` verifies the signature and enforces the `seq` floor,
             // so enumeration inherits the rollback defence rather than opening a
             // second door around it.
-            let root = match self.client.fetch_root() {
-                Ok(r) => r,
+            let fetched = self.client.borrow().fetch_root();
+            let root = match fetched {
+                Ok(r) => {
+                    self.note_prefix(&r.prefix);
+                    r
+                }
                 Err(PublishedRootError::Fetch(_)) => {
                     // The manifest or its signature is not cached yet — drive the
                     // pump and come back.
@@ -895,7 +1099,7 @@ impl SignedSession {
             let bytes = src
                 .get(self.pin.layout.content_url(&want), Freshness::Immutable)
                 .await
-                .map_err(|e| declared_fetch_error(&want.to_hex(), e))?;
+                .map_err(|e| declared_fetch_error(want.to_hex(), None, e))?;
             if let Err(e) = crate::domain::content_site::http_poll::verify_and_decode(&bytes, &want) {
                 return Err(SignedFetchError::Verify(format!(
                     "content {}: {e:?} — the origin served bytes that do not hash to the address \
@@ -981,14 +1185,20 @@ async fn fetch_signature<S: BinSource + ?Sized>(
     let ptr = src
         .get(pin.signature_pointer_url(target), Freshness::Immutable)
         .await
-        .map_err(|e| declared_fetch_error("signature pointer", e))?;
+        .map_err(|e| {
+            declared_fetch_error(
+                format!("the signature pointer over {}", target.to_hex()),
+                Some(target.to_hex()),
+                e,
+            )
+        })?;
     // A malformed pointer is the ORIGIN's failure to serve a chain, not a
     // transport hiccup — retrying it would spin.
     let hash = crack_pointer(&ptr)
         .map_err(|e| SignedFetchError::Verify(format!("signature pointer: {e}")))?;
     src.get(pin.layout.content_url(&hash), Freshness::Immutable)
         .await
-        .map_err(|e| declared_fetch_error("signature body", e))
+        .map_err(|e| declared_fetch_error(hash.to_hex(), None, e))
 }
 
 /// Classify a fetch failure for an entity the signed root **declares**.
@@ -998,10 +1208,12 @@ async fn fetch_signature<S: BinSource + ?Sized>(
 /// for this where the hash or path came from inside the committed chain — for
 /// anything the root has not named yet (the manifest), a failure is plain
 /// transport.
-fn declared_fetch_error(what: &str, e: PollError) -> SignedFetchError {
+fn declared_fetch_error(missing: String, declared_by: Option<String>, e: PollError) -> SignedFetchError {
     match e {
-        PollError::NotFound(_) => SignedFetchError::IncompleteWalk(format!("{what}: {e}")),
-        _ => SignedFetchError::Transport(format!("{what}: {e}")),
+        PollError::NotFound(_) => {
+            SignedFetchError::IncompleteWalk(Withheld { missing, declared_by, detail: e.to_string() })
+        }
+        _ => SignedFetchError::Transport(format!("{missing}: {e}")),
     }
 }
 
@@ -1019,6 +1231,21 @@ fn drain(set: &Arc<Mutex<BTreeSet<Hash>>>) -> Vec<Hash> {
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
     use super::*;
+
+    /// `EXTENSION-TREE` §3.3's three prefix shapes, each to the trie key it
+    /// yields (DX §20-3's scope rests on this). Red if the universal `"/"` is
+    /// read as *no prefix* with peer-relative keys, or the peer-qualified form
+    /// as peer-relative (`B-326`'s first build did, and covered nothing we emit).
+    #[test]
+    fn a_root_covers_a_key_by_tree_s_three_prefix_shapes() {
+        let p = "PEER";
+        assert_eq!(key_in_root("/PEER/", p, "apps/apps/catalog").as_deref(), Some("apps/apps/catalog"));
+        assert_eq!(key_in_root("/", p, "apps/apps/catalog").as_deref(), Some("/PEER/apps/apps/catalog"));
+        assert_eq!(key_in_root("apps/", p, "apps/apps/catalog").as_deref(), Some("apps/catalog"));
+        assert_eq!(key_in_root("sites/", p, "apps/apps/catalog"), None);
+        assert_eq!(key_in_root("/OTHER/", p, "apps/apps/catalog"), None);
+        assert!(prefix_covers("sites", p, "sites/blog/manifest"), "a prefix without its slash still covers");
+    }
     use crate::base::site_format::{NavItem, SiteManifest, SitePage};
     use crate::domain::content_site::http_poll::{content_url, PollError};
     use crate::domain::content_site::publish_writer::emit_owned_sites;

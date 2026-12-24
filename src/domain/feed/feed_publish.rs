@@ -602,6 +602,18 @@ pub(crate) mod tests {
         (dir, author)
     }
 
+    /// [`published_dir`] signed as the §3.3 **universal** tree (prefix `"/"`,
+    /// keys fully qualified): a publisher that is not shaped as we are (`B-334`).
+    pub(crate) fn published_dir_universal(n: usize) -> (tempfile::TempDir, String) {
+        let author = author_id();
+        let dir = tempfile::tempdir().unwrap();
+        let mut root = RootProjector::new(identity()).unwrap().universal();
+        publish_feed(dir.path(), &mut root, &entries(&author, n), &[], 10, NOW)
+            .expect("the fixture publishes");
+        root.finish(dir.path()).expect("the root signs over the whole feed");
+        (dir, author)
+    }
+
     /// The newest `created_at` [`published_dir`] would carry at `n` posts — so a
     /// gate about the stamp can name the value without recomputing the fixture's
     /// arithmetic beside it.

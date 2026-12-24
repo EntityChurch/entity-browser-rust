@@ -2705,7 +2705,7 @@ impl AppWindow {
             let mut attempt: u32 = 0;
             loop {
                 attempt += 1;
-                let answer = ensure_current(&src, &writer, held, &origin, &artifact).await;
+                let answer = ensure_current(&src, &writer, held, &origin, &artifact, entity_sdk::exchange::Trigger::Need).await;
                 // Whatever it says, the check has answered once. Synchronous to
                 // the arms below, so a `Fetched` is written and the key is out of
                 // `fetching` before the repaint this may ask for runs.
@@ -2723,6 +2723,8 @@ impl AppWindow {
                     // restart a running app for no reason (the same hazard the
                     // save-write gate in `create_apps` exists for).
                     Currency::Unchanged => break,
+                    // A timer's answer; this loop asks on need, so never here.
+                    Currency::NotLooked => break,
                     // Current at the origin, and this device did not keep it:
                     // nothing new to draw, and asking again re-fetches.
                     Currency::NotKept(why) => {
@@ -2744,9 +2746,24 @@ impl AppWindow {
                     }
                     // Whatever copy we already hold is still there and still
                     // renders either way — an origin that fails never removes a
-                    // working app. What differs between the two stopping arms is
-                    // what we may *say*, so they are two arms and not one.
-                    Currency::Unavailable(e) => match ladder_step(&e, attempt) {
+                    // working app. What differs between the stopping arms is
+                    // what we may *say*, so they are separate arms.
+                    // ⛔ `B-326`: this reader's own verdict on what arrived (an
+                    // older root our floor declined, something it cannot keep).
+                    // The held copy stands and the pointer was not read. Not
+                    // retried: the same bytes get the same verdict. Repaint, so
+                    // the grid reads the ledger entry just written.
+                    Currency::Unavailable(e)
+                        if !e.is_terminal() && !crate::domain::content_site::foreign_cache::worth_retrying(&e) =>
+                    {
+                        tracing::warn!(peer = %apps_peer, key = %key, outcome = ?e,
+                            "apps: what the publisher served could not be used — the held catalog stands (recorded for Entity Doctor)");
+                        dirty.mark();
+                        break;
+                    }
+                    // ⭐ DX §20-2: whether to retry is the outcome's, never the
+                    // layer that found it (`foreign_cache::worth_retrying`).
+                    Currency::Unavailable(e) => match ladder_for(e.is_terminal(), attempt) {
                         LadderStep::Retry { backoff_ms } => {
                             sleep_ms(backoff_ms as i32).await;
                         }
@@ -3510,7 +3527,14 @@ enum LadderStep {
 /// The terminal check comes **first**, deliberately: a withheld artifact on
 /// attempt 1 must stop on attempt 1, which is the whole point.
 fn ladder_step(e: &crate::domain::content_site::http_poll::PollError, attempt: u32) -> LadderStep {
-    if e.is_terminal() {
+    ladder_for(e.is_terminal(), attempt)
+}
+
+/// The ladder over whether the answer was the source's choice: shared by a
+/// `PollError` ([`ladder_step`]) and a report's outcome (the catalog's
+/// `Currency::Unavailable`, DX §6.2.2).
+fn ladder_for(terminal: bool, attempt: u32) -> LadderStep {
+    if terminal {
         return LadderStep::Withheld;
     }
     if attempt >= MAX_ATTEMPTS {

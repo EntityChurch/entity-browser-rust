@@ -149,7 +149,7 @@ to write it down somewhere else, link here instead. It is one function:
 | sites (`APP-CONVENTION-SEMANTIC-CONTENT-SITE`) | `sites/` | `content_site::read::read_all_sites` | `--ingest=<dir>` · `--demo-sites` · `--no-sites` (**exactly one, required**) | `INGEST=<dir>` · `DEMO_SITES=1` · `NO_SITES=1` | `examples/entity-demo/` |
 | apps | `apps/` | `apps::read::read_all_app_sets` | `--ingest-apps=<dir>` | `APPS_DIST=<dir>` | the `entity-apps` repo's `dist/` |
 | feed (`APP-CONVENTION-FEED`) | `app/feed/` | `feed_tree::read_owned_feed` | `--ingest-feed=<dir>` | `FEED=<dir>` | `examples/entity-demo/feed/` |
-| mirrors (`APP-CONVENTION-FEED` §6) | `app/feed/mirrors/` **+ each carried author's segment** | `feed_gather::gather_timeline` — somebody ELSE's tree, not ours | `--gather=<peer_id>@<dir>` *(repeatable)* | `GATHER='<peer_id>@<dir> …'` | `tests/fixtures/crossimpl-go-feed/peer-root` |
+| mirrors (`APP-CONVENTION-FEED` §6) | `app/feed/mirrors/` **+ each carried author's segment** | `feed_gather::gather_timeline` — somebody ELSE's tree, not ours | `--gather=<peer_id>@<dir>` *(repeatable)* | `GATHER='<peer_id>@<dir> …'` | `tests/fixtures/crossimpl-go-feed/peer-root-curated` |
 
 **The `make` column is the *authoring* entry point and it is not cosmetic.** Every
 containerized publish target bind-mounts only this repo, so a source anywhere else on the
@@ -188,7 +188,7 @@ matters), wired at all three staged-flag call sites, and run before being writte
 
 ```
 make site OUT=<dir> NO_SITES=1 \
-  GATHER='<their peer_id>@tests/fixtures/crossimpl-go-feed/peer-root' \
+  GATHER='<their peer_id>@tests/fixtures/crossimpl-go-feed/peer-root-curated' \
   IDENTITY_SEED=<64 hex>
 ```
 

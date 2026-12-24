@@ -1,0 +1,17 @@
+[package]
+name = "entity-browser-exchange-host"
+version = "0.11.0"
+edition = "2021"
+license = "Apache-2.0"
+description = "Entity Browser — what this peer keeps current, and the duty that keeps it (DX §6.0), for the page and for B"
+publish = false
+
+[dependencies]
+entity-browser-convention = { path = "../convention" }
+# The port (`port::FolderPeer`: read, list, watch, link_open, arm_dial) and the
+# folder and share readers. One-way: files-host never names this crate.
+entity-browser-files-host = { path = "../files-host" }
+# `exchange::{Trigger, LocalBoxFuture}`: the duty speaks the entry point's vocabulary
+# (slice 3b). The module is ungated, so no feature is needed.
+entity-sdk = { path = "../../entity-core-rust/bindings/sdk", default-features = false }
+tracing = "0.1"

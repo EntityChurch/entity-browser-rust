@@ -94,6 +94,8 @@ TARGET_DIR ?= target
 # docs/RELEASE-READINESS.md §4). wasm-release peaks lower (~1.9 GiB). 6g leaves room for
 # more-core machines + ongoing test growth while staying a hard protective
 # ceiling. A smaller machine lowers this via caps.local.mk (§4a).
+# ⚠ Raise it WITH CAP_CPUS: cargo's link jobs follow the CPU quota at ~0.5 GiB
+# each, so CAP_CPUS=24 in 6g SIGKILLs `ld` or hangs (B-329; 24 runs clean in 16g).
 CAP_MEM           ?= 6g         # hard memory ceiling per container
 CAP_SWAP          ?= $(CAP_MEM) # keep == CAP_MEM (no swap); raise only deliberately
 CAP_PIDS          ?= 4096       # max procs/threads (RUN only) — stops fork bombs
@@ -750,7 +752,7 @@ native:
 # package is spelled out so the coverage is a fact rather than a cargo default
 # that can change under us.
 test: image
-	$(call RUN,cargo test && cargo test -p entity-browser-backend && cargo test -p entity-browser-dispatch && cargo test -p entity-browser-convention && cargo test -p entity-browser-files-host)
+	$(call RUN,cargo test && cargo test -p entity-browser-backend && cargo test -p entity-browser-dispatch && cargo test -p entity-browser-convention && cargo test -p entity-browser-files-host && cargo test -p entity-browser-exchange-host)
 
 # One test binary / one test name, in-container — the narrow loop for iterating
 # on a single gate without paying for all 14 binaries. Mirrors `make e2e-worker`'s
@@ -1189,7 +1191,7 @@ LINT_CHECKS := ./tools/ui-lint.sh ./tools/net-lint.sh ./tools/foreign-cache-lint
   "python3 tools/derive-substrate-ops.py --check" "python3 tools/backlog-status.py --check" \
   "python3 tools/build-knob-lint.py --check" "python3 tools/state-ledger-lint.py" "python3 tools/focus-read-lint.py"
 lint: image
-	$(call RUN,cargo clippy -- -D warnings && cargo clippy --tests -- -D warnings && cargo clippy --features e2e --tests -- -D warnings && cargo clippy -p entity-browser-backend --all-targets -- -D warnings && cargo clippy -p entity-browser-dispatch --all-targets -- -D warnings && cargo clippy -p entity-browser-convention --all-targets -- -D warnings && cargo clippy -p entity-browser-files-host --all-targets -- -D warnings && ./tools/run-parallel.sh $(LINT_CHECKS))
+	$(call RUN,cargo clippy -- -D warnings && cargo clippy --tests -- -D warnings && cargo clippy --features e2e --tests -- -D warnings && cargo clippy -p entity-browser-backend --all-targets -- -D warnings && cargo clippy -p entity-browser-dispatch --all-targets -- -D warnings && cargo clippy -p entity-browser-convention --all-targets -- -D warnings && cargo clippy -p entity-browser-files-host --all-targets -- -D warnings && cargo clippy -p entity-browser-exchange-host --all-targets -- -D warnings && ./tools/run-parallel.sh $(LINT_CHECKS))
 
 # Tier-1 fmt = autoformat (writes), in-container.
 fmt: image

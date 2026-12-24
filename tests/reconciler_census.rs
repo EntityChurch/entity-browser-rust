@@ -10,7 +10,7 @@
 //! (`B-164`).
 //!
 //! **The population is derived, not listed** (AP77): every `struct` under `src/` outside `shell/views/`
-//! and `shell/dom/`, or under `files-host/src/`, with a `WindowWatch` field or the folder port's
+//! and `shell/dom/`, or under `files-host/src/` or `exchange-host/src/`, with a `WindowWatch` field or the folder port's
 //! `Box<dyn …port::Watch>` (`DESIGN-2026-11-27-j` §6.1: `KeptSync` moved and holds the port's watch, and
 //! a scan of `src/` for `WindowWatch` alone went blind to it), in shipped code. Each must have a row below that names
 //! the `app_paths` prefix function(s) it rebuilds from, and each named function must appear in that
@@ -53,6 +53,12 @@ const RECONCILERS: &[(&str, &str, &[&str], &str)] = &[
         "src/adapters/connectivity/connectors.rs",
         &["connectors_prefix", "connector_selection_path"],
         "rewrites the pre-peer boot mirror from the durable selection (B-192: by dispatch)",
+    ),
+    (
+        "Declarations",
+        "exchange-host/src/declarations.rs",
+        &["feed_follows_prefix", "folder_members_prefix", "conversation_keeps_prefix"],
+        "the kept set's DeclarationChanged trigger (B-323); the set itself is `kept_set`, read from the tree per call. A conversation is its keep, not our share (B-333)",
     ),
     ("UserThemes", "src/shell/user_themes.rs", &["themes_prefix"], "reconciles the runtime theme registry"),
     ("PendingDevices", "src/adapters/desktop/device_authorizations.rs", &["backend_auth_prefix"], "asks whether a device is waiting (B-107)"),
@@ -97,6 +103,7 @@ fn derived_population() -> BTreeMap<String, String> {
     let mut files = Vec::new();
     rust_files(Path::new("src"), &mut files);
     rust_files(Path::new("files-host/src"), &mut files);
+    rust_files(Path::new("exchange-host/src"), &mut files);
     let mut found = BTreeMap::new();
     for path in files {
         let rel = path.to_string_lossy().replace('\\', "/");

@@ -1674,10 +1674,10 @@ mod tests {
                         // a withheld blob looks like.
                         Err(PollError::NotFound(status))
                     } else {
-                        Err(PollError::Decode(format!("HTTP {status} for {rest}")))
+                        Err(PollError::Faulted(status))
                     }
                 }
-                Err(e) => Err(PollError::Decode(e)),
+                Err(e) => Err(PollError::Unheard(e)),
             };
             Box::pin(std::future::ready(out))
         }
@@ -2017,6 +2017,63 @@ mod tests {
             "a rollback must surface as an origin failure, got {rolled_back:?}"
         );
         println!("S4: v1(seq 0, 4 names) → v2(seq 1, 3 names) → v1 refused: {rolled_back:?}");
+    }
+
+    /// ⭐ **S4 across a reload: the reader's floor is kept, not the tab's**
+    /// (`B-335`, DX §20-3). A reload drops every session, so a tab-only floor
+    /// starts at zero and the older registry root resurrects the withdrawn name;
+    /// the Registry Browser can then open it, and the open is written down. The
+    /// floor persisted per publisher (`session_cache::keep_floor`) and seeded
+    /// into the next tab's session (`seed_kept_floor`) refuses it as S4 does.
+    #[test]
+    fn a_registry_rollback_is_refused_after_a_reload_through_the_kept_floor() {
+        use crate::domain::content_site::session_cache::{self, keep_floor, seed_kept_floor};
+        let root = tempfile::tempdir().unwrap();
+        let (registry_id, _) = stand_up(root.path());
+        let reg_dir = root.path().join("registry");
+        let v1 = root.path().join("registry-v1");
+        copy_dir(&reg_dir, &v1);
+        let kept: Vec<BindingSpec> = DOMAINS[..3]
+            .iter()
+            .map(|(name, slug, seed)| BindingSpec {
+                name: (*name).to_string(),
+                target_peer_id: entity_crypto::Keypair::from_seed([*seed; 32]).peer_id().as_str().to_string(),
+                origin: Some((*slug).to_string()),
+            })
+            .collect();
+        emit_registry(&reg_dir, entity_crypto::Keypair::from_seed([REGISTRY_SEED; 32]), &kept, DEFAULT_TTL_MS, now_ms())
+            .expect("v2 emits");
+
+        let peers = crate::adapters::entity::peers::Peers::new_direct();
+        let writer = peers.writer_handle_for(peers.primary_peer_id()).expect("a direct writer");
+        let web = LocalWeb::new(root.path());
+        let withdrawn = |session: &SignedSession| {
+            block_on(resolve_name(&web, session, DOMAINS[3].0, now_ms(), &ResolverPolicy::undeclared()))
+        };
+
+        // The first tab: v2 accepted, its floor kept.
+        session_cache::reset();
+        let tab = session_cache::session_for(&registry_id, "registry").expect("pins");
+        block_on(seed_kept_floor(&writer, &tab));
+        assert!(matches!(withdrawn(&tab), Err(NameError::NotBound)), "under v2 the name is withdrawn");
+        block_on(keep_floor(&writer, &tab));
+
+        // The attack: v1 served again.
+        std::fs::remove_dir_all(&reg_dir).unwrap();
+        copy_dir(&v1, &reg_dir);
+
+        // Anti-vacuity: a reload with only the tab's floor accepts the replay.
+        session_cache::reset();
+        let bare = session_cache::session_for(&registry_id, "registry").unwrap();
+        assert!(withdrawn(&bare).is_ok(), "precondition: without the kept floor the replay resurrects the name");
+
+        // The reload that keeps the floor refuses it, as an origin failure.
+        session_cache::reset();
+        let reloaded = session_cache::session_for(&registry_id, "registry").unwrap();
+        block_on(seed_kept_floor(&writer, &reloaded));
+        assert_eq!(reloaded.floor(), Some(1), "the floor came back from the store");
+        let got = withdrawn(&reloaded);
+        assert!(matches!(&got, Err(NameError::Registry(_))), "an older root after a reload was accepted: {got:?}");
     }
 
     /// **S5 — the registry key and a publisher key are genuinely separate trust

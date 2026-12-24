@@ -657,7 +657,7 @@ mod tests {
             bundle: "guest".into(),
         };
 
-        let fetched = block_on(ensure_current(&src, &writer, held_hash(&reader, &me, &what), origin, &what));
+        let fetched = block_on(ensure_current(&src, &writer, held_hash(&reader, &me, &what), origin, &what, entity_sdk::exchange::Trigger::Need));
         let Currency::Fetched(ent) = fetched else { panic!("first read must fetch: {fetched:?}") };
         let index = AssetIndex::from_entity(&ent).unwrap();
         for key in ["kernel", "blobs/one"] {
@@ -671,13 +671,13 @@ mod tests {
 
         // Unchanged republish: the pointer does not move, nothing is fetched.
         publish(&src_dir);
-        let again = block_on(ensure_current(&src, &writer, held_hash(&reader, &me, &what), origin, &what));
+        let again = block_on(ensure_current(&src, &writer, held_hash(&reader, &me, &what), origin, &what, entity_sdk::exchange::Trigger::Need));
         assert!(matches!(again, Currency::Unchanged), "an unchanged bundle must not move: {again:?}");
 
         // A changed file moves the one pointer, and the new bytes come back.
         fs::write(src_dir.join("blobs/one"), b"one, revised").unwrap();
         publish(&src_dir);
-        let moved = block_on(ensure_current(&src, &writer, held_hash(&reader, &me, &what), origin, &what));
+        let moved = block_on(ensure_current(&src, &writer, held_hash(&reader, &me, &what), origin, &what, entity_sdk::exchange::Trigger::Need));
         let Currency::Fetched(ent) = moved else { panic!("a republished bundle must refetch: {moved:?}") };
         let index = AssetIndex::from_entity(&ent).unwrap();
         let entry = index.entries["blobs/one"];
@@ -724,14 +724,14 @@ mod tests {
         let what = ForeignArtifact::AppCatalog { peer: publisher.clone(), set: "apps".into() };
         let held = || held_hash(&reader, &me, &what);
 
-        let got = block_on(ensure_current(&src, &writer, held(), origin, &what));
+        let got = block_on(ensure_current(&src, &writer, held(), origin, &what, entity_sdk::exchange::Trigger::Need));
         assert!(matches!(got, Currency::Fetched(_)), "the bound catalog is fetched: {got:?}");
-        let again = block_on(ensure_current(&src, &writer, held(), origin, &what));
+        let again = block_on(ensure_current(&src, &writer, held(), origin, &what, entity_sdk::exchange::Trigger::Need));
         assert!(matches!(again, Currency::Unchanged), "and is current the second time: {again:?}");
 
         // The origin goes quiet: the held copy stands.
         let dead = FsBinSource { root: out.join("nowhere"), origin: origin.to_string() };
-        let quiet = block_on(ensure_current(&dead, &writer, held(), origin, &what));
+        let quiet = block_on(ensure_current(&dead, &writer, held(), origin, &what, entity_sdk::exchange::Trigger::Need));
         assert!(matches!(quiet, Currency::Unavailable(_)), "silence is not a negative: {quiet:?}");
         assert!(reader.get_entity(&me, &what.store_path()).is_some(), "an origin that does not answer keeps the copy");
 
@@ -743,11 +743,138 @@ mod tests {
         root.finish(&out).unwrap();
         assert!(out.join(format!("{publisher}/apps/apps/catalog.bin")).exists(), "the stale pointer is still served");
 
-        let dropped = block_on(ensure_current(&src, &writer, held(), origin, &what));
+        let dropped = block_on(ensure_current(&src, &writer, held(), origin, &what, entity_sdk::exchange::Trigger::Need));
         assert!(matches!(dropped, Currency::Unbound), "the root no longer binds it: {dropped:?}");
         assert!(reader.get_entity(&me, &what.store_path()).is_none(), "and the held copy is gone, so it is unlisted");
 
         let _ = fs::remove_dir_all(&out);
+    }
+
+    /// ⛔⛔ **`B-326`: a signed root that answers and cannot be used never hands
+    /// the decision to the unsigned pointer.** Three origins, each serving a
+    /// valid pointer and body a pointer-only reader would keep:
+    ///
+    /// 1. an **older** root (a replay of publish 1): ordered below the floor, so
+    ///    the origin is *behind* (DX §19-1a, §20-3) and the held copy is current,
+    /// 2. a newer root whose **closure is withheld**: `incomplete` (DX §20-1),
+    /// 3. **no root at all**, from a publisher this reader has seen signing:
+    ///    unavailable, not the pointer,
+    /// 4. and 5. ⭐ **the same two after a reload** (the tab's sessions dropped):
+    ///    the floor and *seen signing* are the reader's persisted record
+    ///    (`A-08g-1`), so neither resets with the tab.
+    ///
+    /// Each must leave the held catalog untouched. Red with the pre-`B-326`
+    /// fallback (`Err(e) => …reading the pointer`): each fetches the origin's
+    /// catalog and keeps it. 4 and 5 are red with the floor neither loaded nor
+    /// persisted (the `B-326` 12-08 (e) state: a per-tab floor).
+    #[test]
+    fn a_signed_root_that_answers_and_cannot_be_used_never_falls_back_to_the_pointer() {
+        use crate::adapters::entity::peers::Peers;
+        use crate::domain::apps::format::{AppBundle, AppCatalog, AppEntry};
+        use crate::domain::content_site::foreign_cache::{ensure_current, held_hash, Currency, ForeignArtifact};
+        use crate::domain::content_site::http_poll::crack_pointer;
+        use entity_sdk::exchange::{AttemptOutcome, Trigger};
+
+        crate::domain::content_site::session_cache::reset();
+        let base = std::env::temp_dir().join(format!("entity-browser-b326-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let mut root = RootProjector::new(entity_crypto::Keypair::from_seed([0x26; 32])).unwrap();
+        let publisher = root.peer_id().to_string();
+        // One projector, so each publish advances `seq`.
+        let mut publish = |name: &str, app: &str| {
+            let out = base.join(name);
+            fs::create_dir_all(&out).unwrap();
+            let catalog = AppCatalog { entries: vec![AppEntry { id: app.into(), name: app.into(), ..Default::default() }] };
+            let bundles = vec![(app.to_string(), AppBundle::new("<html></html>"))];
+            emit_app_set(&out, &publisher, "apps", &catalog, &bundles, &[], "", Some(&mut root)).unwrap();
+            root.finish(&out).unwrap();
+            out
+        };
+        let v1 = publish("v1", "old");
+        let v2 = publish("v2", "current");
+        let v3 = publish("v3", "withheld");
+
+        let origin = "http://publisher.example";
+        let at = |dir: &PathBuf| FsBinSource { root: dir.clone(), origin: origin.to_string() };
+        let reader = Peers::new_direct();
+        let me = reader.primary_peer_id().to_string();
+        let writer = reader.writer_handle_for(&me).unwrap();
+        let what = ForeignArtifact::AppCatalog { peer: publisher.clone(), set: "apps".into() };
+        let ask = |src: &FsBinSource| {
+            block_on(ensure_current(src, &writer, held_hash(&reader, &me, &what), origin, &what, Trigger::Need))
+        };
+        let held_names = || {
+            let e = reader.get_entity(&me, &what.store_path()).expect("the held catalog stands");
+            String::from_utf8_lossy(&e.data).to_string()
+        };
+
+        let got = ask(&at(&v2));
+        assert!(matches!(got, Currency::Fetched(_)), "publish 2 is fetched through its root: {got:?}");
+        assert!(held_names().contains("current"));
+
+        // 1. A replayed older root: verified, and declined by our floor.
+        let replay = ask(&at(&v1));
+        assert!(matches!(&replay, Currency::Unchanged), "an older root is behind, and the held copy current: {replay:?}");
+        assert!(held_names().contains("current"), "and the replay's pointer was not kept");
+        let floor = reader
+            .get_entity(&me, &crate::domain::content_site::cache::published_root_floor_path(&me, &publisher))
+            .and_then(|e| crate::domain::content_site::cache::PublishedRootFloor::from_entity(&e))
+            .expect("the accepted root's floor is persisted beside the held copy");
+        assert_eq!(floor.seq, 1, "publish 2's seq, keyed by the publisher: {floor:?}");
+
+        // 2. A newer root whose closure is withheld: every content blob but the
+        // catalog's body and the signatures is gone, so the pointer path alone
+        // would still serve publish 3's catalog.
+        let pointer = |dir: &PathBuf, rel: &str| crack_pointer(&fs::read(dir.join(&publisher).join(rel)).unwrap()).unwrap();
+        let mut keep: Vec<String> = vec![pointer(&v3, "apps/apps/catalog.bin").to_hex()];
+        for sig in fs::read_dir(v3.join(&publisher).join("system/signature")).unwrap() {
+            keep.push(crack_pointer(&fs::read(sig.unwrap().path()).unwrap()).unwrap().to_hex());
+        }
+        fn files(dir: &std::path::Path, out: &mut Vec<PathBuf>) {
+            for e in fs::read_dir(dir).unwrap() {
+                let p = e.unwrap().path();
+                if p.is_dir() { files(&p, out) } else { out.push(p) }
+            }
+        }
+        let mut content = Vec::new();
+        files(&v3.join("content"), &mut content);
+        let mut withheld = 0;
+        for f in content {
+            if !keep.iter().any(|k| f.file_name().is_some_and(|n| n.to_string_lossy() == *k)) {
+                fs::remove_file(f).unwrap();
+                withheld += 1;
+            }
+        }
+        assert!(withheld > 0, "the fixture withholds part of the root's closure");
+        let cut = ask(&at(&v3));
+        assert!(
+            matches!(&cut, Currency::Unavailable(o @ AttemptOutcome::Incomplete(_)) if o.is_terminal()),
+            "a withheld closure is `incomplete`, terminal at this origin: {cut:?}"
+        );
+        assert!(held_names().contains("current"), "and the pointer's catalog was not kept");
+
+        // 4. A reload: the tab's sessions are gone; the held copy and its floor
+        // are not. The replay of publish 1 is still behind.
+        crate::domain::content_site::session_cache::reset();
+        let replay_after_reload = ask(&at(&v1));
+        assert!(matches!(&replay_after_reload, Currency::Unchanged), "after a reload an older root is still behind: {replay_after_reload:?}");
+        assert!(held_names().contains("current"), "and the replay was not kept after a reload");
+
+        // 3. No root at all, from a publisher this reader has seen signing:
+        // in this tab, and (5) after a reload, from the persisted record alone.
+        fs::remove_file(v1.join(&publisher).join(crate::domain::content_site::paths::PUBLISHED_ROOT_REL)).unwrap();
+        let unsigned = ask(&at(&v1));
+        assert!(matches!(&unsigned, Currency::Unavailable(AttemptOutcome::Unheard)), "a withheld root is a silence: {unsigned:?}");
+        assert!(held_names().contains("current"), "and the unsigned pointer was not read");
+        crate::domain::content_site::session_cache::reset();
+        let unsigned_after_reload = ask(&at(&v1));
+        assert!(
+            matches!(&unsigned_after_reload, Currency::Unavailable(AttemptOutcome::Unheard)),
+            "after a reload a withheld root is still a silence: {unsigned_after_reload:?}"
+        );
+        assert!(held_names().contains("current"), "and the unsigned pointer was not read after a reload");
+
+        let _ = fs::remove_dir_all(&base);
     }
 
     #[test]

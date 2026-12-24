@@ -763,6 +763,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "entity-browser-exchange-host"
+version = "0.11.0"
+dependencies = [
+ "entity-browser-convention",
+ "entity-browser-files-host",
+ "entity-sdk",
+ "tracing",
+]
+
+[[package]]
 name = "entity-browser-files-handler"
 version = "0.11.0"
 dependencies = [
@@ -793,6 +803,7 @@ dependencies = [
  "entity-entity",
  "entity-handler",
  "entity-hash",
+ "entity-peer",
  "entity-registry",
  "entity-revision",
  "entity-sdk",
@@ -815,6 +826,7 @@ dependencies = [
  "dirs",
  "entity-browser-convention",
  "entity-browser-dispatch",
+ "entity-browser-exchange-host",
  "entity-browser-files-handler",
  "entity-browser-files-host",
  "entity-capability",

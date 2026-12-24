@@ -87,6 +87,14 @@ pub enum PollError {
     /// permanent resolution failure. The conservative line is "the origin said
     /// it is absent", and nothing weaker.
     NotFound(u16),
+    /// Nothing came back: the request never got an answer (offline, a dead
+    /// host, a refused connection, CORS). DX §6.2.1's *unheard*: nobody was
+    /// looked at. Split from [`Decode`](Self::Decode) for `B-322`, which reports
+    /// the eight outcomes unmerged.
+    Unheard(String),
+    /// The origin answered with a failure status other than 404/410 (a 403, a
+    /// 5xx): DX §6.2.1's *faulted*. Retryable, for `NotFound`'s reason.
+    Faulted(u16),
 }
 
 impl PollError {
@@ -102,10 +110,11 @@ impl PollError {
     /// and not a share of theirs.
     ///
     /// **Everything else is retryable, deliberately, including the ones that
-    /// look like publisher errors.** A truncated body decodes as
-    /// [`Decode`](PollError::Decode) and a proxy-mangled one as
-    /// [`HashMismatch`](PollError::HashMismatch); both are transport faults
-    /// wearing a content fault's name, and both clear on the next attempt. The
+    /// look like publisher errors.** A body the transport knows was cut off is
+    /// [`Unheard`](PollError::Unheard) (DX §20-2); one cut off where it cannot
+    /// tell decodes as [`Decode`](PollError::Decode), and a proxy-mangled one
+    /// as [`HashMismatch`](PollError::HashMismatch). Those two are *unreadable*
+    /// for the report, and both can clear on the next attempt. The
     /// conservative line is the same one the variant states: *the origin said it
     /// is absent*, and nothing weaker.
     ///
@@ -115,6 +124,8 @@ impl PollError {
         match self {
             PollError::NotFound(_) => true,
             PollError::Decode(_)
+            | PollError::Unheard(_)
+            | PollError::Faulted(_)
             | PollError::NotAPointer
             | PollError::BadPointer(_)
             | PollError::HashMismatch => false,
@@ -132,6 +143,8 @@ impl std::fmt::Display for PollError {
                 write!(f, "content did not hash to its address (integrity check failed)")
             }
             PollError::NotFound(status) => write!(f, "origin served no such entity (HTTP {status})"),
+            PollError::Unheard(e) => write!(f, "no answer: {e}"),
+            PollError::Faulted(status) => write!(f, "origin answered HTTP {status}"),
         }
     }
 }
@@ -139,7 +152,8 @@ impl std::fmt::Display for PollError {
 /// Map a filesystem read error onto the same distinction an HTTP origin draws.
 ///
 /// A file that is not there is a withheld blob; anything else (permissions, a
-/// short read) is a transport fault. Shared by every filesystem-backed
+/// short read) is a read that did not complete, so nothing arrived: *unheard*
+/// (DX §20-2), never a decode failure that blames the publisher. Shared by every filesystem-backed
 /// [`BinSource`] so a fixture cannot accidentally report a withholding as a
 /// retryable failure — which is precisely the confusion the gates exist to
 /// catch.
@@ -148,7 +162,7 @@ pub fn poll_error_for_io(what: &str, e: &std::io::Error) -> PollError {
     if e.kind() == std::io::ErrorKind::NotFound {
         PollError::NotFound(404)
     } else {
-        PollError::Decode(format!("read {what}: {e}"))
+        PollError::Unheard(format!("read {what}: {e}"))
     }
 }
 
@@ -470,7 +484,7 @@ async fn fetch_bytes(url: &str, freshness: Freshness) -> Result<Vec<u8>, PollErr
     use wasm_bindgen::JsCast;
     use wasm_bindgen_futures::JsFuture;
 
-    let window = web_sys::window().ok_or_else(|| PollError::Decode("no window".into()))?;
+    let window = web_sys::window().ok_or_else(|| PollError::Unheard("no window".into()))?;
     // Cache policy follows the model (see `Freshness`): a MUTABLE tree node
     // (pointer / `.list`) lives at a STABLE URL whose content changes on a
     // republish, so the browser's default cache would serve a stale copy (the
@@ -488,7 +502,7 @@ async fn fetch_bytes(url: &str, freshness: Freshness) -> Result<Vec<u8>, PollErr
         .map_err(|e| PollError::Decode(format!("request build failed: {e:?}")))?;
     let resp_val = JsFuture::from(window.fetch_with_request(&request))
         .await
-        .map_err(|e| PollError::Decode(format!("fetch failed: {e:?}")))?;
+        .map_err(|e| PollError::Unheard(format!("fetch failed: {e:?}")))?;
     let resp: web_sys::Response =
         resp_val.dyn_into().map_err(|_| PollError::Decode("not a Response".into()))?;
     if !resp.ok() {
@@ -498,7 +512,7 @@ async fn fetch_bytes(url: &str, freshness: Freshness) -> Result<Vec<u8>, PollErr
         if status == 404 || status == 410 {
             return Err(PollError::NotFound(status));
         }
-        return Err(PollError::Decode(format!("HTTP {status} for {url}")));
+        return Err(PollError::Faulted(status));
     }
     let content_type = resp.headers().get("content-type").ok().flatten();
     // ⛔ `B-153` M14: the declared size before the body, and the real size
@@ -507,9 +521,11 @@ async fn fetch_bytes(url: &str, freshness: Freshness) -> Result<Vec<u8>, PollErr
     admit_declared(url, resp.headers().get("content-length").ok().flatten().as_deref())?;
     let buf_promise =
         resp.array_buffer().map_err(|e| PollError::Decode(format!("array_buffer: {e:?}")))?;
+    // A body that fails while it is read was cut off: it did not arrive, so it
+    // is *unheard*, never *unreadable* (DX §20-2, arch `-08-m` `A-08g-3`).
     let buf = JsFuture::from(buf_promise)
         .await
-        .map_err(|e| PollError::Decode(format!("array_buffer await: {e:?}")))?;
+        .map_err(|e| PollError::Unheard(format!("the body was cut off: {e:?}")))?;
     let bytes = js_sys::Uint8Array::new(&buf);
     admit_body(url, bytes.length() as u64)?;
     let bytes = bytes.to_vec();
@@ -813,6 +829,19 @@ mod tests {
         assert!(!PollError::Decode("short read".into()).is_terminal());
     }
 
+    /// DX §20-2 (arch `-08-m` `A-08g-3`): **a read that did not complete did not
+    /// arrive.** A short read is *unheard*, never `Decode` (which the report
+    /// calls *unreadable*, a fact about the publisher); a missing file is still
+    /// the origin's *absent*. Red if `poll_error_for_io` goes back to `Decode`.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_read_that_did_not_complete_is_unheard_never_unreadable() {
+        let short = std::io::Error::new(std::io::ErrorKind::UnexpectedEof, "short read");
+        assert!(matches!(poll_error_for_io("x.bin", &short), PollError::Unheard(_)));
+        let gone = std::io::Error::new(std::io::ErrorKind::NotFound, "gone");
+        assert!(matches!(poll_error_for_io("x.bin", &gone), PollError::NotFound(404)));
+    }
+
     #[test]
     fn two_hop_resolves_published_manifest_and_page() {
         let origin = "http://localhost:9999";
@@ -993,7 +1022,7 @@ mod tests {
     #[test]
     fn an_origin_that_said_nothing_is_never_a_withdrawal() {
         /// Every request fails the way a browser reports a refused or dropped
-        /// connection (`fetch_bytes` maps a rejected `fetch()` to `Decode`) —
+        /// connection (`fetch_bytes` maps a rejected `fetch()` to `Unheard`) —
         /// not a variant invented for the test.
         struct DeadOrigin;
         impl BinSource for DeadOrigin {
@@ -1003,7 +1032,7 @@ mod tests {
                 _freshness: Freshness,
             ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Vec<u8>, PollError>>>>
             {
-                Box::pin(std::future::ready(Err(PollError::Decode(
+                Box::pin(std::future::ready(Err(PollError::Unheard(
                     "fetch failed: origin is offline".into(),
                 ))))
             }

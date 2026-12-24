@@ -128,7 +128,7 @@ CANARIES = {
         # One per package the scan reads (`SCANNED`): the folder loop moved into `files-host/` and a
         # scan of `src/` alone retired a row by losing sight of it (S4.1, `DESIGN-2026-11-27-j` §6.1).
         *[(f"a decoded view written back, in {d}/", [("new", f"{d}/src/" + C, FIDELITY)], C)
-          for d in ("files-host", "convention", "files-handler", "backend", "dispatch")],
+          for d in ("files-host", "exchange-host", "convention", "files-handler", "backend", "dispatch")],
         # In a real file, after its early test-only helper (line 230) and before its test module
         # (1487): the region a cut at the first `#[cfg(test)]` never read. A new file has no such region.
         ("a decoded view written back, after an early test-only item", [

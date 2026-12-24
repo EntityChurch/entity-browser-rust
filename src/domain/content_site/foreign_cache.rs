@@ -63,8 +63,15 @@
 
 use entity_entity::Entity;
 use entity_hash::Hash;
+use entity_sdk::exchange::{
+    self, Asked, AttemptOutcome, Authority, Cut, DialMode, Endpoint, Held, Intent, LocalBoxFuture, Model, NotAttempted, NotServed,
+    Order, Outcome, Resume, Source, SourceId, Subject, Trigger, Unusable, Verified, Witness,
+};
 
 use super::http_poll::{self, BinSource, PollError};
+use super::cache::PublishedRootFloor;
+use super::session_cache::{load_floor, raise_floor};
+use super::signed_fetch::{prefix_covers, SignedFetchError, SignedSession, Withheld};
 use crate::adapters::entity::peers::Peers;
 use crate::adapters::entity::writer_handle::WriterHandle;
 
@@ -286,7 +293,9 @@ pub fn held_set<'a>(
     HeldSet(out)
 }
 
-/// What [`ensure_current`] did. **There is no "did not look" variant.**
+/// What [`ensure_current`] did. **There is no *"I already had one, so I did not
+/// look"* variant**; [`NotLooked`](Self::NotLooked) is the opposite case, a pass
+/// that was not allowed to look and says so.
 #[derive(Debug)]
 pub enum Currency {
     /// The source moved (or we held nothing): the body was fetched, verified,
@@ -294,8 +303,18 @@ pub enum Currency {
     Fetched(Entity),
     /// Hop 1 says our copy is the current bytes. No body fetch, no write.
     Unchanged,
-    /// Nothing was heard. **The held copy is untouched** — see the module docs.
-    Unavailable(PollError),
+    /// ⭐ **Nothing usable was served, and this is the source's outcome as the
+    /// report says it** (DX §6.2.1; nine since §20-1). **The held copy is
+    /// untouched** (see the module docs), and once a signed root arrived the
+    /// unsigned pointer was not read (§20-3).
+    ///
+    /// ⛔ **One payload, not two** (§20-2, arch `-08-m` `A-08g-3`): bytes that do
+    /// not decode at the transport and a proof that fails in [`ProfileB`] are
+    /// the same `unreadable`, and nothing may branch on which layer found it.
+    /// Before 12-08 they were `Unavailable(Decode)` (retried) and a `Refused`
+    /// arm (not retried), told apart by a side channel. What a caller may
+    /// decide on is [`worth_retrying`] and [`AttemptOutcome::is_terminal`].
+    Unavailable(AttemptOutcome),
     /// The bytes arrived and are current, and this peer did not keep them: the
     /// store refused the write. Nothing was cached.
     NotKept(String),
@@ -306,6 +325,11 @@ pub enum Currency {
     /// kind; an origin that merely failed to answer is
     /// [`Unavailable`](Self::Unavailable) and keeps the copy.
     Unbound,
+    /// ⛔ **The pass was not allowed to ask** (a [`Trigger::Timer`]: DX §6.0, and
+    /// an HTTP fetch cannot see whether it would open a connection, so it holds
+    /// none). Nothing about the copy is claimed — never read this as current —
+    /// and nothing is recorded, because nothing was observed (DX §6.6 *looked*).
+    NotLooked,
 }
 
 impl Currency {
@@ -321,6 +345,11 @@ impl Currency {
 /// **Ask the origin whether our copy is current, and make it current if it is
 /// not.** Consumers call this unconditionally.
 ///
+/// ⭐ **Through the entry point** (DX §6.0, `B-322`): one published source and the
+/// profile-B model below, walked by [`exchange::ensure_current`]. `trigger` is why
+/// the caller is asking, and it decides whether the pass may fetch at all: a
+/// timer may not (DX §6.0), and this answers [`Currency::NotLooked`].
+///
 /// Hop 1 always. Hop 2 only when the pointer moved. One durable write, at the
 /// artifact's natural path, only on a real change.
 pub async fn ensure_current(
@@ -329,45 +358,338 @@ pub async fn ensure_current(
     held: HeldHash,
     origin: &str,
     what: &ForeignArtifact,
+    trigger: Trigger,
 ) -> Currency {
-    // ⭐ `B-280`: a catalog asks the publisher's signed root first. Its answer is
-    // both verified and current; a pointer can be neither. Anything short of an
-    // answer (no signed root, a transport fault, a proof that fails) falls
-    // through to the pointer path below, exactly as before.
-    if let Some(key) = what.signed_key() {
-        if let Some(session) = super::session_cache::session_for(what.peer(), origin) {
-            use super::signed_fetch::SignedFetchError;
-            match session.resolve(src, &key).await {
-                Ok(entity) => return record(what, keep(writer, held, what, entity).await),
-                Err(SignedFetchError::Absent) => {
-                    if let Some(h) = held.0 {
-                        if let Err(e) = writer.remove_over(what.store_path(), h).await {
-                            tracing::warn!(path = %what.store_path(), error = %e, "foreign cache: an unbound copy was not removed");
-                        }
-                    }
-                    return record(what, Currency::Unbound);
-                }
-                Err(e) => tracing::debug!(
-                    peer = %what.peer(), key = %key, error = %e,
-                    "foreign cache: the signed root did not answer; reading the pointer"
-                ),
+    // ⭐ DX §20-3 (`B-326`): the floor is this reader's, persisted beside the
+    // held copies, and read awaited (a mirror read misses an unsubscribed prefix).
+    let persisted = match what.signed_key() {
+        Some(_) => load_floor(writer, what.peer()).await,
+        None => None,
+    };
+    let session = what.signed_key().and_then(|_| super::session_cache::session_for(what.peer(), origin));
+    if let (Some(session), Some(f)) = (&session, &persisted) {
+        session.seed_floor(f.seq);
+    }
+    let floor = session.as_ref().and_then(|s| s.floor());
+    let source = PublishedOrigin { src, origin, what, persisted: persisted.as_ref(), accepted: Default::default() };
+    let subject = Subject {
+        // The artifact's key under its publisher: the same string at every source.
+        id: what.store_path(),
+        kind: what.ledger_name().split(':').next().unwrap_or_default().to_string(),
+        authority: Authority::Owned { writer: what.peer().to_string() },
+    };
+    let held_copy = held.0.map(|h| Held { from: source.id(), witness: witness_of(&h) });
+    // No reach limit applies: the one source is a URL, and the page's limit is
+    // about WebRTC dials (`reach_window`). A peer leg brings the page's `Reach`.
+    let report = exchange::ensure_current(
+        &subject,
+        &Intent::None,
+        trigger,
+        held_copy.as_ref(),
+        &[&source],
+        &Default::default(),
+        &ProfileB { floor },
+        &exchange::Unlimited,
+    )
+    .await;
+    // A root that arrived and the model did not order older is accepted: the
+    // floor rises to it, durably, and in this tab's session (§20-3).
+    if let Some((seq, prefix)) = source.accepted.take() {
+        let behind = matches!(&report.outcome, Outcome::Current(q) if !q.behind.is_empty());
+        if !behind && !matches!(report.outcome, Outcome::Unavailable) {
+            raise_floor(writer, what.peer(), persisted.as_ref(), seq, prefix).await;
+            if let Some(session) = &session {
+                session.seed_floor(seq);
             }
         }
     }
-    let bin_url = what.bin_url(origin);
-    // Hop 1 — 58 bytes, `no-store`. This is the request that four incidents
-    // never issued.
-    let remote = match http_poll::fetch_pointer(src, &bin_url).await {
-        Ok(h) => h,
-        Err(e) => return record(what, Currency::Unavailable(e)),
-    };
-    if held.0 == Some(remote) {
-        return record(what, Currency::Unchanged);
+    for a in &report.attempts {
+        tracing::debug!(peer = %what.peer(), artifact = %what.ledger_name(), source = %a.source, outcome = ?a.outcome, "foreign cache: attempt");
     }
-    // Hop 2 — content-addressed and hash-verified by `fetch_content`.
-    match http_poll::fetch_content(src, origin, &remote).await {
-        Ok(entity) => record(what, keep(writer, held, what, entity).await),
-        Err(e) => record(what, Currency::Unavailable(e)),
+    let outcome = match report.outcome {
+        // DX §19-1a: an origin serving an older root than one this reader
+        // accepted is *behind*; the held copy is the current one we know of.
+        Outcome::Current(q) if !q.behind.is_empty() => {
+            tracing::warn!(peer = %what.peer(), artifact = %what.ledger_name(), behind = ?q.behind,
+                "foreign cache: the origin serves an older signed root than this reader accepted — the held copy stands");
+            Currency::Unchanged
+        }
+        Outcome::Current(_) => Currency::Unchanged,
+        Outcome::Updated { value: Some(entity), .. } => keep(writer, held, what, entity).await,
+        Outcome::Updated { value: None, .. } => {
+            if let Some(h) = held.0 {
+                if let Err(e) = writer.remove_over(what.store_path(), h).await {
+                    tracing::warn!(path = %what.store_path(), error = %e, "foreign cache: an unbound copy was not removed");
+                }
+            }
+            Currency::Unbound
+        }
+        Outcome::Unavailable if !report.not_attempted.is_empty() && report.attempts.is_empty() => {
+            return Currency::NotLooked;
+        }
+        // The report alone says what happened (§20-2): no side channel.
+        Outcome::Unavailable => Currency::Unavailable(
+            report.attempts.into_iter().next_back().map(|a| a.outcome).unwrap_or(AttemptOutcome::Unheard),
+        ),
+    };
+    record(what, outcome)
+}
+
+// ---------------------------------------------------------------------------
+// The published source and the profile-B model (DX §6.0.1 B, `B-322`)
+// ---------------------------------------------------------------------------
+
+/// What the published source hands [`ProfileB`].
+pub(crate) enum Answer {
+    /// A body: from the publisher's signed root (its proof checked in
+    /// `signed_fetch`), or hop 2 (its hash checked in `fetch_content`).
+    Body(Entity),
+    /// Hop 1's pointer, equal to the copy held: no body was fetched.
+    Pointer(Hash),
+    /// ⭐ The publisher's signed root, verified with **no floor applied**, and
+    /// what it binds at the artifact's key: `None` is the writer's signed
+    /// absence (`B-280`, DX §19-2). [`ProfileB`] orders `seq` (§20-3).
+    Signed { seq: u64, body: Option<Entity> },
+    /// The publisher's signed root arrived and did not hold up, or held up and
+    /// our floor refused it (`B-326`). Handed over, not judged here: what it
+    /// comes to is [`ProfileB`]'s. (A withheld closure is not this: it is the
+    /// source's own commitment, [`NotServed::Incomplete`], DX §20-1.)
+    RootRefused(SignedFetchError),
+}
+
+/// The artifact's publisher, at its HTTP origin: DX §6.0.1's **published** leg
+/// over a URL endpoint. **Fetches; never decides currency**: that is
+/// [`ProfileB`]'s.
+///
+/// ⚠ Two checks still run in here, on the way in, as before `B-322`: a body's
+/// hash against its address (`fetch_content`), and the signed root's proof
+/// (`signed_fetch`). The first is the transport's integrity (a mismatch is
+/// *unreadable*); the second is an authority check DX §6.3 gives the model.
+/// **Since `B-326` the model renders the root's verdict** ([`Answer::RootRefused`]);
+/// the proof itself is computed here because the kernel's `PublishedRootClient`
+/// walks and proves in one call (and keeps the `seq` floor inside it), so a
+/// model cannot run the proof without running the walk.
+struct PublishedOrigin<'a> {
+    src: &'a dyn BinSource,
+    origin: &'a str,
+    what: &'a ForeignArtifact,
+    /// This reader's persisted floor for the publisher, read before the pass.
+    persisted: Option<&'a PublishedRootFloor>,
+    /// The root that arrived and verified, for the floor to rise to if the
+    /// model accepts it.
+    accepted: std::cell::RefCell<Option<(u64, String)>>,
+}
+
+/// A fetch failure as the source's outcome. **Decided by the error alone**: a
+/// known-truncated body is already `PollError::Unheard` (DX §20-2, `http_poll`),
+/// so everything that reaches `Unreadable` arrived complete.
+fn not_served(e: &PollError) -> NotServed {
+    match e {
+        PollError::NotFound(_) => NotServed::Absent,
+        PollError::Unheard(why) => {
+            tracing::debug!(error = %why, "foreign cache: nothing usable arrived");
+            NotServed::Unheard
+        }
+        PollError::Faulted(status) => NotServed::Faulted(format!("HTTP {status}")),
+        PollError::Decode(_) | PollError::NotAPointer | PollError::BadPointer(_) | PollError::HashMismatch => {
+            NotServed::Unreadable(e.to_string())
+        }
+    }
+}
+
+/// A [`SignedFetchError::IncompleteWalk`]'s cut point, as the SDK carries it.
+fn cut_of(w: Withheld) -> Cut {
+    Cut { missing: w.missing, declared_by: w.declared_by }
+}
+
+impl PublishedOrigin<'_> {
+    /// Whether this reader has accepted a signed root from the publisher that
+    /// covers `key`: persisted, or in this tab (DX §20-3).
+    fn seen_signing(&self, session: &SignedSession, key: &str) -> bool {
+        let publisher = self.what.peer();
+        self.persisted.is_some_and(|f| prefix_covers(&f.prefix, publisher, key))
+            || session.verified_prefix().is_some_and(|p| prefix_covers(&p, publisher, key))
+    }
+
+    async fn fetch(&self, held: Option<&Held>) -> Asked<Answer> {
+        let what = self.what;
+        // ⭐ `B-280`: a catalog asks the publisher's signed root first. Its answer
+        // is both verified and current; a pointer can be neither.
+        //
+        // ⛔ `B-326`: **only a root that did not arrive may read the pointer, and
+        // only from a publisher not yet seen signing.** A root that arrived and
+        // failed, or verified and was declined by our floor, is an answer: it
+        // goes to the model. And once this session has verified a root from this
+        // publisher, an origin that stops serving one is withholding the witness
+        // that carries the floor, which a 404 must not switch off.
+        if let Some(key) = what.signed_key() {
+            if let Some(session) = super::session_cache::session_for(what.peer(), self.origin) {
+                match session.resolve_unfloored(self.src, &key).await {
+                    Ok(root) if root.covered => {
+                        *self.accepted.borrow_mut() = Some((root.seq, root.prefix));
+                        return answered(Answer::Signed { seq: root.seq, body: root.entity });
+                    }
+                    // §20-3's scope: a root that does not cover this key is no
+                    // stronger witness for it.
+                    Ok(root) => tracing::debug!(peer = %what.peer(), key = %key, prefix = %root.prefix,
+                        "foreign cache: the signed root does not cover this artifact; reading the pointer"),
+                    // DX §20-1: the root committed to a closure this origin does
+                    // not serve. Terminal here; never a reason to read the pointer.
+                    Err(SignedFetchError::IncompleteWalk(w)) => return Asked::NotServed(NotServed::Incomplete(cut_of(w))),
+                    // Seen signing for this subject (persisted, or this tab): a
+                    // root that does not arrive is withholding the witness that
+                    // carries the floor, which a 404 must not switch off.
+                    Err(SignedFetchError::Transport(e)) if self.seen_signing(&session, &key) => {
+                        tracing::debug!(peer = %what.peer(), error = %e,
+                            "foreign cache: the publisher's signed root did not arrive, and it has signed this before");
+                        return Asked::NotServed(NotServed::Unheard);
+                    }
+                    Err(SignedFetchError::Transport(e)) => tracing::debug!(
+                        peer = %what.peer(), key = %key, error = %e,
+                        "foreign cache: no signed root arrived from a publisher not yet seen signing; reading the pointer"
+                    ),
+                    Err(refused) => return answered(Answer::RootRefused(refused)),
+                }
+            }
+        }
+        // Hop 1 — 58 bytes, `no-store`. This is the request that four incidents
+        // never issued.
+        let remote = match http_poll::fetch_pointer(self.src, &what.bin_url(self.origin)).await {
+            Ok(h) => h,
+            Err(e) => return Asked::NotServed(not_served(&e)),
+        };
+        if held.is_some_and(|h| h.witness == witness_of(&remote)) {
+            return answered(Answer::Pointer(remote));
+        }
+        // Hop 2 — content-addressed and hash-verified by `fetch_content`.
+        match http_poll::fetch_content(self.src, self.origin, &remote).await {
+            Ok(entity) => answered(Answer::Body(entity)),
+            // DX §20-1: the pointer is this origin's commitment, and a 404 on
+            // what it names is a withholding, not an absence of the artifact.
+            Err(e @ PollError::NotFound(_)) => {
+                tracing::debug!(peer = %what.peer(), error = %e, "foreign cache: the pointer names a body this origin does not serve");
+                Asked::NotServed(NotServed::Incomplete(Cut { missing: remote.to_hex(), declared_by: None }))
+            }
+            Err(e) => Asked::NotServed(not_served(&e)),
+        }
+    }
+}
+
+fn answered(raw: Answer) -> Asked<Answer> {
+    Asked::Answered { raw, resume: None }
+}
+
+impl Source<Answer> for PublishedOrigin<'_> {
+    fn id(&self) -> SourceId {
+        SourceId::published(Endpoint::url(self.origin))
+    }
+
+    fn ask<'b>(
+        &'b self,
+        _subject: &'b Subject,
+        held: Option<&'b Held>,
+        _resume: Option<&'b Resume>,
+        dial: DialMode,
+    ) -> LocalBoxFuture<'b, Asked<Answer>> {
+        Box::pin(async move {
+            // An HTTP fetch cannot see whether a pooled connection exists, so it
+            // holds none: under `OpenOnly` it is not made (design `-07-g` §11).
+            if dial == DialMode::OpenOnly {
+                return Asked::NotAttempted(NotAttempted::NoOpenLink);
+            }
+            self.fetch(held).await
+        })
+    }
+}
+
+/// The witness is the content hash: content-derived, so comparable whichever
+/// source served it (DX §6.3.1a).
+fn witness_of(h: &Hash) -> Witness {
+    Witness(h.to_hex().into_bytes())
+}
+
+/// The signed root's *not bound*, as a witness: it never equals a content hash.
+const UNBOUND_WITNESS: &[u8] = b"unbound";
+
+/// DX §6.0.1's profile B: **one mutable artifact at a stable key, its witness an
+/// opaque pointer.** Two different pointers are not ordered by the pointer: the
+/// one the publisher serves now is its current claim, so *different* is
+/// *newer*.
+///
+/// ⭐ **A signed root is ordered by its `seq`** (DX §20-3, arch `-08-m`
+/// `A-08g-2`): below `floor` it is *older*, so that source is *behind* and the
+/// held copy stands, whatever the root binds. `floor` is the publisher's,
+/// persisted by this reader and seeded into the tab's session.
+pub(crate) struct ProfileB {
+    pub floor: Option<u64>,
+}
+
+/// A signed answer's witness: what it binds, and the root's `seq`.
+fn signed_witness(id: &str, seq: u64) -> Witness {
+    Witness(format!("{id}@{seq}").into_bytes())
+}
+
+/// A witness's binding and, for a signed one, its `seq`.
+fn split_witness(w: &Witness) -> (&[u8], Option<u64>) {
+    match w.0.iter().rposition(|b| *b == b'@') {
+        Some(at) => {
+            let seq = std::str::from_utf8(&w.0[at + 1..]).ok().and_then(|s| s.parse().ok());
+            (&w.0[..at], seq)
+        }
+        None => (&w.0, None),
+    }
+}
+
+impl Model for ProfileB {
+    type Raw = Answer;
+    type Value = Entity;
+
+    fn verify(&self, _subject: &Subject, _from: &SourceId, raw: Answer) -> Result<Verified<Entity>, Unusable> {
+        Ok(match raw {
+            Answer::Body(entity) => {
+                let witness = witness_of(&entity.content_hash);
+                Verified { value: Some(entity), witness }
+            }
+            // No body, and none is needed: `compare` orders it `Same`, which
+            // never reads the value.
+            Answer::Pointer(h) => Verified { value: None, witness: witness_of(&h) },
+            Answer::Signed { seq, body: Some(entity) } => {
+                let witness = signed_witness(&entity.content_hash.to_hex(), seq);
+                Verified { value: Some(entity), witness }
+            }
+            Answer::Signed { seq, body: None } => Verified {
+                value: None,
+                witness: signed_witness(std::str::from_utf8(UNBOUND_WITNESS).unwrap_or("unbound"), seq),
+            },
+            // `B-326`: the root's verdict, rendered here (DX §6.2.1a). The proof
+            // and the walk are the publisher's to satisfy; the floor is ours.
+            Answer::RootRefused(e) => {
+                return Err(match e {
+                    SignedFetchError::Declined(why) => Unusable::Declined(why),
+                    SignedFetchError::Verify(why) => Unusable::Unreadable(why),
+                    SignedFetchError::Budget => Unusable::Unsupported(e.to_string()),
+                    // The source hands over only a root that arrived and was
+                    // judged; these are not that (a withheld closure is the
+                    // source's `Incomplete`), and reaching here is its defect.
+                    SignedFetchError::Transport(_) | SignedFetchError::Absent | SignedFetchError::IncompleteWalk(_) => {
+                        Unusable::Unsupported(format!("not a refusal: {e}"))
+                    }
+                })
+            }
+        })
+    }
+
+    fn compare(&self, _subject: &Subject, held: Option<&Held>, offered: (&SourceId, &Witness)) -> Order {
+        let (binding, seq) = split_witness(offered.1);
+        if let (Some(seq), Some(floor)) = (seq, self.floor) {
+            if seq < floor {
+                return Order::Older;
+            }
+        }
+        match held {
+            Some(h) if split_witness(&h.witness).0 == binding => Order::Same,
+            _ => Order::Newer,
+        }
     }
 }
 
@@ -610,18 +932,48 @@ pub async fn ensure_signature(
 fn record(what: &ForeignArtifact, outcome: Currency) -> Currency {
     use crate::adapters::runtime::refresh_ledger::RefreshOutcome;
     let ledger_outcome = match &outcome {
+        // Nothing was observed, so there is nothing to record.
+        Currency::NotLooked => return outcome,
         Currency::Fetched(_) | Currency::Unchanged => RefreshOutcome::Current,
-        // The 404/network split is `PollError`'s, not ours, and it is carried
-        // rather than flattened: waiting fixes one and never the other, so the
-        // health section gives different advice.
-        // *The publisher does not carry this* — now proven rather than heard.
-        Currency::Unavailable(PollError::NotFound(_)) | Currency::Unbound => RefreshOutcome::Withheld,
-        Currency::Unavailable(e) => RefreshOutcome::Unreachable(e.to_string()),
+        // The absent/everything-else split is carried rather than flattened:
+        // waiting fixes one and never the other, so the health section gives
+        // different advice. *The publisher does not carry this*, now proven
+        // rather than heard.
+        Currency::Unavailable(AttemptOutcome::Absent) | Currency::Unbound => RefreshOutcome::Withheld,
+        Currency::Unavailable(o) => RefreshOutcome::Unreachable(outcome_words(o)),
         // Our copy is not the current bytes: the fetch worked and the write did not.
         Currency::NotKept(e) => RefreshOutcome::Unreachable(format!("fetched, and this device did not keep it: {e}")), // i18n-ignore — a ledger field, the Unavailable arm's register
     };
     crate::adapters::runtime::refresh_ledger::record(what.peer(), &what.ledger_name(), ledger_outcome);
     outcome
+}
+
+/// A [`Currency::Unavailable`] as the ledger's one-line reason: **whose fact it
+/// is** (DX §6.2.2), never which layer found it (§20-2).
+pub fn outcome_words(o: &AttemptOutcome) -> String {
+    match o {
+        AttemptOutcome::Served { .. } => "served".into(), // i18n-ignore — a ledger field; not reachable from `Unavailable`
+        AttemptOutcome::Unreadable(why) => format!("what the publisher served does not decode or does not verify: {why}"), // i18n-ignore — a ledger field
+        AttemptOutcome::Absent => "the publisher does not carry this".into(), // i18n-ignore — a ledger field
+        AttemptOutcome::Refused => "the publisher has not shared this with us".into(), // i18n-ignore — a ledger field
+        AttemptOutcome::Faulted(why) => format!("the publisher answered with a failure: {why}"), // i18n-ignore — a ledger field
+        AttemptOutcome::Unheard => "nothing came back".into(), // i18n-ignore — a ledger field
+        AttemptOutcome::Declined(why) => format!("this reader declined an older signed root: {why}"), // i18n-ignore — a ledger field
+        AttemptOutcome::Unsupported(why) => format!("this reader could not use what was served: {why}"), // i18n-ignore — a ledger field
+        AttemptOutcome::Incomplete(cut) => format!("the publisher committed to {} and does not serve it", cut.missing), // i18n-ignore — a ledger field
+    }
+}
+
+/// ⭐ **Whether asking the same source again can change this answer** — the one
+/// question a retry loop asks of a [`Currency::Unavailable`].
+///
+/// Yes for what a transport or an origin's hiccup produces (`unheard`,
+/// `faulted`) and for `unreadable`, which a retry can clear (DX §20-2: a
+/// damaged transfer looks the same). No for what the source chose (`absent`,
+/// `refused`, `incomplete`: [`AttemptOutcome::is_terminal`]) and for the
+/// reader's own verdict (`declined`, `unsupported`): the same bytes get it again.
+pub fn worth_retrying(o: &AttemptOutcome) -> bool {
+    matches!(o, AttemptOutcome::Unheard | AttemptOutcome::Faulted(_) | AttemptOutcome::Unreadable(_))
 }
 
 #[cfg(test)]
@@ -674,9 +1026,9 @@ mod tests {
             self.seen.borrow_mut().push(url.clone());
             if self.dead {
                 // The exact shape a browser network failure takes in production
-                // (`fetch_bytes` maps a rejected `fetch()` to `Decode`), not a
+                // (`fetch_bytes` maps a rejected `fetch()` to `Unheard`), not a
                 // variant invented for the test.
-                return Box::pin(std::future::ready(Err(PollError::Decode(
+                return Box::pin(std::future::ready(Err(PollError::Unheard(
                     "fetch failed: origin is offline".into(),
                 ))));
             }
@@ -788,6 +1140,7 @@ mod tests {
             held_hash(&peers, &me, &what),
             ORIGIN,
             &what,
+            Trigger::Need,
         ));
 
         assert!(matches!(out, Currency::Fetched(_)), "nothing held → fetch. Got {out:?}");
@@ -807,7 +1160,7 @@ mod tests {
         let seen = Rc::new(RefCell::new(Vec::new()));
         let mut src =
             RecordingSource { fx: origin_serving(&foreign, "V1"), seen: seen.clone(), dead: false };
-        block_on(ensure_current(&src, &writer, held_hash(&peers, &me, &what), ORIGIN, &what));
+        block_on(ensure_current(&src, &writer, held_hash(&peers, &me, &what), ORIGIN, &what, Trigger::Need));
 
         // The publisher ships new app code. The old body stays served (a content
         // hotfix does not prune) — which is why the stale copy never 404s.
@@ -818,6 +1171,7 @@ mod tests {
             held_hash(&peers, &me, &what),
             ORIGIN,
             &what,
+            Trigger::Need,
         ));
 
         assert!(matches!(out, Currency::Fetched(_)), "the pointer moved → fetch. Got {out:?}");
@@ -837,7 +1191,7 @@ mod tests {
         let seen = Rc::new(RefCell::new(Vec::new()));
         let src =
             RecordingSource { fx: origin_serving(&foreign, "V1"), seen: seen.clone(), dead: false };
-        block_on(ensure_current(&src, &writer, held_hash(&peers, &me, &what), ORIGIN, &what));
+        block_on(ensure_current(&src, &writer, held_hash(&peers, &me, &what), ORIGIN, &what, Trigger::Need));
         assert_eq!(body_requests(&seen), 1, "the first call must download the body");
         seen.borrow_mut().clear();
 
@@ -847,6 +1201,7 @@ mod tests {
             held_hash(&peers, &me, &what),
             ORIGIN,
             &what,
+            Trigger::Need,
         ));
 
         assert!(matches!(out, Currency::Unchanged), "same pointer → Unchanged. Got {out:?}");
@@ -870,7 +1225,7 @@ mod tests {
         let seen = Rc::new(RefCell::new(Vec::new()));
         let src =
             RecordingSource { fx: origin_serving(&foreign, "V1"), seen: seen.clone(), dead: false };
-        block_on(ensure_current(&src, &writer, held_hash(&peers, &me, &what), ORIGIN, &what));
+        block_on(ensure_current(&src, &writer, held_hash(&peers, &me, &what), ORIGIN, &what, Trigger::Need));
         let before = peers.get_entity(&me, &what.store_path()).expect("cached");
 
         let dead = RecordingSource {
@@ -884,6 +1239,7 @@ mod tests {
             held_hash(&peers, &me, &what),
             ORIGIN,
             &what,
+            Trigger::Need,
         ));
 
         assert!(matches!(out, Currency::Unavailable(_)), "nothing heard. Got {out:?}");
@@ -892,6 +1248,47 @@ mod tests {
              turn a brief outage into a missing app",
         );
         assert_eq!(before.content_hash, after.content_hash, "the held copy must be byte-identical");
+    }
+
+    /// ⭐ DX §6.0 through the entry point (`B-322`, design `-07-g` §11): a timer
+    /// pass may not open a connection, and an HTTP fetch cannot tell whether it
+    /// would. So nothing is fetched, and nothing is claimed about the copy.
+    #[test]
+    fn a_timer_pass_fetches_nothing_and_claims_nothing() {
+        let (peers, me, writer) = me_with_writer();
+        let foreign = foreign_peer();
+        let what = bundle_artifact(&foreign);
+        let seen = Rc::new(RefCell::new(Vec::new()));
+        let src = RecordingSource { fx: origin_serving(&foreign, "V1"), seen: seen.clone(), dead: false };
+
+        let out = block_on(ensure_current(&src, &writer, held_hash(&peers, &me, &what), ORIGIN, &what, Trigger::Timer));
+        assert!(matches!(out, Currency::NotLooked), "a timer pass claims nothing. Got {out:?}");
+        assert!(seen.borrow().is_empty(), "a timer pass made a request: {:?}", seen.borrow());
+        assert!(peers.get_entity(&me, &what.store_path()).is_none(), "and wrote nothing");
+
+        // The same call on need fetches it: the trigger is the only difference.
+        let out = block_on(ensure_current(&src, &writer, held_hash(&peers, &me, &what), ORIGIN, &what, Trigger::Need));
+        assert!(matches!(out, Currency::Fetched(_)), "on need it is fetched. Got {out:?}");
+    }
+
+    /// DX §6.2.1: *withheld*, *nothing came back*, *it failed* and *it came back
+    /// unusable* are four outcomes, and the report must not merge them. Before
+    /// `B-322` the browser fetch reported the middle two as `Decode`.
+    #[test]
+    fn an_origins_four_failures_stay_four_outcomes() {
+        let got: Vec<NotServed> = [
+            PollError::NotFound(404),
+            PollError::Unheard("fetch failed".into()),
+            PollError::Faulted(503),
+            PollError::HashMismatch,
+        ]
+        .iter()
+        .map(not_served)
+        .collect();
+        assert!(matches!(got[0], NotServed::Absent), "{:?}", got[0]);
+        assert!(matches!(got[1], NotServed::Unheard), "{:?}", got[1]);
+        assert!(matches!(got[2], NotServed::Faulted(_)), "{:?}", got[2]);
+        assert!(matches!(got[3], NotServed::Unreadable(_)), "{:?}", got[3]);
     }
 
     #[test]
@@ -911,6 +1308,7 @@ mod tests {
             held_hash(&peers, &me, &what),
             ORIGIN,
             &what,
+            Trigger::Need,
         ));
 
         assert!(matches!(out, Currency::Unavailable(_)), "garbage hop 1 → Unavailable. Got {out:?}");
@@ -936,7 +1334,7 @@ mod tests {
             seen: Rc::new(RefCell::new(Vec::new())),
             dead: false,
         };
-        block_on(ensure_current(&src, &writer, HeldHash::none(), ORIGIN, &what));
+        block_on(ensure_current(&src, &writer, HeldHash::none(), ORIGIN, &what, Trigger::Need));
 
         let remote = block_on(http_poll::fetch_pointer(&src, &what.bin_url(ORIGIN)))
             .expect("the fixture serves a pointer");
@@ -995,7 +1393,7 @@ mod tests {
             seen: seen.clone(),
             dead: false,
         };
-        block_on(ensure_current(&src, &writer, held_hash(&peers, &me, &what), ORIGIN, &what));
+        block_on(ensure_current(&src, &writer, held_hash(&peers, &me, &what), ORIGIN, &what, Trigger::Need));
 
         publish_manifest(&mut src.fx, &foreign, "Labs — Renamed");
         let out = block_on(ensure_current(
@@ -1004,6 +1402,7 @@ mod tests {
             held_hash(&peers, &me, &what),
             ORIGIN,
             &what,
+            Trigger::Need,
         ));
 
         assert!(matches!(out, Currency::Fetched(_)), "the pointer moved → fetch. Got {out:?}");
@@ -1029,7 +1428,7 @@ mod tests {
             seen: seen.clone(),
             dead: false,
         };
-        block_on(ensure_current(&src, &writer, held_hash(&peers, &me, &what), ORIGIN, &what));
+        block_on(ensure_current(&src, &writer, held_hash(&peers, &me, &what), ORIGIN, &what, Trigger::Need));
         assert_eq!(body_requests(&seen), 1, "the first call must download the body");
         seen.borrow_mut().clear();
 
@@ -1039,6 +1438,7 @@ mod tests {
             held_hash(&peers, &me, &what),
             ORIGIN,
             &what,
+            Trigger::Need,
         ));
 
         assert!(matches!(out, Currency::Unchanged), "same pointer → Unchanged. Got {out:?}");
@@ -1059,7 +1459,7 @@ mod tests {
             seen: Rc::new(RefCell::new(Vec::new())),
             dead: false,
         };
-        block_on(ensure_current(&src, &writer, held_hash(&peers, &me, &what), ORIGIN, &what));
+        block_on(ensure_current(&src, &writer, held_hash(&peers, &me, &what), ORIGIN, &what, Trigger::Need));
         let before = peers.get_entity(&me, &what.store_path()).expect("cached");
 
         let dead = RecordingSource {
@@ -1073,6 +1473,7 @@ mod tests {
             held_hash(&peers, &me, &what),
             ORIGIN,
             &what,
+            Trigger::Need,
         ));
 
         assert!(matches!(out, Currency::Unavailable(_)), "nothing heard. Got {out:?}");

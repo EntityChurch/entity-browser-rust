@@ -65,4 +65,21 @@ impl FolderPeer for PeersPort<'_> {
     fn subscribe_remote(&self, remote: &str, pattern: String, ring: Ring) -> Option<Subscribing> {
         self.peers.subscribe_remote_changes(self.peer_id, remote, pattern, ring)
     }
+
+    /// The liveness read-model, from this peer's vantage only: on the page a
+    /// `connected` row from before the reload reads as not open
+    /// (`peer_liveness::demote_if_from_before`), which is the case FILES A13-1
+    /// is about. The loop watches the prefix, so the Worker arm's mirror is seeded.
+    fn link_open(&self, remote: &str) -> bool {
+        crate::adapters::connectivity::peer_liveness::read_peer_liveness(self.peers, self.peer_id)
+            .into_iter()
+            .any(|row| row.remote_pid == remote && row.status.is_connected())
+    }
+
+    /// ⭐ FILES A13-1's last sentence on the page: the reach window refuses a
+    /// WebRTC dial nobody asked for, and a run started by a trigger for a folder
+    /// this peer keeps was asked for — by the keep (`B-320`, D4).
+    fn arm_dial(&self, remote: &str) {
+        crate::adapters::connectivity::reach_window::arm(remote);
+    }
 }

@@ -985,7 +985,7 @@ impl ShellModel {
     /// while native `spawn_task` requires `Send`. The logic itself is covered
     /// natively by `named_site`'s `LocalWeb` tests; what only the browser can
     /// prove is CORS, the real `fetch`, and a cross-origin walk.
-    fn name_verb(&self, line: &str, _peers: &Peers, dirty: &crate::adapters::entity::window_watch::DirtyFlag) {
+    fn name_verb(&self, line: &str, peers: &Peers, dirty: &crate::adapters::entity::window_watch::DirtyFlag) {
         let args: Vec<String> =
             line.split_whitespace().skip(1).map(|s| s.to_string()).collect();
         let push = |e: ScrollbackEntry| self.inner.lock().unwrap().push(e);
@@ -1101,7 +1101,10 @@ impl ShellModel {
                 };
                 let site = args.get(2).cloned();
                 let page = args.get(3).cloned();
-                self.spawn_name_lookup(sub, name, reg_pid, reg_origin, site, page, report);
+                // The registry's floor is the system peer's, as the Registry
+                // Browser keeps it: one record per reader (`B-335`).
+                let writer = peers.writer_handle_for(peers.system_peer_id());
+                self.spawn_name_lookup(sub, name, reg_pid, reg_origin, site, page, writer, report);
             }
             _ => {
                 push(ScrollbackEntry::ErrorText(
@@ -1169,6 +1172,7 @@ impl ShellModel {
         _reg_origin: String,
         _site: Option<String>,
         _page: Option<String>,
+        _writer: Option<crate::adapters::entity::writer_handle::WriterHandle>,
         report: impl Fn(ScrollbackEntry) + 'static,
     ) {
         report(ScrollbackEntry::ErrorText(
@@ -1188,6 +1192,7 @@ impl ShellModel {
         reg_origin: String,
         site: Option<String>,
         page: Option<String>,
+        writer: Option<crate::adapters::entity::writer_handle::WriterHandle>,
         report: impl Fn(ScrollbackEntry) + 'static,
     ) {
         use crate::domain::content_site::http_poll::FetchBinSource;
@@ -1199,6 +1204,10 @@ impl ShellModel {
                 report(ScrollbackEntry::ErrorText("the pinned registry is unusable".into())); // i18n-ignore — dev-facing CLI
                 return;
             };
+            // The reader's floor, kept across a reload (DX §20-3, `B-335`).
+            if let Some(w) = &writer {
+                session_cache::seed_kept_floor(w, &registry).await;
+            }
             let now_ms = js_sys::Date::now() as u64;
             let src = FetchBinSource;
 
@@ -1211,7 +1220,12 @@ impl ShellModel {
 
             // Hop 1 — the name, through the registry's SIGNED root.
             let target = match resolve_name(&src, &registry, &name, now_ms, &policy).await {
-                Ok(t) => t,
+                Ok(t) => {
+                    if let Some(w) = &writer {
+                        session_cache::keep_floor(w, &registry).await;
+                    }
+                    t
+                }
                 Err(e) => {
                     report(ScrollbackEntry::ErrorText(format!("{name}: {e}"))); // i18n-ignore — dev-facing CLI
                     return;

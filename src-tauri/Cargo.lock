@@ -1327,6 +1327,7 @@ dependencies = [
  "entity-entity",
  "entity-handler",
  "entity-hash",
+ "entity-peer",
  "entity-registry",
  "entity-revision",
  "entity-sdk",

@@ -12,3 +12,9 @@
 pub fn feed_prefix(peer_id: &str) -> String {
     format!("/{peer_id}/app/feed/")
 }
+
+/// The type tag of a reader's follow record, `{prefix}{subject}` under
+/// [`crate::app_paths::feed_follows_prefix`]. Here so a host with no window can
+/// tell a follow from anything else under that prefix (`B-323`); the codec stays
+/// the app's `domain::feed::Follow`, which re-exports this.
+pub const FEED_FOLLOW_TYPE: &str = "app/feed/follow";

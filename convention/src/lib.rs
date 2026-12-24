@@ -11,5 +11,7 @@
 pub type WindowId = u64;
 
 pub mod app_paths;
+/// The records this app writes about the conversations it keeps.
+pub mod chat;
 /// The feed subtree a share over *my feed* names.
 pub mod feed;

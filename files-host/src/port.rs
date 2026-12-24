@@ -11,6 +11,12 @@
 //! ⚠ **`renew` is not a dial.** It asks a peer this one is ALREADY connected
 //! to for the grant its policy gives us now (core §4.4, `B-104`). Who connects
 //! to whom is the host's business and stays out of this trait.
+//!
+//! ⭐ **Two more since `B-320` (FILES Amendment 13), because WHY a run starts
+//! decides whether it may dial**: [`link_open`](FolderPeer::link_open), the one
+//! question a timer-started run asks before it reaches a member, and
+//! [`arm_dial`](FolderPeer::arm_dial), which tells a host's own dial limit that a
+//! run started by a trigger is about to reach one (A13-1's last sentence).
 
 use std::future::Future;
 use std::pin::Pin;
@@ -58,6 +64,42 @@ pub trait FolderPeer {
     /// Subscribe to `pattern` at `remote`. **`None` means this peer cannot**
     /// (the page's Worker arm), and the caller stays on its timer.
     fn subscribe_remote(&self, remote: &str, pattern: String, ring: Ring) -> Option<Subscribing>;
+    /// ⭐ **Is a connection to `remote` open right now** — the kernel's own
+    /// liveness record (`system/peer/status`, `EXTENSION-NETWORK` Am. 12 §A3) as
+    /// this host reads it. A timer-started run reaches only a member this
+    /// answers `true` for (FILES A13-1).
+    ///
+    /// ⚠ **A check, not a guarantee** (DX §19-4): a link that drops after it, or
+    /// in the middle of the run, is re-dialed by the kernel on the next request,
+    /// because no dispatch mode refuses instead (`K-82`).
+    fn link_open(&self, remote: &str) -> bool;
+    /// A run started by a trigger (start-up, a change to what is kept, a
+    /// connection event) is about to reach `remote`. **A host whose own limit
+    /// would refuse that dial lifts it for the run** (FILES A13-1: *no host limit
+    /// refuses one*). The page arms its reach window; B has no limit.
+    fn arm_dial(&self, _remote: &str) {}
+}
+
+/// ⭐ **Whether `me`'s tree says a connection to `remote` is open**: a
+/// `system/peer/status` record under `me` whose body names `remote` and says
+/// `connected`. The kernel writes it on each transition (`connected` at the
+/// handshake, `disconnected` on a keepalive miss) and sweeps it to
+/// `disconnected` at every start (`K-76`), so after a restart nothing reads open.
+/// ⚠ An idle link whose transport ended reads `connected` until the keepalive
+/// notices (~88 s, `K-81`) — the same red [`FolderPeer::link_open`] declares.
+pub(crate) fn link_open_in_tree(port: &dyn FolderPeer, remote: &str) -> bool {
+    use entity_peer::peer_status::{PeerStatusData, PEER_STATUS_CONNECTED, TYPE_PEER_STATUS};
+    let prefix = format!("/{}/{TYPE_PEER_STATUS}/", port.peer_id());
+    port.list(&prefix).iter().any(|entry| match port.read(&entry.path) {
+        HeldRead::Ready(e) => PeerStatusData::from_entity(&e).is_ok_and(|s| s.peer_id == remote && s.status == PEER_STATUS_CONNECTED),
+        _ => false,
+    })
+}
+
+/// The prefix the kernel writes `me`'s liveness records under: a watch on it is
+/// how a connection event reaches the folder loop.
+pub(crate) fn liveness_prefix(me: &str) -> String {
+    format!("/{me}/{}/", entity_peer::peer_status::TYPE_PEER_STATUS)
 }
 
 /// A [`Watch`] over the peer's own store: a flag its prefix subscriptions set.
@@ -125,5 +167,9 @@ impl FolderPeer for DirectPeer {
     fn subscribe_remote(&self, remote: &str, pattern: String, ring: Ring) -> Option<Subscribing> {
         let fut = self.ctx.subscribe_at(remote.to_string(), pattern, move |ev| ring(ev.path));
         Some(Box::pin(async move { fut.await.map_err(|e| e.to_string()) }))
+    }
+
+    fn link_open(&self, remote: &str) -> bool {
+        link_open_in_tree(self, remote)
     }
 }

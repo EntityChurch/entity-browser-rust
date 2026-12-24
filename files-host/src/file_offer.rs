@@ -1324,12 +1324,66 @@ async fn fetch_into(
             _ => format!("content get refused: status {}", result.status),
         });
     }
-    for entity in result.included.values() {
-        // A put that fails (hash mismatch, encoding) simply leaves that hash
-        // missing, which the caller's loop reports — never a partial file.
-        let _ = store.put(entity.clone());
+    let refused = keep_included(store.as_ref(), &result.included);
+    if refused > 0 {
+        // The holder chose the bytes behind a hash we asked for: its answer is
+        // unreadable, and the caller moves on to the next holder (`B-337`).
+        return Err(format!("{refused} served bodies do not hash to their address"));
     }
     Ok(())
+}
+
+/// ⛔ **Keep an `included` body only if it re-hashes to its key** (host-bytes
+/// distrust, V7 §1.2; the MUST on core-rust's `decode_entity_parts`). The wire
+/// checks that a key equals the hash the entry CARRIES, never its bytes, and an
+/// in-memory store keeps what it is given, so without this a holder chooses the
+/// bytes behind a hash we asked for (`B-337`). Returns how many were refused;
+/// a refused body is not kept, so its hash stays missing.
+pub fn keep_included<'a>(
+    store: &dyn ContentStore,
+    included: impl IntoIterator<Item = (&'a Hash, &'a Entity)>,
+) -> usize {
+    let mut refused = 0;
+    for (key, entity) in included {
+        let rehashes = Hash::compute_format(&entity.entity_type, &entity.data, key.format_code())
+            .is_ok_and(|h| h == *key);
+        if rehashes {
+            // A put that fails (encoding) leaves the hash missing, which the
+            // caller's loop reports: never a partial file.
+            let _ = store.put(entity.clone());
+        } else {
+            refused += 1;
+        }
+    }
+    refused
+}
+
+#[cfg(test)]
+mod keep_included_tests {
+    use super::*;
+
+    fn chunk(bytes: &[u8]) -> Entity {
+        let data = to_ecf(&ecf_bytes(bytes.to_vec()));
+        let content_hash = Hash::compute_format("system/content/chunk", &data, entity_hash::HASH_ALGORITHM_SHA256).unwrap();
+        Entity { entity_type: "system/content/chunk".into(), data, content_hash }
+    }
+
+    /// ⭐ **A body that does not re-hash to its key is not kept** (`B-337`), even
+    /// when it carries the key as its own `content_hash`, which is exactly what
+    /// the wire's key check passes: the forgery is the bytes, not the label.
+    #[test]
+    fn a_served_body_is_kept_only_if_it_rehashes_to_its_key() {
+        let real = chunk(b"the bytes that were published");
+        let mut forged = chunk(b"the bytes a holder would rather we had");
+        forged.content_hash = real.content_hash;
+        let store = MemoryContentStore::new();
+
+        assert_eq!(keep_included(&store, [(&real.content_hash, &forged)]), 1, "the forgery was kept");
+        assert!(!store.has(&real.content_hash), "a refused body must leave its hash missing");
+
+        assert_eq!(keep_included(&store, [(&real.content_hash, &real)]), 0);
+        assert!(store.has(&real.content_hash), "the real body is kept");
+    }
 }
 
 #[cfg(any(test, feature = "test-rig"))]

@@ -186,6 +186,7 @@ impl EntityApp {
                         held.get(&what),
                         &origin,
                         &what,
+                        entity_sdk::exchange::Trigger::Startup,
                     )
                     .await
                     {
@@ -216,12 +217,14 @@ impl EntityApp {
                             peer = %foreign, site = %site, error = %e,
                             "precache: the fetched manifest was not kept"
                         ),
-                        Currency::Unavailable(e) => tracing::debug!(
-                            peer = %foreign, site = %site, error = ?e,
+                        Currency::Unavailable(o) => tracing::debug!(
+                            peer = %foreign, site = %site, outcome = ?o,
                             "precache: manifest check failed — the copy we hold stands"
                         ),
                         // A manifest is not resolved through the root yet (`B-280`'s second half).
                         Currency::Unbound => tracing::info!(peer = %foreign, site = %site, "precache: the signed root does not bind this manifest"),
+                        // A timer's answer; the boot sweep runs at start-up.
+                        Currency::NotLooked => {}
                     }
                 }
                 // Printed unconditionally, including the zero case: this is the

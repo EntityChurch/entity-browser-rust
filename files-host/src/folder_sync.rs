@@ -1360,6 +1360,8 @@ const SYNC_GIVE_UP_MS: u32 = 10 * 60 * 1000;
 /// doorbell below brings one folder's sync forward when the other side writes,
 /// and the timer is what still runs when the doorbell cannot (the Worker arm, a
 /// refused or lost subscription, a direction a transport does not deliver).
+/// ⛔ **Since `B-320` it never dials** (FILES A13-1): it reaches only a member
+/// whose link is open ([`RunCause::Timer`]).
 const SYNC_EVERY_MS: f64 = 30_000.0;
 
 /// How soon after boot or a new keep the first background sync runs.
@@ -1394,6 +1396,45 @@ enum BellState {
     Deaf,
     /// This arm has no remote subscribe (the Worker arm): the timer alone.
     Unavailable,
+}
+
+/// ⭐⭐ **Why a run starts — and so whether it may dial** (FILES Amendment 13,
+/// `B-320`). Before, start-up, a member change and the 30 s timer were one
+/// `everything()` pass that nothing could tell apart: on the page the reach
+/// window refused all three after a reload (D4), and B, with no limit, dialed
+/// every member every 30 s (D5).
+///
+/// - **May dial**, and the host's own limit is lifted for it
+///   ([`port::FolderPeer::arm_dial`](crate::port::FolderPeer::arm_dial)):
+///   [`Startup`](Self::Startup), [`Changed`](Self::Changed) — data exchange's
+///   triggers (DX §6.6), and *no host limit refuses one* (A13-1's last sentence).
+/// - **Over a link already open**: [`ConnectionEvent`](Self::ConnectionEvent)
+///   (a member's link just opened), [`Doorbell`](Self::Doorbell) (a subscription
+///   rang), [`Timer`](Self::Timer) — which skips any member whose link is not
+///   open, and so never dials (A13-1's first sentence).
+///
+/// ⚠ **Between runs, not inside one** (DX §19-4): a link that drops mid-run is
+/// re-dialed by the kernel on the run's next request; no dispatch mode refuses
+/// instead yet (`K-82`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RunCause {
+    /// The loop's first run on this peer (A10-1's restart rule).
+    Startup,
+    /// A member record came or went, or a member subscribed to our head.
+    Changed,
+    /// A member's link opened (the kernel's liveness record).
+    ConnectionEvent,
+    /// A member's head changed and its doorbell rang.
+    Doorbell,
+    /// The fallback re-read, over open links only.
+    Timer,
+}
+
+impl RunCause {
+    /// Whether a run with this cause may establish a connection.
+    pub(crate) fn may_dial(self) -> bool {
+        matches!(self, RunCause::Startup | RunCause::Changed)
+    }
 }
 
 /// `(our folder id, the peer it is pulled from)`. A member folder has one per
@@ -1491,11 +1532,25 @@ pub struct KeptSync {
     /// Pairs rung since the last tick — written by the subscription
     /// callback, which may run on any thread natively, hence the lock.
     rung: std::sync::Arc<std::sync::Mutex<std::collections::BTreeSet<Pair>>>,
-    /// Rung and not yet served: when each first rang.
-    pending: std::collections::BTreeMap<Pair, f64>,
+    /// Rung (or its link opened) and not yet served: when, and which —
+    /// [`RunCause::Doorbell`] or [`RunCause::ConnectionEvent`].
+    pending: std::collections::BTreeMap<Pair, (f64, RunCause)>,
     /// When each pair's last doorbell sync started.
     last_rung_sync: std::collections::BTreeMap<Pair, f64>,
     doorbell: bool,
+    /// ⭐ `B-320`: the next full run may dial, and why — start-up until the
+    /// first one, then a change to the members. `None`: the next full run is
+    /// the timer's.
+    dial_due: Option<RunCause>,
+    /// A watch on who subscribes to our heads: brings a run forward, never a dial.
+    subscribers: Box<dyn crate::port::Watch>,
+    /// A watch on our liveness records: dirty on a connection event.
+    links: Box<dyn crate::port::Watch>,
+    /// The members' remotes whose link was open at the last look; `None`
+    /// before the first, which only records (start-up runs anyway).
+    open: Option<std::collections::BTreeSet<String>>,
+    /// Pairs the timer has skipped for want of an open link, said once each.
+    skipped_said: std::collections::BTreeSet<Pair>,
 }
 
 /// One background sync's worth of work: subscriptions to ask for, and syncs
@@ -1531,17 +1586,19 @@ impl SyncJob {
 impl KeptSync {
     pub fn new(port: &dyn crate::port::FolderPeer) -> Self {
         let peer_id = &port.peer_id();
-        let watch = port.watch(&[
-            crate::members::members_prefix(peer_id),
-            // ⭐ `B-152`: a member that joins subscribes to our head (its doorbell),
-            // and that record is bound in OUR tree — the first sign it now holds the
-            // folder. It brings our own runs forward and nothing else: it names no
-            // pairing and no prefix (A7-2). Without it a joiner's FIRST edit waits on
-            // our 30 s timer: measured in two browsers, 24.7 s.
-            subscribers_prefix(peer_id),
-        ]);
+        let watch = port.watch(&[crate::members::members_prefix(peer_id)]);
+        // ⭐ `B-152`: a member that joins subscribes to our head (its doorbell),
+        // and that record is bound in OUR tree — the first sign it now holds the
+        // folder. It brings our own runs forward and nothing else: it names no
+        // pairing and no prefix (A7-2). Without it a joiner's FIRST edit waits on
+        // our 30 s timer: measured in two browsers, 24.7 s. ⛔ `B-320`: its own
+        // watch, because it is not a change to what we keep — the run it brings
+        // forward goes over open links (the subscriber's is one) and dials nobody.
+        let subscribers = port.watch(&[subscribers_prefix(peer_id)]);
+        let links = port.watch(&[crate::port::liveness_prefix(peer_id)]);
         KeptSync {
             watch,
+            subscribers,
             peer_id: peer_id.to_string(),
             next_at: 0.0,
             bells: Default::default(),
@@ -1549,6 +1606,10 @@ impl KeptSync {
             pending: Default::default(),
             last_rung_sync: Default::default(),
             doorbell: true,
+            dial_due: Some(RunCause::Startup),
+            links,
+            open: None,
+            skipped_said: Default::default(),
         }
     }
 
@@ -1575,19 +1636,30 @@ impl KeptSync {
         if self.next_at == 0.0 {
             self.next_at = now + FIRST_SYNC_MS;
         }
-        // A new member record (or a stop) dirties the prefix: run soon, not in 30 s.
+        // A new member record (or a stop) dirties the prefix: run soon, not in
+        // 30 s — and that run may dial (FILES A13-1). The watch starts dirty, so
+        // the first look keeps `Startup`.
         if self.watch.take_dirty() {
             self.next_at = self.next_at.min(now + FIRST_SYNC_MS);
+            self.dial_due.get_or_insert(RunCause::Changed);
+        }
+        // A member subscribed to our head: run soon, over open links only.
+        if self.subscribers.take_dirty() {
+            self.next_at = self.next_at.min(now + FIRST_SYNC_MS);
+        }
+        if self.links.take_dirty() {
+            self.look_at_links(port, now);
         }
         let rung = std::mem::take(&mut *self.rung.lock().unwrap_or_else(|e| e.into_inner()));
         if self.doorbell {
             for id in rung {
-                self.pending.entry(id).or_insert(now);
+                self.pending.entry(id).or_insert((now, RunCause::Doorbell));
             }
         }
         let syncs = if now >= self.next_at {
             self.next_at = now + SYNC_EVERY_MS;
-            self.everything(port)
+            let cause = self.dial_due.take().unwrap_or(RunCause::Timer);
+            self.everything(port, cause)
         } else {
             self.what_rang(port, now)
         };
@@ -1598,24 +1670,32 @@ impl KeptSync {
         Some(SyncJob { asks, syncs, bells: self.bells.clone() }.run())
     }
 
-    /// The timer's sync: every (folder, remote) this peer has a member record for.
-    fn everything(&mut self, port: &dyn crate::port::FolderPeer) -> Option<Syncs> {
+    /// A full run: every (folder, remote) this peer has a member record for —
+    /// or, for the [`Timer`](RunCause::Timer), every one whose link is open.
+    fn everything(&mut self, port: &dyn crate::port::FolderPeer, cause: RunCause) -> Option<Syncs> {
         let pairs = crate::members::list_members(port, &self.peer_id);
         self.keep_bells_for(&pairs);
         if pairs.is_empty() {
             self.pending.clear();
             return None;
         }
+        let pairs = self.reachable(port, pairs, cause);
+        if pairs.is_empty() {
+            return None;
+        }
         let dispatch = port.dispatch()?;
         // What rang is served by this sync — unless that folder is mid-sync,
         // in which case the ring is for after it (the change may have landed
-        // after that sync read their head).
+        // after that sync read their head). A ring for a pair this run left
+        // out stays for its own run.
         let mut rang = std::collections::BTreeSet::new();
-        self.pending.retain(|pair, _| {
-            if is_syncing(&pair.0) {
+        self.pending.retain(|pair, (_, why)| {
+            if is_syncing(&pair.0) || !pairs.contains(pair) {
                 return true;
             }
-            rang.insert(pair.clone());
+            if *why == RunCause::Doorbell {
+                rang.insert(pair.clone());
+            }
             false
         });
         let jobs = pairs
@@ -1640,8 +1720,8 @@ impl KeptSync {
         let due: Vec<Pair> = self
             .pending
             .iter()
-            .filter(|(pair, rung_at)| {
-                now >= **rung_at + DOORBELL_SETTLE_MS
+            .filter(|(pair, (rung_at, _))| {
+                now >= *rung_at + DOORBELL_SETTLE_MS
                     && self.last_rung_sync.get(*pair).is_none_or(|last| now >= last + DOORBELL_MIN_GAP_MS)
                     && !is_syncing(&pair.0)
             })
@@ -1655,14 +1735,59 @@ impl KeptSync {
         let jobs = due
             .into_iter()
             .map(|pair| {
-                self.pending.remove(&pair);
+                let why = self.pending.remove(&pair).map_or(RunCause::Doorbell, |(_, why)| why);
                 self.last_rung_sync.insert(pair.clone(), now);
-                tracing::debug!(folder = %pair.0, from = %pair.1, "folder-sync: doorbell: syncing now");
+                tracing::debug!(folder = %pair.0, from = %pair.1, ?why, "folder-sync: syncing now");
                 let renew = port.renew(&pair.1);
-                (pair.0, pair.1, renew, true)
+                (pair.0, pair.1, renew, why == RunCause::Doorbell)
             })
             .collect();
         Some(Syncs { dispatch, jobs })
+    }
+
+    /// ⭐ **What a full run may reach** (FILES A13-1). A run that may dial arms
+    /// the host's dial limit for each remote and keeps every pair; the timer
+    /// keeps only the pairs whose link is open and says the rest once each.
+    /// `link_open` is asked once per remote.
+    fn reachable(&mut self, port: &dyn crate::port::FolderPeer, pairs: Vec<Pair>, cause: RunCause) -> Vec<Pair> {
+        if cause.may_dial() {
+            let remotes: std::collections::BTreeSet<&str> = pairs.iter().map(|p| p.1.as_str()).collect();
+            for remote in remotes {
+                port.arm_dial(remote);
+            }
+            tracing::debug!(?cause, pairs = pairs.len(), "folder-sync: a run that may dial");
+            return pairs;
+        }
+        let mut remotes = std::collections::BTreeMap::new();
+        let (open, skipped): (Vec<Pair>, Vec<Pair>) =
+            pairs.into_iter().partition(|pair| *remotes.entry(pair.1.clone()).or_insert_with(|| port.link_open(&pair.1)));
+        for pair in &skipped {
+            if self.skipped_said.insert(pair.clone()) {
+                tracing::info!(folder = %pair.0, from = %pair.1, "folder-sync: the timer does not dial; no link is open to this member, so it syncs at start-up, on a change, or when the link opens (FILES A13-1)");
+            } else {
+                tracing::debug!(folder = %pair.0, from = %pair.1, "folder-sync: timer: still no open link");
+            }
+        }
+        for pair in &open {
+            self.skipped_said.remove(pair);
+        }
+        open
+    }
+
+    /// ⭐ **A connection event** (DX §6.6): a member whose link was not open at
+    /// the last look and is now gets a run, as a ring does — over the link that
+    /// just opened. The first look only records: start-up runs anyway.
+    fn look_at_links(&mut self, port: &dyn crate::port::FolderPeer, now: f64) {
+        let pairs = crate::members::list_members(port, &self.peer_id);
+        let remotes: std::collections::BTreeSet<String> = pairs.iter().map(|p| p.1.clone()).collect();
+        let open: std::collections::BTreeSet<String> = remotes.into_iter().filter(|r| port.link_open(r)).collect();
+        if let Some(before) = &self.open {
+            for pair in pairs.iter().filter(|p| open.contains(&p.1) && !before.contains(&p.1)) {
+                tracing::info!(folder = %pair.0, from = %pair.1, "folder-sync: a member's link opened; syncing over it");
+                self.pending.entry(pair.clone()).or_insert((now, RunCause::ConnectionEvent));
+            }
+        }
+        self.open = Some(open);
     }
 
     /// One bell per (folder, remote) pulled now. A pair no longer pulled loses its

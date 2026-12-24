@@ -17,16 +17,20 @@
 //! signature paths. Re-cut:
 //!
 //! ```text
-//! cd ../entity-workbench-go && go run ./publish/cmd/crossimpl-feed -out /tmp/corridor
+//! cd ../entity-workbench-go && go run ./publish/cmd/crossimpl-feed -out ~/.cache/scratch/corridor
 //! ```
 //!
-//! | cut | declared prefix | bindings | entities | entry signatures committed |
-//! |---|---|---|---|---|
-//! | `peer-root/` | `/` | 438 | 459 | **34 / 34** |
-//! | `feed-only/` | `app/feed/` | 37 | 42 | **0 / 34** |
+//! | cut | declared prefix | bindings | entry signatures committed |
+//! |---|---|---|---|
+//! | `peer-root-curated/` | `/{peer}/` | 71 | **34 / 34** |
+//! | `feed-only/` | `app/feed/` | 37 | **0 / 34** |
+//!
+//! (Re-vendored 2026-12-08 (h) at their `fa1ce43`: their `peer-root` cut was never
+//! reproducible and is not vendored; `peer-root-curated` is the stable whole-peer
+//! cut with the signatures in it. See the fixture README.)
 //!
 //! ⚠ **Two rules to check, not a recommended shape and a deprecated one.** The
-//! pair is `FEED-14` from arch's `A-36` proposal §4.5. `peer-root` is the
+//! pair is `FEED-14` from arch's `A-36` proposal §4.5. The whole-peer cut is the
 //! `A-36` fix measured, and measuring it is what produced their `A-38` — the
 //! same widening that commits the signatures also commits that peer's device
 //! declarations and local folder paths. **A single-prefix fixture passes
@@ -88,6 +92,10 @@ const PEER_ID: &str = "2KAoCfAP6ZZyLmS9wYz4rUmpehd4JMeek32NLN58R3ehpi";
 /// size.
 const ENTRIES: usize = 34;
 
+/// Both vendored cuts. Their `peer-root` is not one of them: it was never
+/// reproducible (`B-336`, the fixture README).
+const CUTS: &[&str] = &["peer-root-curated", "feed-only"];
+
 fn cut(name: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("tests/fixtures/crossimpl-go-feed")
@@ -129,7 +137,7 @@ fn attributed(w: &FeedWindow) -> usize {
 /// `FEED-R4`'s verdict lands on each one separately.
 #[test]
 fn a_feed_the_other_seat_published_reads_back_whole_and_attributed() {
-    let w = walk("peer-root");
+    let w = walk("peer-root-curated");
 
     assert_eq!(w.entries.len(), ENTRIES, "every authored entry came back");
     assert_eq!(
@@ -155,13 +163,16 @@ fn a_feed_the_other_seat_published_reads_back_whole_and_attributed() {
 /// agree with this fixture by luck and disagree with a backdated post.
 #[test]
 fn the_walk_reaches_both_ends_of_an_archive_that_does_not_fit_on_one_page() {
-    let got = bodies(&walk("peer-root"));
+    let got = bodies(&walk("peer-root-curated"));
+    assert_eq!(got, authored(), "newest-first, whole, across both index pages");
+}
 
-    let expected: Vec<String> = (0..ENTRIES)
+/// The bodies their emitter authors, newest first (§4.5's authored order).
+fn authored() -> Vec<String> {
+    (0..ENTRIES)
         .rev()
         .map(|n| format!("corridor entry {n} — authored by the Go arm for the joint read"))
-        .collect();
-    assert_eq!(got, expected, "newest-first, whole, across both index pages");
+        .collect()
 }
 
 // ---------------------------------------------------------------------------
@@ -189,7 +200,7 @@ fn a_feed_published_over_a_prefix_that_excludes_the_signatures_can_name_nobody()
         ENTRIES,
         "the entries ARE in this cut — only their signatures are outside it"
     );
-    assert_eq!(bodies(&w), bodies(&walk("peer-root")), "same feed, same order");
+    assert_eq!(bodies(&w), authored(), "the same feed, in the authored order");
     assert_eq!(attributed(&w), 0, "`FEED-14` negative arm");
 
     for e in &w.entries {
@@ -237,7 +248,7 @@ fn a_feed_published_over_a_prefix_that_excludes_the_signatures_can_name_nobody()
 /// rather than inherited.
 #[test]
 fn the_index_is_what_answered_and_no_fallback_could_have_rescued_it() {
-    for name in ["peer-root", "feed-only"] {
+    for name in CUTS {
         let w = walk(name);
         assert_ne!(
             w.resumed,
@@ -311,7 +322,7 @@ const MIRROR_COORDINATE: &str =
 ///
 /// ```text
 /// make site OUT=<dir> NO_SITES=1 \
-///   GATHER='2KAoCfAP6ZZyLmS9wYz4rUmpehd4JMeek32NLN58R3ehpi@tests/fixtures/crossimpl-go-feed/peer-root' \
+///   GATHER='2KAoCfAP6ZZyLmS9wYz4rUmpehd4JMeek32NLN58R3ehpi@tests/fixtures/crossimpl-go-feed/peer-root-curated' \
 ///   IDENTITY_SEED=00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff
 /// ```
 ///
@@ -344,7 +355,7 @@ impl crate::domain::feed::feed_mirror::MirrorSource for Served {
 /// `publish --gather` calls — and serve the result.
 fn gathered() -> (crate::domain::feed::feed_mirror::MirrorPlan, Served) {
     let plan = block_on(crate::domain::feed::feed_gather::gather_timeline(
-        &cut("peer-root"),
+        &cut("peer-root-curated"),
         PEER_ID,
         GATHERER,
         crate::domain::feed::feed_gather::DEFAULT_GATHER_LIMIT,
@@ -433,7 +444,7 @@ fn a_mirror_of_their_author_is_bound_at_the_key_the_other_seat_derives() {
 /// synthetic entry and by nothing cross-implementation.
 #[test]
 fn their_entries_survive_our_gather_and_still_name_them() {
-    let direct = walk("peer-root");
+    let direct = walk("peer-root-curated");
     let (plan, served) = gathered();
     let subject = crate::domain::feed::MirrorSubject::from_reference(&plan.record.subject);
 
@@ -487,3 +498,31 @@ fn a_gathered_view_of_their_feed_spans_more_than_one_page() {
     assert_eq!(short.len(), 2, "a reader asking for two got two");
 }
 
+// ---------------------------------------------------------------------------
+// `B-336` — the whole-peer cut declares its own peer
+// ---------------------------------------------------------------------------
+
+/// ⭐ **Their whole-peer cut declares `/{peer}/` (TREE §3.3 shape 2), and the index
+/// is under it** (`B-336`). Until their `94fd701` an empty publish prefix declared
+/// `"/"` over keys relative to `/{peer}/`, and it read green here for three months
+/// because our mapper took `"/"` as *no prefix* (`B-334`): **two bugs that cancel
+/// are a passing gate.** This pins the shape, so a regression on either side is
+/// named rather than absorbed.
+#[test]
+fn their_whole_peer_cut_declares_its_own_peer_and_binds_the_index_under_it() {
+    use crate::domain::content_site::signed_fetch::{key_in_root, SignedFetchError};
+    use crate::domain::feed::feed_gather::DirOrigin;
+    let tree = open("peer-root-curated");
+    let (session, base) = tree.session_and_base();
+    let src = DirOrigin(base.to_path_buf());
+
+    let declared = block_on(session.declared_prefix(&src)).expect("the root verifies");
+    assert_eq!(declared, format!("/{PEER_ID}/"));
+    let key = key_in_root(&declared, PEER_ID, "app/feed/index").expect("the root covers the index");
+    assert_eq!(key, "app/feed/index");
+    assert!(block_on(session.resolve(&src, &key)).is_ok(), "the index is bound under the declared prefix");
+    assert!(
+        matches!(block_on(session.resolve(&src, &format!("/{PEER_ID}/app/feed/index"))), Err(SignedFetchError::Absent)),
+        "the fully qualified key is the universal shape's, not this one's"
+    );
+}

@@ -6775,20 +6775,21 @@ pub(crate) mod memory_transport_tests {
     }
 
     /// **`B-129`: the DIALLED side finds the inbound connection — and, dialled by
-    /// ADDRESS, is refused for authority, by the spec.** Only A dials. On 11-11
-    /// B's read of A answered *"no transport profile for peer … (gave up after 10
-    /// attempts)"*: the app road looked for an address B never had. It now finds
-    /// A's connection (§6.11(b)) and the kernel refuses the dispatch as *no
-    /// originating authority*: arch's narrowing (`entity-system-architecture`
-    /// `f8f736a`, core-rust `SPEC-AMBIGUITIES` *§6.5 symmetric originate*) mints
-    /// the reciprocal reentry grant only for a connection established through a
-    /// mutually brought rendezvous key — a WebRTC pairing, never a dial by
-    /// address. Which is why the row was *not seen over WebRTC*. ⇒ A product
-    /// road that must read back over a by-address link dials back (Chat's gates
-    /// connect both ways for this reason). This pins both halves: a missing
-    /// route here is the old defect; an answer here is a ruling broken.
+    /// ADDRESS, originates under the dialler's grant and nothing more.** Only A
+    /// dials. On 11-11 B's read of A answered *"no transport profile for peer …
+    /// (gave up after 10 attempts)"*: the app road looked for an address B never
+    /// had. It now finds A's connection (§6.11(b)). **What B may do over it
+    /// changed 12-08:** core §4.4 (*both ends grant by one rule*, arch `A-25i-3`)
+    /// has a serving dialler send its floor in `authenticate.grant`, and core-rust
+    /// `6122c006` (core `-I`) made the responder hold it — until then it was
+    /// decoded and dropped, and this row pinned *"no originating authority"*
+    /// under SIGNALING §6.5's older rendezvous-only sentence, which core §4.4
+    /// supersedes (core-rust's own `s65` row was re-taken the same way). ⇒ B's
+    /// read of A's floor answers over A's connection, and a read outside the
+    /// floor is still refused. A missing route here is the old defect; a read
+    /// outside the floor answering is a widened grant.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn the_dialled_side_finds_the_inbound_connection_and_is_refused_for_authority_not_route() {
+    async fn the_dialled_side_finds_the_inbound_connection_and_originates_under_the_dialers_grant_only() {
         use crate::adapters::entity::ops::execute::{execute, ExecuteRequest};
 
         let registry = MemoryTransportRegistry::new();
@@ -6798,23 +6799,38 @@ pub(crate) mod memory_transport_tests {
         peers_a.connect_peer(&pid_a, format!("memory://{pid_b}")).await.expect("A dials B");
         tokio::time::sleep(Duration::from_millis(50)).await;
 
-        let read = ExecuteRequest {
+        let read = |resource: String| ExecuteRequest {
             peer_id: pid_b.clone(),
             handler_uri: format!("entity://{pid_a}/system/tree"),
             operation: "get".into(),
             params: None,
-            resource: Some(format!("/{pid_a}/system/handler/")),
+            resource: Some(resource),
         };
-        let r = tokio::time::timeout(Duration::from_secs(5), execute(&peers_b, read))
-            .await
-            .expect("B's read of A answers in time");
-        let e = match r {
-            Err(e) => e,
-            Ok(r) => panic!("B originated toward A over a by-address link (status {}): the reentry ruling is broken", r.result.status),
+        let floor = tokio::time::timeout(
+            Duration::from_secs(5),
+            execute(&peers_b, read(format!("/{pid_a}/system/handler/"))),
+        )
+        .await
+        .expect("B's read of A's floor answers in time");
+        eprintln!("[measure] B's floor read of A over A's connection => {:?}", floor.as_ref().map(|r| r.result.status));
+        let floor = floor.unwrap_or_else(|e| {
+            assert!(!e.contains("no transport profile"), "B-129 is back: the road looked for an address, not the inbound connection: {e}");
+            panic!("B could not read A's floor under the grant A's dial carried (core §4.4): {e}")
+        });
+        assert_eq!(floor.result.status, 200, "B's floor read of A over A's connection");
+
+        let private = tokio::time::timeout(
+            Duration::from_secs(5),
+            execute(&peers_b, read(format!("/{pid_a}/app/entity-browser/"))),
+        )
+        .await
+        .expect("B's read outside A's floor answers in time");
+        let shown = match &private {
+            Ok(r) => format!("status {}", r.result.status),
+            Err(e) => e.clone(),
         };
-        eprintln!("[measure] B's read of A over A's connection => {e}");
-        assert!(!e.contains("no transport profile"), "B-129 is back: the road looked for an address, not the inbound connection: {e}");
-        assert!(e.contains("originating authority"), "refused for something other than authority: {e}");
+        eprintln!("[measure] B's read outside A's floor => {shown}");
+        assert!(!matches!(&private, Ok(r) if r.result.status == 200), "B read outside A's floor: the dialler's grant was widened ({shown})");
 
         handle_a.abort();
         handle_b.abort();

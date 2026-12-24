@@ -35,6 +35,7 @@
 use crate::adapters::entity::peers::Peers;
 use crate::domain::files::folder_sync::KeptSync;
 use crate::domain::files::kept_files::{MoveOut, TakeBack};
+use crate::domain::kept::KeptCurrent;
 use crate::domain::share::ShareSync;
 
 /// The duties of one peer — the one whose shares this app publishes and whose kept folders it
@@ -45,6 +46,10 @@ pub struct PeerDuties {
     take_back: TakeBack,
     move_out: MoveOut,
     kept: KeptSync,
+    /// ⭐ `B-323` 3b: every kept subject this page keeps through the entry point
+    /// (today the adopted apps' catalogs), at start-up, on a changed declaration
+    /// and on the self-spaced timer, with no window open.
+    current: KeptCurrent,
 }
 
 impl PeerDuties {
@@ -57,6 +62,10 @@ impl PeerDuties {
             take_back: TakeBack::new(peers, peer_id),
             move_out: MoveOut::new(peers, peer_id),
             kept: KeptSync::new(&peers.folder_peer(peer_id)),
+            current: KeptCurrent::new(crate::domain::kept::Declarations::new(
+                &peers.folder_peer(peer_id),
+                &crate::domain::kept::page_extra_prefixes(peer_id),
+            )),
         }
     }
 
@@ -70,7 +79,16 @@ impl PeerDuties {
         #[cfg(target_arch = "wasm32")]
         {
             let pid = self.kept.peer_id().to_string();
-            self.kept.tick(&peers.folder_peer(&pid), js_sys::Date::now());
+            let now = js_sys::Date::now();
+            self.kept.tick(&peers.folder_peer(&pid), now);
+            let keeper = crate::domain::kept::PageKeeper {
+                peers,
+                me: &pid,
+                src: std::rc::Rc::new(crate::domain::content_site::http_poll::FetchBinSource),
+            };
+            if let Some(pass) = self.current.plan(|| crate::domain::kept::page_kept_set(peers, &pid), &keeper, now) {
+                wasm_bindgen_futures::spawn_local(pass);
+            }
         }
     }
 }

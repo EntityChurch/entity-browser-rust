@@ -256,7 +256,7 @@ impl RegistryBrowserModel {
     }
 
     #[cfg(not(target_arch = "wasm32"))]
-    pub fn resolve(&self, _name: &str) {
+    pub fn resolve(&self, _peers: &Peers, _name: &str) {
         *self.resolved.borrow_mut() =
             Phase::Failed(crate::i18n::t("registry.needs_browser", &[]));
         *self.published.borrow_mut() = Phase::Idle;
@@ -265,7 +265,7 @@ impl RegistryBrowserModel {
 
     /// Resolve one name and record **what was checked**, not merely the answer.
     #[cfg(target_arch = "wasm32")]
-    pub fn resolve(&self, name: &str) {
+    pub fn resolve(&self, peers: &Peers, name: &str) {
         let name = name.trim().to_string();
         if name.is_empty() {
             return;
@@ -295,7 +295,15 @@ impl RegistryBrowserModel {
         let slot = self.resolved.clone();
         let published = self.published.clone();
         let changed = self.changed.clone();
+        // The reader's floor for the registry, kept across a reload (DX §20-3,
+        // `B-335`): what this resolve answers can be opened, and the open is
+        // written down (`register_route`).
+        let writer = peers.writer_handle_for(&Self::reader_peer(peers));
         crate::shell::views::shell::model::spawn_task(async move {
+            use crate::domain::content_site::session_cache::{keep_floor, seed_kept_floor};
+            if let Some(w) = &writer {
+                seed_kept_floor(w, &session).await;
+            }
             let src = crate::domain::content_site::http_poll::FetchBinSource;
             let now_ms = js_sys::Date::now() as u64;
             // The §6a resolver-side ceiling is a REQUIRED argument, deliberately:
@@ -310,6 +318,9 @@ impl RegistryBrowserModel {
             .await
             {
                 Ok(t) => {
+                    if let Some(w) = &writer {
+                        keep_floor(w, &session).await;
+                    }
                     let ev = &t.evidence;
                     Phase::Done(ResolvedName {
                         name: t.name.clone(),
@@ -420,6 +431,7 @@ impl RegistryBrowserModel {
             peers,
             &system_pid,
             vec![(target.peer_id.clone(), origin)],
+            entity_sdk::exchange::Trigger::Person,
         );
         self.mark();
         Some(target.peer_id.clone())
