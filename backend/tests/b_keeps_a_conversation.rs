@@ -1,0 +1,123 @@
+//! ⭐ **B keeps a conversation with no page and no Chat window** (`B-341` step 2, `DESIGN-2026-12-08-j` §7).
+//!
+//! A is an enforcing peer that wrote a message in its own tree and shared the conversation with B, as
+//! the Chat window's first bind does (`Share::conversation`). B is the native peer, started with no
+//! manager. **The only thing that changes on B is its keep record** — *I keep this conversation
+//! current, from A* — and B's duty roster (`peer-duties`, the same on every host) takes it from there:
+//! `ConversationKind::pass` runs the SDK's one entry point over A's tree and holds the message at A's
+//! own path in B's store, where the Chat window reads it.
+//!
+//! Control: with the link open and the grant in place, B holds nothing before the keep record exists,
+//! so the hold below is the duty's and not a side effect of connecting.
+
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use entity_browser_backend::Backend;
+use entity_browser_convention::app_paths::{self, conversation_messages_prefix, APP_ID};
+use entity_browser_convention::chat::{CHAT_MESSAGE_TYPE, CONVERSATION_KEEP_TYPE};
+use entity_browser_dispatch::dispatch_handle::DispatchHandle;
+use entity_browser_files_host::share::{self, Share};
+use entity_browser_host_port::port::{DirectPeer, HostPeer};
+use entity_entity::Entity;
+use entity_peer::transport::{Connector, WebSocketConnector};
+use entity_peer::PeerConfig;
+use entity_sdk::{PeerContext, PeerContextBuilder};
+
+const BUDGET: Duration = Duration::from_secs(30);
+
+static ENV_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+fn field(resp: &impl serde::Serialize, key: &str) -> String {
+    serde_json::to_value(resp).expect("serializes")[key].as_str().expect(key).to_owned()
+}
+
+fn isolate(tmp: &tempfile::TempDir) {
+    std::env::set_var("ENTITY_DATA_DIR", tmp.path().join("peers"));
+    std::env::set_var("HOME", tmp.path());
+    std::env::set_var("ENTITY_BROWSER_PEER_PORT", "0");
+    std::env::set_var("ENTITY_BROWSER_LOOPBACK_ONLY", "1");
+    std::env::remove_var("ENTITY_BROWSER_OPEN_GRANTS");
+    std::env::remove_var("ENTITY_BROWSER_SIGNALING_NODE");
+}
+
+fn enforcing_peer(seed: u8) -> Arc<PeerContext> {
+    let ctx = Arc::new(
+        PeerContextBuilder::new()
+            .keypair(entity_crypto::Keypair::from_seed([seed; 32]))
+            .config(PeerConfig { debug_open_grants: false, ..PeerConfig::default() })
+            .connector(Arc::new(WebSocketConnector) as Arc<dyn Connector>)
+            .build()
+            .expect("the peer builds"),
+    );
+    ctx.start_engines();
+    ctx
+}
+
+fn empty_record(type_tag: &str) -> Entity {
+    Entity::new(type_tag, entity_ecf::to_ecf(&entity_ecf::Value::Map(vec![]))).expect("encodes")
+}
+
+fn message(body: &str) -> Entity {
+    let map = entity_ecf::Value::Map(vec![(entity_ecf::Value::Text("body".into()), entity_ecf::Value::Text(body.into()))]);
+    Entity::new(CHAT_MESSAGE_TYPE, entity_ecf::to_ecf(&map)).expect("encodes")
+}
+
+async fn within<F: FnMut() -> bool>(budget: Duration, mut done: F) -> Option<Duration> {
+    let start = Instant::now();
+    while start.elapsed() < budget {
+        if done() {
+            return Some(start.elapsed());
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    None
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn b_keeps_a_conversation_it_declares_with_no_page() {
+    let _env = ENV_LOCK.lock().await;
+    let _ = tracing_subscriber::fmt().with_env_filter(tracing_subscriber::EnvFilter::from_default_env()).with_test_writer().try_init();
+    let tmp = tempfile::tempdir().expect("tempdir");
+    isolate(&tmp);
+
+    let backend = Backend::load();
+    let b_pid = field(&backend.create_backend_peer(Some("chat-test".into())).expect("create"), "peer_id");
+    let started = backend.start_backend_peer(b_pid.clone(), String::new()).await.expect("B starts");
+    let b = backend.peer_context_for_test(&b_pid).expect("B is running");
+    let ws = field(&started, "ws_addr");
+    let db = DispatchHandle::Direct(b.clone());
+    let b_port = DirectPeer::new(b.clone());
+
+    // ── A: a message in its own tree, and the conversation shared with B (the window's first bind).
+    let a = enforcing_peer(91);
+    let a_pid = a.peer_id().to_string();
+    let da = DispatchHandle::Direct(a.clone());
+    let conv = "c-test-1";
+    let said = message("hello from A");
+    let path = format!("{}{}", conversation_messages_prefix(&a_pid, conv), said.content_hash);
+    da.put(path.clone(), said.clone()).await.expect("A writes its message");
+    let now = share::now_epoch_ms();
+    let s = Share::conversation(&a_pid, conv, &b_pid, now);
+    da.put(app_paths::share_path(APP_ID, &a_pid, &s.id()), share::share_entity(&s).expect("encodes"))
+        .await
+        .expect("A shares the conversation with B");
+    for _ in 0..4 {
+        let _ = share::reconcile::reconcile_pass(&da, &a_pid).await;
+    }
+    assert_eq!(a.connect_to(&ws).await.expect("A reaches B"), b_pid);
+
+    // ── Control: connected and granted, B keeps nothing it has not declared.
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert!(b_port.read(&path).entity().is_none(), "B held A's message before it declared the conversation");
+
+    // ── B's one change: its keep record.
+    let declared = Instant::now();
+    db.put(app_paths::conversation_keep_path(APP_ID, &b_pid, conv, &a_pid), empty_record(CONVERSATION_KEEP_TYPE))
+        .await
+        .expect("B declares the conversation");
+
+    let took = within(BUDGET, || b_port.read(&path).entity().is_some_and(|e| e.content_hash == said.content_hash)).await;
+    assert!(took.is_some(), "B did not hold A's message within {BUDGET:?} of declaring the conversation");
+    eprintln!("[measure] keep record -> A's message held on B: {:?}", declared.elapsed());
+}

@@ -26,7 +26,7 @@ use entity_browser_dispatch::dispatch_handle::DispatchHandle;
 use entity_browser_files_host::folder_sync::KeptSync;
 use entity_browser_files_host::members;
 use entity_browser_files_host::person_files;
-use entity_browser_files_host::port::DirectPeer;
+use entity_browser_host_port::port::DirectPeer;
 use entity_browser_files_host::share::{self, AudienceMember, Share};
 use entity_peer::transport::{Connector, MemoryConnector, MemoryListener, MemoryTransportRegistry};
 use entity_peer::PeerConfig;
@@ -115,7 +115,7 @@ async fn as_b<F: std::future::Future<Output = ()>>(body: F) {
     let local = tokio::task::LocalSet::new();
     local
         .run_until(async move {
-            use entity_browser_files_host::spawn::{install, LocalFuture, Spawner};
+            use entity_browser_host_port::spawn::{install, LocalFuture, Spawner};
             let spawner: Spawner = std::rc::Rc::new(|f: LocalFuture| {
                 tokio::task::spawn_local(f);
             });

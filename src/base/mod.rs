@@ -27,16 +27,17 @@ pub mod file_types;
 // the percent-encoding both it and `session_config` read. `entity_ref` mints no
 // entity type and reaches no published surface until a type that carries one
 // ships — it is here because every FEED field is a reference.
-pub mod entity_ref;
+pub use entity_browser_records::entity_ref;
 // `APP-CONVENTION-EMBED` §3's input surface. Distinct from
 // `content_site::embed`, which is the SITE convention's inline-directive
 // grammar — §3 says that grammar belongs to the consuming convention.
-pub mod embed;
+pub use entity_browser_records::embed;
 // `publish_axes`' list read backwards: given an address, which viewer shows it.
 // `Action::SpawnWindow` carried a window kind and a peer and no address, so the
 // two callers that knew what a reader wanted to look at used a side channel.
 pub mod obtained;
-pub mod percent;
+// `entity_ref`, `embed` and `percent` live in `records/` (a package B links); re-exported at their old paths.
+pub use entity_browser_records::percent;
 pub mod format;
 // The content-site WIRE vocabulary — manifest, page, nav, asset and their CBOR
 // codec. Moved out of `content_site` (P5): it uses only `embed`, and the

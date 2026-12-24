@@ -15,7 +15,7 @@
 //! ## Why this is not in [`crate::domain::feed::feed_read`]
 //!
 //! That module is the **foreign** consumer: an `async` walk of somebody else's
-//! signed origin, over a `FeedSource` whose only real implementations are HTTP.
+//! signed origin, over a `TreeSource` whose only real implementations are HTTP.
 //! This one reads the **bound peer's own** tree, synchronously, through the
 //! arm-aware [`Peers`] accessors — the same L0 read `content_site::read` makes,
 //! with the same Worker-arm caveat (the cache mirror is fed only for subscribed

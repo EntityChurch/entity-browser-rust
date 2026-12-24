@@ -36,7 +36,8 @@
 
 use entity_hash::Hash;
 
-use super::paths::PUBLISHED_ROOT_REL;
+/// Where a peer's signed published root sits in its tree (moved from the app's `content_site::paths`).
+pub const PUBLISHED_ROOT_REL: &str = "system/peer/published-root";
 
 /// How content-hash-keyed URLs are laid out under `content_url_prefix`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -167,11 +168,10 @@ impl PublishLayout {
     /// The two halves belong together and were written apart: `transport-profile`
     /// is ONE artifact per hosting scope with PER-PEER contents, so decoding it
     /// without asking whose it is locates the other publisher's tree. That pairing
-    /// is the whole rule, and this is the one place it is expressed — [`DirFetcher`]
+    /// is the whole rule, and this is the one place it is expressed — the app's `DirFetcher`
     /// (the CLI reader) and `feed_gather::PublishedTree` (the gatherer's source)
     /// both call it, rather than each carrying a copy that can drift.
     ///
-    /// [`DirFetcher`]: super::signed_root::DirFetcher
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))] // native-only: feed_gather reads a gathered tree
     pub fn advertised_for(bytes: &[u8], peer_id: &str) -> Option<Self> {
         if let Some(declared) = Self::profile_peer_id(bytes) {
@@ -249,7 +249,7 @@ impl PublishLayout {
     /// on absence would break reading any implementation that omits it, which is
     /// a live cross-impl path (`crossimpl_go`). Only a **positive mismatch**
     /// disqualifies.
-    pub fn profile_peer_id(bytes: &[u8]) -> Option<String> {
+    pub(crate) fn profile_peer_id(bytes: &[u8]) -> Option<String> {
         let outer: entity_ecf::Value = ciborium::from_reader(bytes).ok()?;
         let data = outer.as_map()?.iter().find_map(|(k, v)| match k {
             entity_ecf::Value::Text(s) if s == "data" => Some(v),
@@ -318,7 +318,7 @@ impl PublishLayout {
 
     /// A tree-path URL — `path` is **peer-relative** (`system/signature/…`), the
     /// key space our trie and our projection both use.
-    pub fn tree_url(&self, peer_id: &str, path: &str, suffix: &str) -> String {
+    pub(crate) fn tree_url(&self, peer_id: &str, path: &str, suffix: &str) -> String {
         let path = path.trim_start_matches('/');
         if self.prefix_carries_peer(peer_id) {
             format!("{}/{path}{suffix}", self.tree_url_prefix)
@@ -386,7 +386,7 @@ mod tests {
     /// here rather than only a synthetic).
     #[test]
     fn a_profile_names_the_peer_it_is_about_and_silence_is_not_a_mismatch() {
-        let real = std::fs::read("tests/fixtures/crossimpl-go-site/transport-profile")
+        let real = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/../tests/fixtures/crossimpl-go-site/transport-profile"))
             .expect("the go fixture ships a transport-profile");
         assert_eq!(
             PublishLayout::profile_peer_id(&real).as_deref(),

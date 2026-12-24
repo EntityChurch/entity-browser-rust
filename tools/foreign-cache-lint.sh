@@ -77,10 +77,13 @@ flatten() {
 }
 
 report() {
-    find src -name '*.rs' | LC_ALL=C sort | while read -r f; do
+    # Every member too (12-08 (i)): code moved into a package must not leave this gate's view.
+    find src $(python3 tools/members.py | sed 's|$|/src|') -name '*.rs' | LC_ALL=C sort | while read -r f; do
         # The entry point itself, and the module that DEFINES these functions.
         [[ "$f" == "src/domain/content_site/foreign_cache.rs" ]] && continue
         [[ "$f" == "src/domain/content_site/http_poll.rs" ]] && continue
+        # The mechanism itself, moved to a package with B-324 4b: its definitions, not callers.
+        [[ "$f" == "published-host/src/http.rs" ]] && continue
         flat=$(flatten "$f")
         raw=$(count "$PATTERN" "$flat")
         if ((raw > 0)); then

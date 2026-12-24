@@ -751,8 +751,12 @@ native:
 # left `src-tauri` with no warning gate for ~6k lines until 11-26 (h). The
 # package is spelled out so the coverage is a fact rather than a cargo default
 # that can change under us.
+# The workspace's library members, DERIVED from Cargo.toml (`tools/members.py`, AP77): a new member
+# is tested and clippy-gated the day it is added, with no list to remember.
+MEMBER_PKGS := $(shell python3 tools/members.py --packages)
+
 test: image
-	$(call RUN,cargo test && cargo test -p entity-browser-backend && cargo test -p entity-browser-dispatch && cargo test -p entity-browser-convention && cargo test -p entity-browser-files-host && cargo test -p entity-browser-exchange-host)
+	$(call RUN,cargo test $(foreach p,$(MEMBER_PKGS),&& cargo test -p $(p)))
 
 # One test binary / one test name, in-container — the narrow loop for iterating
 # on a single gate without paying for all 14 binaries. Mirrors `make e2e-worker`'s
@@ -1189,9 +1193,9 @@ LINT_CHECKS := ./tools/ui-lint.sh ./tools/net-lint.sh ./tools/foreign-cache-lint
   "python3 tools/memory-index-check.py" "python3 tools/ref-lint.py" "python3 tools/rustlex.py" "python3 tools/new-window.py --check" \
   "python3 tools/lint-canaries.py" "python3 tools/package-export-lint.py" "python3 tools/substrate-claim-lint.py" \
   "python3 tools/derive-substrate-ops.py --check" "python3 tools/backlog-status.py --check" \
-  "python3 tools/build-knob-lint.py --check" "python3 tools/state-ledger-lint.py" "python3 tools/focus-read-lint.py"
+  "python3 tools/build-knob-lint.py --check" "python3 tools/state-ledger-lint.py" "python3 tools/focus-read-lint.py" "python3 tools/window-logic-lint.py"
 lint: image
-	$(call RUN,cargo clippy -- -D warnings && cargo clippy --tests -- -D warnings && cargo clippy --features e2e --tests -- -D warnings && cargo clippy -p entity-browser-backend --all-targets -- -D warnings && cargo clippy -p entity-browser-dispatch --all-targets -- -D warnings && cargo clippy -p entity-browser-convention --all-targets -- -D warnings && cargo clippy -p entity-browser-files-host --all-targets -- -D warnings && cargo clippy -p entity-browser-exchange-host --all-targets -- -D warnings && ./tools/run-parallel.sh $(LINT_CHECKS))
+	$(call RUN,cargo clippy -- -D warnings && cargo clippy --tests -- -D warnings && cargo clippy --features e2e --tests -- -D warnings && $(foreach p,$(MEMBER_PKGS),cargo clippy -p $(p) --all-targets -- -D warnings &&) ./tools/run-parallel.sh $(LINT_CHECKS))
 
 # Tier-1 fmt = autoformat (writes), in-container.
 fmt: image

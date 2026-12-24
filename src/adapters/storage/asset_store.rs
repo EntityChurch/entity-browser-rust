@@ -40,7 +40,9 @@ use std::sync::Arc;
 
 use entity_entity::Entity;
 use entity_hash::Hash;
-use entity_store::{ContentStore, MemoryContentStore};
+use entity_store::ContentStore;
+#[cfg(not(target_arch = "wasm32"))] // its readers here are the native publish path and tests
+use entity_store::MemoryContentStore;
 
 use crate::base::site_format::{AssetPayload, SiteAsset, CANONICAL_CHUNK_SIZE};
 use crate::base::embed::EmbedPayload;
@@ -306,24 +308,14 @@ pub fn reassemble_blob<F>(blob_hash: Hash, lookup: F) -> Result<Vec<u8>, Resolve
 where
     F: Fn(&Hash) -> Option<Entity>,
 {
-    let blob = lookup(&blob_hash).ok_or(ResolveError::BlobMissing(blob_hash))?;
-    let chunks = crate::adapters::storage::blob::chunk_hashes_of(&blob).map_err(ResolveError::Malformed)?;
-    let scratch = MemoryContentStore::new();
-    scratch
-        .put(blob)
-        .map_err(|e| ResolveError::Malformed(format!("stage blob: {e}")))?;
-    let scratch: Arc<dyn ContentStore> = Arc::new(scratch);
-    for ch in &chunks {
-        let e = lookup(ch).ok_or(ResolveError::ChunkMissing(*ch))?;
-        scratch
-            .put(e)
-            .map_err(|e| ResolveError::Malformed(format!("stage chunk: {e}")))?;
-    }
-    // The scratch store is memory, so the awaited reassembly answers at once
-    // (K-57: the synchronous `reassemble` goes in step 5).
-    crate::adapters::storage::blob::poll_now(entity_content::reassemble_async(&scratch, &blob_hash))
-        .ok_or_else(|| ResolveError::Malformed("reassembly over a scratch store would wait".into()))?
-        .map_err(|e| ResolveError::Malformed(e.to_string()))
+    // The walk is `files-host`'s (a package's reader needs it too, B-324 4c); the error is this
+    // module's vocabulary.
+    use entity_browser_files_host::blob::ReassembleError;
+    entity_browser_files_host::blob::reassemble_blob(blob_hash, lookup).map_err(|e| match e {
+        ReassembleError::BlobMissing(h) => ResolveError::BlobMissing(h),
+        ReassembleError::ChunkMissing(h) => ResolveError::ChunkMissing(h),
+        ReassembleError::Malformed(why) => ResolveError::Malformed(why),
+    })
 }
 
 /// [`resolve`] against a real content store — the publisher and Direct-arm

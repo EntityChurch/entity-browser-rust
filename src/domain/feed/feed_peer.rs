@@ -1,292 +1,8 @@
-//! `feed_peer` — a [`FeedSource`] over a **live connection** to the author.
-//!
-//! The same read [`OriginFeedSource`](crate::domain::feed::feed_fetch::OriginFeedSource)
-//! performs against a published origin, performed instead against the peer
-//! whose feed it is, over whatever transport reaches them.
-//!
-//! ## "It is just the transport" is three-quarters true, and the rest is the point
-//!
-//! Measured 2026-09-11 **before** this module was written, because the claim is
-//! the kind that is cheap to believe and expensive to be wrong about.
-//!
-//! **1. The key space is identical — and that is not a coincidence, it is what
-//! publishing *is*.** [`index_head_path`](crate::domain::feed::index_head_path) and
-//! [`index_head_key`](crate::domain::feed::index_head_key) are one expression
-//! (`path = "/{peer}" + "/" + key`), and the same holds for pages, entries and
-//! signatures. A publish is a **projection of the tree**
-//! (`REFERENCE-PUBLISHING-PIPELINE` §0.1), so the key a signed-root consumer
-//! resolves and the path a live reader dispatches at are the same string with a
-//! peer segment on the front. Nothing had to be invented for this module to
-//! address anything.
-//!
-//! **2. The reader was already abstracted at the right level.** [`FeedSource`]
-//! is `key → Option<Entity>`, async, boxed — so a live source is an `impl`, not
-//! a redesign, and [`read_feed`](crate::domain::feed::feed_read::read_feed) with its whole
-//! `FEED-R4` attribution walk runs unchanged. It was *nearly* not: the trait
-//! shipped **synchronous**, shaped by a test double that always had the answer
-//! in hand, and no real source ever does. That was fixed the day before this
-//! module needed it — `a_source_that_answers_later_is_still_a_source` is the
-//! gate, and this is the implementation that proves it was the right shape.
-//!
-//! **3. The authority model is genuinely different, and both are sound.** A
-//! published tree is **root-anchored**: the publisher's signature over a trie is
-//! what makes a stranger's CDN safe to fetch from. A live read is
-//! **connection-anchored**: the kernel authenticated this peer id at the
-//! handshake, so the bytes came from the author by construction. Neither is
-//! weaker; they answer *"why do I believe these are their bytes"* by different
-//! routes. **A live source that also tried to root-anchor would be asking the
-//! author to prove they are themselves** — and would fail, because a peer's live
-//! tree carries no published root and need not. What is *unchanged* is the part
-//! that does not depend on either: `FEED-R2`'s per-entry detached signature is
-//! verified here exactly as over HTTP, by the same code, so attribution is a
-//! property of the entry and not of how it arrived.
-//!
-//! **4. The real asymmetry is AUTHORIZATION, and it is not transport at all.**
-//! An origin publish is public by construction. A live read is, *by the kernel's
-//! default*, denied: `default_connection_grants` (`core/capability`) grants
-//! `system/tree:get` at `system/type/*` and `system/handler/*` and nothing else,
-//! so `/{author}/app/feed/index` comes back **403** until the author grants it.
-//!
-//! ⭐⭐ **AND THAT IS NOW THE POSTURE THAT ACTUALLY RUNS, ON BOTH ARMS.** What
-//! stood here described the opposite and was correct when written: the SDK
-//! overrode the kernel default, `PeerManager::with_keypair_and_optional_connector`
-//! built every peer with `debug_open_grants: true`, and a probe at three paths —
-//! an app-private one, a granted one and `system/peer/keys` — got **no 403 at
-//! all**. Two changes retired it, and the sentence is deleted with them rather
-//! than left standing (`AP89`):
-//!   · **`I-1`** (`entity-core-rust` `a46471c`, their `ROUTING-2026-11-07-b`)
-//!     removed `debug_open_grants: true` from all four `PeerManager`
-//!     constructors — *"Core §4.4 makes a debug posture the operator's choice,
-//!     never an SDK default."* The browser arms enforce.
-//!   · **`B-107`** (2026-11-10) inverted the desktop backend's default, which was
-//!     the last peer in this product still handing out `handlers:["*"]`.
-//!
-//! ⇒ **A peer you are connected to can read what you have granted it and
-//! nothing else**, and the live feed read needs a grant.
-//!
-//! ✅ **AND THE PRODUCT NOW AUTHORS ONE — `B-110`, 2026-11-10.** The sentence
-//! here used to say *"'share my feed with you' having no product act is now a
-//! missing feature"*, and that is the feature: a post applies the disclosure
-//! default ([`crate::domain::feed::feed_disclosure`]), which publishes `Share::feed` —
-//! `Audience::Public`, the operator's ruling that a feed is *designed to be
-//! public browsable* while the capability system requires nothing of the sort,
-//! so the person decides and the default is one row they can take back. The
-//! reconcile
-//! (`share::ShareSync`) turns it into the capability entry.
-//! [`the_products_own_feed_share_authorizes_a_strangers_live_read`] is the gate
-//! with no hand on the wheel; the per-peer [`share_feed_with`] helper stays for
-//! the gates that want a *named* reader and no `default` key.
-//!
-//! **What none of this changed is the reader**, and that is the useful part:
-//! `ShareTarget::Prefix(feed_prefix(author))` produces exactly the grant this
-//! read needs (`system/tree` + `system/content`, `get` + `list`, scoped to the
-//! subtree). **So "publish my feed" and "share my feed with you" really are the
-//! same act over two transports**, and both are enforced now.
-//!
-//! The consequence is one line of code and one sentence of copy: a 403 must
-//! never render as *"this publisher has posted nothing"*. See
-//! [`remote_read`](crate::adapters::entity::remote_read)'s table — and it is the **common** case
-//! now rather than an unreachable one, which is why the refusal above carries
-//! *"they are reachable, so this is a permission they have not granted, not an
-//! outage."*
-//!
-//! ## ⚠ The finding that made this more than a transport swap
-//!
-//! **The feed index does not exist in the live tree. It is a publish artifact.**
-//! Measured, not inferred: `index_head_path` and `index_page_path` — the
-//! absolute tree paths — are referenced by **nothing in this crate but their own
-//! unit test**. [`feed_ingest`](crate::domain::feed::feed_ingest) binds entries at
-//! `app/feed/entries/{hex}` and writes no index;
-//! [`plan_index`](crate::domain::feed::feed_publish::plan_index) builds the head and pages
-//! **at publish time** and writes them into the out-dir only.
-//!
-//! So a live reader that only resolved keys would ask a peer with a perfectly
-//! good feed for `app/feed/index`, get a 404, and report *"this author has no
-//! feed"*. **The transport was never the missing piece.**
-//!
-//! This module takes §4.3 rule 6's own way out — *"a reader that cannot fetch
-//! \[the index] falls back to **enumerating the prefix** — slower, same
-//! answer"* — which is implementable here and was not on the HTTP path as
-//! `read_feed` was written. [`entry_prefix`](crate::domain::feed::entry_prefix)'s doc
-//! says outright that it exists *"so §4.3 rule 6's fallback has something to
-//! enumerate"*; this is the first consumer of that sentence.
-//!
-//! **Two bounds, stated rather than discovered later.** The prefix is **ours,
-//! not the convention's** (§2: *"the cross-impl contract is the type tag, not
-//! the path"*), so enumeration reads a publisher running this implementation and
-//! is not a cross-impl mechanism — `A-38` is the routed question and this does
-//! not answer it. And **the authored order is not recoverable from a prefix**:
-//! §4.5 makes order authored and the index is what carries it, so the fallback
-//! sorts by `feed_tree::sort_key` (native-only), the same
-//! `(created_at, content_hash)` total order the author's own publisher uses.
-//! That is the best reconstruction available and it is **a reconstruction** —
-//! which is why the walk reports which arm it took rather than presenting the
-//! two as interchangeable.
-//!
-//! ## What is NOT here
-//!
-//! **No durable copy.** Nothing this reader fetches is written down, so D24 does
-//! not engage — the same bound [`feed_fetch`](crate::domain::feed::feed_fetch) states. When it
-//! does, the analysis is not one answer for the whole feed: the head and pages
-//! are fixed-key and **mutable**, an entry is keyed by its own content hash and
-//! cannot go stale, and a signature is keyed by the *target's* hash and **looks**
-//! content-addressed while being mutable.
-//!
-//! **No pointer bodies over the wire.** A post whose body took EMBED §3's
-//! pointer arm (over 16 KiB) names a blob in the author's content store. The
-//! bytes are there — `feed_ingest` seeds them through `Peers::seed_content_kept`, and
-//! `system/content:get` resolves **by hash, not by namespace** (the namespace is
-//! the capability scope; `handle_get` looks the hash up in a flat store) — so the
-//! walk is [`file_offer::pull_offer`](crate::domain::files::file_offer::pull_offer)'s, one
-//! consumer over. It is not wired, so a pointer body renders as an entry whose
-//! text did not resolve rather than as a failure of the read.
+//! The live leg's source moved to `feed-host::peer` (B-324 slice 4c) and is re-exported here; its
+//! live tests stay, because they drive two of this crate's peers.
 
-use std::cell::RefCell;
-use std::future::Future;
-use std::pin::Pin;
-use std::rc::Rc;
-
-use entity_entity::Entity;
-
-use crate::adapters::entity::dispatch_handle::DispatchHandle;
-use crate::domain::feed::feed_read::FeedSource;
-use crate::adapters::entity::peers::ConnectPeerFuture;
-use crate::adapters::entity::remote_read::{list_keys_at, read_entity_at, RemoteReadError};
-
-/// A [`FeedSource`] over a live connection to `author`.
-///
-/// **Owned, not borrowed**, for [`FeedSource`]'s own reason: a boxed future
-/// cannot borrow `self`, so everything the read needs is cloned in. That
-/// friction is the trait being honest — it is exactly what a `JsFuture`-backed
-/// source must do too.
-pub struct PeerFeedSource {
-    dispatch: DispatchHandle,
-    author: String,
-    /// One `connect:renew` to the author, spent on the first `NotShared` —
-    /// see [`Self::with_renew`]. Shared by every read this source makes, so a
-    /// walk renews at most once however many keys it reads.
-    renew: Rc<RefCell<Option<ConnectPeerFuture<'static>>>>,
-}
-
-impl PeerFeedSource {
-    /// Read `author`'s feed over whatever connection reaches them.
-    ///
-    /// **No key check, deliberately, and this is the one place this source is
-    /// laxer than the origin one — because the transport was stricter first.**
-    /// `OriginFeedSource::new` refuses an author whose peer id does not embed
-    /// its own key, since without it there is nothing to verify a *stranger's
-    /// origin* against. Here the peer id is not a verification key we are about
-    /// to use, it is the **dispatch target**: the kernel authenticated it at the
-    /// handshake, and an id it could not authenticate has no connection for this
-    /// source to read over at all. Refusing here would rule out legitimately
-    /// connected peers on an Ed448 or legacy-SHA-256 id for a check the
-    /// transport already performed.
-    ///
-    /// `FEED-R4` attribution is unaffected and still runs: it reports
-    /// `Unattributed::KeyNotInPeerId` for exactly those ids — *we could not
-    /// check* — which is kept apart from *this is not theirs*.
-    pub fn new(dispatch: DispatchHandle, author: impl Into<String>) -> Self {
-        Self { dispatch, author: author.into(), renew: Rc::new(RefCell::new(None)) }
-    }
-
-    /// The same source, holding one `connect:renew` to spend if the author
-    /// refuses a read as `NotShared`.
-    ///
-    /// ⛔ **Why a feed read renews at all:** the feed's grant is the share
-    /// `feed_disclosure::apply_default` publishes on the author's FIRST post,
-    /// and the kernel unions a peer's grants at the handshake. Meet first,
-    /// post second — the order a person does it in — and the reader holds a
-    /// handshake grant that predates the share, so every live read is refused
-    /// until the connection is renewed (`B-104`'s road; chat, offers and shared
-    /// folders each took it). Found by `make preview SCENARIO=full-flow`'s feed
-    /// check, red while every native gate here authored the share before the
-    /// dial (B-132).
-    ///
-    /// **One renew per walk, never a loop:** a refusal after the renew is the
-    /// answer, and [`crate::domain::feed::feed_fetch`]'s backoff re-walks a failed read, so
-    /// an author who shares later is still found at the backoff's rate.
-    pub fn with_renew(
-        dispatch: DispatchHandle,
-        author: impl Into<String>,
-        renew: ConnectPeerFuture<'static>,
-    ) -> Self {
-        Self { dispatch, author: author.into(), renew: Rc::new(RefCell::new(Some(renew))) }
-    }
-
-    /// `key` → the fully qualified tree path. **The whole translation between
-    /// the two transports is this one line**, which is the measurement above
-    /// made executable.
-    fn path_for(&self, relative_key: &str) -> String {
-        format!("/{}/{}", self.author, relative_key)
-    }
-}
-
-impl FeedSource for PeerFeedSource {
-    fn get(
-        &self,
-        relative_key: String,
-    ) -> Pin<Box<dyn Future<Output = Result<Option<Entity>, String>>>> {
-        let dispatch = self.dispatch.clone();
-        let author = self.author.clone();
-        let path = self.path_for(&relative_key);
-        let renew = self.renew.clone();
-        Box::pin(async move {
-            // **Stringified here and nowhere earlier.** `FeedSource`'s contract
-            // is `Result<_, String>`, so the typed outcome ends at this
-            // boundary — which is why every `RemoteReadError` variant's
-            // `Display` is a distinct sentence rather than a shared "read
-            // failed". A reader who is not granted the prefix reads *why*.
-            match read_entity_at(&dispatch, &author, &path).await {
-                Err(refused @ RemoteReadError::NotShared { .. }) => {
-                    if !spend_renew(&renew, &author).await {
-                        return Err(refused.to_string());
-                    }
-                    read_entity_at(&dispatch, &author, &path).await.map_err(|e| e.to_string())
-                }
-                other => other.map_err(|e| e.to_string()),
-            }
-        })
-    }
-
-    fn list(
-        &self,
-        relative_prefix: String,
-    ) -> Pin<Box<dyn Future<Output = Result<Option<Vec<String>>, String>>>> {
-        let dispatch = self.dispatch.clone();
-        let author = self.author.clone();
-        let path = self.path_for(&relative_prefix);
-        let renew = self.renew.clone();
-        Box::pin(async move {
-            // `Some(...)`, always — **this source can always enumerate**, and an
-            // empty listing means the peer has bound nothing under the prefix.
-            // Returning `None` for an empty result would say *"I cannot
-            // enumerate"* about a successful enumeration, which is the fallback
-            // being switched off by an author who has simply posted nothing.
-            let listed = match list_keys_at(&dispatch, &author, &path).await {
-                Err(refused @ RemoteReadError::NotShared { .. }) => {
-                    if !spend_renew(&renew, &author).await {
-                        return Err(refused.to_string());
-                    }
-                    list_keys_at(&dispatch, &author, &path).await
-                }
-                other => other,
-            };
-            listed.map(Some).map_err(|e| e.to_string())
-        })
-    }
-}
-/// Spend the source's one renew, if it still holds it. `true` = renewed, so
-/// the refused read is worth one more try. The borrow ends before the await.
-async fn spend_renew(renew: &Rc<RefCell<Option<ConnectPeerFuture<'static>>>>, author: &str) -> bool {
-    let Some(fut) = renew.borrow_mut().take() else { return false };
-    match fut.await {
-        Ok(_) => true,
-        Err(why) => {
-            tracing::debug!(author, %why, "feed: renew did not run; keeping the refusal");
-            false
-        }
-    }
-}
+#[cfg(not(target_arch = "wasm32"))] // its readers here are the native publish path and tests (the page reads the held copy, B-324 4e)
+pub use entity_browser_exchange_host::tree::PeerTreeSource;
 
 // ---------------------------------------------------------------------------
 // The live gates — two real peers, one real connection, no HTTP anywhere.
@@ -550,7 +266,7 @@ mod live_tests {
         assert_eq!(remote, pid_author);
 
         let dispatch = reader.dispatch_handle(&pid_reader).expect("the reader has a handle");
-        let src = PeerFeedSource::new(dispatch, &pid_author);
+        let src = PeerTreeSource::new(dispatch, &pid_author);
         let read = read_feed(&src, &pid_author, 10)
             .await
             .expect("a stranger reads a public feed — this is what B-110 is");
@@ -613,7 +329,7 @@ mod live_tests {
         }
         assert!(wrote > 0, "the reconcile authored no policy entry");
 
-        let local = PeerFeedSource::new(author.dispatch_handle(&pid_author).unwrap(), &pid_author);
+        let local = PeerTreeSource::new(author.dispatch_handle(&pid_author).unwrap(), &pid_author);
         let own = read_feed(&local, &pid_author, 10).await.expect("the author reads its own feed");
         assert!(
             own.iter().all(|r| matches!(r.attribution, Attribution::Signed)),
@@ -625,7 +341,7 @@ mod live_tests {
             .await
             .expect("connect_peer timed out")
             .expect("connect_peer must succeed");
-        let src = PeerFeedSource::new(reader.dispatch_handle(&pid_reader).unwrap(), &pid_author);
+        let src = PeerTreeSource::new(reader.dispatch_handle(&pid_reader).unwrap(), &pid_author);
         let read = read_feed(&src, &pid_author, 10).await.expect("a stranger reads a public feed");
         assert_eq!(read.len(), 3);
         for row in &read {
@@ -682,13 +398,13 @@ mod live_tests {
         assert!(!wrote.is_empty(), "the reconcile authored no policy entry at all");
 
         let dispatch = reader.dispatch_handle(&pid_reader).expect("the reader has a handle");
-        let stale = read_feed(&PeerFeedSource::new(dispatch.clone(), &pid_author), &pid_author, 10).await;
+        let stale = read_feed(&PeerTreeSource::new(dispatch.clone(), &pid_author), &pid_author, 10).await;
         assert!(
             stale.is_err(),
             "without a renew the handshake's grant predates the share, so the read must be refused"
         );
 
-        let src = PeerFeedSource::with_renew(dispatch, &pid_author, reader.renew_peer(&pid_reader, &pid_author));
+        let src = PeerTreeSource::with_renew(dispatch, &pid_author, reader.renew_peer(&pid_reader, &pid_author));
         let read = read_feed(&src, &pid_author, 10)
             .await
             .expect("one renew picks up the share authored after the handshake");
@@ -725,7 +441,7 @@ mod live_tests {
             two_peers(true, true).await;
 
         let dispatch = reader.dispatch_handle(&pid_reader).expect("the reader has a handle");
-        let src = PeerFeedSource::new(dispatch, &pid_author);
+        let src = PeerTreeSource::new(dispatch, &pid_author);
         let read = read_feed(&src, &pid_author, 10).await.expect("the feed reads over the link");
 
         assert_eq!(read.len(), 3, "all three posts came back over the connection");
@@ -1027,8 +743,8 @@ mod live_tests {
     /// posts for `app/feed/index`, gets a 404, and reports that they have no
     /// feed.
     ///
-    /// **Falsify by deleting `FeedSource::list`'s override on
-    /// [`PeerFeedSource`]** — the default returns `Ok(None)` (*this source
+    /// **Falsify by deleting `TreeSource::list`'s override on
+    /// [`PeerTreeSource`]** — the default returns `Ok(None)` (*this source
     /// cannot enumerate*) and the read reds with `NoIndex`, which is exactly the
     /// production symptom.
     #[tokio::test]
@@ -1039,7 +755,7 @@ mod live_tests {
             two_peers(false, true).await;
 
         let dispatch = reader.dispatch_handle(&pid_reader).expect("the reader has a handle");
-        let src = PeerFeedSource::new(dispatch, &pid_author);
+        let src = PeerTreeSource::new(dispatch, &pid_author);
         let read = read_feed(&src, &pid_author, 10)
             .await
             .expect("a tree with entries and no index is still a feed");

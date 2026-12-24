@@ -104,18 +104,14 @@
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 
-use entity_entity::Entity;
-
 use crate::app_paths::{self, APP_ID};
 use crate::adapters::entity::peers::Peers;
 
-/// Entity type for one supersession record (frontend app state).
-const SUPERSESSION_TYPE: &str = "app/state/peer_supersession";
+/// The record's format and the chain walk are `host-port`'s, so B reads the same fact
+/// (`DESIGN-2026-12-08-j`); this module keeps the page's boot-loaded map and its writers.
+pub use entity_browser_host_port::supersession::{decode, resolve_in, supersession_entity};
 
-/// Longest chain [`resolve`] will follow. Re-keys are rare events; a chain
-/// longer than this is corruption or a cycle, and the safe answer to both is
-/// "stop and return what you have" rather than to keep walking.
-const MAX_CHAIN: usize = 8;
+
 
 thread_local! {
     /// `retired_peer_id → replacement_peer_id`, loaded once at boot.
@@ -134,29 +130,6 @@ pub fn resolve(peer_id: &str) -> String {
     ACTIVE.with(|c| resolve_in(&c.borrow(), peer_id))
 }
 
-/// [`resolve`] against an arbitrary map rather than the live one.
-///
-/// Split out so the revalidation predicate can be exercised as a pure function
-/// — it has to reason about *hypothetical* maps (what is left after a drop),
-/// which the thread-local cannot express, and it is the part with the sharp
-/// edges.
-fn resolve_in(map: &BTreeMap<String, String>, peer_id: &str) -> String {
-    let mut seen: Vec<&str> = Vec::new();
-    let mut cur: &str = peer_id;
-    for _ in 0..MAX_CHAIN {
-        // A self-record (`A→A`) and a cycle (`A→B→A`) are the same hazard;
-        // both terminate here rather than looping.
-        if seen.contains(&cur) {
-            break;
-        }
-        seen.push(cur);
-        match map.get(cur) {
-            Some(next) if next != cur => cur = next.as_str(),
-            _ => break,
-        }
-    }
-    cur.to_string()
-}
 
 /// The records `publisher` — the home peer the live deployment document names —
 /// contradicts. Pure; the caller decides what to do with them.
@@ -307,28 +280,7 @@ pub fn supersession_path(our_peer_id: &str, retired: &str) -> String {
     app_paths::peer_supersession_path(APP_ID, our_peer_id, retired)
 }
 
-/// Build the durable record. Stores only the replacement: *when* it happened is
-/// the generation marker's job (deployment design P2), and duplicating it here
-/// would create a second, quietly-diverging answer to the same question.
-pub fn supersession_entity(replacement: &str) -> Entity {
-    let data = entity_ecf::to_ecf(&entity_ecf::cbor_map! {
-        "superseded_by" => entity_ecf::text(replacement)
-    });
-    Entity::new(SUPERSESSION_TYPE, data).unwrap()
-}
 
-/// Decode a record, or `None` if it is not one / carries no replacement.
-pub fn decode(entity: &Entity) -> Option<String> {
-    let value: ciborium::Value = ciborium::from_reader(entity.data.as_slice()).ok()?;
-    let who = value.as_map()?.iter().find_map(|(k, v)| match k.as_text() {
-        Some("superseded_by") => v.as_text().map(str::to_string),
-        _ => None,
-    })?;
-    if who.is_empty() {
-        return None;
-    }
-    Some(who)
-}
 
 /// Load every durable record into the live map. Called once at boot, **before**
 /// any surface hydrates its persisted navigation state.
@@ -543,6 +495,7 @@ pub async fn revalidate(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use entity_browser_host_port::supersession::MAX_CHAIN;
 
     /// Every test shares one thread-local, so each starts from empty.
     fn reset() {

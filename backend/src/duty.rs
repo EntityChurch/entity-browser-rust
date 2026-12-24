@@ -78,7 +78,7 @@ impl DutyThread {
                 // `files-host`'s `run_local` / `write_now`. Installed INSIDE the
                 // `LocalSet` and dropped with this block, because `spawn_local`
                 // panics outside one.
-                use entity_browser_files_host::spawn::{install, LocalFuture, Spawner};
+                use entity_browser_host_port::spawn::{install, LocalFuture, Spawner};
                 let spawner: Spawner = std::rc::Rc::new(|f: LocalFuture| {
                     tokio::task::spawn_local(f);
                 });
@@ -247,7 +247,7 @@ mod tests {
         let duty = DutyThread::start("b-duty-test").expect("duty thread starts");
         let (tx, rx) = std_mpsc::channel();
         duty.spawn(move || async move {
-            entity_browser_files_host::spawn::run_local(async move {
+            entity_browser_host_port::spawn::run_local(async move {
                 tokio::task::yield_now().await; // the planted pend
                 let _ = tx.send(());
             });

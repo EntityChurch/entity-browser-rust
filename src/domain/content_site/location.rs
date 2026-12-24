@@ -222,6 +222,33 @@ fn resolve_in_site(href: &str, current_page: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    /// **`REF-V9`** (moved here from `entity_ref` when it became a package, 12-08 (i)) **— the arm that catches over-application of `REF-V8`.**
+    /// §3.4's relative form is directory-relative, so `..` is meaningful and
+    /// expected there. The refusal lives on the absolute-form parser and
+    /// nowhere near [`classify_link`], which is
+    /// this repo's single home for relative resolution — so an ordinary correct
+    /// link is untouched. Asserted here so a later author cannot "tidy" the
+    /// refusal upward into the classifier.
+    #[test]
+    fn a_relative_link_containing_dot_dot_is_not_this_modules_business() {
+        use crate::base::entity_ref::{EntityRef, RefError};
+        let current = Location {
+            peer_id: Some("QmAbCdEfGhIjKlMnOpQrStUvWxYz".into()),
+            site_id: "lab".into(),
+            page: "research/model/grounding".into(),
+        };
+        assert_eq!(
+            classify_link("../notes/x.md", &current),
+            LinkTarget::InSite { page: "research/notes/x".into() },
+            "a relative `..` resolves; it is not an absolute-form path"
+        );
+        // And the same string is not a reference URI at all — `REF-R20`.
+        assert_eq!(
+            EntityRef::parse_uri("../notes/x.md"),
+            Err(RefError::NotAReferenceUri)
+        );
+    }
+
     use super::*;
 
     fn cur() -> Location {

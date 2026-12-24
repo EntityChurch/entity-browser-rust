@@ -64,3 +64,41 @@ pub fn blob_layout(blob: &Entity) -> Result<(u64, Vec<Hash>), String> {
         .ok_or_else(|| "blob decode over a scratch store would wait".to_string())?
         .map_err(|e| format!("blob {} decodes: {e}", hash.to_hex()))
 }
+
+/// Why a blob's bytes could not be put back together from a lookup.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ReassembleError {
+    /// The blob entity itself is not in the lookup.
+    BlobMissing(Hash),
+    /// A chunk the blob names is not in the lookup.
+    ChunkMissing(Hash),
+    /// The blob or a chunk does not read as the wire shape says.
+    Malformed(String),
+}
+
+/// A `system/content/blob`'s bytes, reassembled from a content lookup (moved from the app's
+/// `asset_store`, B-324 4c: a site asset, an app bundle and a feed body all point at one, and the
+/// feed's reader is a package).
+pub fn reassemble_blob<F>(blob_hash: Hash, lookup: F) -> Result<Vec<u8>, ReassembleError>
+where
+    F: Fn(&Hash) -> Option<Entity>,
+{
+    let blob = lookup(&blob_hash).ok_or(ReassembleError::BlobMissing(blob_hash))?;
+    let chunks = chunk_hashes_of(&blob).map_err(ReassembleError::Malformed)?;
+    let scratch = MemoryContentStore::new();
+    scratch
+        .put(blob)
+        .map_err(|e| ReassembleError::Malformed(format!("stage blob: {e}")))?;
+    let scratch: Arc<dyn ContentStore> = Arc::new(scratch);
+    for ch in &chunks {
+        let e = lookup(ch).ok_or(ReassembleError::ChunkMissing(*ch))?;
+        scratch
+            .put(e)
+            .map_err(|e| ReassembleError::Malformed(format!("stage chunk: {e}")))?;
+    }
+    // The scratch store is memory, so the awaited reassembly answers at once
+    // (K-57: the synchronous `reassemble` goes in step 5).
+    poll_now(entity_content::reassemble_async(&scratch, &blob_hash))
+        .ok_or_else(|| ReassembleError::Malformed("reassembly over a scratch store would wait".into()))?
+        .map_err(|e| ReassembleError::Malformed(e.to_string()))
+}

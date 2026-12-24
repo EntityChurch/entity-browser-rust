@@ -59,7 +59,9 @@
 /// tree. We met it as our own `--verify` reporting *"BROKEN — not a hash
 /// pointer"* and first papered over it by excluding the path from the sweep;
 /// the sweep was right and the layout was wrong.
-pub const PUBLISHED_ROOT_REL: &str = "system/peer/published-root";
+// Moved to `published-host::publish_layout`; every reader here is the native publish path.
+#[cfg(not(target_arch = "wasm32"))]
+pub use entity_browser_published_host::publish_layout::PUBLISHED_ROOT_REL;
 
 /// Tree path (peer-relative, no suffix) of a registry's name enumeration —
 /// `{peer}/system/registry/binding/by-name` + `.list` (Amendment 5's

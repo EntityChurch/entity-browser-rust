@@ -148,7 +148,7 @@
 # ⚠ THE ANALYZER CANNOT SEE A PARAMETRIC FAMILY BEING IMPLEMENTED, and this run
 #   is where that surfaced. `spec vocab` reports the `embed` family as
 #   **3 declared / 0 implemented** while this repo ships an
-#   `app/embed/{media_type}` encoder (`src/base/embed.rs`). The mechanism is in the
+#   `app/embed/{media_type}` encoder (`records/src/embed.rs`). The mechanism is in the
 #   analyzer's own source and its rule is individually correct: a literal ending
 #   in `/` is skipped, because `"app/share/records/"` is a tree PREFIX and
 #   "stripping the slash to make it look like a tag is how the first run of this

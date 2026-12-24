@@ -670,7 +670,7 @@ pub mod fence {
     /// order the writes need (write the new binding, THEN remove the old one).
     ///
     /// Uses [`run_local`](super::run_local): on native it completes only where
-    /// the host installed a spawner (`entity_browser_files_host::spawn`).
+    /// the host installed a spawner (`entity_browser_host_port::spawn`).
     pub fn spawn_tracked(flow: impl std::future::Future<Output = bool> + 'static) {
         let id = begin();
         super::run_local(async move { end(id, flow.await) });
@@ -959,7 +959,7 @@ pub fn closure_lookup(closure: &[Entity]) -> impl Fn(&entity_hash::Hash) -> Opti
 
 /// Run an awaited **write** now: polled once at the call, so a binding made in
 /// memory is visible right after it (K-57); the rest is spawned. ⭐ **The body
-/// is `files-host`'s** (`entity_browser_files_host::spawn::write_now`): on native
+/// is `files-host`'s** (`entity_browser_host_port::spawn::write_now`): on native
 /// it completes through the spawner the HOST installed on this thread (B's duty
 /// thread installs one), and with none installed it is abandoned and logged, as
 /// it always was.
@@ -968,11 +968,11 @@ pub fn closure_lookup(closure: &[Entity]) -> impl Fn(&entity_hash::Hash) -> Opti
 /// write is kept before it is seen (`B-178` step 5). A read-then-act flow
 /// wants [`run_local`].
 pub(crate) fn write_now(fut: impl std::future::Future<Output = ()> + 'static) {
-    entity_browser_files_host::spawn::write_now(fut);
+    entity_browser_host_port::spawn::write_now(fut);
 }
 
 /// Run a local future: spawned on wasm; on native, through the host's installed
-/// spawner, else polled once (`entity_browser_files_host::spawn::run_local`,
+/// spawner, else polled once (`entity_browser_host_port::spawn::run_local`,
 /// whose module doc carries the ⛔). Tests may defer it first ([`deferred`]),
 /// which is why this wrapper stays in the app: `#[cfg(test)]` does not cross a
 /// crate.
@@ -982,7 +982,7 @@ pub(crate) fn run_local(fut: impl std::future::Future<Output = ()> + 'static) {
         queue.borrow_mut().as_mut().expect("checked").push(Box::pin(fut));
         return;
     }
-    entity_browser_files_host::spawn::run_local(fut);
+    entity_browser_host_port::spawn::run_local(fut);
 }
 
 /// [`run_local`] **as wasm runs it**, for a test: a spawned future runs after
@@ -1020,6 +1020,21 @@ pub(crate) mod deferred {
         }
         QUEUE.with(|q| *q.borrow_mut() = None);
         out
+    }
+}
+
+/// The page's transport for `published-host::floor` (B-324 4d): the store's awaited read and the
+/// awaited put. The rule is the package's; this is only how the page reaches its tree.
+impl entity_browser_published_host::floor::TreeIo for WriterHandle {
+    fn my_peer_id(&self) -> String {
+        self.peer_id()
+    }
+    fn load(&self, path: String) -> entity_browser_published_host::floor::TreeFuture<Option<Entity>> {
+        let me = self.clone();
+        Box::pin(async move { me.load_at(&path).await.map_err(|e| e.to_string()) })
+    }
+    fn put(&self, path: String, entity: Entity) -> entity_browser_published_host::floor::TreeFuture<()> {
+        self.put_wait(path, entity)
     }
 }
 

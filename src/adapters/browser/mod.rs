@@ -10,6 +10,8 @@ pub mod capabilities;
 pub mod multitab;
 // Bounded network reads — the D23 chokepoint for every boot-path fetch.
 pub mod net;
+/// The page's byte source, the browser's `fetch` (`HostPeer::bytes`).
+pub mod fetch_bin;
 #[cfg(target_arch = "wasm32")]
 pub mod diagnostics;
 #[cfg(target_arch = "wasm32")]

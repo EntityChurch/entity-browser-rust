@@ -9,7 +9,7 @@
 //!   pair, the tagged [`EmbedPayload`] union, `fallback`, `renditions`. It is
 //!   the shared vocabulary, and `APP-CONVENTION-FEED` §2.3's `body` **is** one
 //!   of these, carried inline.
-//! - [`crate::domain::content_site::embed`] is the SITE convention's **inline-directive
+//! - `domain::content_site::embed` (the app) is the SITE convention's **inline-directive
 //!   grammar** (`::embed[fallback]{ref=…}` in a markdown body). §3 says that
 //!   grammar *"belongs to the consuming convention … NOT to EMBED"*, so its
 //!   home is correct — see the ⚠ below for the MUST that joins them and that
@@ -100,14 +100,14 @@ use entity_ecf::to_ecf;
 use entity_entity::Entity;
 use entity_hash::Hash;
 
-use crate::base::entity_ref::{EntityRef, RefError};
+use crate::entity_ref::{EntityRef, RefError};
 
 /// `app/embed/{media_type}` — §3's type-tag prefix, which **is** the dispatch
 /// key. There is no `data.media_type`; it would be *"a redundant second source
 /// of truth"*, and that sentence is also why `app/site-asset` may not carry a
 /// `child` payload (it *does* have a `data.media_type`, so the two could
 /// disagree).
-pub const EMBED_TYPE_PREFIX: &str = "app/embed/";
+pub(crate) const EMBED_TYPE_PREFIX: &str = "app/embed/";
 
 /// `inline-payload = { tag: "inline", bytes: bstr .size (1..16384) }`.
 ///
@@ -616,7 +616,7 @@ impl EmbedNode {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::base::entity_ref::EntityRef;
+    use crate::entity_ref::EntityRef;
 
     fn h(seed: &str) -> Hash {
         Hash::compute("test/note", seed.as_bytes())

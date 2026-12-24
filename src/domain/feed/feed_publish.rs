@@ -9,7 +9,7 @@
 //! — a reader with no publisher to test it against is the shape this module
 //! exists to argue against — and it stopped being right the moment a window
 //! needed it, because this module is `cfg(not(wasm32))` and that gate was
-//! **hiding a synchronous [`FeedSource`](crate::domain::feed::feed_read::FeedSource) in a
+//! **hiding a synchronous [`TreeSource`](crate::domain::feed::feed_read::TreeSource) in a
 //! codebase where every real source of a foreign entity is `async`.* See
 //! [`crate::domain::feed::feed_read`]'s module doc: the seam built to make the reader testable
 //! had made it unshippable, and only a module nothing could import kept it out
@@ -108,7 +108,7 @@
 // charter's *"always run `make wasm` after changes"* earning its keep on the
 // first module it could apply to.
 //
-// The READER half (`attribute`, `read_feed`, `FeedSource`) has no such
+// The READER half (`attribute`, `read_feed`, `TreeSource`) has no such
 // dependency and would compile anywhere; it lives here rather than in `feed`
 // because a reader with no publisher to test it against is the shape this
 // module exists to argue against. When a window follows a feed, that half moves
@@ -370,7 +370,7 @@ pub(crate) mod tests {
     // exists to read back. The `Tree` double and the executor are its.
     use crate::domain::feed::feed_read::{
         attribute, block_on, read_feed, read_feed_from, Attribution, Cursor, FeedReadError,
-        FeedSource, Resumed, Tree, Unattributed,
+        TreeSource, Resumed, Tree, Unattributed,
     };
 
     /// **A fixed clock, and holding it still is a rig property a gate must ask
@@ -437,7 +437,7 @@ pub(crate) mod tests {
         session: std::rc::Rc<crate::domain::content_site::signed_fetch::SignedSession>,
     }
 
-    impl FeedSource for SignedOrigin {
+    impl TreeSource for SignedOrigin {
         fn get(
             &self,
             relative_key: String,
@@ -461,7 +461,7 @@ pub(crate) mod tests {
         ///
         /// ⭐ **A test source that cannot do what the production source does
         /// makes the gate above it meaningless.** Before this existed, every
-        /// `FeedSource` in this crate answered the defaulted *cannot resolve
+        /// `TreeSource` in this crate answered the defaulted *cannot resolve
         /// blobs* — so a gate could publish an oversized post, verify its blob
         /// was served, and still never once read one back through a reader.
         /// That is exactly how the defect shipped: *a test double that supplies
@@ -568,6 +568,56 @@ pub(crate) mod tests {
         publish_feed(dir.path(), &mut root, &entries(&author, n), &[], 3, NOW).unwrap();
         root.finish(dir.path()).expect("the root signs over the whole feed");
         (dir, author)
+    }
+
+    /// Publish the first `n` fixture entries into `dir` again, as the same author. A second publish
+    /// into one directory advances the signed root's `seq`, and the root binds only these `n`
+    /// (B-324 4d: the removal and rollback gates).
+    pub(crate) fn republish(dir: &std::path::Path, n: usize) {
+        let mut root = RootProjector::new(identity()).unwrap();
+        let author = root.peer_id().to_string();
+        publish_feed(dir, &mut root, &entries(&author, n), &[], 3, NOW).unwrap();
+        root.finish(dir).expect("the root signs over the whole feed");
+    }
+
+    /// ⭐ **The published feed the backend's gates serve to B** (B-324 4f): one author's feed published
+    /// with three entries (`three/`), then again with four (`four/`, `seq` advanced). The backend cannot
+    /// link this crate's publisher, so it reads these. ⚠ **A byte comparison cannot hold**: the signed
+    /// root carries `published_at`, a wall-clock time. So the check is the property the backend needs:
+    /// **this crate's own reader accepts each one**, signed and attributed, three then four. Regenerate
+    /// with `make test-one T=the_backend_feed_fixture EXTRA_RUN_ENV="-e ENTITY_REGEN_FIXTURES=1"`.
+    #[test]
+    fn the_backend_feed_fixture_is_a_feed_this_reader_accepts() {
+        let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/feed-published");
+        if std::env::var("ENTITY_REGEN_FIXTURES").is_ok() {
+            let (dir, _author) = published_origin(3);
+            let _ = std::fs::remove_dir_all(&fixture);
+            copy_into(dir.path(), &fixture.join("three"));
+            republish(dir.path(), 4);
+            copy_into(dir.path(), &fixture.join("four"));
+        }
+        let author = RootProjector::new(identity()).unwrap().peer_id().to_string();
+        for (name, n) in [("three", 3), ("four", 4)] {
+            let src = crate::domain::feed::feed_fetch::OriginFeedSource::new("", &author, std::rc::Rc::new(Origin(fixture.join(name))))
+                .expect("the fixture's author pins its own tree");
+            let read = crate::domain::feed::feed_read::block_on(crate::domain::feed::feed_read::read_feed(&src, &author, 50))
+                .unwrap_or_else(|e| panic!("{name}: the fixture is not a feed this reader accepts: {e}"));
+            assert_eq!(read.len(), n, "{name}");
+            assert!(read.iter().all(|r| r.attribution == crate::domain::feed::feed_read::Attribution::Signed), "{name}: signed");
+        }
+    }
+
+    fn copy_into(from: &std::path::Path, to: &std::path::Path) {
+        std::fs::create_dir_all(to).unwrap();
+        for e in std::fs::read_dir(from).unwrap() {
+            let e = e.unwrap();
+            let dest = to.join(e.file_name());
+            if e.file_type().unwrap().is_dir() {
+                copy_into(&e.path(), &dest);
+            } else {
+                std::fs::copy(e.path(), dest).unwrap();
+            }
+        }
     }
 
     /// A second publisher's identity, for gates that need a peer id which is
@@ -1401,7 +1451,7 @@ pub(crate) mod tests {
     }
 
     /// The same post, read by a source that does not resolve blobs at all —
-    /// which is every `FeedSource` that has not overridden the default.
+    /// which is every `TreeSource` that has not overridden the default.
     ///
     /// **The distinction is load-bearing and is the reason `BlobMiss` exists.**
     /// *Nobody looked* is ours to fix; a publisher whose signed closure names a
@@ -1413,7 +1463,7 @@ pub(crate) mod tests {
 
         // The defaulted arm, reached through the trait rather than constructed.
         struct NoBlobs(std::path::PathBuf, std::rc::Rc<crate::domain::content_site::signed_fetch::SignedSession>);
-        impl FeedSource for NoBlobs {
+        impl TreeSource for NoBlobs {
             fn get(
                 &self,
                 relative_key: String,
@@ -1661,7 +1711,7 @@ pub(crate) mod tests {
         /// The same tree, with one key that answers *"I could not look"* rather
         /// than *"it is not here"*.
         struct Flaky(Tree, String);
-        impl FeedSource for Flaky {
+        impl TreeSource for Flaky {
             fn get(
                 &self,
                 relative_key: String,

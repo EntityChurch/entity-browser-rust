@@ -64,6 +64,15 @@ _wor = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(_wor)
 
 
+
+def _walk_roots():
+    """`src/` and every library member's `src/` (`tools/members.py`, 12-08 (i)): code moved into a
+    package must not leave this gate's view."""
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    from members import members
+    for root in ["src"] + [os.path.join(m, "src") for m in members()]:
+        yield from os.walk(os.path.join(ROOT, root))
+
 def fn_spans(text):
     """(name, start, end) of every fn body, nested ones included."""
     out = []
@@ -100,7 +109,7 @@ def unit_of(rel):
 def live():
     found = set()
     units = collections.defaultdict(list)
-    for dirpath, _dirs, files in os.walk(os.path.join(ROOT, "src")):
+    for dirpath, _dirs, files in _walk_roots():
         for name in files:
             if not name.endswith(".rs"):
                 continue

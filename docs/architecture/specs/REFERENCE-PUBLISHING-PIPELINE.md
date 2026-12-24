@@ -571,7 +571,7 @@ be short-TTL so a redeploy is picked up.
 
 ## 8. Code surface — the pieces it touches
 
-`src/domain/content_site/` (**26 files** as of 2026-11-23) is the home of the pipeline. The table below
+`src/domain/content_site/` (**25 files** as of 2026-12-08; the reader's mechanism — the two-hop, the signed root, the layout — moved to the `published-host/` package that day, re-exported at the old paths) is the home of the pipeline. The table below
 names the load-bearing ones and is **not** an inventory:
 
 | File | Role |
@@ -586,7 +586,7 @@ names the load-bearing ones and is **not** an inventory:
 | `asset_store.rs` (`src/adapters/`) | bytes ⇄ `SiteAsset` across EMBED §3's payload union — the inline ceiling and the canonical chunker |
 | `render.rs` | markdown→sanitized HTML; `format:html`→a sandboxed document; `::embed` lowering |
 | `paths.rs` | tree path helpers + `asset_name_from_ref` (**the security gate**) |
-| `http_poll.rs` | remote fetch — pages + `asset_bin_url`/`fetch_asset` (the two-hop), `resolve_closure_via` |
+| `http_poll.rs` | remote fetch — pages + `asset_bin_url`/`fetch_asset`; the two-hop itself is `published-host::http`, re-exported here |
 | `resolver.rs` | local/cached/remote resolution; `ResolvedPage.assets`; `persist_to_cache` write-through |
 | `static_export.rs` | legacy `.html` emit (`Layout::Projection` / `BareRoot`); rewrites **both** `href` (`rewrite_hrefs`) **and** `src` (`rewrite_srcs`), and emits the asset files — see §9 |
 | `deployment_config.rs` (`src/shell/`) | parse/apply `entity-deployment.json` |

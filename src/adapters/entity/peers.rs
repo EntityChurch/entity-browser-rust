@@ -1423,7 +1423,7 @@ fn poll_or_spawn(
         std::task::Poll::Pending => {
             use crate::adapters::entity::writer_handle::fence;
             let id = fence::begin();
-            let spawned = entity_browser_files_host::spawn::spawn_pending(Box::pin(async move {
+            let spawned = entity_browser_host_port::spawn::spawn_pending(Box::pin(async move {
                 let done = fut.await;
                 fence::end(id, done != Rewrite::Refused);
             }));
@@ -4308,7 +4308,7 @@ pub(crate) mod memory_transport_tests {
     /// `Share::grant`'s two-handler entry authorize nothing for months.
     ///
     /// So: `publish_share` (what the surface calls) → `ShareSync::sync_awaited`
-    /// (the pass `ShareSync::sync` spawns every frame it is dirty, awaited here
+    /// (the pass the roster's share duty spawns every tick it is dirty, awaited here
     /// because natively there is no frame loop to spawn onto). If the product
     /// stops authoring, these gates go red.
     ///

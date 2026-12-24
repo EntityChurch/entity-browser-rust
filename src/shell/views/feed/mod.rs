@@ -53,9 +53,9 @@ pub struct FeedWindow {
 }
 
 impl FeedWindow {
-    pub fn new(window_id: WindowId, peer_id: &str, repaint: crate::domain::content_site::resolver::RepaintCell) -> Self {
+    pub fn new(window_id: WindowId, peer_id: &str) -> Self {
         let watch = WindowWatch::new();
-        let mut model = FeedModel::new(window_id, repaint);
+        let mut model = FeedModel::new(window_id);
         model.set_wake(watch.flag());
         Self { model, watch, window_id, peer_id: peer_id.to_string() }
     }
@@ -65,7 +65,7 @@ impl FeedWindow {
             name: "Feed", // i18n-ignore — identity key; display via window.feed
             scope: crate::shell::windowing::window::WindowScope::Peer,
             create: |id, peer_id, pm| {
-                let mut window = FeedWindow::new(id, peer_id, Default::default());
+                let mut window = FeedWindow::new(id, peer_id);
                 // The follow registry is the one thing on this surface that
                 // lives in the tree, so it is the one thing to watch. A write
                 // marks the window dirty and the next frame re-reads the list —
@@ -106,6 +106,14 @@ impl FeedWindow {
                     peer_id,
                 );
                 pm.watch_prefix(&mut window.watch, peer_id, origins);
+                // ⭐ **The held copies (B-324 4e).** A pass on this peer or on B writes the
+                // author's entries and then its record under here; the record landing is what
+                // redraws the panel. Nothing else tells this window a feed arrived.
+                pm.watch_prefix(
+                    &mut window.watch,
+                    peer_id,
+                    entity_browser_feed_host::current::held_watch_prefix(peer_id),
+                );
                 // ⭐ **The FIFTH — the session config.** It carried the home
                 // publisher this window used to fall back to; that privilege is
                 // retired (see `FeedModel::effective_selection`) and the watch
@@ -171,7 +179,7 @@ impl WindowView for FeedWindow {
     /// The subject is the target's peer; **the binding is untouched** — the
     /// follow and gatherer registries live in *our* tree and this window keeps
     /// reading them from the peer it was bound to.
-    fn aim(&mut self, target: &crate::base::entity_ref::EntityRef, _peers: &Peers) -> crate::shell::windowing::window::Aim {
+    fn aim(&mut self, target: &crate::base::entity_ref::EntityRef, peers: &Peers) -> crate::shell::windowing::window::Aim {
         use crate::shell::windowing::window::Aim;
         // §4.2 pins `app/feed/index` and what hangs under it. A deeper payload
         // names a *page* of the index and this surface has no page control; the
@@ -186,6 +194,7 @@ impl WindowView for FeedWindow {
             return Aim::Unusable("names no publisher, and a feed is somebody's"); // i18n-ignore
         }
         self.model.select(target.peer());
+        self.model.ensure_asked(peers, &self.peer_id, now_ms_u64() as f64);
         self.watch.mark_dirty();
         Aim::Aimed
     }
@@ -207,7 +216,7 @@ impl WindowView for FeedWindow {
             // separator and not on whitespace.
             "feed_set_label" => self.model.set_label(peers, &me, value),
             "feed_select" => self.model.select(value),
-            "feed_refresh" => self.model.refresh(),
+            "feed_refresh" => self.model.refresh(peers, &me, now_ms_u64() as f64),
             "feed_add_gatherer" => self.model.add_gatherer(peers, &me, value, now_ms_u64()),
             "feed_remove_gatherer" => self.model.remove_gatherer(peers, &me, value),
             // The composer. `value` is the draft for a post and the full hex
@@ -232,6 +241,8 @@ impl WindowView for FeedWindow {
             "feed_back" => self.model.back(),
             _ => return,
         }
+        // Whoever is now selected has been asked once (a look is a `Need`); the render never fetches.
+        self.model.ensure_asked(peers, &me, now_ms_u64() as f64);
         self.watch.mark_dirty();
     }
 
@@ -249,19 +260,6 @@ impl WindowView for FeedWindow {
         peers: &Peers,
         ctx: &crate::shell::dom::DomCtx,
     ) {
-        // ⚠ **Mark dirty AND request a frame, composed — a bare repaint is not
-        // enough.** A frame only rebuilds DIRTY windows, and a landed feed walk
-        // writes nothing to the tree, so nothing else can dirty this one. Without
-        // the compose the panel stays on *"Reading this feed…"* with every byte
-        // already in hand; with only the mark, no frame is requested and it waits
-        // for an unrelated one. `content_site::render_dom` carries the long
-        // version of the same arrangement.
-        let dirty = self.watch.flag();
-        let rp = ctx.repaint.clone();
-        self.model.set_repaint(std::rc::Rc::new(move || {
-            dirty.mark();
-            rp();
-        }));
         let output = self.model.render_output(
             peers,
             &self.peer_id,
@@ -301,7 +299,7 @@ mod aim_tests {
     }
 
     fn window(peers: &Peers) -> FeedWindow {
-        FeedWindow::new(1, peers.primary_peer_id(), Default::default())
+        FeedWindow::new(1, peers.primary_peer_id())
     }
 
     /// A feed address opens the window **showing that publisher**, and the

@@ -1185,7 +1185,7 @@ const FILTER_FROM: usize = 8;
 ///
 /// ⛔ **This is a READING cap and it is not the fetch's.** The two are different
 /// dimensions and conflating them is how *"show me more"* turns into a network
-/// round trip nobody asked for: [`crate::domain::feed::feed_fetch::LIMIT`] bounds what one
+/// round trip nobody asked for: [`entity_browser_feed_host::current::WINDOW`] bounds what one
 /// walk **obtains**, this bounds what one screen **draws**, and every post
 /// counted here is already in hand. Revealing more is free and instant, which
 /// is what makes it a DOM control rather than an event through the model.
@@ -1317,7 +1317,7 @@ fn render_entries(parent: &Element, via: &Via, rows: &[EntryRow], ctx: &DomCtx) 
 
     // ⛔⭐ **AND WHETHER THAT IS ALL OF THEM — the honest hedge.**
     //
-    // One walk takes at most `feed_fetch::LIMIT` entries. When it comes back
+    // One pass holds at most `current::WINDOW` entries. When it comes back
     // exactly full we **cannot tell** a publisher who has that many from one who
     // has more: `read_feed_from` computes `truncated` and the no-cursor arm
     // discards it (`Resumed::FromNewest` is returned either way), so the fact
@@ -1330,7 +1330,7 @@ fn render_entries(parent: &Element, via: &Via, rows: &[EntryRow], ctx: &DomCtx) 
     // bound rather than a guess about the publisher. Unreachable on every feed
     // published today (the largest is 34 against a limit of 50), which is
     // exactly why it would otherwise ship untested and wrong.
-    if rows.len() >= crate::domain::feed::feed_fetch::LIMIT {
+    if rows.len() >= entity_browser_feed_host::current::WINDOW {
         let more = util::create_element("div");
         more.set_attribute("style", theme::HINT).ok();
         let _ = more.set_attribute("data-field", "feed-newest-only");
@@ -1339,7 +1339,7 @@ fn render_entries(parent: &Element, via: &Via, rows: &[EntryRow], ctx: &DomCtx) 
             &more,
             &crate::i18n::t(
                 "feed.newest_only",
-                &[("n", &crate::domain::feed::feed_fetch::LIMIT.to_string())],
+                &[("n", &entity_browser_feed_host::current::WINDOW.to_string())],
             ),
         );
         util::append(parent, &more);

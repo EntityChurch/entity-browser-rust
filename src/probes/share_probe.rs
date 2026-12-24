@@ -3,7 +3,7 @@
 //!
 //! ## The hole this closes, in one paragraph
 //!
-//! [`crate::domain::share::ShareSync::sync`]'s native arm is a **no-op** (`EntityApp`
+//! The roster's share duty (`peer-duties`) is ticked only by the page's clock (`EntityApp`
 //! is wasm-only, so natively there is no frame loop to spawn onto).
 //! [`crate::domain::share::ShareSync::sync_awaited`] runs the same pass natively over a
 //! memory transport — and the arm that **ships** was still unmeasured by anybody:

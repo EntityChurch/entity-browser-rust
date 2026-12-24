@@ -28,7 +28,12 @@ use crate::app_paths::{self, APP_ID};
 use crate::adapters::entity::peers::Peers;
 
 /// Entity type for a registry entry (frontend app state).
-const ORIGIN_TYPE: &str = "app/state/site_origin";
+// The record's type, its encoder and its `apps` token live in `published-host::origins` (B-324 4f).
+use entity_browser_published_host::origins::{origin_record, FOR_APPS};
+#[cfg(test)]
+use entity_browser_published_host::origins::ORIGIN_TYPE;
+/// The one lookup and its pure resolve are `published-host`'s, so B answers the same (`B-341` 1b).
+use entity_browser_published_host::origins::decode_source;
 
 /// Record `target_peer_id`'s HTTP origin under `our_peer_id`'s registry.
 /// The write fires the registry-prefix watch (reactive). `origin` is a
@@ -91,11 +96,11 @@ pub fn origin_path(our_peer_id: &str, target_peer_id: &str) -> String {
 /// *identity*, and the identity did not change. Preserving a real override needs
 /// a **marked** override, not an absence check. (AP30, one layer down from the
 /// record shape: the same "we already asked once" defect.)
-pub const SOURCE_DEPLOYMENT: &str = "deployment";
+pub use entity_browser_published_host::origins::SOURCE_DEPLOYMENT;
 /// A peer the **user** went and opened (the Registry Browser's *Open in Site
 /// Browser*). A deployment document does not overwrite one of these; it says so
 /// and leaves it.
-pub const SOURCE_USER: &str = "user";
+pub use entity_browser_published_host::origins::SOURCE_USER;
 
 /// Build the origin registry entity for `origin` (trailing slash trimmed),
 /// marked as deployment-written. See [`origin_entity_from`].
@@ -108,28 +113,13 @@ pub fn origin_entity_from(origin: &str, source: &str) -> Entity {
     origin_entity_marked(origin, source, false)
 }
 
-/// The value of a row's `for` field when the deployment lists the publisher for
-/// its **apps only** (`apps_only`, `B-257` chunk 4).
-pub const FOR_APPS: &str = "apps"; // i18n-ignore — a stored token
 
 /// [`origin_entity_from`], with the apps-only mark. ⚠ **Its own field, not a
 /// third `source` value**: `source` says who wrote the row and `for` says what
 /// the domain lists the publisher for — two facts, two fields (AP40). A row
 /// without the mark is byte-identical to one written before it existed (AP43).
 pub fn origin_entity_marked(origin: &str, source: &str, apps_only: bool) -> Entity {
-    let data = if apps_only {
-        entity_ecf::to_ecf(&entity_ecf::cbor_map! {
-            "origin" => entity_ecf::text(origin.trim_end_matches('/')),
-            "source" => entity_ecf::text(source),
-            "for" => entity_ecf::text(FOR_APPS)
-        })
-    } else {
-        entity_ecf::to_ecf(&entity_ecf::cbor_map! {
-            "origin" => entity_ecf::text(origin.trim_end_matches('/')),
-            "source" => entity_ecf::text(source)
-        })
-    };
-    Entity::new(ORIGIN_TYPE, data).unwrap()
+    origin_record(origin, source, apps_only)
 }
 
 /// Whether a row carries the apps-only mark.
@@ -184,21 +174,6 @@ pub fn origin_source(peers: &Peers, our_peer_id: &str, target_peer_id: &str) -> 
     Some(decode_source(&entity))
 }
 
-fn decode_source(entity: &Entity) -> String {
-    let Ok(value) = ciborium::from_reader::<ciborium::Value, _>(entity.data.as_slice()) else {
-        return SOURCE_DEPLOYMENT.to_string();
-    };
-    value
-        .as_map()
-        .and_then(|m| {
-            m.iter().find_map(|(k, v)| match k.as_text() {
-                Some("source") => v.as_text().map(str::to_string),
-                _ => None,
-            })
-        })
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| SOURCE_DEPLOYMENT.to_string())
-}
 
 /// What [`adopt_deployment_origin`] did.
 #[derive(Debug, PartialEq, Eq)]
@@ -586,16 +561,7 @@ pub fn supersession_effect(
     peers: &Peers,
     our_peer_id: &str,
 ) -> (usize, usize, Vec<(String, String)>) {
-    let raw = list_origins_raw(peers, our_peer_id);
-    let resolved: Vec<(String, String)> = raw
-        .iter()
-        .filter_map(|(peer, _)| {
-            let live = crate::adapters::storage::peer_supersession::resolve(peer);
-            (live != *peer).then(|| (peer.clone(), live))
-        })
-        .collect();
-    let after = apply_supersession(raw.clone(), crate::adapters::storage::peer_supersession::resolve).len();
-    (raw.len(), after, resolved)
+    entity_browser_published_host::origins::supersession_effect(&peers.folder_peer(our_peer_id))
 }
 
 /// Look up `target_peer_id`'s registered HTTP origin from `our_peer_id`'s
@@ -623,11 +589,7 @@ pub fn supersession_effect(
 /// being true, cache the listing per frame — do **not** reintroduce a second
 /// path to the answer.
 pub fn get_origin(peers: &Peers, our_peer_id: &str, target_peer_id: &str) -> Option<String> {
-    let live = crate::adapters::storage::peer_supersession::resolve(target_peer_id);
-    list_origins(peers, our_peer_id)
-        .into_iter()
-        .find(|(peer, _)| *peer == live)
-        .map(|(_, origin)| origin)
+    entity_browser_published_host::origins::origin_of(&peers.folder_peer(our_peer_id), target_peer_id)
 }
 
 /// List **every** registered `(target_peer_id, origin)` under `our_peer_id`'s
@@ -685,110 +647,10 @@ pub fn list_origins_marked(
     peers: &Peers,
     our_peer_id: &str,
 ) -> Vec<(String, String, String)> {
-    apply_supersession(
-        list_origins_raw(peers, our_peer_id),
-        crate::adapters::storage::peer_supersession::resolve,
-    )
-    .into_iter()
-    .map(|(peer, (origin, source))| (peer, origin, source))
-    .collect()
+    entity_browser_published_host::origins::list_origins_marked(&peers.folder_peer(our_peer_id))
 }
 
-/// [`list_origins`] **without** the supersession resolve — what is literally in
-/// the registry.
-///
-/// **PRIVATE, and that is the enforcement point (AP44).** The incident this
-/// module was changed for is a surface reading rows nobody had resolved, so the
-/// fix must not be a convention that the next surface has to know about. There
-/// is no way to obtain an unresolved listing from outside this module; if you
-/// find yourself wanting one, you want [`list_origins`] and a reason written
-/// down. Keeping [`apply_supersession`] pure is what makes the decision
-/// testable without this function being reachable.
-/// The payload is `(origin, source)` — see [`list_origins_marked`] for why the
-/// mark rides the row instead of being looked up afterwards.
-fn list_origins_raw(peers: &Peers, our_peer_id: &str) -> Vec<(String, (String, String))> {
-    let prefix = app_paths::site_origins_prefix(APP_ID, our_peer_id);
-    let mut out: std::collections::BTreeMap<String, (String, String)> =
-        std::collections::BTreeMap::new();
-    for entry in peers.tree_listing(our_peer_id, &prefix) {
-        let Some(rest) = entry.path.strip_prefix(&prefix) else {
-            continue;
-        };
-        let target = rest.trim_start_matches('/');
-        // The registry is one level — `{prefix}/{target}`. Skip empties and
-        // any deeper path (defensive; the registry never nests today).
-        if target.is_empty() || target.contains('/') {
-            continue;
-        }
-        // One `get_entity` for both facts. Two reads (the origin, then its
-        // source) could answer about a row the first one rejected. And this must
-        // never call `get_origin`: that routes through `list_origins`, which reads
-        // this, and the first cut of the 2026-09-05 fix recursed until the stack
-        // died (`get_origin_and_list_origins_agree_after_a_rekey`).
-        let path = app_paths::site_origin_path(APP_ID, our_peer_id, target);
-        let Some(entity) = peers.get_entity(our_peer_id, &path) else {
-            continue;
-        };
-        if let Some(origin) = decode_origin(&entity) {
-            out.insert(target.to_string(), (origin, decode_source(&entity)));
-        }
-    }
-    out.into_iter().collect()
-}
 
-/// Rewrite a raw registry listing so it names **live** publishers.
-///
-/// Pure, and takes the resolver as an argument rather than reaching for the
-/// thread-local, so the whole decision is gated by `make test` on both arms —
-/// `peer_supersession`'s own map is a thread-local and the cases that matter
-/// here are *hypothetical* maps, which is the same reason `resolve_in` was split
-/// out from `resolve`.
-///
-/// Three cases, and the middle one is the one a naive version gets wrong:
-///
-/// - **Not superseded** → kept verbatim. A peer nothing replaced resolves to
-///   itself, so this is every row on every boot but the one after a re-key.
-/// - **Superseded, successor is separately registered** → the retired row is
-///   **dropped**. The successor's own registration was written by
-///   `adopt_deployment_origin` from the live deployment document, which is
-///   authoritative over anything we inferred; carrying the old origin forward
-///   could only overwrite a better answer with a worse one.
-/// - **Superseded, successor NOT registered** → the origin is **carried
-///   forward** under the successor's id. Dropping here would be the tempting,
-///   tidy choice and it is wrong: a re-key is normally the same publisher at the
-///   same origin, so dropping the only row that names that origin turns a
-///   recoverable re-key into an unreachable publisher — availability lost to
-///   hygiene.
-///
-/// Two retired peers collapsing onto one unregistered successor is resolved by
-/// first-wins over the sorted raw list. Deterministic, and it cannot arise from
-/// the single-publisher recovery this mechanism supports (see `AGENTS.md` on why
-/// re-key recovery is single-publisher).
-/// ⚠ **Generic over the row's payload, and that is load-bearing rather than
-/// tidy.** The carry-forward arm emits a row under an id that has **no
-/// registration**, so anything a caller wants to know about that row has to
-/// travel *with* it — a second lookup keyed on the resolved id answers about a
-/// peer that was never registered (`AP77`: a check keyed on an identifier goes
-/// blind when the identifier moves). [`list_origins_marked`] carries
-/// `(origin, source)` through here for exactly that reason.
-fn apply_supersession<P: Clone>(
-    raw: Vec<(String, P)>,
-    resolve: impl Fn(&str) -> String,
-) -> Vec<(String, P)> {
-    let registered: std::collections::BTreeSet<&str> =
-        raw.iter().map(|(p, _)| p.as_str()).collect();
-    let mut out: std::collections::BTreeMap<String, P> = std::collections::BTreeMap::new();
-    for (peer, payload) in &raw {
-        let live = resolve(peer);
-        if live == *peer {
-            out.insert(peer.clone(), payload.clone());
-        } else if !registered.contains(live.as_str()) {
-            out.entry(live).or_insert_with(|| payload.clone());
-        }
-        // else: superseded AND the successor speaks for itself — drop.
-    }
-    out.into_iter().collect()
-}
 
 /// **Seed a DEPLOYMENT-marked origin row, synchronously** — the test-side
 /// counterpart to [`adopt_deployment_origin`].
@@ -1007,71 +869,13 @@ pub async fn unname_withdrawn_origins(
     report
 }
 
-/// Read the origin out of a registry record.
-///
-/// ⭐⭐ **A RECORDED EMPTY ORIGIN IS SAME-ORIGIN. It is not an absent record,
-/// and reading it as one made one click un-name a publisher permanently
-/// (found in production on 2026-09-17, by the operator, on the first real
-/// registry walk).**
-///
-/// `""` is this codebase's spelling of *"this SPA's own origin"* and says so in
-/// four places: [`PinnedPublisher::origin`](super::signed_fetch::PinnedPublisher)
-/// (*"`\"\"` = same-origin"*), `RegistryBrowserModel::pin` (*"an empty origin is
-/// legitimate — it means same-origin"*), the `registry_pin` handler (*"that is
-/// same-origin, a legitimate and common answer, not a missing one"*), and
-/// `deployment_config::expand_origin`, whose whole first arm it is. Every URL
-/// builder downstream already handles it — [`PublishLayout::conventional`] trims
-/// the origin and emits root-relative URLs, which is exactly right for a
-/// publisher hosted where the app is.
-///
-/// This function was the one place that read it as *nothing*, silently. The
-/// consequence, measured end to end against a live review deployment:
-///
-/// - `open_in_site_browser` is the only product caller of [`set_origin`] and it
-///   stores the binding's origin **verbatim**. A single-domain deployment binds
-///   its publisher same-origin, so the stored value is `""`.
-/// - So the write succeeded and the row was **invisible to its own reader**:
-///   [`list_origins`] dropped it, [`get_origin`] answered `None`.
-/// - And it **overwrote** the concrete origin boot had adopted — at
-///   [`SOURCE_USER`], which D25 deliberately refuses to overwrite. The product's
-///   own boot line said so every reload afterwards:
-///   `outcome = KeptUserOverride { theirs: "" }`. **Nothing in the product could
-///   repair it**: boot refuses by design, and `unname_withdrawn_origins` skips
-///   `user` rows by design.
-/// - Both surfaces that enumerate publishers went dark. The Feed window rendered
-///   *"this deployment does not know where they are hosted"* about a publisher
-///   one relative URL away, and the Site Browser rail rendered **"No sites
-///   yet"** on the same boot that logged
-///   `warm_peer_sites: cached 7 foreign site manifest(s)` — the bytes were in
-///   the store, the name was gone.
-///
-/// ⇒ ***the fix belongs at the reader, not at the writer.*** Expanding `""` in
-/// `open_in_site_browser` (which is what boot does, and boot's comment states
-/// the rule — *"the registry treats an empty origin as unregistered, so we store
-/// the concrete URL"*) would have repaired this one caller and left the rule as
-/// a thing the next writer has to know: AP44, *if the rule needs the word
-/// "every", the structure has to enforce it*. It would also have pinned a
-/// concrete host into a `user`-marked row that is never refreshed again, which
-/// is AP50's shape one field over — where storing `""` relocates itself if the
-/// domain moves.
-///
-/// **Three facts stay three facts (AP40).** No row at all → `None` (the
-/// resolver falls back to a local read, and `feed_gatherers`' *a gatherer we
-/// have no route to contributes no leg* still holds). An `origin` key that is
-/// absent or not text → `None`, because a record we cannot read is not a
-/// registration. A **recorded** `""` → `Some("")`, same-origin, because
-/// somebody wrote it down.
-fn decode_origin(entity: &Entity) -> Option<String> {
-    let value: ciborium::Value = ciborium::from_reader(entity.data.as_slice()).ok()?;
-    value.as_map()?.iter().find_map(|(k, v)| match k.as_text() {
-        Some("origin") => v.as_text().map(str::to_string),
-        _ => None,
-    })
-}
+// The record's one decoder lives in `published-host::origins` (B-324 4f).
+use entity_browser_published_host::origins::decode_origin;
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use entity_browser_published_host::origins::apply_supersession;
 
     /// ⭐ `B-257` chunk 4: the document's `apps_only` lands on the row, both
     /// warm paths read it off the row, and taking it out of the document takes
@@ -1304,7 +1108,7 @@ mod tests {
         set_origin(&peers, &me, "ZZZnew", "http://new.example");
 
         assert_eq!(
-            list_origins_raw(&peers, &me).len(),
+            supersession_effect(&peers, &me).0,
             2,
             "the registry itself still holds both rows — the resolve is read-time, \
              not a stored sweep, so revalidation can still drop a false record"

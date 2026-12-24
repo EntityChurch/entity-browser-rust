@@ -250,7 +250,7 @@ pub fn classify_prefix(
 fn classify_err(e: SignedFetchError) -> Publishes {
     match e {
         SignedFetchError::Absent => Publishes::No,
-        SignedFetchError::Transport(d) => Publishes::Unknown(Unknown::Unreachable(d)),
+        SignedFetchError::Transport(d) | SignedFetchError::NoRoot(d) => Publishes::Unknown(Unknown::Unreachable(d)),
         SignedFetchError::IncompleteWalk(d) => Publishes::Unknown(Unknown::Withheld(d.to_string())),
         SignedFetchError::Verify(d) => Publishes::Unknown(Unknown::Unproven(d)),
         SignedFetchError::Declined(d) => Publishes::Unknown(Unknown::OurFloor(d)),

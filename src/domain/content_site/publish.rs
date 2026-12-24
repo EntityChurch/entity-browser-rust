@@ -4833,6 +4833,112 @@ mod tests {
         let _ = std::fs::remove_dir_all(&tmp);
     }
 
+    /// ⭐⭐ **A mirror only ever adds to a held feed, and never outranks its author** (B-324 4d,
+    /// `feed-host::current`). A gatherer's witness is its own (DX §6.3.1a), so its answer is applied
+    /// add-only: it may bring an author-signed entry the reader lacks, and it can never take away or
+    /// reorder what the author's own legs served.
+    #[test]
+    fn a_mirror_adds_what_the_reader_lacks_and_never_removes_what_the_author_served() {
+        use entity_browser_feed_host::current::{ensure_feed_current, read_held, Legs, MirrorLeg, PassOutcome, PublishedLeg};
+        use std::rc::Rc;
+        let tmp = std::env::temp_dir().join(format!("entity-mirror-adds-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+        let dir = |p: &Path| Rc::new(crate::domain::feed::feed_gather::DirOrigin(p.to_path_buf()));
+
+        // The author publishes three; a snapshot of that publication; then a fourth.
+        let author_out = tmp.join("author");
+        let author = publish_an_author(&tmp, &author_out, 3, false);
+        let three = tmp.join("author-at-three");
+        copy_dir(&author_out, &three);
+        publish_an_author(&tmp, &author_out, 4, false);
+
+        // The gatherer mirrors all four.
+        let gathered = tmp.join("gatherer");
+        assert_eq!(
+            run(&[
+                "publish".into(),
+                "--demo-sites".into(),
+                gathered.to_string_lossy().to_string(),
+                "--demo-identity".into(),
+                format!("--gather={author}@{}", author_out.display()),
+            ]),
+            ExitCode::SUCCESS
+        );
+        let gatherer = entity_crypto::Keypair::from_seed(DEMO_PUBLISH_SEED).peer_id().to_string();
+
+        let peers = crate::adapters::entity::peers::Peers::new_direct();
+        let me = peers.primary_peer_id().to_string();
+        let dispatch = peers.dispatch_handle(&me).unwrap();
+        let pass = |legs: Legs<crate::domain::feed::feed_gather::DirOrigin>| {
+            crate::domain::feed::feed_read::block_on(ensure_feed_current(
+                &dispatch,
+                &author,
+                legs,
+                &entity_sdk::exchange::Intent::None,
+                entity_sdk::exchange::Trigger::Need,
+                &entity_sdk::exchange::Unlimited,
+                1.0,
+            ))
+        };
+        let published = |p: &Path| Legs { live: None, published: Some(PublishedLeg::new("", &author, dir(p))), mirrors: Vec::new() };
+        let mirror = || Legs {
+            live: None,
+            published: None,
+            mirrors: vec![MirrorLeg::new(gatherer.clone(), String::new(), author.clone(), dir(&gathered))],
+        };
+        let held = || read_held(&peers.folder_peer(&me), &author);
+
+        // The reader holds the author's three; the mirror brings the fourth, ahead of them.
+        assert_eq!(pass(published(&three)).outcome, PassOutcome::Updated);
+        let author_three: Vec<_> = held().entries.iter().map(|e| e.hash).collect();
+        assert_eq!(author_three.len(), 3);
+        let r = pass(mirror());
+        assert!(r.changed, "the mirror added an entry the reader lacked: {r:?}");
+        let after: Vec<_> = held().entries.iter().map(|e| e.hash).collect();
+        assert_eq!(after.len(), 4);
+        assert_eq!(&after[1..], &author_three[..], "added ahead, and the author's order untouched");
+        assert!(held().entries.iter().all(|e| e.entry.author == author), "attribution followed the carrier");
+
+        // Now the author's own legs serve four; a mirror missing one of them removes nothing.
+        std::fs::remove_dir_all(&gathered).unwrap();
+        let stale = tmp.join("gatherer-at-three");
+        assert_eq!(
+            run(&[
+                "publish".into(),
+                "--demo-sites".into(),
+                stale.to_string_lossy().to_string(),
+                "--demo-identity".into(),
+                format!("--gather={author}@{}", three.display()),
+            ]),
+            ExitCode::SUCCESS
+        );
+        assert_eq!(pass(published(&author_out)).outcome, PassOutcome::Updated);
+        let from_author: Vec<_> = held().entries.iter().map(|e| e.hash).collect();
+        let r = pass(Legs {
+            live: None,
+            published: None,
+            mirrors: vec![MirrorLeg::new(gatherer.clone(), String::new(), author.clone(), dir(&stale))],
+        });
+        assert!(!r.changed, "a mirror that lacks an entry changes nothing: {r:?}");
+        assert_eq!(held().entries.iter().map(|e| e.hash).collect::<Vec<_>>(), from_author, "the mirror never outranks its author");
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    fn copy_dir(from: &Path, to: &Path) {
+        std::fs::create_dir_all(to).unwrap();
+        for entry in std::fs::read_dir(from).unwrap() {
+            let entry = entry.unwrap();
+            let dest = to.join(entry.file_name());
+            if entry.file_type().unwrap().is_dir() {
+                copy_dir(&entry.path(), &dest);
+            } else {
+                std::fs::copy(entry.path(), dest).unwrap();
+            }
+        }
+    }
+
     /// ⛔ **A republish that does not re-gather leaves NO DANGLING POINTER.**
     ///
     /// The clean removes `{base}/{peer}/` and — when it believes it is alone at

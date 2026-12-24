@@ -88,46 +88,9 @@ pub struct BoundedResponse {
     pub text: String,
 }
 
-/// ⛔ **Did the origin answer a file it does not hold with its own page?**
-///
-/// A single-page-app host answers an absent path with `200` and `index.html`,
-/// and says nothing about having done so. Tauri's `tauri://` protocol does it
-/// (`p` → `p.html` → `p/index.html` → `index.html`, `tauri` 2.11
-/// `AppManager::get_asset`), and so do the SPA-fallback rules of the common
-/// static hosts. Read as data, the page is a malformed deployment document,
-/// a pointer that will not decode, or a `sites.list` of 2,474 "site ids" that
-/// are lines of our own HTML and script — each then polled as a site
-/// (measured on the desktop, 12-03 (g)). `B-231` closed this for the desktop's
-/// app server with `ExactPaths`; the WebView never goes through that server,
-/// so it is closed here, for every origin, where the read is made.
-///
-/// The rule: an HTML body for an address that is not a page is the host's
-/// fallback, i.e. **absent**. A page is a path ending in `/`, `.html` or
-/// `.htm` — `build_update` reads `/` and must still get it.
-///
-/// ⛔ **The BODY decides, not the label** (`B-271`). Tauri labels every
-/// address with no file ending `text/html` (`tauri-utils` `MimeType::parse`
-/// falls back to `Html`), so a real content entity at `content/00/ab/00ab…`
-/// arrives labelled HTML. Judged on the label alone, every app release the
-/// desktop serves read as absent. A fallback page starts with `<`; no CBOR
-/// entity can (`0x3C` is a reserved initial byte), and neither can JSON or a
-/// `sites.list`.
-pub fn is_page_fallback(url: &str, content_type: Option<&str>, body: &[u8]) -> bool {
-    let is_html = content_type
-        .map(|ct| ct.trim().to_ascii_lowercase().starts_with("text/html"))
-        .unwrap_or(false);
-    if !is_html {
-        return false;
-    }
-    let body = body.strip_prefix(b"\xEF\xBB\xBF".as_slice()).unwrap_or(body);
-    if body.iter().find(|b| !b.is_ascii_whitespace()) != Some(&b'<') {
-        return false;
-    }
-    let path = url.split(['?', '#']).next().unwrap_or("");
-    let path = path.split_once("://").map_or(path, |(_, rest)| rest.find('/').map_or("/", |i| &rest[i..]));
-    let path = path.to_ascii_lowercase();
-    !(path.is_empty() || path.ends_with('/') || path.ends_with(".html") || path.ends_with(".htm"))
-}
+// `is_page_fallback` lives in `published-host` (every HTTP `BinSource` needs it, the page's and B's).
+pub use entity_browser_published_host::http::is_page_fallback;
+
 
 /// Clears the deadline timer and drops its closure on **every** exit path —
 /// success, HTTP error, parse failure, or early `?`.

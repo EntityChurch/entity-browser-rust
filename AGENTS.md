@@ -186,8 +186,8 @@ same session, and when you land something that spends a stated concession, grep 
 
 ## Code style & conventions
 
-- **DOM-only:** to add/modify a window, implement `render_dom()` — there is no
-  canvas path.
+- **A window shows and asks; a verb does the work** — an `async fn(&DispatchHandle, …)` in the
+  data's package, guards inside, run via `act`. `tools/window-logic-lint.py` only falls.
 - **DOM events go through `DomCtx` helpers** (`on_window_event`, `on_select_change`,
   `on_action`, `listen`). **Never `Closure::forget()`** — it leaks permanently;
   closures live in `DomCtx.closures` and are freed on each rebuild.
@@ -257,8 +257,7 @@ one (`tools/part-map.py --check`). **What each holds and where new code goes:
 - ⛔ **A move between crate KINDS is a visibility change the diff does not show.** `pub` in a binary
   means nothing; in a member library it is API. `tools/package-export-lint.py` (`make lint`,
   ratcheted) asks *does any consumer name this export*. First run: **18 published by accident.**
-- `docs/architecture/{specs,guides,reviews}/`, `docs/plans/`, `docs/archive/`
-  (read `docs/archive/INDEX.md` for swept history, not a session diary).
+- `docs/{architecture,plans,archive}/` — swept history: `docs/archive/INDEX.md`.
 
 ## ⛔ Where the lines are — what is OURS, what is the kernel's
 

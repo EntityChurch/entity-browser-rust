@@ -30,7 +30,8 @@
 # after the release. When a count reaches its floor, convert it to a reviewable
 # list rather than leaving a permanent tolerance.
 #
-# ⚠ SCOPE, stated so nobody reads silence as coverage: `src/` only. `src-tauri/`
+# ⚠ SCOPE, stated so nobody reads silence as coverage: `src/` and every library member's `src/`
+# (`tools/members.py`, since 12-08 (i)). `src-tauri/`
 # is a separate, workspace-excluded package with its own suite, and `tests/` and
 # `tools/e2e/` are test trees where neither count means what it means here. A
 # suppression added under those paths is INVISIBLE to this gate.
@@ -61,7 +62,8 @@ BASELINE=tools/structure-lint-baseline.txt
 
 report() {
     printf 'src-root-modules %d\n' "$(find src -maxdepth 1 -name '*.rs' | wc -l)"
-    find src -name '*.rs' | LC_ALL=C sort | while read -r f; do
+    # Every member too (12-08 (i)): code moved into a package must not leave this gate's view.
+    find src $(python3 tools/members.py | sed 's|$|/src|') -name '*.rs' | LC_ALL=C sort | while read -r f; do
         # Attribute lines only: `#[…]` / `#![…]` after optional indentation, plus
         # the bare-`allow(` continuation of a multi-line attribute (see header).
         attrs=$(grep -E '^[[:space:]]*(#!?\[|allow\()' "$f" || true)

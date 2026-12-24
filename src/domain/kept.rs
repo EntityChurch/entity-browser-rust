@@ -1,58 +1,82 @@
-//! ⭐ **What this peer keeps current, on the page** — `exchange-host`'s kept set
-//! plus the one kind only the page reads (`DESIGN-2026-12-07-g` §12, `B-323`).
+//! ⭐ **What this peer keeps current, on the page** — the standard kinds (`peer-duties`) plus the one
+//! kind only the page can keep yet (`DESIGN-2026-12-08-j` §3; `DESIGN-2026-12-07-g` §12).
 //!
-//! ⚠ **The asymmetry is here and nowhere else (D7):** adoptions need the app's
-//! `EntityRef` codec and B hosts no apps, so the page adds them and B does not.
+//! ⚠ **The asymmetry is here and nowhere else (D7):** an adopted app's publisher catalog is kept
+//! through `foreign_cache` and declared by an adoption, and both are still the app crate's, so the
+//! page adds [`AppCatalogKind`] as a **named extra** and B does not. `B-341` step 3 moves them to a
+//! package and the extra becomes a standard kind. ⭐ The kind is written over the port like every
+//! other one, so that move is a file move.
+
+use std::rc::Rc;
 
 pub use entity_browser_exchange_host::declarations::*;
-pub use entity_browser_exchange_host::kept_current::{KeptCurrent, Keeper, Status};
+pub use entity_browser_exchange_host::kept_current::{KeptKind, Status};
+#[cfg(test)]
+pub use entity_browser_exchange_host::kept_current::{declaration_prefixes, kept_set, KeptCurrent};
+pub use entity_browser_files_host::kept::conversation_shares;
+use entity_browser_host_port::port::HostPeer;
 use entity_sdk::exchange::{LocalBoxFuture, Trigger};
 
-use crate::adapters::entity::peers::Peers;
 use crate::domain::apps::adoption;
 
-/// The page's kept set: the package's, plus every adopted app's publisher
-/// catalog, sorted.
-pub fn page_kept_set(peers: &Peers, me: &str) -> Vec<Kept> {
-    let mut out = kept_set(&peers.folder_peer(me), me);
-    for a in adoption::list(peers, me) {
-        let declared_at = adoption::adoption_path(me, &a.publisher, &a.id);
-        out.push(Kept::app_catalog(a.publisher, declared_at));
+/// The app-catalog kind's name.
+pub const APP_CATALOG: &str = "app-catalog";
+
+/// The kept subject for `publisher`'s application catalog.
+pub fn app_catalog_subject(publisher: &str) -> KeptSubject {
+    KeptSubject::new(APP_CATALOG, publisher, publisher)
+}
+
+/// The page's named extras: the kinds it keeps beyond the standard ones (`peer-duties`).
+pub fn page_extra_kinds() -> Vec<Rc<dyn KeptKind>> {
+    vec![Rc::new(AppCatalogKind)]
+}
+
+/// Every kind the page keeps: the standard ones, then its extras. (The roster composes the same.)
+#[cfg(test)]
+pub fn page_kinds() -> Vec<Rc<dyn KeptKind>> {
+    let mut kinds = entity_browser_peer_duties::standard_kinds();
+    kinds.extend(page_extra_kinds());
+    kinds
+}
+
+/// ⭐ **An adopted app's publisher catalog** (`APPLICATION` §2.4), kept through `foreign_cache`, the
+/// HTTP cache every Apps surface already reads. Declared by each adoption.
+pub struct AppCatalogKind;
+
+impl KeptKind for AppCatalogKind {
+    fn kind(&self) -> &'static str {
+        APP_CATALOG
     }
-    out.sort();
-    out.dedup();
-    out
-}
 
-/// The prefixes the page watches beyond the package's: the adoptions.
-pub fn page_extra_prefixes(me: &str) -> Vec<String> {
-    vec![adoption::adoptions_prefix(me)]
-}
+    fn declaration_prefixes(&self, me: &str) -> Vec<String> {
+        vec![adoption::adoptions_prefix(me)]
+    }
 
-/// ⭐ **The page's way of keeping each kind** (`B-323` 3b): an adopted app's
-/// publisher catalog through `foreign_cache`, the HTTP cache every Apps surface
-/// already reads. The other kinds have their own duty on the page today
-/// (`KeptSync` for folders, the feed's poller), so this keeper starts none of them.
-pub struct PageKeeper<'a> {
-    pub peers: &'a Peers,
-    pub me: &'a str,
-    pub src: std::rc::Rc<dyn crate::domain::content_site::http_poll::BinSource>,
-}
+    fn declared(&self, port: &dyn HostPeer) -> Vec<Kept> {
+        let me = port.peer_id();
+        adoption::list_in(port)
+            .into_iter()
+            .map(|a| Kept { subject: app_catalog_subject(&a.publisher), declared_at: adoption::adoption_path(&me, &a.publisher, &a.id) })
+            .collect()
+    }
 
-impl Keeper for PageKeeper<'_> {
-    fn start(&self, kept: &Kept, trigger: Trigger, now: f64) -> Option<LocalBoxFuture<'static, Status>> {
+    fn pass(&self, port: &dyn HostPeer, kept: &Kept, trigger: Trigger, now: f64) -> Option<LocalBoxFuture<'static, Status>> {
         use crate::domain::content_site::foreign_cache::{self, ForeignArtifact};
-        let KeptSubject::AppCatalog { publisher } = &kept.subject else { return None };
+        let publisher = kept.subject.id.clone();
         let art = ForeignArtifact::ApplicationCatalog { peer: publisher.clone() };
-        // Captured now: nothing borrows `Peers` across the await.
-        let held = foreign_cache::held_hash(self.peers, self.me, &art);
-        let origin = crate::domain::content_site::origins::get_origin(self.peers, self.me, publisher);
-        let writer = self.peers.writer_handle_for(self.me);
-        let src = self.src.clone();
+        // Captured now: nothing borrows the port across the await.
+        let held = foreign_cache::held_hash_at(port, &art);
+        let origin = entity_browser_published_host::origins::origin_of(port, &publisher);
+        let writer = port.dispatch().map(|d| crate::adapters::entity::writer_handle::WriterHandle::from_dispatch(&d));
+        let src = port.bytes();
         Some(Box::pin(async move {
             let (Some(origin), Some(writer)) = (origin, writer) else {
                 // Could not look: no address for this publisher, or no writer here.
                 return status(trigger, now, false, false, "no origin is known for this publisher".into()); // i18n-ignore — a status field
+            };
+            let Some(src) = src else {
+                return status(trigger, now, false, false, "this host fetches nothing over HTTP".into()); // i18n-ignore — a status field
             };
             match foreign_cache::ensure_current(&*src, &writer, held, &origin, &art, trigger).await {
                 foreign_cache::Currency::Fetched(_) => status(trigger, now, true, true, "updated".into()), // i18n-ignore — a status field
@@ -166,6 +190,14 @@ mod migration {
 mod tests {
     use super::*;
     use crate::adapters::entity::peers::memory_transport_tests::spawn_peer_on_registry;
+    use crate::adapters::entity::peers::Peers;
+    use entity_browser_feed_host::kept::{kept_subject as feed_subject, KIND as FEED};
+    use entity_browser_files_host::kept::{conversation_subject, folder_subject, CONVERSATION, FOLDER};
+
+    /// The page's kept set over its own port: every kind it keeps.
+    fn page_kept_set(peers: &Peers, me: &str) -> Vec<Kept> {
+        kept_set(&peers.folder_peer(me), &page_kinds())
+    }
     use crate::domain::apps::adoption::Adoption;
     use crate::domain::feed::feed_follows;
     use crate::domain::files::{folder_sync, person_files};
@@ -216,7 +248,7 @@ mod tests {
         let dispatch = peers.dispatch_handle(&me).expect("routed");
         let writer = peers.writer_handle_for(&me).expect("a local writer");
         let (author, member, chat, publisher) = (other(), other(), other(), other());
-        let declarations = Declarations::new(&peers.folder_peer(&me), &page_extra_prefixes(&me));
+        let declarations = Declarations::new(&peers.folder_peer(&me), &declaration_prefixes(&page_kinds(), &me));
         assert!(declarations.take_changed(), "the first look is a start-up pass");
 
         // A follow, a folder member, a conversation share, an adoption.
@@ -234,10 +266,10 @@ mod tests {
         share::publish_share(&writer, &me, &folder_share).expect("a share");
 
         let want = vec![
-            KeptSubject::Feed { author: author.clone() },
-            KeptSubject::Folder { folder: folder.id.clone(), member: member.clone() },
-            KeptSubject::Conversation { conversation: "ROOM".into(), other: chat.clone() },
-            KeptSubject::AppCatalog { publisher: publisher.clone() },
+            feed_subject(&author),
+            folder_subject(&folder.id, &member),
+            conversation_subject("ROOM", &chat),
+            app_catalog_subject(&publisher),
         ];
         let mut want_sorted = want.clone();
         want_sorted.sort();
@@ -247,9 +279,9 @@ mod tests {
         // AP83: each kind's count is its own reader's.
         let kept = page_kept_set(&peers, &me);
         let count = |f: fn(&KeptSubject) -> bool| kept.iter().filter(|k| f(&k.subject)).count();
-        assert_eq!(count(|s| matches!(s, KeptSubject::Feed { .. })), feed_follows::list(&peers, &me).len(), "follows");
-        assert_eq!(count(|s| matches!(s, KeptSubject::Folder { .. })), folder_sync::members(&peers, &me).len(), "folder members");
-        assert_eq!(count(|s| matches!(s, KeptSubject::AppCatalog { .. })), adoption::list(&peers, &me).len(), "adoptions");
+        assert_eq!(count(|s| s.kind == FEED), feed_follows::list(&peers, &me).len(), "follows");
+        assert_eq!(count(|s| s.kind == FOLDER), folder_sync::members(&peers, &me).len(), "folder members");
+        assert_eq!(count(|s| s.kind == APP_CATALOG), adoption::list(&peers, &me).len(), "adoptions");
         assert!(!conversation::taken_back(&peers, &me, "ROOM", &chat), "the conversation share stands");
         assert_eq!(reach_set(&kept), [&author, &member, &chat, &publisher].into_iter().cloned().collect(), "the reach set is the kept set's peers");
         assert!(changed(&declarations).await, "writing declarations dirtied the watch");
@@ -259,7 +291,7 @@ mod tests {
         share::withdraw_share(&writer, &me, &Share::conversation(&me, "ROOM", &chat, 0).id());
         assert!(settle(|| conversation::taken_back(&peers, &me, "ROOM", &chat), true).await, "the share is gone");
         assert!(
-            page_kept_set(&peers, &me).iter().any(|k| k.subject == KeptSubject::Conversation { conversation: "ROOM".into(), other: chat.clone() }),
+            page_kept_set(&peers, &me).iter().any(|k| k.subject == conversation_subject("ROOM", &chat)),
             "taking the share back must not stop keeping the conversation"
         );
 
@@ -267,7 +299,7 @@ mod tests {
         feed_follows::unfollow(&peers, &me, &author);
         assert!(conversation::stop_keeping(writer.clone(), me.clone(), "ROOM".into(), chat.clone()).await);
         peers.seed_remove(&me, adoption::adoption_path(&me, &publisher, "calc"));
-        let left = vec![KeptSubject::Folder { folder: folder.id.clone(), member: member.clone() }];
+        let left = vec![folder_subject(&folder.id, &member)];
         assert_eq!(settle(subjects, left.clone()).await, left, "unfollow, stop keeping and remove each withdrew one");
         assert!(changed(&declarations).await, "a withdrawal dirtied the watch");
     }
@@ -296,12 +328,12 @@ mod tests {
         let folder_share = Share::folder(&me, &folder.id, "Notes", vec![share::AudienceMember::direct(other(), NOW)], NOW);
         share::publish_share(&writer, &me, &folder_share).expect("a share");
         let conversations = || {
-            page_kept_set(&peers, &me).into_iter().filter(|k| matches!(k.subject, KeptSubject::Conversation { .. })).map(|k| k.subject).collect::<Vec<_>>()
+            page_kept_set(&peers, &me).into_iter().filter(|k| k.subject.kind == CONVERSATION).map(|k| k.subject).collect::<Vec<_>>()
         };
         assert!(conversations().is_empty(), "before the migration no keep exists, so nothing is kept");
 
         assert_eq!(seed_conversation_keeps(writer.clone(), me.clone()).await, Seeded::Done(1), "only the conversation still shared");
-        let want = vec![KeptSubject::Conversation { conversation: "ROOM-A".into(), other: a.clone() }];
+        let want = vec![conversation_subject("ROOM-A", &a)];
         assert_eq!(settle(conversations, want.clone()).await, want);
         assert_eq!(seed_conversation_keeps(writer.clone(), me.clone()).await, Seeded::Already, "once per peer");
 
@@ -341,25 +373,26 @@ mod tests {
         let adopted = Adoption { publisher: publisher.clone(), id: "calc".into(), release: entity_hash::Hash::compute("t", b"r"), taken_at: Some(NOW), extra: vec![] };
         peers.seed_write(&me, adoption::adoption_path(&me, &publisher, "calc"), adopted.to_entity());
 
-        let mut duty = KeptCurrent::new(Declarations::new(&peers.folder_peer(&me), &page_extra_prefixes(&me)));
-        let keeper = PageKeeper { peers: &peers, me: &me, src: std::rc::Rc::new(FixtureBinSource(fx)) };
+        let inner = peers.folder_peer(&me);
+        let port = entity_browser_host_port::port::WithBytes { inner: &inner, bytes: Some(std::rc::Rc::new(FixtureBinSource(fx))) };
+        let mut duty = KeptCurrent::new(&port, page_extra_kinds());
         let art = ForeignArtifact::ApplicationCatalog { peer: publisher.clone() };
-        let subject = KeptSubject::AppCatalog { publisher: publisher.clone() };
+        let subject = app_catalog_subject(&publisher);
         assert!(held_hash(&peers, &me, &art).hex().is_none(), "nothing is held before the start-up pass");
 
         // Start-up: the duty alone, no window.
-        duty.plan(|| page_kept_set(&peers, &me), &keeper, 0.0).expect("the start-up pass is due").await;
+        duty.plan(&port, 0.0).expect("the start-up pass is due").await;
         assert_eq!(held_hash(&peers, &me, &art).hex(), Some(catalog.content_hash.to_hex()), "the catalog is held");
         let s = duty.status()[&subject].clone();
         assert!(s.trigger == Trigger::Startup && s.looked && s.changed, "{s:?}");
 
         // One pass, then the timer, spaced from the end of that pass.
-        assert!(duty.plan(|| page_kept_set(&peers, &me), &keeper, 1.0).is_none(), "nothing is due before the timer");
+        assert!(duty.plan(&port, 1.0).is_none(), "nothing is due before the timer");
         let at = duty.next_timer_at().expect("the timer is set when a pass ends");
         assert!(at > 1.0);
 
         // The timer pass: not allowed to fetch over HTTP, and it says so.
-        duty.plan(|| page_kept_set(&peers, &me), &keeper, at).expect("the timer is due").await;
+        duty.plan(&port, at).expect("the timer is due").await;
         let s = duty.status()[&subject].clone();
         assert!(s.trigger == Trigger::Timer && !s.looked && !s.changed, "a timer pass claims nothing: {s:?}");
 
@@ -367,7 +400,7 @@ mod tests {
         peers.seed_remove(&me, adoption::adoption_path(&me, &publisher, "calc"));
         let mut pass = None;
         for _ in 0..50 {
-            pass = duty.plan(|| page_kept_set(&peers, &me), &keeper, at + 1.0);
+            pass = duty.plan(&port, at + 1.0);
             if pass.is_some() {
                 break;
             }

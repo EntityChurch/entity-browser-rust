@@ -59,7 +59,7 @@
 #     afford it. Leave it, and the baseline carries it honestly rather than the
 #     whole file being exempted.
 #
-# The remaining allowlisted Rust call site (`domain/content_site/http_poll.rs`) is not
+# The remaining allowlisted Rust call site (`adapters/browser/fetch_bin.rs`, the page's `BinSource`) is not
 # on the boot path — it runs behind a rendered surface, after the frame loop is
 # already running, where a slow fetch is a slow panel and not a blank page.
 set -euo pipefail
@@ -91,7 +91,8 @@ flatten() {
 
 report() {
     # --- Rust: raw web-sys fetch outside the chokepoint -------------------
-    find src -name '*.rs' | LC_ALL=C sort | while read -r f; do
+    # Every member too (12-08 (i)): code moved into a package must not leave this gate's view.
+    find src $(python3 tools/members.py | sed 's|$|/src|') -name '*.rs' | LC_ALL=C sort | while read -r f; do
         [[ "$f" == "src/adapters/browser/net.rs" ]] && continue
         flat=$(flatten "$f")
         raw=$(count 'fetch_with_\(str\|request\)' "$flat")

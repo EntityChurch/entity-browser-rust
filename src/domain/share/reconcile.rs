@@ -52,38 +52,22 @@ pub fn change_status(peers: &crate::adapters::entity::peers::Peers, owner: &str,
 }
 
 /// [`entity_browser_files_host::share::reconcile::ShareSync`] through the
-/// façade: the page's clock and spawner drive it (S4.2 moved the body; B
-/// drives the same one over its own peer). One instance for the app lifetime
-/// (D9: that lifetime is the design, not a leak).
-///
-/// **Scope, stated:** one peer — the one whose shares this app publishes. A
-/// second local peer publishing its own shares would need its own instance.
+/// façade, **for the gates and the probe**: they await one pass. The duty that
+/// runs it every tick is the roster's (`peer-duties`, the same on B; `B-341` 1c).
+#[cfg(any(test, feature = "probes"))] // the gates and `probes::share_probe`; the duty is `peer-duties`' (`B-341` 1c)
 pub struct ShareSync(entity_browser_files_host::share::reconcile::ShareSync);
 
+#[cfg(any(test, feature = "probes"))]
 impl ShareSync {
-    /// Subscribe the shares prefix and the ledger; the first
-    /// [`sync`](Self::sync) is the boot pass.
+    /// Subscribe the shares prefix and the ledger; the first pass is the boot pass.
     pub fn new(peers: &crate::adapters::entity::peers::Peers, peer_id: &str) -> Self {
         Self(entity_browser_files_host::share::reconcile::ShareSync::new(&peers.folder_peer(peer_id)))
     }
-
-    /// The frame loop's call: spawn a pass if one is due. Cheap otherwise.
-    #[cfg(target_arch = "wasm32")]
-    pub fn sync(&mut self, peers: &crate::adapters::entity::peers::Peers) {
-        let pid = self.0.peer_id().to_string();
-        self.0.tick(&peers.folder_peer(&pid));
-    }
-
-    /// Native: there is no frame loop to spawn onto (`EntityApp` is wasm-only).
-    /// A caller with an executor runs [`sync_awaited`](Self::sync_awaited).
-    #[cfg(not(target_arch = "wasm32"))]
-    pub fn sync(&mut self, _peers: &crate::adapters::entity::peers::Peers) {}
 
     /// ⭐ **The awaited pass**, for a spawned flow or a gate — the package's
     /// [`sync_awaited`](entity_browser_files_host::share::reconcile::ShareSync::sync_awaited).
     ///
     /// ⚠ **Not for the frame loop** — `DispatchHandle`'s rule.
-    #[cfg(any(test, feature = "probes"))] // the gates and `probes::share_probe`; the frame loop calls `sync`
     pub async fn sync_awaited(&mut self, peers: &crate::adapters::entity::peers::Peers) -> PassOutcome {
         let pid = self.0.peer_id().to_string();
         self.0.sync_awaited(&peers.folder_peer(&pid)).await

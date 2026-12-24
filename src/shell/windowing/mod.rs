@@ -4,6 +4,8 @@
 //! `windowing_mode`, `roster`), with selection and the tree click. No DOM here: a window's render
 //! is `dom/`, its model `views/`.
 
+// The one road from a window to a verb (`tools/window-logic-lint.py`).
+pub mod act;
 pub mod roster;
 pub mod selection;
 pub mod selection_source;

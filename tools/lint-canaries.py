@@ -57,6 +57,9 @@ SCRATCH = os.path.join(ROOT, "target", "lint-canaries")
 # (`shell/app/`, `domain/content_site/`), the one file a lint is keyed to. A new-file canary is
 # named `lint_canary.rs` so a kept copy is easy to read.
 C = "lint_canary.rs"
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from members import members  # noqa: E402  (derived from Cargo.toml, AP77)
+MEMBERS = members()
 ATOM = 'fn lint_canary(d: &web_sys::Document) { let _ = d.create_element("button"); }\n'
 PROSE = 'fn lint_canary(e: &web_sys::Element) { e.set_text_content(Some("The canary sentence a person would read")); }\n'
 WOR = ("fn lint_canary(peers: &Peers, p: &str) {\n"
@@ -83,11 +86,13 @@ CANARIES = {
     ],
     "./tools/net-lint.sh": [
         ("raw fetch in rust", [("new", "src/shell/app/" + C, "fn lint_canary(w: &web_sys::Window) { let _ = w.fetch_with_str(\"/x\"); }\n")], None),
+        ("raw fetch in rust, in a package", [("new", "published-host/src/" + C, "fn lint_canary(w: &web_sys::Window) { let _ = w.fetch_with_str(\"/x\"); }\n")], None),
         ("bare fetch in sw.js", [("append", "assets/sw.js", "fetch('/lint-canary');\n")], None),
         ("bare fetch in index.html", [("append", "index.html", "<script>fetch('/lint-canary')</script>\n")], None),
     ],
     "./tools/foreign-cache-lint.sh": [
         ("direct foreign fetch", [("new", "src/domain/" + C, "fn lint_canary() { let _ = fetch_manifest(\"x\"); }\n")], C),
+        ("direct foreign fetch, in a package", [("new", "feed-host/src/" + C, "fn lint_canary() { let _ = fetch_manifest(\"x\"); }\n")], C),
     ],
     "./tools/cache-policy-lint.sh": [
         ("a vector flipped", [("replace", "tools/cache-policy-vectors.txt", "\nimmutable ", "\nmutable ")], None),
@@ -109,9 +114,11 @@ CANARIES = {
     "python3 tools/write-over-read-lint.py": [
         ("a defaulted read that writes, in shell/app/", [("new", "src/shell/app/" + C, WOR)], None),
         ("a defaulted read that writes, in domain/", [("new", "src/domain/" + C, WOR)], None),
+        ("a defaulted read that writes, in a package", [("new", "feed-host/src/" + C, WOR)], None),
     ],
     "python3 tools/rewrite-ledger.py": [
         ("an unledgered read_for_write", [("new", "src/shell/views/" + C, "fn lint_canary(p: &Peers) { let _ = p.read_for_write(\"x\"); }\n")], "lint_canary"),
+        ("an unledgered read_for_write, in a package", [("new", "feed-host/src/" + C, "fn lint_canary(p: &Peers) { let _ = p.read_for_write(\"x\"); }\n")], "lint_canary"),
         # The unit `rewrite-ledger` follows a helper across: `shell/app/` is one impl split in files.
         ("a sync read in one app/ file deciding a write in another", [
             ("new", "src/shell/app/lint_canary_a.rs", SYNC_HELPER),
@@ -119,6 +126,8 @@ CANARIES = {
     ],
     "./tools/ecf-lint.sh": [
         ("a non-canonical encoder", [("new", "src/adapters/" + C, "fn lint_canary() { let _ = ciborium::into_writer(&1, Vec::new()); }\n")], None),
+        # In a package (12-08 (i)): the scan reads every member, and a move into one must not blind it.
+        ("a non-canonical encoder, in a package", [("new", "feed-host/src/" + C, "fn lint_canary() { let _ = ciborium::into_writer(&1, Vec::new()); }\n")], None),
     ],
     "python3 tools/new-window.py --check": [
         ("an anchor the scaffold edits, moved", [("replace", "src/shell/views/mod.rs", "pub mod theme_editor;\n", "pub mod theme_editor; // moved\n")], "views_mod"),
@@ -128,12 +137,13 @@ CANARIES = {
         # One per package the scan reads (`SCANNED`): the folder loop moved into `files-host/` and a
         # scan of `src/` alone retired a row by losing sight of it (S4.1, `DESIGN-2026-11-27-j` §6.1).
         *[(f"a decoded view written back, in {d}/", [("new", f"{d}/src/" + C, FIDELITY)], C)
-          for d in ("files-host", "exchange-host", "convention", "files-handler", "backend", "dispatch")],
-        # In a real file, after its early test-only helper (line 230) and before its test module
-        # (1487): the region a cut at the first `#[cfg(test)]` never read. A new file has no such region.
+          for d in MEMBERS],
+        # In a real file, after its early test-only items and before its test module: the region a cut
+        # at the first `#[cfg(test)]` never read. A new file has no such region. (The feed's records moved
+        # to `feed-host` on 12-08 (i), and the canary with them.)
         ("a decoded view written back, after an early test-only item", [
-            ("replace", "src/domain/feed/mod.rs", "\n#[cfg(test)]\nmod tests {", "\n" + FIDELITY + "\n#[cfg(test)]\nmod tests {")],
-         "src/domain/feed/mod.rs"),
+            ("replace", "feed-host/src/records.rs", "\n#[cfg(test)]\nmod tests {", "\n" + FIDELITY + "\n#[cfg(test)]\nmod tests {")],
+         "feed-host/src/records.rs"),
     ],
     "./tools/vocab-lint.sh": [
         # A DECLARED family: an undeclared tag in a family nothing declares is "NOT MEASURED", by design.
@@ -195,6 +205,51 @@ CANARIES = {
            "the show-debug-apps checkbox — session-only for `search`'s reason, deferred by the operator 12-03 (e), B-266",
            "the show-debug-apps checkbox — session-only for `search`'s reason, deferred by the operator 12-03 (e)")],
          "show_debug"),
+    ],
+    # A window does not do a verb's work: a new call in a window that has none (Settings), and one in a
+    # file the baseline has never seen (the move-blindness row).
+    "python3 tools/window-logic-lint.py": [
+        ("a dispatch taken in a window",
+         [("append", "src/shell/views/settings/mod.rs",
+           "\nfn lint_canary(peers: &Peers) { let _ = peers.dispatch_handle(\"x\"); }\n")],
+         "src/shell/views/settings/mod.rs"),
+        ("a spawn in a new renderer file",
+         [("new", "src/shell/dom/" + C, "fn lint_canary() { wasm_bindgen_futures::spawn_local(async {}); }\n")],
+         C),
+        # B-341 1d: the spellings the first version did not see. Each is one kind's only witness.
+        ("a spawn through a wrapper",
+         [("append", "src/shell/views/settings/mod.rs", "\nfn lint_canary() { spawn_task(async {}); }\n")],
+         "spawn-via"),
+        ("a window defining its own spawner",
+         [("append", "src/shell/views/settings/mod.rs", "\nfn spawn_lint_canary() {}\n")],
+         "spawner-def"),
+        ("a write that skips dispatch",
+         [("append", "src/shell/views/settings/mod.rs",
+           "\nfn lint_canary(peers: &Peers, e: Entity) { peers.seed_write(\"p\", \"x\", e); }\n")],
+         ": seed"),
+        ("a remove on a writer",
+         [("append", "src/shell/views/settings/mod.rs",
+           "\nfn lint_canary(writer: WriterHandle) { writer.remove(\"x\".into()); }\n")],
+         ": remove"),
+        ("a rewrite of data, not view state",
+         [("append", "src/shell/views/settings/mod.rs",
+           "\nfn lint_canary(peers: &Peers) { peers.rewrite(\"p\", data_path(), |_| None); }\n")],
+         ": rewrite"),
+        ("act around an inline block",
+         [("append", "src/shell/views/settings/mod.rs",
+           "\nfn lint_canary(d: DispatchHandle) { act(async move { d.put(e).await }, |_| {}); }\n")],
+         "act-local"),
+        ("act around a window's own function",
+         [("append", "src/shell/views/settings/mod.rs",
+           "\nfn lint_canary(d: DispatchHandle) { act(async move { super::local_verb(&d).await }, |_| {}); }\n")],
+         "act-local"),
+        ("a handle taken in the composition root",
+         [("new", "src/shell/app/" + C, "fn lint_canary(peers: &Peers) { let _ = peers.writer_handle(); }\n")],
+         C),
+        ("a domain verb over &Peers that writes",
+         [("new", "src/domain/feed/" + C,
+           "pub fn lint_canary(peers: &Peers, e: Entity) { peers.put_and_wait(\"p\", \"x\", e); }\n")],
+         "peers-verb"),
     ],
     # The shadow-root focus trap, shipped three times. A document read in a dom module, and one
     # in a file the lint has never seen (the move-blindness row).

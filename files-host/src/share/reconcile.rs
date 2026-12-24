@@ -677,7 +677,7 @@ pub async fn reconcile_pass(
 }
 
 /// ⭐ **The reconcile's scheduler: the watch that triggers a pass, and whether
-/// one is running** — over [`crate::port::FolderPeer`], so the page and B run
+/// one is running** — over [`crate::port::HostPeer`], so the page and B run
 /// the same one (`DESIGN-2026-11-27-j` §6.1, S4.2). **It holds no memory of
 /// what it authored**: that is the ledger, in the tree (`B-164`).
 ///
@@ -700,7 +700,7 @@ impl ShareSync {
     /// Subscribe the shares prefix and the ledger. The watch starts dirty, so
     /// the first [`tick`](Self::tick) performs the boot pass — which is what
     /// finishes a withdrawal a crash interrupted.
-    pub fn new(port: &dyn crate::port::FolderPeer) -> Self {
+    pub fn new(port: &dyn crate::port::HostPeer) -> Self {
         let peer_id = port.peer_id();
         let app = entity_browser_convention::app_paths::APP_ID;
         let watch = port.watch(&[
@@ -717,7 +717,7 @@ impl ShareSync {
 
     /// Called every frame, or on a host's interval. Cheap unless the shares or
     /// the ledger changed. The pass runs on the host's spawner.
-    pub fn tick(&mut self, port: &dyn crate::port::FolderPeer) {
+    pub fn tick(&mut self, port: &dyn crate::port::HostPeer) {
         if let Some(pass) = self.plan(port) {
             crate::spawn::run_local(pass);
         }
@@ -727,7 +727,7 @@ impl ShareSync {
     /// `None` if one is running or nothing changed. A pass that did not settle
     /// asks for another after a pause, so a transient failure does not leave a
     /// withdrawal half done until the next change.
-    pub fn plan(&mut self, port: &dyn crate::port::FolderPeer) -> Option<impl std::future::Future<Output = ()> + 'static> {
+    pub fn plan(&mut self, port: &dyn crate::port::HostPeer) -> Option<impl std::future::Future<Output = ()> + 'static> {
         if self.running.get() {
             return None;
         }
@@ -765,7 +765,7 @@ impl ShareSync {
     /// ⭐ **The awaited pass**, for a spawned flow or a gate: the product's own
     /// path, so a gate measures what ships instead of a hand-rolled policy.
     /// Runs a pass whether or not the watch is dirty, and consumes the flag.
-    pub async fn sync_awaited(&mut self, port: &dyn crate::port::FolderPeer) -> PassOutcome {
+    pub async fn sync_awaited(&mut self, port: &dyn crate::port::HostPeer) -> PassOutcome {
         let _ = self.watch.take_dirty();
         let Some(dispatch) = port.dispatch() else {
             return PassOutcome {

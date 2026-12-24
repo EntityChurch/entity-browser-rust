@@ -53,7 +53,7 @@ BASELINE_FILE="tools/ecf-lint-baseline.txt"
 # Count call sites only — a line mentioning the symbol in prose (this rule is
 # cited in five comments, which is the point) must not be counted as a use.
 count() {
-  grep -rn "ciborium::into_writer(" src/ --include=*.rs 2>/dev/null \
+  grep -rn "ciborium::into_writer(" src/ $(python3 tools/members.py | sed 's|$|/src/|') --include=*.rs 2>/dev/null \
     | grep -vE "^[^:]+:[0-9]+: *//" \
     | wc -l | tr -d ' '
 }
@@ -85,7 +85,7 @@ if [ "$ACTUAL" -gt "$EXPECTED" ]; then
   echo "  If your bytes genuinely do NOT become an Entity's data, lower the" >&2
   echo "  baseline in the same commit and say why in a comment at the call site." >&2
   echo "" >&2
-  grep -rn "ciborium::into_writer(" src/ --include=*.rs | grep -vE "^[^:]+:[0-9]+: *//" >&2
+  grep -rn "ciborium::into_writer(" src/ $(python3 tools/members.py | sed 's|$|/src/|') --include=*.rs | grep -vE "^[^:]+:[0-9]+: *//" >&2
   exit 1
 fi
 

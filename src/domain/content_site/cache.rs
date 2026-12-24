@@ -128,64 +128,11 @@ pub fn provenance_path(my_peer_id: &str, foreign_peer_id: &str, site_id: &str) -
     )
 }
 
-/// ⭐ **The rollback floor for one publisher's signed root** (DX §20-3, TREE
-/// §3.3a, arch `-08-m` `A-08g-1`; `B-326`): `/{me}/system/cache/{publisher}/published-root/floor`.
-///
-/// - **Keyed by the writer's peer id**, never the subject (one root carries one
-///   succession for all of them) and never the origin (a mirror must not start
-///   a fresh floor).
-/// - **Beside the held copies, as this reader's own state**: under the same
-///   `system/cache/{foreign}/` bookkeeping as the provenance above, never inside
-///   a keep declaration, never only in a tab's memory.
-/// - **It is also the *seen signing* fact**, scoped to [`PublishedRootFloor::prefix`]:
-///   a subject under it whose root does not arrive is *unheard*, and the
-///   unsigned pointer is not read.
-/// - ⛔ **Withdrawn only when the reader forgets every copy from that writer**;
-///   never by a `404`, a timeout or silence.
-pub fn published_root_floor_path(my_peer_id: &str, publisher: &str) -> String {
-    format!("/{my_peer_id}/system/cache/{publisher}/published-root/floor")
-}
 
-const FLOOR_TYPE: &str = "app/state/published_root_floor";
-
-/// What [`published_root_floor_path`] holds.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PublishedRootFloor {
-    /// The highest `seq` this reader has accepted from the publisher.
-    pub seq: u64,
-    /// The accepted root's declared prefix: what the floor and *seen signing*
-    /// cover.
-    pub prefix: String,
-}
-
-impl PublishedRootFloor {
-    /// `None` for anything that is not a floor: a record that does not decode
-    /// protects nothing, and is reported by the caller rather than guessed at.
-    pub fn from_entity(entity: &Entity) -> Option<Self> {
-        if entity.entity_type != FLOOR_TYPE {
-            return None;
-        }
-        let value: ciborium::Value = ciborium::from_reader(entity.data.as_slice()).ok()?;
-        let map = value.as_map()?;
-        let (mut seq, mut prefix) = (None, None);
-        for (k, v) in map {
-            match k.as_text() {
-                Some("seq") => seq = v.as_integer().and_then(|i| u64::try_from(i128::from(i)).ok()),
-                Some("prefix") => prefix = v.as_text().map(str::to_string),
-                _ => {}
-            }
-        }
-        Some(Self { seq: seq?, prefix: prefix? })
-    }
-
-    pub fn to_entity(&self) -> Entity {
-        let data = entity_ecf::to_ecf(&entity_ecf::cbor_map! {
-            "seq" => entity_ecf::integer(self.seq as i64),
-            "prefix" => entity_ecf::text(&self.prefix)
-        });
-        Entity::new(FLOOR_TYPE, data).unwrap()
-    }
-}
+// The floor record, its path and its one load/raise rule live in `published-host::floor` (B-324 4d).
+pub use entity_browser_published_host::floor::PublishedRootFloor;
+#[cfg(not(target_arch = "wasm32"))] // its readers here are the native publish path and tests
+pub use entity_browser_published_host::floor::published_root_floor_path;
 
 /// The pinned root hash (hex) for a manifest entity — `Hash::compute(type,
 /// data)` over the manifest, exactly the integrity proof the two-hop fetch

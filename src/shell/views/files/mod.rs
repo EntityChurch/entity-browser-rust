@@ -1443,22 +1443,19 @@ impl FilesWindow {
         }
         match &entry {
             output::Entry::Folder { id } => {
-                let Some(_dispatch) = peers.dispatch_handle(&self.peer_id) else {
+                let Some(dispatch) = peers.dispatch_handle(&self.peer_id) else {
                     return self.say(FilesNotice::Error(crate::domain::files::file_offer::not_routed_message(&self.peer_id)));
                 };
-                #[cfg(target_arch = "wasm32")]
-                {
-                    let (id, saying, dispatch) = (id.clone(), self.saying(peers), _dispatch.clone());
-                    wasm_bindgen_futures::spawn_local(async move {
-                        let said = match crate::domain::files::person_files::relabel(&dispatch, &id, &new_name).await {
+                let (id, saying, label) = (id.clone(), self.saying(peers), new_name.clone());
+                crate::shell::windowing::act::act(
+                    async move { crate::domain::files::person_files::relabel(&dispatch, &id, &label).await },
+                    move |done| {
+                        saying.say(match done {
                             Ok(()) => FilesNotice::Info(crate::i18n::t("files.renamed", &[("name", &new_name)])),
                             Err(why) => FilesNotice::Error(crate::i18n::t("files.rename_failed", &[("name", &old), ("why", &why)])),
-                        };
-                        saying.say(said);
-                    });
-                }
-                #[cfg(not(target_arch = "wasm32"))]
-                let _ = id;
+                        })
+                    },
+                );
             }
             _ => {
                 let Some((folder, rel)) = entry.in_folder() else { return };

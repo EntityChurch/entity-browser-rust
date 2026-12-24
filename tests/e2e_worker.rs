@@ -34227,7 +34227,7 @@ async fn a_published_feed_reaches_a_browser_over_its_authors_own_origin(
         // ⭐ **EVERY body is markup, INCLUDING the oversized one** — and this
         // row used to require a `fallback` to be present, which made a defect a
         // precondition. The pointer entry degraded because nothing resolved a
-        // pointer body; now `FeedSource::blob` does, so the honest expectation
+        // pointer body; now `TreeSource::blob` does, so the honest expectation
         // is that no entry in a healthy archive is on the ladder's last rung.
         //
         // **The fallback rung is still gated, just not here and not on a

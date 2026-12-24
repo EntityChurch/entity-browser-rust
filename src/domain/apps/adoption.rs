@@ -145,14 +145,20 @@ impl Adoption {
 /// R12's segment for its own body is skipped — the key is what [`remove`]
 /// deletes and what [`get`] finds, so the two must agree.
 pub fn list(peers: &Peers, me: &str) -> Vec<Adoption> {
-    let prefix = adoptions_prefix(me);
+    list_in(&peers.folder_peer(me))
+}
+
+/// [`list`] over any host's port: the adoptions in the port's own tree (`AppCatalogKind`'s
+/// declarations, `DESIGN-2026-12-08-j`).
+pub fn list_in(port: &dyn entity_browser_host_port::port::HostPeer) -> Vec<Adoption> {
+    let prefix = adoptions_prefix(&port.peer_id());
     let mut out = std::collections::BTreeMap::new();
-    for entry in peers.tree_listing(me, &prefix) {
+    for entry in port.list(&prefix) {
         let Some(key) = entry.path.strip_prefix(&prefix) else { continue };
         if key.is_empty() || key.contains('/') {
             continue;
         }
-        let Some(a) = peers.get_entity(me, &entry.path).and_then(|e| Adoption::from_entity(&e).ok()) else { continue };
+        let Some(a) = port.read(&entry.path).entity().and_then(|e| Adoption::from_entity(&e).ok()) else { continue };
         if crate::domain::apps::identity::state_key_segment(&a.publisher, &a.id) == key {
             out.insert(key.to_string(), a);
         }

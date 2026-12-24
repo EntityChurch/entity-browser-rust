@@ -1,0 +1,36 @@
+[package]
+name = "entity-browser-feed-host"
+version = "0.11.0"
+edition = "2021"
+license = "Apache-2.0"
+description = "Entity Browser — reading a feed (APP-CONVENTION-FEED): its records, the reader, the live, published and mirror legs; for the page and for B"
+publish = false
+
+[dependencies]
+entity-browser-convention = { path = "../convention" }
+entity-browser-dispatch = { path = "../dispatch" }
+# `kept_current::Status`: what one kept feed's pass came to, for the duty.
+entity-browser-exchange-host = { path = "../exchange-host" }
+# The port's `Renewing` (the live leg's one renew), and `blob::reassemble_blob` (a body's blob).
+entity-browser-host-port = { path = "../host-port" }
+entity-browser-files-host = { path = "../files-host" }
+entity-browser-published-host = { path = "../published-host" }
+entity-browser-records = { path = "../records" }
+entity-ecf = { path = "../../entity-core-rust/core/ecf" }
+entity-entity = { path = "../../entity-core-rust/core/entity" }
+entity-hash = { path = "../../entity-core-rust/core/hash" }
+entity-crypto = { path = "../../entity-core-rust/core/crypto" }
+entity-types = { path = "../../entity-core-rust/core/types" }
+entity-revision = { path = "../../entity-core-rust/extensions/revision" }
+ciborium = "0.2"
+# `exchange` (the one entry point, DX §6.0) and `body_copy::HeldRead` (the port's reads). Ungated.
+entity-sdk = { path = "../../entity-core-rust/bindings/sdk", default-features = false }
+tracing = "0.1"
+
+[dev-dependencies]
+# The reference builders the record tests construct with (`cfg(test)` does not cross a crate).
+entity-browser-records = { path = "../records", features = ["test-support"] }
+
+[features]
+# `read::Tree`, the in-memory `FeedSource` the app's feed tests read through.
+test-support = []

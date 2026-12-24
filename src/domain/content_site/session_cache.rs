@@ -39,7 +39,7 @@
 //! ⭐ **The floor outlives the tab here too** (DX §20-3, `B-326`, `B-335`): a
 //! per-tab floor is a defect wherever something derived from an accepted root
 //! outlives the tab. The reader's floor is persisted per publisher
-//! ([`published_root_floor_path`]); [`seed_kept_floor`] seeds a session from
+//! ([`published_root_floor_path`](super::cache::published_root_floor_path)); [`seed_kept_floor`] seeds a session from
 //! it and [`keep_floor`] raises it, so every consumer of a publisher shares the
 //! one floor across a reload. `session_for` alone is the tab's floor: a caller
 //! that has a writer uses the kept form.
@@ -48,7 +48,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use super::cache::{published_root_floor_path, PublishedRootFloor};
+use super::cache::PublishedRootFloor;
 use super::signed_fetch::{PinnedPublisher, SignedSession};
 use crate::adapters::entity::writer_handle::WriterHandle;
 
@@ -127,21 +127,7 @@ pub async fn keep_floor(writer: &WriterHandle, session: &SignedSession) {
 /// does not decode, or a store that does not answer, is reported and treated as
 /// none: the tab's own floor still applies.
 pub(crate) async fn load_floor(writer: &WriterHandle, publisher: &str) -> Option<PublishedRootFloor> {
-    let path = published_root_floor_path(&writer.peer_id(), publisher);
-    match writer.load_at(&path).await {
-        Ok(Some(e)) => {
-            let floor = PublishedRootFloor::from_entity(&e);
-            if floor.is_none() {
-                tracing::warn!(path = %path, "signed session: the persisted rollback floor does not decode — the tab's own floor applies");
-            }
-            floor
-        }
-        Ok(None) => None,
-        Err(e) => {
-            tracing::warn!(path = %path, error = %e, "signed session: the persisted rollback floor could not be read — the tab's own floor applies");
-            None
-        }
-    }
+    entity_browser_published_host::floor::load(writer, publisher).await
 }
 
 /// Raise the persisted floor to an accepted root's `seq`. Never lowers it, and
@@ -153,13 +139,7 @@ pub(crate) async fn raise_floor(
     seq: u64,
     prefix: String,
 ) {
-    if held.is_some_and(|f| f.seq > seq || (f.seq == seq && f.prefix == prefix)) {
-        return;
-    }
-    let path = published_root_floor_path(&writer.peer_id(), publisher);
-    if let Err(e) = writer.put_wait(path.clone(), PublishedRootFloor { seq, prefix }.to_entity()).await {
-        tracing::warn!(path = %path, error = %e, "signed session: the rollback floor was not kept — it holds for this tab only");
-    }
+    entity_browser_published_host::floor::raise(writer, publisher, held, seq, prefix).await
 }
 
 /// Drop every session. Only for tests and an explicit "forget what I've seen" —

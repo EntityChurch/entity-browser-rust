@@ -716,8 +716,12 @@ dependencies = [
  "entity-browser-backend",
  "entity-browser-convention",
  "entity-browser-dispatch",
+ "entity-browser-feed-host",
  "entity-browser-files-handler",
  "entity-browser-files-host",
+ "entity-browser-host-port",
+ "entity-browser-peer-duties",
+ "entity-browser-published-host",
  "entity-capability",
  "entity-crypto",
  "entity-ecf",
@@ -766,9 +770,34 @@ dependencies = [
 name = "entity-browser-exchange-host"
 version = "0.11.0"
 dependencies = [
- "entity-browser-convention",
- "entity-browser-files-host",
+ "entity-browser-dispatch",
+ "entity-browser-host-port",
+ "entity-entity",
+ "entity-hash",
  "entity-sdk",
+ "futures-util",
+ "tracing",
+]
+
+[[package]]
+name = "entity-browser-feed-host"
+version = "0.11.0"
+dependencies = [
+ "ciborium",
+ "entity-browser-convention",
+ "entity-browser-dispatch",
+ "entity-browser-exchange-host",
+ "entity-browser-files-host",
+ "entity-browser-host-port",
+ "entity-browser-published-host",
+ "entity-browser-records",
+ "entity-crypto",
+ "entity-ecf",
+ "entity-entity",
+ "entity-hash",
+ "entity-revision",
+ "entity-sdk",
+ "entity-types",
  "tracing",
 ]
 
@@ -795,7 +824,9 @@ dependencies = [
  "ciborium",
  "entity-browser-convention",
  "entity-browser-dispatch",
+ "entity-browser-exchange-host",
  "entity-browser-files-handler",
+ "entity-browser-host-port",
  "entity-capability",
  "entity-content",
  "entity-crypto",
@@ -813,7 +844,64 @@ dependencies = [
  "js-sys",
  "tokio",
  "tracing",
+]
+
+[[package]]
+name = "entity-browser-host-port"
+version = "0.11.0"
+dependencies = [
+ "ciborium",
+ "entity-browser-convention",
+ "entity-browser-dispatch",
+ "entity-ecf",
+ "entity-entity",
+ "entity-hash",
+ "entity-peer",
+ "entity-sdk",
+ "entity-store",
+ "tokio",
+ "tracing",
  "wasm-bindgen-futures",
+]
+
+[[package]]
+name = "entity-browser-peer-duties"
+version = "0.11.0"
+dependencies = [
+ "entity-browser-exchange-host",
+ "entity-browser-feed-host",
+ "entity-browser-files-host",
+ "entity-browser-host-port",
+]
+
+[[package]]
+name = "entity-browser-published-host"
+version = "0.11.0"
+dependencies = [
+ "ciborium",
+ "entity-browser-convention",
+ "entity-browser-dispatch",
+ "entity-browser-files-host",
+ "entity-browser-host-port",
+ "entity-crypto",
+ "entity-ecf",
+ "entity-entity",
+ "entity-hash",
+ "entity-peer",
+ "entity-sdk",
+ "entity-tree",
+ "reqwest",
+ "tracing",
+]
+
+[[package]]
+name = "entity-browser-records"
+version = "0.11.0"
+dependencies = [
+ "ciborium",
+ "entity-ecf",
+ "entity-entity",
+ "entity-hash",
 ]
 
 [[package]]
@@ -827,8 +915,13 @@ dependencies = [
  "entity-browser-convention",
  "entity-browser-dispatch",
  "entity-browser-exchange-host",
+ "entity-browser-feed-host",
  "entity-browser-files-handler",
  "entity-browser-files-host",
+ "entity-browser-host-port",
+ "entity-browser-peer-duties",
+ "entity-browser-published-host",
+ "entity-browser-records",
  "entity-capability",
  "entity-content",
  "entity-crypto",

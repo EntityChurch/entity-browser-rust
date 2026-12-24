@@ -73,7 +73,7 @@
 //!
 //! §4: *"**[MUST NOT]** A producer **that emits the atom at all** MUST NOT emit
 //! `entity://` in a link position."* We emit `entity://{peer}/sites/{id}/` in
-//! link positions today ([`crate::domain::content_site::location`], the static export,
+//! link positions today (`domain::content_site::location` (the app), the static export,
 //! the content-site output) and we emit no atom, so we are conformant now. **The
 //! moment a type carrying an `entity-ref` ships — which is what phase 2a is
 //! for — that clause engages and those emissions become non-conformant.** The
@@ -137,16 +137,16 @@
 use entity_ecf::{bytes as ecf_bytes, text, Value};
 use entity_hash::Hash;
 
-use crate::base::percent;
+use crate::percent;
 
 /// The scheme, with its authority marker. §3.1.
-pub const SCHEME: &str = "entity+ref://";
+pub(crate) const SCHEME: &str = "entity+ref://";
 
 /// §2.1's `pinned-ref` discriminator.
-pub const TAG_PIN: &str = "pin";
+pub(crate) const TAG_PIN: &str = "pin";
 
 /// §2.1's `live-ref` discriminator.
-pub const TAG_LIVE: &str = "live";
+pub(crate) const TAG_LIVE: &str = "live";
 
 // ---------------------------------------------------------------------------
 // The atom
@@ -217,7 +217,7 @@ impl HintTag {
 
     /// Whether a resolver in this build knows what to do with it.
     #[cfg(test)]
-    pub fn is_known(&self) -> bool {
+    pub(crate) fn is_known(&self) -> bool {
         !matches!(self, HintTag::Other(_))
     }
 }
@@ -242,7 +242,7 @@ pub struct Hint {
 }
 
 impl Hint {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn new(tag: HintTag, value: impl Into<String>) -> Self {
         Self { tag, value: value.into() }
     }
@@ -340,13 +340,13 @@ impl EntityRef {
     /// half.** An unknown kind is carried by [`Self::hints`] and excluded here,
     /// so ignoring it costs nothing and refusing the atom is never reachable.
     #[cfg(test)]
-    pub fn hints_to_try(&self) -> Vec<&Hint> {
+    pub(crate) fn hints_to_try(&self) -> Vec<&Hint> {
         self.hints().iter().filter(|h| h.tag.is_known()).collect()
     }
 
     /// Replace the anchor. An anchor naming no field is the whole entity, which
     /// is what absent means, so it collapses to `None`.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn with_at(mut self, anchor: Anchor) -> Self {
         let normalized = (!anchor.field.is_empty()).then_some(anchor);
         match &mut self {
@@ -356,7 +356,7 @@ impl EntityRef {
     }
 
     /// Replace the hint list.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn with_via(mut self, hints: Vec<Hint>) -> Self {
         match &mut self {
             EntityRef::Pinned { via, .. } | EntityRef::Live { via, .. } => *via = hints,
@@ -367,7 +367,7 @@ impl EntityRef {
     /// Replace a live reference's `seen` expectation. A no-op on a pin, where
     /// the hash *is* the identity and an expectation would be a second copy of
     /// it.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn with_seen(mut self, hash: Hash) -> Self {
         if let EntityRef::Live { seen, .. } = &mut self {
             *seen = Some(hash);
@@ -681,13 +681,13 @@ fn hash_to_param(h: &Hash) -> String {
 /// module's atom grammar.
 ///
 /// **A wrapper rather than a second parser.** The tree binds several things at
-/// a hex address — a feed entry at [`crate::domain::feed::entry_key`], a detached
+/// a hex address — a feed entry at `domain::feed::entry_key` (the app), a detached
 /// signature at the invariant pointer — so reading one back is not unique to a
 /// reference atom, and a second hex loop is the drift C15 names in the one place
 /// where getting it wrong produces an address that silently names nothing.
 /// `Option`, because a caller outside the atom grammar has no use for
 /// [`RefError`]'s `param`.
-pub(crate) fn hash_from_hex(s: &str) -> Option<Hash> {
+pub fn hash_from_hex(s: &str) -> Option<Hash> {
     hash_from_param(s, "hash").ok()
 }
 
@@ -1243,33 +1243,6 @@ mod tests {
         assert_eq!(
             EntityRef::live(PEER, "/sites/../labs").to_uri(),
             Err(RefError::DotSegment)
-        );
-    }
-
-    /// **`REF-V9` — the arm that catches over-application of `REF-V8`.**
-    /// §3.4's relative form is directory-relative, so `..` is meaningful and
-    /// expected there. The refusal lives on the absolute-form parser and
-    /// nowhere near [`crate::domain::content_site::location::classify_link`], which is
-    /// this repo's single home for relative resolution — so an ordinary correct
-    /// link is untouched. Asserted here so a later author cannot "tidy" the
-    /// refusal upward into the classifier.
-    #[test]
-    fn a_relative_link_containing_dot_dot_is_not_this_modules_business() {
-        use crate::domain::content_site::location::{classify_link, LinkTarget, Location};
-        let current = Location {
-            peer_id: Some(PEER.into()),
-            site_id: "lab".into(),
-            page: "research/model/grounding".into(),
-        };
-        assert_eq!(
-            classify_link("../notes/x.md", &current),
-            LinkTarget::InSite { page: "research/notes/x".into() },
-            "a relative `..` resolves; it is not an absolute-form path"
-        );
-        // And the same string is not a reference URI at all — `REF-R20`.
-        assert_eq!(
-            EntityRef::parse_uri("../notes/x.md"),
-            Err(RefError::NotAReferenceUri)
         );
     }
 

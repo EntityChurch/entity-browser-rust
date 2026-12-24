@@ -1,0 +1,9 @@
+//! **The records two hosts agree on that need the substrate's encoding** (`DESIGN-2026-12-07-g` §13).
+//!
+//! `entity_ref` (`APP-CONVENTION-REFERENCE`), `embed` (`APP-CONVENTION-EMBED` §3) and the percent
+//! codec both read. Moved out of the app's `base/` so a package (the feed's read half, B) can decode
+//! what a published entry carries; the app re-exports each at its old path.
+
+pub mod embed;
+pub mod entity_ref;
+pub mod percent;

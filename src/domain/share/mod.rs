@@ -27,7 +27,9 @@ mod reconcile;
 pub use publish::*;
 pub use reconcile::*;
 // Named, so it shadows both globs: the package's `ShareSync` takes a port, and
-// this one is its wrapper over `Peers` (S4.2).
+// this one is its wrapper over `Peers` (S4.2), for the gates and the probe: the duty itself is
+// `peer-duties`' (`B-341` 1c).
+#[cfg(any(test, feature = "probes"))]
 pub use reconcile::ShareSync;
 #[cfg(test)]
 mod tests;

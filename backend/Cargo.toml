@@ -74,10 +74,15 @@ entity-browser-files-handler = { path = "../files-handler" }
 # ⭐ The folder loop's package (`DESIGN-2026-11-27-j` S3): `spawn`, the seam
 # B's duty thread installs its spawner through, and since S4.2 the loop itself
 # (`KeptSync`, `ShareSync`) over `port::DirectPeer` (`folder_loop.rs`).
+entity-browser-host-port = { path = "../host-port" }
 entity-browser-files-host = { path = "../files-host" }
 # The app's tree addresses: the manager grant names the keep and status prefixes
 # (S4.3) from the one place they are spelled, not a copy.
 entity-browser-convention = { path = "../convention" }
+# B keeps the feeds its tree follows (B-324 4f): the duty, the pass, and reading a published tree
+# over HTTP (`native-http`: wasm never links it).
+entity-browser-peer-duties = { path = "../peer-duties" }
+entity-browser-published-host = { path = "../published-host", features = ["native-http"] }
 entity-crypto = { path = "../../entity-core-rust/core/crypto" }
 # The signaling extension as a DIRECT edge — `SignalingCore` / `SignalingHandler`
 # / `signaling_seed_grants` / `Limits`, which are what mounting a node needs.
@@ -116,6 +121,10 @@ tracing-subscriber = { version = "0.3", default-features = false, features = ["s
 # crate and cannot see a `cfg(test)` item.
 entity-browser-backend = { path = ".", features = ["test-rig"] }
 # `b_keeps_a_folder`: the owner's folder, share and pass are the package's.
+entity-browser-host-port = { path = "../host-port" }
+# The feed-held reader and the roster, read by `tests/b_keeps_a_followed_feed.rs`.
+entity-browser-feed-host = { path = "../feed-host" }
+entity-browser-peer-duties = { path = "../peer-duties" }
 entity-browser-files-host = { path = "../files-host" }
 entity-browser-dispatch = { path = "../dispatch" }
 entity-sdk = { path = "../../entity-core-rust/bindings/sdk" }

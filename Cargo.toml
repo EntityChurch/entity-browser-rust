@@ -11,7 +11,7 @@
 # bare `cargo test` / `cargo clippy` at this root reaches a member (there IS a root package here
 # and no `default-members`) is a MEASUREMENT, and the gate names the package explicitly rather
 # than trusting the default.
-members = ["worker", "files-handler", "backend", "dispatch", "convention", "files-host", "exchange-host"]
+members = ["worker", "host-port", "files-handler", "backend", "dispatch", "convention", "files-host", "exchange-host", "records", "published-host", "feed-host", "peer-duties"]
 exclude = ["src-tauri"]
 
 [package]
@@ -202,9 +202,15 @@ entity-browser-dispatch = { path = "dispatch" }
 # old module paths (`base::app_paths`, `base::{bytes,line_diff}`,
 # `adapters::storage::blob`), so no call site changed.
 entity-browser-convention = { path = "convention" }
+entity-browser-host-port = { path = "host-port" }
 entity-browser-files-host = { path = "files-host" }
 # The kept set and (slice 3b) the duty that keeps it, for the page and B (`B-323`).
 entity-browser-exchange-host = { path = "exchange-host" }
+entity-browser-records = { path = "records" }
+entity-browser-published-host = { path = "published-host" }
+# The roster: what a peer keeps doing, the same list as B (`DESIGN-2026-12-08-j`).
+entity-browser-peer-duties = { path = "peer-duties" }
+entity-browser-feed-host = { path = "feed-host" }
 
 # async-trait for the SDK's L1 delivery Handler impl (same crate as entity-core)
 async-trait = "0.1"
@@ -287,6 +293,8 @@ probes = ["entity-sdk/kernel-access"]
 audit-worker-reads = []
 
 [dev-dependencies]
+entity-browser-records = { path = "records", features = ["test-support"] }
+entity-browser-feed-host = { path = "feed-host", features = ["test-support"] }
 # ⛔ **The dispatch floor's test rigs, which `#[cfg(test)]` cannot carry across a
 # crate boundary.** `DispatchHandle::keep`'s forced failure is asserted by a test
 # in THIS crate (an upload that cannot save, `views/files/upload.rs`), so the rig

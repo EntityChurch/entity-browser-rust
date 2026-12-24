@@ -12,6 +12,12 @@ backend/src/port_mapping.rs:enum MapError
 backend/src/port_mapping.rs:struct Mapping
 backend/src/signaling_node.rs:struct NodeMount
 dispatch/src/dispatch_handle.rs:struct Guard
+feed-host/src/current.rs:struct LiveLeg
+feed-host/src/records.rs:enum CollectionIdError
 files-handler/src/lib.rs:const CONTENT_RESPONSE
 files-handler/src/lib.rs:const GET_REQUEST_TYPE
 files-host/src/person_files.rs:struct PeerFolderListing
+published-host/src/signed_fetch.rs:struct Enumeration
+published-host/src/signed_fetch.rs:struct RootAnswer
+records/src/embed.rs:struct Rendition
+records/src/percent.rs:enum PercentError

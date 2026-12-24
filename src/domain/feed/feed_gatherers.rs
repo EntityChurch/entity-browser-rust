@@ -43,77 +43,23 @@
 //! question — so it gets our own `app/state/*` type rather than a field
 //! smuggled into somebody else's schema.
 
+#[cfg(test)] // the record's encoding moved with it; the tests here still build one by hand
 use entity_ecf::{text, to_ecf, uinteger, Value};
-use entity_entity::Entity;
 
 use crate::app_paths::{self, APP_ID};
 use crate::adapters::entity::peers::{Peers, Rewrite};
 
-/// Our own local type. **Not a convention tag** — `vocab-lint` would be right to
-/// call an `app/feed/*` spelling here undeclared vocabulary, and it would be
-/// right for a second reason: §6 declares no type for this because it declares no
-/// discovery at all.
-pub const GATHERER_TYPE: &str = "app/state/feed-gatherer";
-
-/// One peer this profile will read other authors through.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct GathererRow {
-    pub peer_id: String,
-    /// When it was added. Local bookkeeping; nothing on the wire reads it.
-    pub since: u64,
-}
-
-impl GathererRow {
-    pub fn to_entity(&self) -> Result<Entity, String> {
-        let value = Value::Map(vec![
-            (text("peer_id"), text(self.peer_id.clone())),
-            (text("since"), uinteger(self.since)),
-        ]);
-        // `to_ecf`, never `ciborium::into_writer` — canonical map ordering is
-        // what the peer will reproduce, and an entity carrying a hash over
-        // non-canonical bytes fails the L1 put admission ladder silently.
-        Entity::new(GATHERER_TYPE, to_ecf(&value)).map_err(|e| format!("{e:?}"))
-    }
-
-    /// **Opens by checking the entity type** (AP42). The tree is a universal
-    /// namespace, so a prefix is not a promise about what lives under it.
-    pub fn from_entity(e: &Entity) -> Result<Self, String> {
-        if e.entity_type != GATHERER_TYPE {
-            return Err(format!("not a gatherer record: {}", e.entity_type));
-        }
-        let value: Value =
-            ciborium::from_reader(e.data.as_slice()).map_err(|err| format!("{err}"))?;
-        let Value::Map(map) = value else { return Err("not a map".into()) };
-        let get = |k: &str| map.iter().find(|(key, _)| key.as_text() == Some(k)).map(|(_, v)| v);
-        let peer_id = get("peer_id")
-            .and_then(|v| v.as_text())
-            .ok_or_else(|| "no peer_id".to_string())?
-            .to_string();
-        let since = get("since").and_then(|v| v.as_integer()).and_then(|i| u64::try_from(i).ok());
-        Ok(GathererRow { peer_id, since: since.unwrap_or(0) })
-    }
-}
+// The record and its one reader live in `feed-host::gatherers` (B-324 4f).
+pub use entity_browser_feed_host::gatherers::GathererRow;
+#[cfg(test)]
+use entity_browser_feed_host::gatherers::GATHERER_TYPE;
 
 /// Every gatherer this profile reads through, sorted by peer id.
 ///
 /// ⚠ **Read per call.** `tree_listing` is synchronous and answers from the
 /// per-prefix cache mirror; retaining the result in a model is AP41.
 pub fn list(peers: &Peers, our_peer_id: &str) -> Vec<GathererRow> {
-    let prefix = app_paths::feed_gatherers_prefix(APP_ID, our_peer_id);
-    let mut out: std::collections::BTreeMap<String, GathererRow> = Default::default();
-    for entry in peers.tree_listing(our_peer_id, &prefix) {
-        let Some(rest) = entry.path.strip_prefix(&prefix) else { continue };
-        let id = rest.trim_start_matches('/');
-        if id.is_empty() || id.contains('/') {
-            continue;
-        }
-        let Some(entity) = peers.get_entity(our_peer_id, &entry.path) else { continue };
-        // One unreadable row costs that row, never the rest of the list.
-        if let Ok(row) = GathererRow::from_entity(&entity) {
-            out.insert(id.to_string(), row);
-        }
-    }
-    out.into_values().collect()
+    entity_browser_feed_host::gatherers::list(&peers.folder_peer(our_peer_id), our_peer_id)
 }
 
 /// What happened when somebody added a gatherer.
@@ -198,14 +144,7 @@ pub fn legs(
     peers: &Peers,
     our_peer_id: &str,
 ) -> Vec<crate::domain::feed::feed_route::Gatherer> {
-    list(peers, our_peer_id)
-        .into_iter()
-        .filter_map(|row| {
-            let origin =
-                crate::domain::content_site::origins::get_origin(peers, our_peer_id, &row.peer_id)?;
-            Some(crate::domain::feed::feed_route::Gatherer { peer_id: row.peer_id, origin })
-        })
-        .collect()
+    entity_browser_feed_host::gatherers::routed(&peers.folder_peer(our_peer_id))
 }
 
 #[cfg(test)]

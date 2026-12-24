@@ -57,8 +57,10 @@ const RECONCILERS: &[(&str, &str, &[&str], &str)] = &[
     (
         "Declarations",
         "exchange-host/src/declarations.rs",
-        &["feed_follows_prefix", "folder_members_prefix", "conversation_keeps_prefix"],
-        "the kept set's DeclarationChanged trigger (B-323); the set itself is `kept_set`, read from the tree per call. A conversation is its keep, not our share (B-333)",
+        // ⭐ Its prefixes are its KINDS' (`DESIGN-2026-12-08-j`): each `KeptKind` names its own, and
+        // `every_kept_kind_names_the_records_that_declare_it` below holds each one to them.
+        &[],
+        "the kept set's DeclarationChanged trigger (B-323), over every kind's `declaration_prefixes`; the set itself is `kept_set`, read from the tree per call",
     ),
     ("UserThemes", "src/shell/user_themes.rs", &["themes_prefix"], "reconciles the runtime theme registry"),
     ("PendingDevices", "src/adapters/desktop/device_authorizations.rs", &["backend_auth_prefix"], "asks whether a device is waiting (B-107)"),
@@ -98,12 +100,21 @@ fn shipped(path: &Path) -> String {
     out
 }
 
+/// The workspace's library members, read from `Cargo.toml` (`tools/members.py` is the same rule):
+/// a new member is in the census the day it is added, with no list to remember (AP77).
+fn library_members() -> Vec<String> {
+    let manifest = std::fs::read_to_string("Cargo.toml").expect("Cargo.toml");
+    let line = manifest.lines().find(|l| l.trim_start().starts_with("members")).expect("a `members` line");
+    line.split('"').skip(1).step_by(2).filter(|m| *m != "worker").map(str::to_string).collect()
+}
+
 /// Every shipped `struct` holding a `WindowWatch` (or the port's `Watch`) field outside a window, by file.
 fn derived_population() -> BTreeMap<String, String> {
     let mut files = Vec::new();
     rust_files(Path::new("src"), &mut files);
-    rust_files(Path::new("files-host/src"), &mut files);
-    rust_files(Path::new("exchange-host/src"), &mut files);
+    for member in library_members() {
+        rust_files(&Path::new(&member).join("src"), &mut files);
+    }
     let mut found = BTreeMap::new();
     for path in files {
         let rel = path.to_string_lossy().replace('\\', "/");
@@ -148,6 +159,52 @@ fn every_reconciler_names_the_tree_it_rebuilds_from() {
         let code = shipped(Path::new(file));
         for p in *prefixes {
             assert!(code.contains(p), "{name} claims to rebuild from `{p}`, which {file} never names");
+        }
+    }
+}
+
+/// `(kind, file, the app_paths prefix functions its declarations are read from)` — every `KeptKind`
+/// (`DESIGN-2026-12-08-j`). The kept set is the union of these, so a kind that reads its population
+/// from anywhere but the tree, or names no prefix, is the `B-164` shape one level up.
+const KEPT_KINDS: &[(&str, &str, &[&str])] = &[
+    ("FeedKind", "feed-host/src/kept.rs", &["feed_follows_prefix"]),
+    ("FolderKind", "files-host/src/kept.rs", &["folder_members_prefix"]),
+    // A conversation is its keep, not our share (B-333).
+    ("ConversationKind", "files-host/src/kept.rs", &["conversation_keeps_prefix"]),
+    // The page's one named extra, until the apps' records are a package's (B-341 step 3).
+    ("AppCatalogKind", "src/domain/kept.rs", &["adoptions_prefix"]),
+];
+
+/// Every shipped `impl KeptKind for X`, by file.
+fn derived_kinds() -> BTreeMap<String, String> {
+    let mut files = Vec::new();
+    rust_files(Path::new("src"), &mut files);
+    for member in library_members() {
+        rust_files(&Path::new(&member).join("src"), &mut files);
+    }
+    let mut found = BTreeMap::new();
+    for path in files {
+        let rel = path.to_string_lossy().replace('\\', "/");
+        for line in shipped(&path).lines() {
+            if let Some(rest) = line.trim_start().strip_prefix("impl KeptKind for ") {
+                let name = rest.split(|c: char| !c.is_alphanumeric() && c != '_').next().unwrap_or_default();
+                found.insert(name.to_string(), rel.clone());
+            }
+        }
+    }
+    found
+}
+
+#[test]
+fn every_kept_kind_names_the_records_that_declare_it() {
+    let derived = derived_kinds();
+    assert!(derived.len() >= 4, "anti-vacuity: the scan found {derived:?}");
+    let listed: BTreeMap<String, String> = KEPT_KINDS.iter().map(|(n, f, _)| (n.to_string(), f.to_string())).collect();
+    assert_eq!(derived, listed, "a kind with no census row, or a row whose kind is gone or moved");
+    for (name, file, prefixes) in KEPT_KINDS {
+        let code = shipped(Path::new(file));
+        for p in *prefixes {
+            assert!(code.contains(p), "{name} claims its declarations are under `{p}`, which {file} never names");
         }
     }
 }

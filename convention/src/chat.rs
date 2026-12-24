@@ -12,3 +12,7 @@
 /// K-6; until it is designed, this record under our own app id is the
 /// declaration, as the folder-member record is for a folder.
 pub const CONVERSATION_KEEP_TYPE: &str = "app/entity-browser/conversation-keep";
+
+/// CHAT's message type tag (`APP-CONVENTION-CHAT` §3): one message, bound at its content hash under
+/// its author's `app/chat/{conversation}/messages/`.
+pub const CHAT_MESSAGE_TYPE: &str = "app/chat/message";

@@ -53,7 +53,7 @@ fn origin_entity(from: &str) -> Result<Entity, String> {
 /// one joined before 11-29, which never recorded it). ⚠ **For what a window
 /// SAYS**: a synchronous read is `None` before it is read, too, so an act that
 /// decides on it awaits [`origin_of_async`] instead (`AP96`).
-pub fn origin_of(port: &dyn crate::port::FolderPeer, me: &str, folder_id: &str) -> Option<String> {
+pub fn origin_of(port: &dyn crate::port::HostPeer, me: &str, folder_id: &str) -> Option<String> {
     origin_from(&port.read(&origin_path(me, folder_id)).entity()?, me)
 }
 
@@ -80,7 +80,7 @@ fn origin_from(entity: &Entity, me: &str) -> Option<String> {
 /// Every `(folder id, remote peer)` this peer pulls, sorted. A path that is not a
 /// valid folder id over a peer id, or an entity of another type, is skipped: it
 /// cannot be pulled, and it must not hide the others.
-pub fn list_members(port: &dyn crate::port::FolderPeer, me: &str) -> Vec<(String, String)> {
+pub fn list_members(port: &dyn crate::port::HostPeer, me: &str) -> Vec<(String, String)> {
     let prefix = members_prefix(me);
     let mut out: Vec<(String, String)> = port
         .list(&prefix)
@@ -98,7 +98,7 @@ pub fn list_members(port: &dyn crate::port::FolderPeer, me: &str) -> Vec<(String
 }
 
 /// The remotes this peer pulls `folder_id` from, sorted.
-pub fn members_of(port: &dyn crate::port::FolderPeer, me: &str, folder_id: &str) -> Vec<String> {
+pub fn members_of(port: &dyn crate::port::HostPeer, me: &str, folder_id: &str) -> Vec<String> {
     list_members(port, me).into_iter().filter(|(f, _)| f == folder_id).map(|(_, r)| r).collect()
 }
 

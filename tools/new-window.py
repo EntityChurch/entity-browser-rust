@@ -78,6 +78,11 @@ MOD_RS = '''//! {title} — scaffolded by `make new-window` (`tools/new-window.p
 //!
 //! The window holds its id, its peer and its watch. Its state is in the tree, at
 //! [`model::state`], and every change is a read-modify-write over it (`WindowState::update`).
+//!
+//! A verb this window offers (anything that changes the person's data or reaches a peer) is NOT
+//! written here: it is `async fn(&DispatchHandle, …) -> Result<…>` in the package that owns the
+//! data, guards inside, and this window calls it with `crate::shell::windowing::act::act`.
+//! `tools/window-logic-lint.py` fails a window that spawns, dispatches or writes for itself.
 
 pub mod model;
 

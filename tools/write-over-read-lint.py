@@ -53,6 +53,15 @@ WRITE = re.compile(r"\bdispatch_write\(|\bseed_write\(|\.put\(|\bput_entity\(")
 FN = re.compile(r"\bfn\s+(\w+)\s*(<[^>{]*>)?\s*\(")
 
 
+
+def _walk_roots():
+    """`src/` and every library member's `src/` (`tools/members.py`, 12-08 (i)): code moved into a
+    package must not leave this gate's view."""
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    from members import members
+    for root in ["src"] + [os.path.join(m, "src") for m in members()]:
+        yield from os.walk(os.path.join(ROOT, root))
+
 def fn_bodies(text):
     for m in FN.finditer(text):
         brace = text.find("{", m.end())
@@ -121,7 +130,7 @@ def count(path, helpers=frozenset()):
 
 def measure():
     paths = []
-    for dirpath, _, files in os.walk(os.path.join(ROOT, "src")):
+    for dirpath, _, files in _walk_roots():
         paths += [os.path.join(dirpath, n) for n in files if n.endswith(".rs")]
     helpers = defaulting_helpers(read_text(p) for p in paths)
     counts = {}
@@ -138,7 +147,7 @@ def render(counts):
 
 def list_sites():
     paths = []
-    for dirpath, _, files in os.walk(os.path.join(ROOT, "src")):
+    for dirpath, _, files in _walk_roots():
         paths += [os.path.join(dirpath, n) for n in files if n.endswith(".rs")]
     helpers = defaulting_helpers(read_text(p) for p in paths)
     for p in sorted(paths):

@@ -250,7 +250,12 @@ pub fn held_hash(peers: &Peers, me: &str, what: &ForeignArtifact) -> HeldHash {
     // The hash, not the body: an app bundle is far over the large-body line, and
     // reading it to learn its hash answered "nothing held" after every reload,
     // so the whole artifact was downloaded again (`B-153`).
-    HeldHash(peers.entity_hash(me, &what.store_path()))
+    held_hash_at(&peers.folder_peer(me), what)
+}
+
+/// [`held_hash`] over any host's port (`AppCatalogKind`, `DESIGN-2026-12-08-j`).
+pub fn held_hash_at(port: &dyn entity_browser_host_port::port::HostPeer, what: &ForeignArtifact) -> HeldHash {
+    HeldHash(port.hash_at(&what.store_path()))
 }
 
 /// The pins for **many** artifacts, taken in one synchronous pass.
@@ -539,12 +544,12 @@ impl PublishedOrigin<'_> {
                     // Seen signing for this subject (persisted, or this tab): a
                     // root that does not arrive is withholding the witness that
                     // carries the floor, which a 404 must not switch off.
-                    Err(SignedFetchError::Transport(e)) if self.seen_signing(&session, &key) => {
+                    Err(SignedFetchError::Transport(e) | SignedFetchError::NoRoot(e)) if self.seen_signing(&session, &key) => {
                         tracing::debug!(peer = %what.peer(), error = %e,
                             "foreign cache: the publisher's signed root did not arrive, and it has signed this before");
                         return Asked::NotServed(NotServed::Unheard);
                     }
-                    Err(SignedFetchError::Transport(e)) => tracing::debug!(
+                    Err(SignedFetchError::Transport(e) | SignedFetchError::NoRoot(e)) => tracing::debug!(
                         peer = %what.peer(), key = %key, error = %e,
                         "foreign cache: no signed root arrived from a publisher not yet seen signing; reading the pointer"
                     ),
@@ -671,7 +676,7 @@ impl Model for ProfileB {
                     // The source hands over only a root that arrived and was
                     // judged; these are not that (a withheld closure is the
                     // source's `Incomplete`), and reaching here is its defect.
-                    SignedFetchError::Transport(_) | SignedFetchError::Absent | SignedFetchError::IncompleteWalk(_) => {
+                    SignedFetchError::Transport(_) | SignedFetchError::NoRoot(_) | SignedFetchError::Absent | SignedFetchError::IncompleteWalk(_) => {
                         Unusable::Unsupported(format!("not a refusal: {e}"))
                     }
                 })

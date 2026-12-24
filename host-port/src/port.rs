@@ -1,5 +1,5 @@
-//! ⭐⭐ **What the folder loop's scheduler needs from the peer it runs on** —
-//! `DESIGN-2026-11-27-j` §6.1, slice S4.1.
+//! ⭐⭐ **What a package needs from the peer it runs on** — `DESIGN-2026-11-27-j` §6.1 (slice S4.1),
+//! widened by `DESIGN-2026-12-08-j` §3: first the folder loop's port, now every package's.
 //!
 //! Seven calls, measured from the scheduler at `ae508d49`, and on a peer this
 //! process owns each is ONE `PeerContext` call: a read, a listing, a local
@@ -13,9 +13,9 @@
 //! to whom is the host's business and stays out of this trait.
 //!
 //! ⭐ **Two more since `B-320` (FILES Amendment 13), because WHY a run starts
-//! decides whether it may dial**: [`link_open`](FolderPeer::link_open), the one
+//! decides whether it may dial**: [`link_open`](HostPeer::link_open), the one
 //! question a timer-started run asks before it reaches a member, and
-//! [`arm_dial`](FolderPeer::arm_dial), which tells a host's own dial limit that a
+//! [`arm_dial`](HostPeer::arm_dial), which tells a host's own dial limit that a
 //! run started by a trigger is about to reach one (A13-1's last sentence).
 
 use std::future::Future;
@@ -24,6 +24,8 @@ use entity_browser_dispatch::dispatch_handle::DispatchHandle;
 use entity_sdk::body_copy::HeldRead;
 use entity_sdk::subscription::L1SubscriptionHandle;
 use entity_store::LocationEntry;
+
+use crate::fetch::BinSource;
 
 /// A future awaited on the thread that built it — the page's one thread, or
 /// B's duty thread.
@@ -48,7 +50,7 @@ pub trait Watch {
 
 /// ⭐ The port. One value per peer: every call is about [`peer_id`](Self::peer_id)'s
 /// own tree, or made as that peer.
-pub trait FolderPeer {
+pub trait HostPeer {
     /// The peer the loop runs as.
     fn peer_id(&self) -> String;
     /// One path in our own tree, saying which of the four answers it is.
@@ -78,6 +80,66 @@ pub trait FolderPeer {
     /// would refuse that dial lifts it for the run** (FILES A13-1: *no host limit
     /// refuses one*). The page arms its reach window; B has no limit.
     fn arm_dial(&self, _remote: &str) {}
+    /// ⭐ **What this host can fetch over HTTP** (`DESIGN-2026-12-08-j` §3): the browser's `fetch` on
+    /// the page, B's HTTP client on B. `None` when the host has none (a native page test, or a B whose
+    /// client could not be built): a published tree is then not read, and the live leg still runs.
+    fn bytes(&self) -> Option<std::rc::Rc<dyn BinSource>>;
+    /// ⭐ **The peer that speaks for `peer` now**, after a re-key (`crate::supersession`): itself when
+    /// nothing replaced it. A host's reading of the re-key records in its own tree, as
+    /// [`link_open`](Self::link_open) is its reading of the liveness rows: B reads the tree; the page
+    /// answers from the map it loaded at boot (its Worker arm's synchronous read of an unwatched prefix
+    /// can be empty).
+    fn resolve_peer(&self, peer: &str) -> String;
+    /// The content hash of the entity bound at `path` in our own tree, **without reading its body**: a
+    /// held copy's witness (an app bundle is far over the large-body line, and reading it to learn its
+    /// hash answered *nothing held*, `B-153`).
+    fn hash_at(&self, path: &str) -> Option<entity_hash::Hash>;
+}
+
+/// ⭐ **A host's port that fetches through another byte source**: a test's fixture origin, or a probe's
+/// counting source, over the real port of either host. Everything but [`HostPeer::bytes`] is `inner`'s.
+pub struct WithBytes<'a> {
+    pub inner: &'a dyn HostPeer,
+    pub bytes: Option<std::rc::Rc<dyn BinSource>>,
+}
+
+impl HostPeer for WithBytes<'_> {
+    fn peer_id(&self) -> String {
+        self.inner.peer_id()
+    }
+    fn read(&self, path: &str) -> HeldRead {
+        self.inner.read(path)
+    }
+    fn list(&self, prefix: &str) -> Vec<LocationEntry> {
+        self.inner.list(prefix)
+    }
+    fn watch(&self, prefixes: &[String]) -> Box<dyn Watch> {
+        self.inner.watch(prefixes)
+    }
+    fn dispatch(&self) -> Option<DispatchHandle> {
+        self.inner.dispatch()
+    }
+    fn renew(&self, remote: &str) -> Renewing {
+        self.inner.renew(remote)
+    }
+    fn subscribe_remote(&self, remote: &str, pattern: String, ring: Ring) -> Option<Subscribing> {
+        self.inner.subscribe_remote(remote, pattern, ring)
+    }
+    fn link_open(&self, remote: &str) -> bool {
+        self.inner.link_open(remote)
+    }
+    fn arm_dial(&self, remote: &str) {
+        self.inner.arm_dial(remote)
+    }
+    fn bytes(&self) -> Option<std::rc::Rc<dyn BinSource>> {
+        self.bytes.clone()
+    }
+    fn resolve_peer(&self, peer: &str) -> String {
+        self.inner.resolve_peer(peer)
+    }
+    fn hash_at(&self, path: &str) -> Option<entity_hash::Hash> {
+        self.inner.hash_at(path)
+    }
 }
 
 /// ⭐ **Whether `me`'s tree says a connection to `remote` is open**: a
@@ -86,8 +148,8 @@ pub trait FolderPeer {
 /// handshake, `disconnected` on a keepalive miss) and sweeps it to
 /// `disconnected` at every start (`K-76`), so after a restart nothing reads open.
 /// ⚠ An idle link whose transport ended reads `connected` until the keepalive
-/// notices (~88 s, `K-81`) — the same red [`FolderPeer::link_open`] declares.
-pub(crate) fn link_open_in_tree(port: &dyn FolderPeer, remote: &str) -> bool {
+/// notices (~88 s, `K-81`) — the same red [`HostPeer::link_open`] declares.
+fn link_open_in_tree(port: &dyn HostPeer, remote: &str) -> bool {
     use entity_peer::peer_status::{PeerStatusData, PEER_STATUS_CONNECTED, TYPE_PEER_STATUS};
     let prefix = format!("/{}/{TYPE_PEER_STATUS}/", port.peer_id());
     port.list(&prefix).iter().any(|entry| match port.read(&entry.path) {
@@ -98,7 +160,7 @@ pub(crate) fn link_open_in_tree(port: &dyn FolderPeer, remote: &str) -> bool {
 
 /// The prefix the kernel writes `me`'s liveness records under: a watch on it is
 /// how a connection event reaches the folder loop.
-pub(crate) fn liveness_prefix(me: &str) -> String {
+pub fn liveness_prefix(me: &str) -> String {
     format!("/{me}/{}/", entity_peer::peer_status::TYPE_PEER_STATUS)
 }
 
@@ -121,15 +183,23 @@ impl Watch for StoreWatch {
 /// page's `Peers` on the Direct arm ask the store the same things.
 pub struct DirectPeer {
     ctx: std::sync::Arc<entity_sdk::PeerContext>,
+    bytes: Option<std::rc::Rc<dyn BinSource>>,
 }
 
 impl DirectPeer {
+    /// A port with no byte source: a published tree is not read through it.
     pub fn new(ctx: std::sync::Arc<entity_sdk::PeerContext>) -> Self {
-        DirectPeer { ctx }
+        DirectPeer { ctx, bytes: None }
+    }
+
+    /// The same port, fetching over HTTP through `bytes` (B's `HttpBinSource`).
+    pub fn with_bytes(mut self, bytes: Option<std::rc::Rc<dyn BinSource>>) -> Self {
+        self.bytes = bytes;
+        self
     }
 }
 
-impl FolderPeer for DirectPeer {
+impl HostPeer for DirectPeer {
     fn peer_id(&self) -> String {
         self.ctx.peer_id().to_string()
     }
@@ -171,5 +241,17 @@ impl FolderPeer for DirectPeer {
 
     fn link_open(&self, remote: &str) -> bool {
         link_open_in_tree(self, remote)
+    }
+
+    fn bytes(&self) -> Option<std::rc::Rc<dyn BinSource>> {
+        self.bytes.clone()
+    }
+
+    fn resolve_peer(&self, peer: &str) -> String {
+        crate::supersession::resolve_in(&crate::supersession::in_tree(self), peer)
+    }
+
+    fn hash_at(&self, path: &str) -> Option<entity_hash::Hash> {
+        self.ctx.store().hash_at(path)
     }
 }

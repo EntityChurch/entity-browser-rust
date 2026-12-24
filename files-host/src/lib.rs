@@ -3,7 +3,7 @@
 //! (`DESIGN-2026-11-27-j` §6 S3).
 //!
 //! Every leg is written against `DispatchHandle` or nothing at all, and the
-//! scheduler (`KeptSync`) against [`port::FolderPeer`] (S4.1). B's side of
+//! scheduler (`KeptSync`) against [`port::HostPeer`] (S4.1). B's side of
 //! the port is one impl over its `PeerContext` (S4.2); the page's is the app's,
 //! over its `Peers` façade. What takes a `WriterHandle`, a window watch or the app's
 //! words is still in the app, which re-exports each module at its old path.
@@ -12,10 +12,9 @@
 pub mod bytes;
 /// A line diff of two texts, for showing a person what differs (`B-136`).
 pub mod line_diff;
-/// ⭐ The spawner is the host's (seam 4): a host installs one on its thread.
-pub mod spawn;
-/// ⭐ What the scheduler needs from the peer it runs on (S4.1).
-pub mod port;
+/// ⭐ The port and the spawner are the host's, in `host-port` (`DESIGN-2026-12-08-j`); re-exported at
+/// their old paths.
+pub use entity_browser_host_port::{port, spawn};
 /// A blob over the content store, answered synchronously when the store can.
 pub mod blob;
 
@@ -32,3 +31,8 @@ pub mod join_handler;
 pub mod file_offer;
 /// Shares: what is offered to whom, and its withdrawal.
 pub mod share;
+/// ⭐ A kept folder and a kept conversation, as kinds of kept subject (`DESIGN-2026-12-08-j`).
+pub mod kept;
+
+/// A kept conversation's pass: one member's messages through the entry point (`B-341` step 2).
+pub mod conversation_current;

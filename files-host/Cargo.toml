@@ -14,6 +14,9 @@ test-rig = []
 
 [dependencies]
 entity-browser-convention = { path = "../convention" }
+entity-browser-host-port = { path = "../host-port" }
+# `kept`: a folder and a conversation are kinds of kept subject. One-way: exchange-host names no kind.
+entity-browser-exchange-host = { path = "../exchange-host" }
 entity-browser-dispatch = { path = "../dispatch" }
 entity-browser-files-handler = { path = "../files-handler" }
 entity-sdk = { path = "../../entity-core-rust/bindings/sdk", default-features = false, features = ["revision", "content", "subscription"] }
@@ -36,8 +39,6 @@ entity-content = { path = "../../entity-core-rust/extensions/content" }
 tracing = "0.1"
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
-# `spawn`: the page's spawner.
-wasm-bindgen-futures = "0.4"
 # `share::now_epoch_ms`: the wall clock on the page.
 js-sys = "0.3"
 

@@ -80,7 +80,7 @@
 use std::path::PathBuf;
 
 use crate::domain::feed::feed_gather::PublishedTree;
-use crate::domain::feed::feed_read::{block_on, read_feed_from, FeedSource, FeedWindow, Resumed, Unattributed};
+use crate::domain::feed::feed_read::{block_on, read_feed_from, TreeSource, FeedWindow, Resumed, Unattributed};
 
 /// The fixture's publisher, pinned by their `-seed`. **Its own seed, distinct
 /// from their site fixture's**, so the two are two peers: a reader consuming
@@ -233,7 +233,7 @@ fn a_feed_published_over_a_prefix_that_excludes_the_signatures_can_name_nobody()
 ///   is the only thing `read_feed_from` returns when it takes §4.3 rule 6's
 ///   branch — there are no pages on that path, so there is no `{page, applied}`
 ///   to report.
-/// - [`FeedSource::list`] **defaults to `Ok(None)`** — *this source cannot
+/// - [`TreeSource::list`] **defaults to `Ok(None)`** — *this source cannot
 ///   enumerate* — and [`PublishedTree`] does not override it. So on the
 ///   published leg the fallback is not merely unused, it is unavailable: an
 ///   index miss is a loud [`crate::domain::feed::feed_read::FeedReadError::NoIndex`] and can

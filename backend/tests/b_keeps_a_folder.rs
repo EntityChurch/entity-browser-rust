@@ -161,7 +161,7 @@ async fn a_window_asks_b_to_join_a_folder_closes_and_b_holds_it_both_ways() {
 
     // ── Asking again is harmless: every write is a set.
     folder_sync::ask_to_join(&wd, &b_pid, &shared).await.expect("a second ask is answered");
-    assert_eq!(members::list_members(&entity_browser_files_host::port::DirectPeer::new(b.clone()), &b_pid), vec![(ours.clone(), a.pid.clone())], "a second ask made a second member record on B");
+    assert_eq!(members::list_members(&entity_browser_host_port::port::DirectPeer::new(b.clone()), &b_pid), vec![(ours.clone(), a.pid.clone())], "a second ask made a second member record on B");
 
     // ── Control: the grant is the CALL. The window writes nothing in B's tree,
     // not even a member record itself (S4.3's road is closed).

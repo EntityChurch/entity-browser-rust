@@ -1405,7 +1405,7 @@ enum BellState {
 /// every member every 30 s (D5).
 ///
 /// - **May dial**, and the host's own limit is lifted for it
-///   ([`port::FolderPeer::arm_dial`](crate::port::FolderPeer::arm_dial)):
+///   ([`port::HostPeer::arm_dial`](crate::port::HostPeer::arm_dial)):
 ///   [`Startup`](Self::Startup), [`Changed`](Self::Changed) — data exchange's
 ///   triggers (DX §6.6), and *no host limit refuses one* (A13-1's last sentence).
 /// - **Over a link already open**: [`ConnectionEvent`](Self::ConnectionEvent)
@@ -1516,7 +1516,7 @@ impl Bells {
 /// so the list it syncs is populated on the Worker arm without any window open.
 ///
 /// ⭐ **The doorbell** is a remote subscription on the other peer's copy
-/// ([`doorbell_pattern`], [`crate::port::FolderPeer::subscribe_remote`]):
+/// ([`doorbell_pattern`], [`crate::port::HostPeer::subscribe_remote`]):
 /// when it fires, THAT folder's sync is due ([`DOORBELL_SETTLE_MS`],
 /// [`DOORBELL_MIN_GAP_MS`]). Nothing rides the notification and nothing is
 /// written at their paths — the sync is the same `pull` + byte pass the timer
@@ -1584,7 +1584,7 @@ impl SyncJob {
 }
 
 impl KeptSync {
-    pub fn new(port: &dyn crate::port::FolderPeer) -> Self {
+    pub fn new(port: &dyn crate::port::HostPeer) -> Self {
         let peer_id = &port.peer_id();
         let watch = port.watch(&[crate::members::members_prefix(peer_id)]);
         // ⭐ `B-152`: a member that joins subscribes to our head (its doorbell),
@@ -1620,7 +1620,7 @@ impl KeptSync {
 
     /// Called every frame, or on a host's interval. Cheap unless a sync is due.
     /// The job runs on the host's spawner ([`crate::spawn::run_local`]).
-    pub fn tick(&mut self, port: &dyn crate::port::FolderPeer, now: f64) {
+    pub fn tick(&mut self, port: &dyn crate::port::HostPeer, now: f64) {
         if let Some(job) = self.plan(port, now) {
             crate::spawn::run_local(job);
         }
@@ -1632,7 +1632,7 @@ impl KeptSync {
     /// needed to plan and never while it runs. Clock and spawn are the
     /// caller's, so a native test awaits this very decision with a real clock
     /// ([`tick`](Self::tick) spawns it).
-    pub fn plan(&mut self, port: &dyn crate::port::FolderPeer, now: f64) -> Option<impl std::future::Future<Output = ()> + 'static> {
+    pub fn plan(&mut self, port: &dyn crate::port::HostPeer, now: f64) -> Option<impl std::future::Future<Output = ()> + 'static> {
         if self.next_at == 0.0 {
             self.next_at = now + FIRST_SYNC_MS;
         }
@@ -1672,7 +1672,7 @@ impl KeptSync {
 
     /// A full run: every (folder, remote) this peer has a member record for —
     /// or, for the [`Timer`](RunCause::Timer), every one whose link is open.
-    fn everything(&mut self, port: &dyn crate::port::FolderPeer, cause: RunCause) -> Option<Syncs> {
+    fn everything(&mut self, port: &dyn crate::port::HostPeer, cause: RunCause) -> Option<Syncs> {
         let pairs = crate::members::list_members(port, &self.peer_id);
         self.keep_bells_for(&pairs);
         if pairs.is_empty() {
@@ -1710,7 +1710,7 @@ impl KeptSync {
     }
 
     /// The doorbell's sync: only the folders that rang and are due.
-    fn what_rang(&mut self, port: &dyn crate::port::FolderPeer, now: f64) -> Option<Syncs> {
+    fn what_rang(&mut self, port: &dyn crate::port::HostPeer, now: f64) -> Option<Syncs> {
         if self.pending.is_empty() {
             return None;
         }
@@ -1749,7 +1749,7 @@ impl KeptSync {
     /// the host's dial limit for each remote and keeps every pair; the timer
     /// keeps only the pairs whose link is open and says the rest once each.
     /// `link_open` is asked once per remote.
-    fn reachable(&mut self, port: &dyn crate::port::FolderPeer, pairs: Vec<Pair>, cause: RunCause) -> Vec<Pair> {
+    fn reachable(&mut self, port: &dyn crate::port::HostPeer, pairs: Vec<Pair>, cause: RunCause) -> Vec<Pair> {
         if cause.may_dial() {
             let remotes: std::collections::BTreeSet<&str> = pairs.iter().map(|p| p.1.as_str()).collect();
             for remote in remotes {
@@ -1777,7 +1777,7 @@ impl KeptSync {
     /// ⭐ **A connection event** (DX §6.6): a member whose link was not open at
     /// the last look and is now gets a run, as a ring does — over the link that
     /// just opened. The first look only records: start-up runs anyway.
-    fn look_at_links(&mut self, port: &dyn crate::port::FolderPeer, now: f64) {
+    fn look_at_links(&mut self, port: &dyn crate::port::HostPeer, now: f64) {
         let pairs = crate::members::list_members(port, &self.peer_id);
         let remotes: std::collections::BTreeSet<String> = pairs.iter().map(|p| p.1.clone()).collect();
         let open: std::collections::BTreeSet<String> = remotes.into_iter().filter(|r| port.link_open(r)).collect();
@@ -1807,7 +1807,7 @@ impl KeptSync {
     }
 
     /// Build the subscribe for every bell that wants one.
-    fn asks(&mut self, port: &dyn crate::port::FolderPeer) -> Vec<(Pair, crate::port::Subscribing)> {
+    fn asks(&mut self, port: &dyn crate::port::HostPeer) -> Vec<(Pair, crate::port::Subscribing)> {
         if !self.doorbell {
             return Vec::new();
         }

@@ -3,7 +3,7 @@
 //!
 //! [`crate::domain::feed::feed_mirror`] is the *decision* (what a gatherer may carry, and what
 //! it must refuse) and [`crate::domain::feed::feed_read`] is the *consumer*. Neither of them
-//! has a source: every `FeedSource` that reads a real published tree lived in a
+//! has a source: every `TreeSource` that reads a real published tree lived in a
 //! `#[cfg(test)]` module until this one. That is the gap between *"the gatherer
 //! is built"* and *"a person can gather"*, and it is one file wide.
 //!
@@ -50,7 +50,7 @@ use crate::domain::content_site::signed_fetch::{key_in_root, PinnedPublisher, Si
 use crate::domain::content_site::signed_root::TRANSPORT_PROFILE_REL;
 use crate::domain::feed::MirrorSubject;
 use crate::domain::feed::feed_mirror::{plan_mirror, GatherError, MirrorPlan};
-use crate::domain::feed::feed_read::{read_feed, FeedReadError, FeedSource, ReadEntry};
+use crate::domain::feed::feed_read::{read_feed, FeedReadError, TreeSource, ReadEntry};
 
 /// How many entries one gather carries.
 ///
@@ -90,8 +90,8 @@ impl BinSource for DirOrigin {
 /// One author's feed, read out of a published tree through the real consumer.
 ///
 /// ⚠ **The `Rc` and the owned `PathBuf` are the async trait doing its job** —
-/// [`FeedSource::get`] returns a boxed future, which cannot borrow `self`. The
-/// same constraint a `JsFuture`-backed implementation has; see `FeedSource`'s
+/// [`TreeSource::get`] returns a boxed future, which cannot borrow `self`. The
+/// same constraint a `JsFuture`-backed implementation has; see `TreeSource`'s
 /// own note on the synchronous trait that could never have been wired.
 pub struct PublishedTree {
     base: PathBuf,
@@ -176,7 +176,7 @@ impl PublishedTree {
     /// **Hop 2 on its own: a hash-addressed body out of the shared content
     /// store.**
     ///
-    /// A pointer body's blob is bound at no tree key, so [`FeedSource::get`]
+    /// A pointer body's blob is bound at no tree key, so [`TreeSource::get`]
     /// cannot reach it and the signed root does not name it — it is reached by
     /// hash, from inside the entry that declares it, and verified against that
     /// hash. `verify_and_decode` is the check; there is no weaker path here and
@@ -213,7 +213,7 @@ impl PublishedTree {
     }
 }
 
-impl FeedSource for PublishedTree {
+impl TreeSource for PublishedTree {
     /// ⚠ **`relative_key` arrives as the CONVENTION pins it** — `FEED` §4.2's
     /// absolute peer-relative `app/feed/index` — and the trie was built over
     /// keys relative to whatever prefix this publisher declared. Those are the

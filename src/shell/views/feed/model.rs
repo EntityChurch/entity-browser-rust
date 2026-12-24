@@ -28,9 +28,9 @@
 
 use crate::domain::feed::feed_follows::{self, FollowOutcome};
 use crate::domain::feed::feed_gatherers::{self, AddOutcome};
-use crate::domain::feed::feed_fetch::{FeedPoller, FeedState};
 use crate::domain::feed::feed_read::{Attribution, Unattributed};
-use crate::domain::feed::feed_route::{self, Resolution};
+use entity_browser_feed_host::current::{read_held, HeldView, PassOutcome};
+use entity_sdk::exchange::{SourceClass, Trigger};
 use crate::adapters::entity::peers::Peers;
 use crate::shell::windowing::window::WindowId;
 
@@ -40,7 +40,9 @@ use super::output::{
 
 pub struct FeedModel {
     window_id: WindowId,
-    poller: FeedPoller,
+    /// The authors this window has asked a pass for this session (B-324 4e). **Runtime**: the copy a
+    /// pass produces is in the tree; this only stops a render from asking twice for one look.
+    asked: std::collections::BTreeSet<String>,
     selected: Option<String>,
     notice: Option<Notice>,
     /// What the last compose act was. **Session-only** — see
@@ -78,10 +80,10 @@ pub struct FeedModel {
 }
 
 impl FeedModel {
-    pub fn new(window_id: WindowId, repaint: crate::domain::content_site::resolver::RepaintCell) -> Self {
+    pub fn new(window_id: WindowId) -> Self {
         Self {
             window_id,
-            poller: FeedPoller::new(repaint),
+            asked: Default::default(),
             selected: None,
             notice: None,
             compose_notice: None,
@@ -138,11 +140,24 @@ impl FeedModel {
         self.caveat_dismissed = true;
     }
 
-    /// Hand the poller the repaint handle the render path owns — see
-    /// [`crate::domain::feed::feed_fetch::FeedPoller::set_repaint`] for why an unfilled cell
-    /// is a feed that loads forever.
-    pub fn set_repaint(&self, repaint: crate::shell::windowing::window::RepaintFn) {
-        self.poller.set_repaint(repaint);
+    /// ⭐ **Ask for a pass over `author`'s feed** (B-324 4e): the verb is `feed_keep::window_pass`,
+    /// run through `act`. What it holds lands in the tree, where this window's watch sees it; the
+    /// window itself fetches nothing.
+    fn ask(&mut self, peers: &Peers, our_peer_id: &str, author: &str, trigger: Trigger, now: f64) {
+        if let Some(pass) = crate::domain::feed::feed_keep::window_pass(peers, our_peer_id, author, trigger, now) {
+            self.asked.insert(author.to_string());
+            crate::shell::windowing::act::act(pass, |report| tracing::debug!(?report, "feed: the window's pass"));
+        }
+    }
+
+    /// The selected author has been asked once this session (a look is a `Need`). Called after every
+    /// act and aim, so the render path never fetches.
+    pub fn ensure_asked(&mut self, peers: &Peers, our_peer_id: &str, now: f64) {
+        if let Some(author) = self.selected.clone() {
+            if !self.asked.contains(&author) {
+                self.ask(peers, our_peer_id, &author, Trigger::Need, now);
+            }
+        }
     }
 
     /// Open a pane. Session-only; see the field.
@@ -157,9 +172,9 @@ impl FeedModel {
     /// `back_to_list` likewise clears the article rather than holding a second
     /// bit that could disagree with it.
     ///
-    /// ⚠ **It does NOT forget the walk.** The poller is keyed by peer, so going
-    /// back and returning re-renders what was already fetched instead of
-    /// re-walking somebody's whole archive for the sake of a navigation. That is
+    /// ⚠ **It does NOT forget the held copy.** Going back and returning re-renders
+    /// what is held instead of re-walking somebody's whole archive for the sake of
+    /// a navigation. That is
     /// the opposite of [`Self::unfollow`]'s rule, and the difference is what the
     /// person asked for: *stop reading them* is a statement about wanting them,
     /// and *show me the list again* is not.
@@ -262,13 +277,16 @@ impl FeedModel {
 
     /// Stop following, and stop showing them if they were on screen.
     ///
-    /// **Also forgets the fetched feed.** Leaving it in the poller would keep a
-    /// stranger's posts in memory after the person said they did not want them,
-    /// and would serve them instantly if the same peer were re-followed — which
-    /// looks like a cache and is really a failure to forget.
+    /// **Also forgets the held copy** (`feed-host::current::forget_held`, through `act`). Keeping
+    /// it would keep a stranger's posts in the tree after the person said they did not want them,
+    /// and would serve them instantly on a re-follow — which looks like a cache and is really a
+    /// failure to forget.
     pub fn unfollow(&mut self, peers: &Peers, our_peer_id: &str, subject: &str) {
         feed_follows::unfollow(peers, our_peer_id, subject);
-        self.poller.forget(subject);
+        self.asked.remove(subject);
+        if let Some(dispatch) = crate::domain::feed::feed_keep::forget_held(peers, our_peer_id, subject) {
+            crate::shell::windowing::act::act(dispatch, |()| {});
+        }
         if self.selected.as_deref() == Some(subject) {
             self.selected = None;
         }
@@ -277,11 +295,10 @@ impl FeedModel {
 
     /// Read other authors through this peer from now on.
     ///
-    /// ⭐ **Adding a gatherer forgets every walk this session has cached**, and
-    /// that is the whole reason the method is not two lines. A route is planned
-    /// per render from the live gatherer list, so a *new* gatherer changes the
-    /// route for **every** author — but a held `FeedState` is an answer to the
-    /// old route, and the poller serves it without re-walking. Somebody who adds
+    /// ⭐ **Adding a gatherer asks again for every author**, and that is the whole
+    /// reason the method is not two lines. A new gatherer changes the legs for
+    /// **every** author, but what is held is an answer to the old ones, and would be
+    /// served without a new pass. Somebody who adds
     /// a gatherer precisely because an author would not load would otherwise
     /// press the button, see the identical *"could not read"* panel, and have no
     /// way to know their change took effect. It does not select anybody: naming
@@ -292,18 +309,17 @@ impl FeedModel {
         self.notice = Some(gatherer_notice(outcome));
         if matches!(outcome, AddOutcome::Added) {
             self.notice_saved = Some((gatherer_notice(outcome), self.saved(mark)));
-            self.poller.forget_all();
+            self.asked.clear();
         }
     }
 
     /// Stop reading other authors through this peer.
     ///
-    /// **Also forgets every walk**, for the mirror image of the reason above: a
-    /// panel still showing entries served *by* the gatherer somebody just
-    /// removed is the surface disagreeing with the list beside it.
+    /// **Also asks again**, for the mirror image of the reason above: the legs
+    /// changed, so the held answer is to a question that no longer applies.
     pub fn remove_gatherer(&mut self, peers: &Peers, our_peer_id: &str, gatherer: &str) {
         feed_gatherers::remove(peers, our_peer_id, gatherer);
-        self.poller.forget_all();
+        self.asked.clear();
         self.notice = None;
     }
 
@@ -314,14 +330,11 @@ impl FeedModel {
     /// network. See [`crate::domain::feed::feed_compose`] for why that is the act and not a
     /// reduced version of one.
     ///
-    /// ⚠ **The poller is NOT forgotten here, deliberately**, which is the
-    /// opposite of [`Self::add_gatherer`]'s rule and worth stating because the
-    /// two look alike. A gatherer changes the *route* for every author, so every
-    /// held walk is an answer to a question that no longer applies. A post
-    /// changes *our own tree*, which no held walk is an answer about — and
-    /// dropping them would make posting silently re-fetch every author somebody
-    /// was reading. Your own posts do not come from the poller at all; they are
-    /// read from the tree each render.
+    /// ⚠ **Nothing is asked again here, deliberately**, which is the opposite of
+    /// [`Self::add_gatherer`]'s rule and worth stating because the two look alike.
+    /// A gatherer changes the legs for every author; a post changes *our own
+    /// tree*, which no held copy is an answer about. Your own posts are read from
+    /// the tree each render.
     pub fn post(&mut self, peers: &Peers, our_peer_id: &str, typed: &str, now: u64) {
         let signer = crate::domain::feed::feed_compose::authoring_keypair(our_peer_id);
         self.post_signed_by(peers, our_peer_id, signer.as_ref(), typed, now);
@@ -426,10 +439,11 @@ impl FeedModel {
         }
     }
 
-    /// Drop what is held for the selected peer so the next render walks again.
-    pub fn refresh(&mut self) {
-        if let Some(sel) = &self.selected {
-            self.poller.forget(sel);
+    /// **The person asked**: a pass over the selected author now (`Trigger::Person`). What is held
+    /// stays on screen until the pass lands.
+    pub fn refresh(&mut self, peers: &Peers, our_peer_id: &str, now: f64) {
+        if let Some(sel) = self.selected.clone() {
+            self.ask(peers, our_peer_id, &sel, Trigger::Person, now);
         }
         self.notice = None;
     }
@@ -464,7 +478,8 @@ impl FeedModel {
         self.selected.clone()
     }
 
-    pub fn render_output(&self, peers: &Peers, our_peer_id: &str, now: f64) -> FeedOutput {
+    /// `_now` is kept for the surfaces that pass their clock; the held copy carries its own times.
+    pub fn render_output(&self, peers: &Peers, our_peer_id: &str, _now: f64) -> FeedOutput {
         let selected = self.effective_selection();
 
         // **The routed set, read once and shared.** Both the browse list and the
@@ -580,33 +595,13 @@ impl FeedModel {
                 // this chokepoint and kept serving a retired publisher. It is
                 // called once, above, and shared with the head — see
                 // `selected_origin`.
-                let connected =
-                    crate::adapters::connectivity::peer_liveness::liveness_of(peers, author).is_connected();
-                let origin = selected_origin.clone();
-                // **The mirror legs, from a list somebody typed.** This was
-                // an empty slice with a note saying §6 gives a reader no way to
-                // LEARN that a gatherer exists. That is still true and is why
-                // this is a maintained list rather than anything inferred —
-                // `feed_gatherers`' module doc carries the argument, and the
-                // short version is that a viewer which cannot be told its
-                // source invents one (AP54), and here the invention would be a
-                // stranger's reading of a third party in the place of that
-                // person's own posts.
-                let mirrors = feed_gatherers::legs(peers, our_peer_id);
-                let route = feed_route::plan(
-                    connected,
-                    origin.as_deref(),
-                    &mirrors,
-                    feed_route::Preference::Unstated,
-                );
-                // Bound to **our** peer — it is the handle we dispatch *from*;
-                // the author is the target and travels separately.
-                let dispatch = peers.dispatch_handle(our_peer_id);
-                let renew = || peers.renew_peer(our_peer_id, author);
-                match self.poller.poll(author, &route, dispatch.as_ref(), renew, now) {
-                    None | Some(FeedState::Loading) => FeedPanel::Loading,
-                    Some(FeedState::Done { resolution, .. }) => panel_for(&resolution),
-                }
+                // ⭐ **The held copy, read per render** (B-324 4e, AP41): a pass on any of this
+                // person's peers lands in the tree, and this is all the panel reads. Whether
+                // anybody could be asked is read fresh too, so *no route* shows at once rather
+                // than after a pass that had nobody to ask.
+                let held = read_held(&peers.folder_peer(our_peer_id), author);
+                let reachable = crate::domain::feed::feed_keep::has_route(peers, our_peer_id, author);
+                panel_for_held(&held, reachable, &feed_gatherers::legs(peers, our_peer_id))
             }
         };
 
@@ -707,56 +702,35 @@ impl FeedModel {
     }
 }
 
-/// Which panel a resolved route renders as — **one arm per fact, and the four
-/// facts are [`Resolution`]'s.**
-///
-/// The one that earns its keep is `Unreachable` staying apart from `NoPosts`:
-/// *we had no way to ask* and *we asked and they have nothing* are a statement
-/// about us and a statement about them, and rendering the first as the second
-/// tells somebody a publisher has written nothing on the strength of a check we
-/// never made.
-fn panel_for(resolution: &Resolution<crate::domain::feed::feed_read::ReadEntry>) -> FeedPanel {
-    match resolution {
-        Resolution::Served { leg, entries } => FeedPanel::Entries {
-            via: via_of(leg),
-            rows: entries.iter().map(entry_row).collect(),
-        },
-        // ⭐ **B-17: two sentences behind one resolution.** `no_feed_only` lives
-        // in `feed_route` beside the outcomes it reads, so this stays a lookup
-        // rather than a renderer re-deriving which claim it has earned.
-        Resolution::NoPosts { attempts } if feed_route::no_feed_only(attempts) => {
-            FeedPanel::NoFeed { detail: feed_route::attempt_details(attempts) }
-        }
-        Resolution::NoPosts { .. } => FeedPanel::NoPosts,
-        // **The detail is the legs' own words**, joined — a reader whose live
-        // leg was refused and whose origin 504'd is looking at two different
-        // problems, and one summary line that named only the last would send
-        // them at the wrong one.
-        Resolution::Failed { attempts } => FeedPanel::Failed {
-            detail: attempts
-                .iter()
-                .filter_map(|a| match &a.outcome {
-                    crate::domain::feed::feed_route::AttemptOutcome::Failed(d) => Some(format!("{}: {d}", a.leg)),
-                    _ => None,
-                })
-                .collect::<Vec<_>>()
-                .join(" · "),
-        },
-        Resolution::Unreachable => FeedPanel::NoRoute,
+/// ⭐ **Which panel the held copy renders as — one arm per fact** (B-17's, kept): entries and the
+/// leg they came by; else what the last pass found. *We had no way to ask* stays apart from *we
+/// asked and they have nothing*, and *they publish no feed* apart from *they have posted nothing*.
+fn panel_for_held(held: &HeldView, reachable: bool, gatherers: &[crate::domain::feed::feed_route::Gatherer]) -> FeedPanel {
+    if !held.entries.is_empty() {
+        let via = match &held.from {
+            Some(id) if id.class == SourceClass::Live => Via::Live,
+            Some(id) if id.class == SourceClass::Published => Via::Published,
+            _ => Via::Mirror {
+                gatherer: held
+                    .mirror
+                    .as_deref()
+                    .and_then(|origin| gatherers.iter().find(|g| g.origin == origin))
+                    .map(|g| g.peer_id.clone())
+                    .unwrap_or_default(),
+            },
+        };
+        return FeedPanel::Entries { via, rows: held.entries.iter().map(entry_row).collect() };
     }
-}
-
-/// The leg that served a feed, as the renderer needs it.
-///
-/// **Exhaustive over `Leg`**, so a fourth leg is a compile error here rather
-/// than a silent fall-through — the old version matched `"live"` and sent
-/// *everything else* to the published key, which would have rendered a mirror
-/// as the author's own tree the day one arrived.
-fn via_of(leg: &feed_route::Leg) -> Via {
-    match leg {
-        feed_route::Leg::Live => Via::Live,
-        feed_route::Leg::Published(_) => Via::Published,
-        feed_route::Leg::Mirror { gatherer, .. } => Via::Mirror { gatherer: gatherer.clone() },
+    if !reachable {
+        return FeedPanel::NoRoute;
+    }
+    let detail = || held.last.as_ref().map(|l| l.attempts.join(" · ")).unwrap_or_default();
+    match held.last.as_ref().map(|l| &l.outcome) {
+        None | Some(PassOutcome::NotLooked) => FeedPanel::Loading,
+        Some(PassOutcome::NoRoute) => FeedPanel::NoRoute,
+        Some(PassOutcome::NoFeed) => FeedPanel::NoFeed { detail: detail() },
+        Some(PassOutcome::Unavailable) => FeedPanel::Failed { detail: detail() },
+        Some(PassOutcome::NoPosts | PassOutcome::Current | PassOutcome::Updated) => FeedPanel::NoPosts,
     }
 }
 
@@ -843,25 +817,23 @@ mod tests {
         entity_crypto::PeerId::from_public_key(&kp.public_key_bytes()).to_string()
     }
 
-    /// A route that answered and carried nothing — *"we asked and they have no
-    /// posts"*, which is the fact `NoPosts` renders and which must stay apart
-    /// from the two that look like it.
-    fn no_posts() -> FeedState {
-        FeedState::Done {
-            resolution: Resolution::NoPosts {
-                attempts: vec![crate::domain::feed::feed_route::Attempt {
-                    leg: "published",
-                    outcome: crate::domain::feed::feed_route::AttemptOutcome::Empty,
-                }],
-            },
-            retry_at_ms: None,
-        }
+    /// What a pass over `them` left in the tree: nothing held, and `outcome` (B-324 4e). The panel
+    /// reads exactly this, whichever peer's pass wrote it.
+    fn seed_last(peers: &Peers, me: &str, them: &str, outcome: PassOutcome, attempts: &[&str]) {
+        use entity_browser_feed_host::current::{held_feed_path, HeldFeed, LastPass};
+        let rec = HeldFeed {
+            witness: None,
+            entries: Vec::new(),
+            mirror: None,
+            last: Some(LastPass { at: 0.0, outcome, attempts: attempts.iter().map(|a| a.to_string()).collect() }),
+        };
+        peers.seed_write(me, held_feed_path(me, them), rec.to_entity());
     }
 
     fn model() -> (FeedModel, Peers, String) {
         let peers = Peers::new_direct();
         let me = peers.system_peer_id().to_string();
-        (FeedModel::new(1, Default::default()), peers, me)
+        (FeedModel::new(1), peers, me)
     }
 
     /// Register where a publisher is hosted. **Every panel state below except
@@ -901,7 +873,7 @@ mod tests {
     #[test]
     fn a_post_appears_in_your_own_posts() {
         let (peers, kp, me) = authoring_profile(9);
-        let mut m = FeedModel::new(1, Default::default());
+        let mut m = FeedModel::new(1);
 
         assert!(
             m.render_output(&peers, &me, CLOCK).own_posts.is_empty(),
@@ -929,7 +901,7 @@ mod tests {
     #[test]
     fn removing_a_post_leaves_no_trace_of_it_in_the_tree() {
         let (peers, kp, me) = authoring_profile(10);
-        let mut m = FeedModel::new(1, Default::default());
+        let mut m = FeedModel::new(1);
         m.post_signed_by(&peers, &me, Some(&kp), "up for a moment", NOW_MS);
 
         let out = m.render_output(&peers, &me, CLOCK);
@@ -958,7 +930,7 @@ mod tests {
     #[test]
     fn a_removal_never_tells_anybody_the_post_was_deleted() {
         let (peers, kp, me) = authoring_profile(11);
-        let mut m = FeedModel::new(1, Default::default());
+        let mut m = FeedModel::new(1);
         m.post_signed_by(&peers, &me, Some(&kp), "x", NOW_MS);
         let hash_hex = m.render_output(&peers, &me, CLOCK).own_posts[0].hash_hex.clone();
 
@@ -978,7 +950,7 @@ mod tests {
     #[test]
     fn every_compose_refusal_says_which_one_it_is() {
         let (peers, kp, me) = authoring_profile(12);
-        let mut m = FeedModel::new(1, Default::default());
+        let mut m = FeedModel::new(1);
 
         m.post_signed_by(&peers, &me, Some(&kp), "   ", NOW_MS);
         assert_eq!(m.compose_notice, Some(ComposeNotice::Empty), "whitespace is empty");
@@ -1025,7 +997,7 @@ mod tests {
     #[test]
     fn your_own_posts_are_newest_first_and_the_order_is_total() {
         let (peers, kp, me) = authoring_profile(13);
-        let mut m = FeedModel::new(1, Default::default());
+        let mut m = FeedModel::new(1);
         m.post_signed_by(&peers, &me, Some(&kp), "older", NOW_MS);
         m.post_signed_by(&peers, &me, Some(&kp), "newer", NOW_MS + 1000);
         // Two in the same millisecond — the tie-break case.
@@ -1126,22 +1098,19 @@ mod tests {
             "a walk was started and has not answered — NOT an empty feed"
         );
 
-        // The walk completes with nothing in it: a real, different answer.
-        m.poller.seed(&them, no_posts());
+        // The pass completes with nothing in it: a real, different answer.
+        seed_last(&peers, &me, &them, PassOutcome::NoPosts, &[]);
         assert_eq!(m.render_output(&peers, &me, CLOCK).panel, FeedPanel::NoPosts);
 
-        m.poller.seed(
-            &them,
-            FeedState::Done {
-                resolution: Resolution::Failed {
-                    attempts: vec![crate::domain::feed::feed_route::Attempt {
-                        leg: "published",
-                        outcome: crate::domain::feed::feed_route::AttemptOutcome::Failed("no route".into()),
-                    }],
-                },
-                retry_at_ms: Some(f64::MAX),
-            },
+        // B-17's weaker claim: the author's legs answered that they publish no feed here.
+        seed_last(&peers, &me, &them, PassOutcome::NoFeed, &["published: no feed index"]);
+        assert_eq!(
+            m.render_output(&peers, &me, CLOCK).panel,
+            FeedPanel::NoFeed { detail: "published: no feed index".into() },
+            "no feed is not no posts"
         );
+
+        seed_last(&peers, &me, &them, PassOutcome::Unavailable, &["published: no route"]);
         assert_eq!(
             m.render_output(&peers, &me, CLOCK).panel,
             FeedPanel::Failed { detail: "published: no route".into() },
@@ -1248,21 +1217,25 @@ mod tests {
         );
     }
 
-    /// Unfollowing takes them off the list, off the screen, and out of memory.
+    /// Unfollowing takes them off the list, off the screen, and out of the tree.
     ///
-    /// The last one is the part a tidy version misses: a fetched feed left in
-    /// the poller would be served instantly on a re-follow, which looks like a
-    /// cache and is a failure to forget somebody the person said to forget.
+    /// The last one is the part a tidy version misses: a held copy left behind
+    /// would be served instantly on a re-follow, which looks like a cache and is
+    /// a failure to forget somebody the person said to forget.
     #[test]
-    fn unfollowing_removes_them_from_the_list_the_panel_and_the_poller() {
+    fn unfollowing_removes_them_from_the_list_the_panel_and_the_held_copy() {
         let (mut m, peers, me) = model();
         let them = peer_id(43);
         route(&peers, &me, &them);
         m.follow(&peers, &me, &them, NOW_MS);
-        m.poller.seed(&them, no_posts());
+        seed_last(&peers, &me, &them, PassOutcome::NoPosts, &[]);
         assert_eq!(m.render_output(&peers, &me, CLOCK).panel, FeedPanel::NoPosts);
 
-        m.unfollow(&peers, &me, &them);
+        crate::adapters::entity::writer_handle::deferred::spawn_after(|| m.unfollow(&peers, &me, &them));
+        assert!(
+            peers.get_entity(&me, &entity_browser_feed_host::current::held_feed_path(&me, &them)).is_none(),
+            "the held record left the tree"
+        );
         let out = m.render_output(&peers, &me, CLOCK);
         assert_eq!(out.follows.len(), 0, "off the list");
         assert_eq!(out.selected_peer(), None, "off the screen");
@@ -1274,7 +1247,7 @@ mod tests {
         assert_eq!(
             m.render_output(&peers, &me, CLOCK).panel,
             FeedPanel::Loading,
-            "their old posts were forgotten, so this is a fresh walk"
+            "their old posts were forgotten, so this is a fresh look"
         );
     }
 
@@ -1342,11 +1315,8 @@ mod tests {
         use crate::domain::feed::FeedEntry;
         use crate::domain::feed::feed_read::{Obtained, ReadEntry};
 
-        let (mut m, peers, me) = model();
         let author = peer_id(63);
         let gatherer = peer_id(64);
-        m.select(&author);
-        route(&peers, &me, &author);
 
         let body = EmbedNode::new(
             "text/plain",
@@ -1355,29 +1325,24 @@ mod tests {
         let entry = FeedEntry::new(&author, NOW_MS, body);
         let entity = entry.to_entity().unwrap();
         let hash = entity.content_hash;
-        m.poller.seed(
-            &author,
-            FeedState::Done {
-                resolution: Resolution::Served {
-                    leg: feed_route::Leg::Mirror {
-                        gatherer: gatherer.clone(),
-                        origin: "http://g.example".into(),
-                    },
-                    entries: vec![ReadEntry {
-                        hash,
-                        entry,
-                        attribution: Attribution::Signed,
-                        obtained: Obtained { entity, signature: None },
-                        body_blob: crate::domain::feed::feed_body::BodyBlob::Inline,
-                    }],
-                },
-                retry_at_ms: None,
-            },
-        );
-
-        let out = m.render_output(&peers, &me, CLOCK);
-        let FeedPanel::Entries { via, rows } = &out.panel else {
-            panic!("expected entries, got {:?}", out.panel)
+        let read = ReadEntry {
+            hash,
+            entry,
+            attribution: Attribution::Signed,
+            obtained: Obtained { entity, signature: None },
+            body_blob: crate::domain::feed::feed_body::BodyBlob::Inline,
+        };
+        let gatherers = [crate::domain::feed::feed_route::Gatherer { peer_id: gatherer.clone(), origin: "http://g.example".into() }];
+        let held = |from: Option<entity_sdk::exchange::SourceId>| HeldView {
+            entries: vec![read.clone()],
+            from,
+            mirror: Some("http://g.example".into()),
+            last: None,
+            held: true,
+        };
+        let panel = super::panel_for_held(&held(None), true, &gatherers);
+        let FeedPanel::Entries { via, rows } = &panel else {
+            panic!("expected entries, got {panel:?}")
         };
         assert_eq!(via.key(), "feed.via.mirror");
         assert_eq!(
@@ -1400,44 +1365,34 @@ mod tests {
 
         // …and the author's own legs carry no source peer, which is what makes
         // the mirror arm's asymmetry a statement rather than an accident.
-        assert_eq!(super::via_of(&feed_route::Leg::Live).source_peer(), None);
-        assert_eq!(
-            super::via_of(&feed_route::Leg::Published("o".into())).source_peer(),
-            None
-        );
+        use entity_sdk::exchange::{Endpoint, SourceId};
+        for from in [SourceId::live(Endpoint::peer(&author)), SourceId::published(Endpoint::url("o".to_string()))] {
+            let FeedPanel::Entries { via, .. } = super::panel_for_held(&held(Some(from)), true, &gatherers) else { panic!() };
+            assert_eq!(via.source_peer(), None);
+        }
     }
 
-    /// ⛔ **Changing the gatherer list forgets every held walk.**
+    /// ⛔ **Changing the gatherer list asks again** (B-324 4e).
     ///
-    /// A route is planned per render from the live list, so adding a gatherer
-    /// changes the route for **every** author at once — but a held `FeedState`
-    /// is an answer to the *old* route and `poll` serves it without re-walking.
-    /// Somebody who adds a gatherer precisely because an author would not load
-    /// would otherwise press the button, see the identical panel, and conclude
-    /// their change did nothing.
+    /// A new gatherer changes the legs for **every** author at once, but what is
+    /// held is an answer to the *old* legs. Somebody who adds a gatherer precisely
+    /// because an author would not load would otherwise press the button and see
+    /// no new pass at all. The held answer stays on screen until the new pass lands.
     #[test]
-    fn changing_the_gatherer_list_forgets_every_held_walk() {
+    fn changing_the_gatherer_list_asks_again() {
         let (mut m, peers, me) = model();
         let them = peer_id(65);
         let gatherer = peer_id(66);
         route(&peers, &me, &them);
         m.select(&them);
-        m.poller.seed(&them, no_posts());
-        assert_eq!(m.render_output(&peers, &me, CLOCK).panel, FeedPanel::NoPosts);
+        m.asked.insert(them.clone());
 
         m.add_gatherer(&peers, &me, &gatherer, NOW_MS);
-        assert_eq!(
-            m.render_output(&peers, &me, CLOCK).panel,
-            FeedPanel::Loading,
-            "the old answer survived a route change — the new leg will never be tried"
-        );
+        assert!(!m.asked.contains(&them), "the route changed and the next act asks again");
 
-        // …and removing one, for the mirror image: a panel still showing entries
-        // served BY the gatherer somebody just removed is the surface
-        // disagreeing with the list beside it.
-        m.poller.seed(&them, no_posts());
+        m.asked.insert(them.clone());
         m.remove_gatherer(&peers, &me, &gatherer);
-        assert_eq!(m.render_output(&peers, &me, CLOCK).panel, FeedPanel::Loading);
+        assert!(!m.asked.contains(&them), "and removing one asks again too");
     }
 
     /// A gatherer with no route **stays on screen and says so**. Dropping the
@@ -1727,7 +1682,7 @@ mod tests {
         assert_eq!(out.tab, FeedTab::Read, "a Read press must land on the reading pane");
         assert_eq!(out.selected_peer(), Some(them.as_str()));
 
-        m.poller.seed(&them, no_posts());
+        seed_last(&peers, &me, &them, PassOutcome::NoPosts, &[]);
         assert_eq!(m.render_output(&peers, &me, CLOCK).panel, FeedPanel::NoPosts);
 
         m.back();
@@ -1740,8 +1695,8 @@ mod tests {
         assert_eq!(
             m.render_output(&peers, &me, CLOCK).panel,
             FeedPanel::NoPosts,
-            "going back and returning re-walked the whole archive — navigation is \
-             not a statement about wanting them, which is what `unfollow` is for"
+            "going back and returning lost what is held — navigation is not a \
+             statement about wanting them, which is what `unfollow` is for"
         );
     }
 

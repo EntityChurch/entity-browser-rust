@@ -1,13 +1,13 @@
 //! **The folder loop's port over the app's `Peers` façade** — the page's side of
-//! [`entity_browser_files_host::port::FolderPeer`] (`DESIGN-2026-11-27-j` §6.1).
+//! [`entity_browser_host_port::port::HostPeer`] (`DESIGN-2026-11-27-j` §6.1).
 //!
 //! Each call is the `Peers` method the scheduler called before the port, so both
 //! arms answer exactly as they did: the Worker arm's `None` from
 //! `subscribe_remote_changes` is still *no doorbell here*, and its reads are
 //! still the mirror's. B does not use this; it holds a
-//! [`DirectPeer`](entity_browser_files_host::port::DirectPeer).
+//! [`DirectPeer`](entity_browser_host_port::port::DirectPeer).
 
-use entity_browser_files_host::port::{FolderPeer, Renewing, Ring, Subscribing, Watch};
+use entity_browser_host_port::port::{HostPeer, Renewing, Ring, Subscribing, Watch};
 use entity_sdk::body_copy::HeldRead;
 
 use crate::adapters::entity::dispatch_handle::DispatchHandle;
@@ -33,7 +33,7 @@ impl Watch for WindowWatch {
     }
 }
 
-impl FolderPeer for PeersPort<'_> {
+impl HostPeer for PeersPort<'_> {
     fn peer_id(&self) -> String {
         self.peer_id.to_string()
     }
@@ -81,5 +81,24 @@ impl FolderPeer for PeersPort<'_> {
     /// this peer keeps was asked for — by the keep (`B-320`, D4).
     fn arm_dial(&self, remote: &str) {
         crate::adapters::connectivity::reach_window::arm(remote);
+    }
+
+    /// The browser's `fetch`. Natively the page has none (a test hands its own source to what it drives).
+    fn bytes(&self) -> Option<std::rc::Rc<dyn entity_browser_host_port::fetch::BinSource>> {
+        #[cfg(target_arch = "wasm32")]
+        return Some(std::rc::Rc::new(crate::adapters::browser::fetch_bin::FetchBinSource));
+        #[cfg(not(target_arch = "wasm32"))]
+        None
+    }
+
+    /// The map the page loaded at boot and revalidated against its deployment document
+    /// (`peer_supersession::load`, `revalidate`): a synchronous read of the prefix on the Worker arm
+    /// could be empty, so the page does not re-read it here.
+    fn resolve_peer(&self, peer: &str) -> String {
+        crate::adapters::storage::peer_supersession::resolve(peer)
+    }
+
+    fn hash_at(&self, path: &str) -> Option<entity_hash::Hash> {
+        self.peers.entity_hash(self.peer_id, path)
     }
 }

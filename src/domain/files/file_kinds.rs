@@ -553,7 +553,7 @@ mod tests {
             ("src/domain/share/tests/mod.rs", "the share codec's own fixtures (what `codec.rs` writes)"),
             ("src/domain/apps/assets.rs", "an app bundle's asset index — publisher input, not the person's file"),
             ("src/domain/apps/datasets.rs", "§2.3's dataset index — the same publisher input one vocabulary over (R8: the publisher's bytes are refetchable; the person's are not)"),
-            ("src/base/embed.rs", "an embed payload inside a site asset or feed entry"),
+            ("records/src/embed.rs", "an embed payload inside a site asset or feed entry"),
             ("src/probes/gpin4_joint_fixture.rs", "a cross-impl test fixture"),
             ("src/probes/share_crossimpl_fixture.rs", "a cross-impl test fixture (app/share bodies for the other seat)"),
         ];
@@ -563,12 +563,13 @@ mod tests {
         // quiet about it when it moved there. Twice now: the offer encoder and
         // the share codec moved to `files-host/` (slice 5), and `convention/`
         // is scanned so a path builder that grows an encoder is seen too.
-        let mut stack = vec![
-            std::path::PathBuf::from("src"),
-            std::path::PathBuf::from("files-handler/src"),
-            std::path::PathBuf::from("files-host/src"),
-            std::path::PathBuf::from("convention/src"),
-        ];
+        // ⛔ Every member, read from `Cargo.toml` (AP77): a hand list missed `records/` the day
+        // `embed` moved there (12-08 (i)).
+        let manifest = std::fs::read_to_string("Cargo.toml").expect("Cargo.toml");
+        let members = manifest.lines().find(|l| l.trim_start().starts_with("members")).expect("a `members` line");
+        let mut stack: Vec<std::path::PathBuf> = std::iter::once(std::path::PathBuf::from("src"))
+            .chain(members.split('"').skip(1).step_by(2).filter(|m| *m != "worker").map(|m| std::path::Path::new(m).join("src")))
+            .collect();
         while let Some(dir) = stack.pop() {
             for entry in std::fs::read_dir(&dir).expect("read src") {
                 let path = entry.unwrap().path();
