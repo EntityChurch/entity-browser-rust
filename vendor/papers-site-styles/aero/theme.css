@@ -1,0 +1,79 @@
+/* aero — the gloss of 2001–2012: Aqua gel buttons, Web 2.0 reflections, Frutiger Aero's
+ * sky and water. Glossy pills with a highlight on the top half, white panels with a
+ * soft shadow, a bright sky behind. The sheet of the `aero` theme record. */
+
+@layer base, theme, intensity, signature;
+@import "../base.css" layer(base);
+@import "../intensity.css" layer(intensity);
+
+@layer theme {
+
+:root {
+  /* the gel: a hard stop at the middle, lighter below, under a white top-half highlight */
+  --gel: linear-gradient(180deg, #ffffff8c 0%, #ffffff33 49%, transparent 50%),
+         linear-gradient(180deg, var(--gel-top) 0%, var(--accent) 50%, var(--gel-base) 51%, var(--aqua) 100%);
+  --panel: linear-gradient(180deg, #ffffff 0%, #ffffff 55%, #eef7fd 100%);
+  --lift: 0 1px 0 #ffffff inset, 0 8px 22px #0b5fb026, 0 1px 3px #0b5fb033;
+}
+
+/* the sky: a bright gradient, banks of cumulus (each a cluster of soft ellipses, flat
+ * underneath) and a few bubbles, fixed behind the page */
+body::before { content: ""; background:
+  radial-gradient(ellipse 14% 9% at 10% 14%, #ffffffe6, transparent 70%),
+  radial-gradient(ellipse 18% 11% at 19% 10%, #ffffffee, transparent 70%),
+  radial-gradient(ellipse 15% 8% at 28% 15%, #ffffffd9, transparent 70%),
+  radial-gradient(ellipse 34% 7% at 19% 18%, #ffffffcc, transparent 70%),
+  radial-gradient(ellipse 12% 8% at 74% 24%, #ffffffd9, transparent 70%),
+  radial-gradient(ellipse 15% 10% at 83% 20%, #ffffffe6, transparent 70%),
+  radial-gradient(ellipse 28% 6% at 81% 27%, #ffffffbf, transparent 70%),
+  radial-gradient(ellipse 10% 6% at 52% 7%, #ffffffa6, transparent 70%),
+  radial-gradient(ellipse 20% 5% at 55% 10%, #ffffff99, transparent 70%),
+  radial-gradient(ellipse 16% 9% at 6% 58%, #ffffffa6, transparent 70%),
+  radial-gradient(ellipse 22% 7% at 92% 66%, #ffffff99, transparent 70%),
+  linear-gradient(180deg, var(--sky) 0%, var(--background) 45%, #f4fbff 100%); }
+body::after { content: ""; background:
+  radial-gradient(circle at 30% 30%, #ffffffe6 0 2px, #ffffff59 3px, #9fd6f533 9px, transparent 10px) 0 0 / 220px 260px,
+  radial-gradient(circle at 30% 30%, #ffffffcc 0 3px, #ffffff40 5px, #9fd6f526 15px, transparent 16px) 110px 90px / 300px 340px;
+  opacity: 0.8; }
+
+h1, h2 { font-weight: 600; letter-spacing: -0.02em; color: var(--text-strong); }
+/* the reflection under a title */
+.hero h1 { text-shadow: 0 1px 0 #ffffff, 0 12px 18px #0b5fb01f; }
+/* a gradient-clipped run takes no shadow: a shadow paints over transparent glyphs */
+h1 em, h2 em { font-style: normal; background: linear-gradient(180deg, var(--aqua), var(--gel-base)); -webkit-background-clip: text; background-clip: text; color: transparent; text-shadow: none; }
+
+.kicker p { color: var(--accent); font-family: var(--font-body); letter-spacing: 0.08em; }
+.badge p { border-radius: 999px; background: var(--panel); border: 1px solid var(--border); box-shadow: var(--lift); color: var(--text-strong); }
+.badge p::before { content: ""; width: 0.7em; height: 0.7em; border-radius: 50%; background: radial-gradient(circle at 35% 30%, #fff 0 15%, var(--leaf) 45%, #2d7d1a 100%); }
+
+/* gel pills */
+.actions a { border-radius: 999px; background: var(--panel); color: var(--text-strong); border: 1px solid var(--border); box-shadow: var(--lift); transition: box-shadow 0.2s, filter 0.2s; }
+.actions li:first-child a { background: var(--gel); color: var(--on-accent); border-color: var(--gel-base); text-shadow: 0 -1px 0 #0b5fb080; }
+.actions a:hover { box-shadow: 0 1px 0 #fff inset, 0 0 0 4px #2fa8e633, 0 10px 24px #0b5fb040; filter: brightness(1.05); }
+
+/* panels: white, rounded, a shine on the top edge */
+.pillars ul { gap: 1rem; }
+.pillars li, .features li, .steps li, .links li { background: var(--panel); border: 1px solid #ffffff; box-shadow: var(--lift); border-radius: var(--radius); }
+.features li::before, .steps li::after { content: ""; position: absolute; left: 6px; right: 6px; top: 3px; height: 40%; border-radius: calc(var(--radius) - 3px) calc(var(--radius) - 3px) 40% 40% / calc(var(--radius) - 3px) calc(var(--radius) - 3px) 14px 14px;
+  background: linear-gradient(180deg, #ffffffb3, #ffffff00); pointer-events: none; }
+.steps li { position: relative; }
+.pillars li strong, .features li strong:first-of-type { color: var(--text-strong); }
+.steps li::before { width: 2.4rem; height: 2.4rem; display: grid; place-items: center; border-radius: 50%; background: var(--gel); color: #fff; font-size: 0.9rem; text-shadow: 0 -1px 0 #0b5fb080; box-shadow: var(--lift); }
+.links li a { color: var(--link); }
+
+.callout { background: linear-gradient(180deg, #fffbe6, #fff3c4); border: 1px solid #f2d27a; box-shadow: var(--lift); color: #4a3a07; }
+.callout strong { color: #3a2c00; }
+/* the cta's blue is the record's per-block values (§3.4); the gloss is laid on top */
+.cta { background: linear-gradient(180deg, #ffffff40 0%, #ffffff14 49%, transparent 50%), linear-gradient(180deg, #2c8fe0, var(--surface) 60%, #0a4f94); box-shadow: var(--lift); }
+.cta .actions a { background: linear-gradient(180deg, #ffffff 0%, #ffffff 49%, #e6f3fc 50%, #ffffff 100%); color: var(--on-accent); border-color: #ffffff; text-shadow: none; }
+
+} /* @layer theme */
+
+/* signature — the gel pill and the rounded white panel. Calm Aero keeps both, glossless
+ * where it can go, and drops the sky and the bubbles. */
+@layer signature {
+html[data-intensity="minimal"] .actions a { border-radius: 999px; }
+html[data-intensity="minimal"] .actions li:first-child a { background: var(--gel); color: var(--on-accent); border: 1px solid var(--gel-base); }
+html[data-intensity="minimal"] :is(.features li, .steps li, .links li, .pillars li) { border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); padding: 1.4rem; }
+html[data-intensity="minimal"] :is(.features ul, .steps ol, .links ul, .pillars ul) { gap: 1rem; }
+} /* @layer signature */

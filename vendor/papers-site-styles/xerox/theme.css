@@ -1,0 +1,79 @@
+/* xerox — industrial music's own look, as sourced (docs/SITE-THEME-GAP-SURVEY.md §1 A):
+ * Industrial Records presented itself as a company and its records as "reports"; the
+ * sleeves were "dull functional designs" that looked "more like paint thinner than albums"
+ * [G3]; the flyers were photocopied, black and white with red used sparingly [G1][G6].
+ * So: deadpan. Copier paper, plain condensed capitals (the DIN-like "Industrial" system
+ * stack [G14]), one red, every section numbered like a document, and the copier's own
+ * marks in the margins: a coarse halftone, the dark lid edge, a streak where the drum is
+ * worn. The roughness is the machine's, not a ruined wall's. Nothing under the text.
+ * The sheet of the `xerox` record. */
+
+@layer base, theme, intensity, signature;
+@import "../base.css" layer(base);
+@import "../intensity.css" layer(intensity);
+
+@layer theme {
+
+:root {
+  --col: calc(50% - min(var(--page-width), 100vw - 2.5rem) / 2);
+  --edge: calc(var(--col) - 2rem);
+}
+main { counter-reset: report item; }
+
+h1, h2, h3 { font-weight: 700; text-transform: uppercase; letter-spacing: 0.03em; line-height: 1.02; }
+h1 em, h2 em { font-style: normal; color: var(--accent); }
+/* the hero's title is a document title: a heavy rule over it, a thin one under */
+.hero h1 { border-top: 6px solid var(--toner); border-bottom: 1px solid var(--toner); padding: 0.25em 0 0.2em; max-width: 18ch; }
+
+/* each section is a report, numbered in the order it appears */
+.kicker p { font: 400 0.82rem/1 var(--font-mono); letter-spacing: 0.08em; text-transform: uppercase; color: var(--text-strong); border-bottom: 1px solid var(--toner); padding-bottom: 0.35rem; }
+.kicker p::before { counter-increment: report; content: "REPORT " counter(report, decimal-leading-zero) " \2014  "; color: var(--accent); }
+.badge p { font: 400 0.8rem/1 var(--font-mono); text-transform: uppercase; letter-spacing: 0.06em; background: var(--surface); border: 1px solid var(--toner); color: var(--text-strong); border-radius: 0; }
+.badge p::before { content: ""; width: 0.7em; height: 0.7em; background: var(--accent); }
+
+/* the copier's marks, in the margins only: a coarse halftone that thins toward the column
+ * (a 45° screen of 6px dots, 11px apart, nothing finer), the lid's dark edge at the window's sides,
+ * and two drum streaks running the height */
+body::before { content: ""; background:
+  linear-gradient(90deg, rgba(0 0 0 / 0.55), rgba(0 0 0 / 0.15) 14px, transparent 40px, transparent calc(100% - 40px), rgba(0 0 0 / 0.15) calc(100% - 14px), rgba(0 0 0 / 0.55)),
+  linear-gradient(90deg, transparent 0 63px, rgba(0 0 0 / 0.18) 63px 65px, transparent 65px) 0 0 / 100% 100% no-repeat,
+  linear-gradient(90deg, transparent calc(100% - 92px), rgba(0 0 0 / 0.12) calc(100% - 92px) calc(100% - 89px), transparent calc(100% - 89px)),
+  radial-gradient(circle, var(--toner) 0 3px, transparent 3.8px) 0 0 / 16px 16px,
+  radial-gradient(circle, var(--toner) 0 3px, transparent 3.8px) 8px 8px / 16px 16px,
+  var(--grey);
+  mask-image: linear-gradient(90deg, #000 0, rgba(0 0 0 / 0.9) calc(var(--edge) * 0.4), rgba(0 0 0 / 0.25) calc(var(--edge) - 1px), transparent var(--edge),
+    transparent calc(100% - var(--edge)), rgba(0 0 0 / 0.25) calc(100% - var(--edge) + 1px), rgba(0 0 0 / 0.9) calc(100% - var(--edge) * 0.4), #000 100%); }
+/* the paper's edge: a hard line where the copy stops */
+body::after { content: ""; background:
+  linear-gradient(90deg, transparent calc(var(--edge) - 1px), var(--toner) calc(var(--edge) - 1px) var(--edge), transparent var(--edge),
+    transparent calc(100% - var(--edge)), var(--toner) calc(100% - var(--edge)) calc(100% - var(--edge) + 1px), transparent calc(100% - var(--edge) + 1px)); }
+
+.actions a { border-radius: 0; border: 1px solid var(--toner); background: var(--surface); color: var(--text-strong); text-transform: uppercase; letter-spacing: 0.08em; font-family: var(--font-heading); font-weight: 700; }
+.actions li:first-child a { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
+.actions a:hover { background: var(--toner); color: var(--background); }
+
+/* cards are forms: a ruled box, a file number in the corner */
+.pillars ul, .features ul, .steps ol, .links ul { gap: 0; border-top: 1px solid var(--toner); border-left: 1px solid var(--toner); }
+.pillars li, .features li, .steps li, .links li { position: relative; border-radius: 0; background: var(--surface); border-right: 1px solid var(--toner); border-bottom: 1px solid var(--toner); }
+:is(.pillars, .features, .links) li { counter-increment: item; }
+:is(.pillars, .features, .links) li::after { content: counter(item, decimal-leading-zero); position: absolute; top: 0.5rem; right: 0.6rem; font: 400 0.72rem/1 var(--font-mono); color: var(--text-muted); }
+.pillars li strong, .features li strong:first-of-type { font-family: var(--font-heading); text-transform: uppercase; letter-spacing: 0.04em; color: var(--text-strong); }
+.steps li::before { font: 700 1.6rem/1 var(--font-heading); color: var(--accent); }
+.links li a { color: var(--text-strong); text-decoration: underline; text-transform: uppercase; font-family: var(--font-heading); letter-spacing: 0.04em; }
+
+/* the callout is a black bar of toner with the copy reversed out of it; its colours are
+ * the record's per-block values (§3.4). The call to action is the form's last box. */
+.callout { border-left: 8px solid var(--border); font-family: var(--font-mono); }
+.cta { border: 1px solid var(--toner); border-top: 6px solid var(--toner); }
+:not(pre) > code { background: transparent; border: 1px solid var(--grey); border-radius: 0; }
+blockquote { border-left: 4px solid var(--accent); color: var(--text); }
+
+} /* @layer theme */
+
+/* signature — uppercase condensed headings, the report numbers, one red. Calm xerox
+ * loses the copier marks and keeps the numbering. */
+@layer signature {
+html[data-intensity="minimal"] .kicker p::before { color: var(--accent); }
+html[data-intensity="minimal"] .kicker p { color: var(--text-strong); }
+html[data-intensity="minimal"] .hero h1 { border-top: 6px solid var(--toner); }
+} /* @layer signature */

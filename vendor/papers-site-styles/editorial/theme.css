@@ -1,0 +1,55 @@
+/* editorial — warm paper, big serif display type, hairline rules, one red. The
+ * magazine-cover take; almost no motion. The sheet of the `editorial` theme record. */
+
+@layer base, theme, intensity, signature;
+@import "../base.css" layer(base);
+@import "../intensity.css" layer(intensity);
+
+@layer theme {
+
+h1, h2 { font-weight: 400; letter-spacing: -0.035em; line-height: 1.02; }
+h1 em, h2 em { color: var(--accent); }
+h2 { border-top: 2px solid var(--text-strong); padding-top: 0.6rem; }
+
+/* a margin rule, as on a printed page: one hairline in the left margin, clear of the text.
+ * (It was down the page's centre, through the text; the operator found it distracting.) */
+html[data-intensity="maximal"] body::before { content: ""; --at: max(0.6rem, 50% - min(var(--page-width), 100vw - 2.5rem) / 2 - 1.5rem);
+  background: linear-gradient(90deg, transparent var(--at), var(--border) 0 calc(var(--at) + 1px), transparent 0); opacity: 0.6; }
+
+.kicker p { color: var(--accent); font-family: var(--font-body); font-weight: 700; letter-spacing: 0.18em; }
+.hero h1 { max-width: 14ch; }
+.badge p { border-top: 1px solid var(--text-strong); border-bottom: 1px solid var(--text-strong); border-radius: 0; text-transform: uppercase; letter-spacing: 0.16em; font-size: 0.72rem; }
+
+.actions a { border-radius: 0; background: transparent; color: var(--text-strong); border: 1px solid var(--text-strong); transition: background 0.2s, color 0.2s; }
+.actions li:first-child a { background: var(--text-strong); color: var(--background); }
+.actions a:hover { background: var(--accent); color: var(--on-accent); border-color: var(--accent); }
+
+.pillars ul { border-top: 1px solid var(--text-strong); border-bottom: 1px solid var(--text-strong); }
+.pillars li + li { border-left: 1px solid var(--border); }
+.pillars li strong { font-family: var(--font-heading); font-weight: 400; font-size: 1.5rem; }
+
+.features ul { gap: 0; border-top: 1px solid var(--text-strong); }
+.features li { border-radius: 0; border-bottom: 1px solid var(--border); border-right: 1px solid var(--border); padding: 2rem 1.6rem; transition: background 0.2s; }
+.features li:hover { background: var(--surface); }
+.features li strong:first-of-type { font-family: var(--font-heading); font-weight: 400; font-size: 1.6rem; letter-spacing: -0.02em; }
+.steps li { border-top: 1px solid var(--text-strong); padding-left: 0; padding-right: 1rem; }
+.steps li::before { font-family: var(--font-heading); font-size: 3rem; font-weight: 400; color: var(--accent); letter-spacing: 0; }
+
+.callout { border-left: 3px solid var(--accent); font-family: var(--font-heading); font-size: 1.12rem; font-style: italic; }
+/* the cta is inverted by the record's per-block values (§3.4); the border value is the rule colour */
+.cta h2 { border-top-color: var(--border); display: inline-block; }
+.cta .actions a { color: var(--text-strong); border-color: var(--border); }
+.cta .actions li:first-child a { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
+.links li { border-top: 1px solid var(--border); padding-left: 0; }
+.links li a { color: var(--text-strong); font-family: var(--font-heading); font-weight: 400; font-size: 1.3rem; }
+.links li a:hover { color: var(--accent); }
+
+} /* @layer theme */
+
+/* signature — what makes this style itself; no intensity takes it away (intensity.css) */
+@layer signature {
+/* serif display, a rule over every heading, hairlines, one red: carried by the values
+ * and the theme layer, untouched by intensity, except the rule over a list. */
+html[data-intensity="minimal"] .features ul { border-top: 1px solid var(--text-strong); }
+html[data-intensity="minimal"] .callout { border-left-width: 3px; }
+} /* @layer signature */

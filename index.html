@@ -2509,8 +2509,29 @@
             font-weight: 600;
         }
         /* The switch over the bell's mode — the same setting Settings → Notifications shows. */
-        #notice-bell-modes { display: inline-flex; }
-        #notice-bell-modes button {
+        #notice-bell-modes, #notice-popups { display: inline-flex; align-items: center; }
+        /* Pop-ups on/off and Clear all (`notice_bell::wire`): the drop-down's second line. */
+        #notice-centre-tools {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 8px;
+            margin: 0 0 8px;
+        }
+        #notice-popups > span { margin-right: 6px; color: var(--text-dim, #aaa); font-size: 11px; }
+        #notice-centre-clear {
+            padding: 1px 8px;
+            cursor: pointer;
+            background: transparent;
+            color: var(--text-dim, #aaa);
+            border: 1px solid var(--border-bold, #555);
+            border-radius: 4px;
+            font: inherit;
+            font-size: 11px;
+        }
+        #notice-centre-clear:empty { display: none; }
+        #notice-centre-clear:hover { color: var(--text-bright, #fff); }
+        #notice-bell-modes button, #notice-popups button {
             padding: 1px 8px;
             cursor: pointer;
             background: transparent;
@@ -2520,9 +2541,9 @@
             font: inherit;
             font-size: 11px;
         }
-        #notice-bell-modes button:first-child { border-left-width: 1px; border-radius: 4px 0 0 4px; }
-        #notice-bell-modes button:last-child { border-radius: 0 4px 4px 0; }
-        #notice-bell-modes button[aria-pressed="true"] {
+        #notice-bell-modes button:first-of-type, #notice-popups button:first-of-type { border-left-width: 1px; border-radius: 4px 0 0 4px; }
+        #notice-bell-modes button:last-child, #notice-popups button:last-child { border-radius: 0 4px 4px 0; }
+        #notice-bell-modes button[aria-pressed="true"], #notice-popups button[aria-pressed="true"] {
             background: var(--accent, #5a7ad8);
             color: #fff;
         }
@@ -2606,6 +2627,10 @@
             animation-fill-mode: forwards;
         }
         .toast > span { flex: 1; }
+        /* A notification's pop-up (`notice_bell::pop_up`): a toast in the accent, not the error colour. */
+        .toast[data-popup] { border-color: var(--accent, #5a7ad8); }
+        .toast[data-popup] > span { cursor: pointer; }
+        .toast[data-popup] strong { display: block; }
         @keyframes toast-life {
             0%, 90% { opacity: 1; }
             100% { opacity: 0; }
@@ -2814,6 +2839,10 @@
                 <div id="notice-centre-head">
                     <h2 id="notice-centre-title"></h2>
                     <div id="notice-bell-modes" role="group"></div>
+                </div>
+                <div id="notice-centre-tools">
+                    <div id="notice-popups" role="group"></div>
+                    <button id="notice-centre-clear" type="button"></button>
                 </div>
                 <ul id="notice-centre-list"></ul>
                 <button id="notice-centre-all" type="button" onclick="document.getElementById('notice-centre').hidePopover()"></button>

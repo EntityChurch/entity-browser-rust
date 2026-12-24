@@ -1,0 +1,98 @@
+/* destijl — De Stijl (1917; Mondrian, van Doesburg; docs/SITE-THEME-GAP-SURVEY.md §2.1):
+ * black lines at right angles, rectangles of red, yellow and blue, a great deal of white, no
+ * curves, no diagonals [G16]. "CSS Grid is, at its core, a De Stijl machine" [G16], and no
+ * live site uses it [G17]. So: a Mondrian composition in each margin, closed by a heavy
+ * line at the column's edge; lists set in a black grid whose gaps are the lines, some
+ * cells filled; the hero set flush left, off-centre. Near bauhaus (both primaries); bauhaus
+ * has circles, triangles and lowercase, this has only the rectangle and the right angle.
+ * The sheet of the `destijl` record. */
+
+@layer base, theme, intensity, signature;
+@import "../base.css" layer(base);
+@import "../intensity.css" layer(intensity);
+
+@layer theme {
+
+:root {
+  --col: calc(50% - min(var(--page-width), 100vw - 2.5rem) / 2);
+  --edge: calc(var(--col) - 2.5rem);
+  --rule: 10px;
+}
+
+h1, h2, h3 { font-weight: 900; text-transform: uppercase; letter-spacing: -0.01em; line-height: 1; }
+h1 em, h2 em { font-style: normal; color: var(--red); }
+
+/* asymmetry: the hero is flush left */
+.hero { text-align: left; }
+.hero h1, .hero > p { margin-left: 0; }
+.hero .actions ul { justify-content: flex-start; }
+.pillars ul { margin-left: 0; }
+
+.kicker p { font: 700 0.8rem/1 var(--font-body); letter-spacing: 0.12em; text-transform: uppercase; color: #fff; background: var(--blue); padding: 0.55rem 0.8rem; }
+.badge p { background: var(--yellow); border: 4px solid var(--line); color: var(--text-strong); font-weight: 700; border-radius: 0; }
+.badge p::before { content: ""; width: 0.7em; height: 0.7em; background: var(--red); }
+
+/* the compositions. Every line is 10px; every rectangle sits between lines. Placed by
+ * length from each window edge; the column's side is closed by body::after. */
+body::before { content: ""; background:
+  /* left: lines */
+  linear-gradient(var(--line) 0 0) left 70px top 0 / var(--rule) 100% no-repeat,
+  linear-gradient(var(--line) 0 0) left 170px top 210px / var(--rule) 360px no-repeat,
+  linear-gradient(var(--line) 0 0) left 0 top 200px / 50vw var(--rule) no-repeat,
+  linear-gradient(var(--line) 0 0) left 70px top 560px / 50vw var(--rule) no-repeat,
+  linear-gradient(var(--line) 0 0) left 0 top 780px / 50vw var(--rule) no-repeat,
+  linear-gradient(var(--line) 0 0) left 0 top 1010px / 70px var(--rule) no-repeat,
+  /* left: colour */
+  linear-gradient(var(--red) 0 0) left 0 top 0 / 70px 200px no-repeat,
+  linear-gradient(var(--yellow) 0 0) left 80px top 570px / 50vw 210px no-repeat,
+  linear-gradient(var(--blue) 0 0) left 0 top 790px / 70px 220px no-repeat,
+  /* right: lines */
+  linear-gradient(var(--line) 0 0) right 90px top 0 / var(--rule) 100% no-repeat,
+  linear-gradient(var(--line) 0 0) right 0 top 140px / 50vw var(--rule) no-repeat,
+  linear-gradient(var(--line) 0 0) right 0 top 430px / 90px var(--rule) no-repeat,
+  linear-gradient(var(--line) 0 0) right 0 top 700px / 50vw var(--rule) no-repeat,
+  linear-gradient(var(--line) 0 0) right 0 top 900px / 90px var(--rule) no-repeat,
+  /* right: colour */
+  linear-gradient(var(--blue) 0 0) right 0 top 150px / 90px 280px no-repeat,
+  linear-gradient(var(--red) 0 0) right 100px top 710px / 50vw 100% no-repeat,
+  linear-gradient(var(--yellow) 0 0) right 0 top 910px / 90px 100% no-repeat;
+  mask-image: linear-gradient(90deg, #000 var(--edge), transparent var(--edge), transparent calc(100% - var(--edge)), #000 calc(100% - var(--edge))); }
+/* the heavy line closing each composition at the column's side */
+body::after { content: ""; background:
+  linear-gradient(90deg, transparent calc(var(--edge) - var(--rule)), var(--line) calc(var(--edge) - var(--rule)) var(--edge), transparent var(--edge),
+    transparent calc(100% - var(--edge)), var(--line) calc(100% - var(--edge)) calc(100% - var(--edge) + var(--rule)), transparent calc(100% - var(--edge) + var(--rule))); }
+
+.actions a { border-radius: 0; border: 4px solid var(--line); background: #fff; color: var(--text-strong); text-transform: uppercase; font-weight: 800; letter-spacing: 0.04em; }
+.actions li:first-child a { background: var(--red); color: #fff; }
+.actions a:hover { background: var(--yellow); color: var(--text-strong); }
+
+/* lists: a black grid whose gaps are the lines; some cells filled */
+.pillars ul, .features ul, .steps ol, .links ul { gap: var(--rule); background: var(--line); border: var(--rule) solid var(--line); }
+.pillars li, .features li, .steps li, .links li { background: #fff; border-radius: 0; }
+:is(.pillars, .features) li:nth-child(5n+1) { background: var(--red); color: #fff; }
+:is(.pillars, .features) li:nth-child(5n+1) strong { color: #fff; }
+:is(.pillars, .features) li:nth-child(5n+4) { background: var(--yellow); }
+:is(.pillars, .features) li:nth-child(5n+5) { background: var(--blue); color: #fff; }
+:is(.pillars, .features) li:nth-child(5n+5) strong { color: #fff; }
+.pillars li strong, .features li strong:first-of-type { text-transform: uppercase; font-weight: 900; letter-spacing: 0.01em; }
+.steps li::before { font: 900 2.4rem/1 var(--font-heading); color: var(--blue); }
+.links li a { color: var(--link); text-transform: uppercase; font-weight: 800; }
+
+/* the callout is a yellow field, the call to action a blue one; both are the record's
+ * per-block values (§3.4), each held by black lines */
+.callout { border: var(--rule) solid var(--line); border-left-width: 40px; }
+.cta { border: var(--rule) solid var(--line); text-align: left; }
+.cta .actions ul { justify-content: flex-start; }
+.cta .actions a { border-color: var(--line); }
+blockquote { border-left: var(--rule) solid var(--yellow); }
+th { border-bottom: 4px solid var(--line); }
+
+} /* @layer theme */
+
+/* signature — the black lines and the primaries. Calm De Stijl loses the compositions and
+ * keeps the grid of lines round its lists and the flush-left hero. */
+@layer signature {
+html[data-intensity="minimal"] :is(.pillars ul, .features ul, .steps ol, .links ul) { gap: 4px; background: var(--line); border: 4px solid var(--line); }
+html[data-intensity="minimal"] :is(.features li, .steps li, .links li, .pillars li) { background: #fff; padding: 1.4rem; border: 0; }
+html[data-intensity="minimal"] :is(h1, h2) em { color: var(--red); }
+} /* @layer signature */

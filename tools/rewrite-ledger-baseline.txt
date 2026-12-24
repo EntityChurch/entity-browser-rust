@@ -68,6 +68,7 @@ src/shell/dom/app_hand.rs prune guard-listing-picks-ended-records-never-reopened
 src/shell/views/files/mod.rs try_open_with guard-grants-decide-open-grant
 src/shell/views/games/mod.rs handle_action guard-launcher-gates-adopt-offer
 src/shell/views/site_editor/model.rs create_site guard-manifest-gates-site-create
+src/shell/user_site_themes.rs write_look guard-manifest-gates-site-theme
 src/shell/views/site_editor/model.rs reclaim_path guard-hash-decides-blob-reclaim
 # The row decides whether a selection is refused; the refusal is visible and
 # retryable, and a row still being kept reads absent (B-184 item 7).

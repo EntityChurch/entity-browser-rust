@@ -1,0 +1,18 @@
+{
+  "title": "Desktop",
+  "values": {
+    "background": "#c0c0c0", "surface": "#c0c0c0",
+    "text": "#000000", "text_strong": "#000000", "text_muted": "#3a3a3a",
+    "border": "#808080", "accent": "#000080", "on_accent": "#ffffff", "link": "#00007b",
+    "font_body": ["Tahoma", "Verdana", "Geneva", "DejaVu Sans", "Noto Sans", "sans-serif"], "font_heading": ["Tahoma", "Verdana", "Geneva", "DejaVu Sans", "Noto Sans", "sans-serif"], "font_mono": ["Lucida Console", "Courier New", "Nimbus Mono PS", "monospace"],
+    "type_scale": 1.22, "line_height": 1.45, "measure": "42em", "radius": "0px", "space": "14px",
+    "text_size": "15px", "page_width": "1060px",
+    "desk": "#008080", "title_end": "#1084d0", "hilite": "#ffffff", "light": "#dfdfdf", "shade": "#808080", "dark": "#0a0a0a",
+    "folder": "#e8c84a", "field": "#ffffff"
+  },
+  "blocks": {
+    "callout": { "surface": "#ffffe1", "border": "#000000" }
+  },
+  "intensity": { "signature": [] },
+  "sheets": [{ "media_type": "text/css", "ref": "theme.css" }]
+}

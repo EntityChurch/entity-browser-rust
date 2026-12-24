@@ -538,7 +538,11 @@ IMAGE_EPOCH := $(shell git log -1 --format=%ct -- Dockerfile 2>/dev/null || echo
 PODMAN_REPRO := --source-date-epoch=$(IMAGE_EPOCH) --rewrite-timestamp
 
 # Build the toolchain image (rust 1.94.1 + wasm32 + trunk + binaryen + webkit2gtk).
+# ⭐ First, every build removes what no build will use again (`tools/auto-reclaim.py`, meta BND-5 / BR-20a-1,
+# `B-379`): superseded generations, pin dirs idle a day, cold incremental dirs, idle worktree builds, stale
+# scratch. A cache in use is never capped. Every container verb comes through here, so none forgets. ~0.4 s.
 image:
+	@python3 tools/auto-reclaim.py --act --current "$(CARGO_TARGET)" "$(CURDIR)" || echo "auto-reclaim: failed; building anyway"
 	podman build $(PODMAN_BUILD_CAPS) $(PODMAN_REPRO) -t $(IMAGE) .
 	@echo "==> build-env: $$(podman image inspect --format '{{.Id}}' $(IMAGE))  (epoch $(IMAGE_EPOCH))"
 
@@ -1292,7 +1296,7 @@ LINT_CHECKS := ./tools/ui-lint.sh ./tools/net-lint.sh ./tools/foreign-cache-lint
   "python3 tools/memory-index-check.py" "python3 tools/ref-lint.py" "python3 tools/rustlex.py" "python3 tools/new-window.py --check" \
   "python3 tools/lint-canaries.py" "python3 tools/package-export-lint.py" "python3 tools/substrate-claim-lint.py" \
   "python3 tools/derive-substrate-ops.py --check" "python3 tools/backlog-status.py --check" \
-  "python3 tools/build-knob-lint.py --check" "python3 tools/state-ledger-lint.py" "python3 tools/focus-read-lint.py" "python3 tools/window-logic-lint.py" "python3 tools/convention-ns-lint.py" "python3 tools/peer-folders-lint.py" "python3 tools/peers-port-ratchet.py" "python3 tools/domain-shrink-ratchet.py" "python3 tools/handoff-ruled-order-lint.py"
+  "python3 tools/build-knob-lint.py --check" "python3 tools/state-ledger-lint.py" "python3 tools/focus-read-lint.py" "python3 tools/window-logic-lint.py" "python3 tools/convention-ns-lint.py" "python3 tools/peer-folders-lint.py" "python3 tools/peers-port-ratchet.py" "python3 tools/auto-reclaim.py --self-test" "python3 tools/domain-shrink-ratchet.py" "python3 tools/handoff-ruled-order-lint.py"
 lint: image
 	@./tools/make-recipe-lint.sh
 	$(call RUN,cargo clippy -- -D warnings && cargo clippy --tests -- -D warnings && cargo clippy --features e2e --tests -- -D warnings && $(foreach p,$(MEMBER_PKGS),cargo clippy -p $(p) --all-targets -- -D warnings &&) ./tools/run-parallel.sh $(LINT_CHECKS))
@@ -2328,6 +2332,23 @@ endif
 	@rc=0; SPIKE=spike_chat_over_webrtc.py SPIKE_ARGS="" bash tools/e2e/webrtc-rung1/rung1_repro.sh || rc=$$?; \
 	 bash tools/e2e/webrtc-rung1/rung1_repro.sh teardown >/dev/null 2>&1 || true; \
 	 echo; if [ $$rc -eq 0 ]; then echo ">>> e2e-webrtc-chat: PASS"; else echo ">>> e2e-webrtc-chat: FAIL (rc=$$rc)"; fi; \
+	 exit $$rc
+
+# THE LOBBY ROOM IN THREE BROWSERS (B-415, B-419) — CHAT-LOBBY-LINE over WebRTC: A–B and B–C bind, A and
+# C never connect; A's lobby message reaches C from B (signed, checked at C), and C's reaches A. RTC_THIRD=1
+# adds rtc-c to the shared bridge. ~4 min.
+.PHONY: e2e-webrtc-lobby
+e2e-webrtc-lobby:
+	@command -v podman >/dev/null 2>&1 || { echo ">>> e2e-webrtc-lobby SKIPPED: podman not found on host"; exit 0; }
+ifneq ($(strip $(BUILD)),)
+	@$(MAKE) wasm
+endif
+	$(call require_fresh_dist,e2e-webrtc-lobby)
+	@echo ">>> e2e-webrtc-lobby: the lobby room along a line of three browsers over §6.5 WebRTC (host podman)"
+	@RTC_THIRD=1 bash tools/e2e/webrtc-rung1/rung1_repro.sh teardown >/dev/null 2>&1 || true
+	@rc=0; RTC_THIRD=1 SPIKE=spike_lobby_over_webrtc.py SPIKE_ARGS="" bash tools/e2e/webrtc-rung1/rung1_repro.sh || rc=$$?; \
+	 RTC_THIRD=1 bash tools/e2e/webrtc-rung1/rung1_repro.sh teardown >/dev/null 2>&1 || true; \
+	 echo; if [ $$rc -eq 0 ]; then echo ">>> e2e-webrtc-lobby: PASS"; else echo ">>> e2e-webrtc-lobby: FAIL (rc=$$rc)"; fi; \
 	 exit $$rc
 
 # COMES BACK AFTER AWAY (B-275) — a chat reconnects with nobody pressing Reconnect.

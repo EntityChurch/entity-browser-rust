@@ -1,0 +1,16 @@
+{
+  "title": "Manual",
+  "values": {
+    "background": "#fbfcfd", "surface": "#f0f3f7",
+    "text": "#2f3c4f", "text_strong": "#0f1b2d", "text_muted": "#5e6b82",
+    "border": "#d5dce6", "accent": "#1f5fd1", "on_accent": "#ffffff", "link": "#1f5fd1",
+    "font_body": ["Segoe UI", "Roboto", "Helvetica Neue", "Arial", "sans-serif"], "font_heading": ["Segoe UI", "Roboto", "Helvetica Neue", "Arial", "sans-serif"], "font_mono": ["SF Mono", "Menlo", "Consolas", "Liberation Mono", "monospace"],
+    "type_scale": 1.27, "line_height": 1.65, "measure": "42em", "radius": "6px", "space": "16px",
+    "text_size": "17px", "page_width": "980px"
+  },
+  "blocks": {
+    "callout": { "surface": "#fff8e6", "border": "#f0d58c", "accent": "#d99a00" }
+  },
+  "intensity": { "signature": [] },
+  "sheets": [{ "media_type": "text/css", "ref": "theme.css" }]
+}

@@ -1,0 +1,118 @@
+/* base.css — the layout every style shares (render/themes/README.md). A site asset each
+ * style's sheet imports into its `base` layer; published once, it is held once, however
+ * many themes import it (the draft's §6.2: a hash is stored once).
+ *
+ * It addresses only the document APP-CONVENTION-THEME DRAFT 1 §4.3 fixes: `html`, `body`,
+ * `main` holding the page body, CommonMark's elements, and a `div` per block whose class
+ * is the block's walk. It never reaches the frame a renderer draws (§4.2).
+ *
+ * Every colour, font and size is a theme value the renderer writes as a custom property
+ * on the page's root (§4.3 item 4). The core names, and the theme's own names this layer
+ * reads: --text-strong (headings), --text-size (the body's size), --page-width. A page
+ * with a `hero` block is laid out as a landing page; any other page is a reading column. */
+
+*, *::before, *::after { box-sizing: border-box; }
+body {
+  margin: 0; background: var(--background); color: var(--text);
+  font-family: var(--font-body); font-size: var(--text-size, 17px); line-height: var(--line-height);
+  overflow-x: hidden;
+}
+img { max-width: 100%; }
+
+/* ornament lives on the document's own pseudo-elements: there is no other place (§4.3) */
+body::before, body::after, main::before, main::after { position: fixed; inset: 0; z-index: -1; pointer-events: none; }
+
+main { width: min(var(--page-width, 1120px), 100% - 2.5rem); margin: 0 auto; padding-bottom: calc(var(--space) * 6); }
+
+/* --- type: the scale is the theme's `type_scale`, from the body's size ------------- */
+
+h1, h2, h3 { color: var(--text-strong, var(--text)); font-family: var(--font-heading); line-height: 1.1; }
+h1 { font-size: clamp(2.2rem, 9vw, calc(pow(var(--type-scale), 5) * 1em)); margin: 0.35em 0; }
+h2 { font-size: clamp(1.5rem, 5vw, calc(pow(var(--type-scale), 3) * 1em)); margin: 0 0 0.5em; }
+h3 { font-size: calc(var(--type-scale) * 1em); }
+a { color: var(--link, var(--accent)); text-underline-offset: 3px; }
+strong { color: var(--text-strong, var(--text)); }
+code, pre { font-family: var(--font-mono); }
+
+/* --- rhythm: every top-level block is a band ------------------------------------- */
+
+main > div { padding-top: clamp(calc(var(--space) * 3), 8vw, calc(var(--space) * 6)); }
+main > div > p { max-width: var(--measure); }
+.kicker p { margin: 0 0 1rem; display: inline-block; font: 600 0.78rem/1 var(--font-mono); letter-spacing: 0.14em; text-transform: uppercase; }
+
+/* --- hero ------------------------------------------------------------------------ */
+
+.hero { text-align: center; padding-top: clamp(calc(var(--space) * 4), 11vw, calc(var(--space) * 8)); }
+.hero h1 { max-width: 16ch; margin-left: auto; margin-right: auto; }
+.hero > p { font-size: clamp(1.1rem, 2vw, 1.3rem); max-width: var(--measure); margin: 0 auto 2rem; }
+.badge p { display: inline-flex; align-items: center; gap: 0.55rem; margin: 0; padding: 0.38rem 0.9rem; font-size: 0.84rem; font-weight: 550; }
+
+/* --- actions: a link list as buttons; the first is primary ----------------------- */
+
+.actions ul { list-style: none; display: flex; flex-wrap: wrap; gap: 0.9rem; padding: 0; margin: 0; }
+.hero .actions ul, .cta .actions ul { justify-content: center; }
+.actions a { display: inline-flex; align-items: center; gap: 0.5rem; padding: 0.85rem 1.5rem; font-weight: 650; text-decoration: none; border-radius: var(--radius); }
+.actions li:first-child a { background: var(--accent); color: var(--on-accent); }
+.actions a::after { content: "→"; transition: transform 0.2s; }
+.actions a:hover::after { transform: translateX(3px); }
+
+/* --- pillars: a bold-led list as a strip ----------------------------------------- */
+
+.pillars ul { list-style: none; padding: 0; margin: 3.5rem auto 0; max-width: 920px; display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); text-align: left; }
+.pillars li { padding: 1.4rem 1.5rem; font-size: 0.95rem; }
+.pillars li strong { display: block; font-size: 1.22rem; margin-bottom: 0.25rem; }
+
+/* --- features: a list as cards; the first line (the emoji) is the icon ---------- */
+
+.features ul { list-style: none; padding: 0; margin: 2.5rem 0 0; display: grid; grid-template-columns: repeat(6, 1fr); gap: 1.1rem; }
+.features li { grid-column: span 2; position: relative; padding: 1.7rem; font-size: 0.97rem; border-radius: var(--radius); }
+.features li:nth-child(1), .features li:nth-child(2) { grid-column: span 3; }
+.features li:nth-child(6):last-child { grid-column: 1 / -1; }
+.features li::first-line { font-size: 1.9rem; line-height: 2.4; }
+.features li strong:first-of-type { display: block; font-size: 1.15rem; margin-bottom: 0.4rem; line-height: 1.3; }
+@media (max-width: 860px) {
+  .features ul { grid-template-columns: 1fr; }
+  .features li, .features li:nth-child(1), .features li:nth-child(2) { grid-column: auto; }
+}
+
+/* --- steps: an ordered list as numbered cards ----------------------------------- */
+
+.steps ol { list-style: none; counter-reset: step; padding: 0; margin: 2.5rem 0 0; display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 1.1rem; }
+.steps li { counter-increment: step; padding: 1.6rem; border-radius: var(--radius); }
+.steps li::before { content: counter(step, decimal-leading-zero); display: block; font: 700 0.85rem/1 var(--font-mono); letter-spacing: 0.1em; margin-bottom: 0.9rem; }
+
+/* --- callout, cta, links: each reads its colours from the values on its own div (§3.4) */
+
+.callout { margin-top: clamp(calc(var(--space) * 3), 8vw, calc(var(--space) * 6)); padding: 1.3rem 1.6rem; background: var(--surface); color: var(--text); border-radius: var(--radius); }
+.callout p { margin: 0; max-width: none; }
+.cta { margin-top: clamp(calc(var(--space) * 3), 8vw, calc(var(--space) * 6)); padding: clamp(2.5rem, 6vw, 4.5rem) 2rem; text-align: center; position: relative; overflow: hidden; background: var(--surface); color: var(--text); border-radius: var(--radius); }
+.cta > p { max-width: 38rem; margin: 0 auto 2rem; }
+.links ul { list-style: none; padding: 0; margin: 2rem 0 0; display: grid; grid-template-columns: repeat(auto-fit, minmax(250px, 1fr)); gap: 0.9rem; }
+.links li { padding: 1.2rem 1.3rem; font-size: 0.93rem; border-radius: var(--radius); }
+.links li a { display: block; font-weight: 650; font-size: 1rem; text-decoration: none; margin-bottom: 0.2rem; }
+
+/* --- gallery: CommonMark has no figure, so an image alone in its paragraph ------- */
+
+.gallery { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(420px, 100%), 1fr)); gap: 1.4rem; margin-top: 2rem; }
+.gallery p { margin: 0; }
+.gallery img { display: block; width: 100%; height: auto; aspect-ratio: 4 / 3; object-fit: contain; padding: 1rem; border-radius: var(--radius); background: var(--surface); border: 1px solid var(--border); }
+
+/* --- a page with no hero is a reading column, and gets no ornament --------------- */
+
+main:not(:has(> .hero)) { width: min(var(--measure), 100% - 2.5rem); padding-top: calc(var(--space) * 3.5); }
+body:has(> main:not(:has(> .hero)))::before, body:has(> main:not(:has(> .hero)))::after { display: none; }
+main:not(:has(> .hero)) h1 { font-size: clamp(2rem, 7vw, calc(pow(var(--type-scale), 4) * 1em)); }
+main:not(:has(> .hero)) h2 { font-size: clamp(1.4rem, 4vw, calc(pow(var(--type-scale), 2) * 1em)); margin-top: 2.4em; }
+main:not(:has(> .hero)) h3 { margin-top: 1.8em; }
+main:not(:has(> .hero)) li { margin: 0.4rem 0; }
+main:not(:has(> .hero)) li::marker { color: var(--accent); }
+blockquote { margin: 1.5rem 0; padding: 0.2rem 0 0.2rem 1.2rem; border-left: 3px solid var(--accent); color: var(--text-muted); }
+:not(pre) > code { font-size: 0.88em; background: var(--surface); padding: 0.1em 0.35em; border-radius: 4px; }
+table { width: 100%; border-collapse: collapse; margin: 1.5rem 0; font-size: 0.95rem; }
+th, td { text-align: left; padding: 0.6rem 0.8rem; border-bottom: 1px solid var(--border); vertical-align: top; }
+th { color: var(--text-strong, var(--text)); font-weight: 650; }
+
+/* §4.4: no animation or transition under the reader's reduced-motion preference */
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation: none !important; transition: none !important; }
+}

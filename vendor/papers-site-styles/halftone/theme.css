@@ -1,0 +1,83 @@
+/* halftone — Pop Art and the comic page (docs/SITE-THEME-GAP-SURVEY.md §2.1, §2.2): Ben-Day
+ * dots, flat primaries, heavy black outlines [G18]; a live exemplar exists (Greptile [G17]).
+ * So: fields of big printed dots in the margins (red on the left, cyan on the right,
+ * thinning toward the column), a starburst; heavy italic headings, the turn red with a
+ * yellow offset; lists as comic panels with hard black shadows, each set a little askew;
+ * labels as caption boxes; the callout as a speech bubble. The dots are coarse (11px on a
+ * 22px screen): the operator found fine speckle a "weird texture". The sheet of the
+ * `halftone` record. */
+
+@layer base, theme, intensity, signature;
+@import "../base.css" layer(base);
+@import "../intensity.css" layer(intensity);
+
+@layer theme {
+
+:root {
+  --col: calc(50% - min(var(--page-width), 100vw - 2.5rem) / 2);
+  --edge: calc(var(--col) - 2.5rem);
+  --panel: 3px solid var(--ink);
+}
+
+h1, h2 { font-weight: 900; font-style: italic; text-transform: uppercase; letter-spacing: -0.01em; line-height: 1; }
+h1 em, h2 em { font-style: italic; color: var(--red); text-shadow: 4px 4px 0 var(--yellow), 5px 5px 0 var(--ink); }
+h3 { font-weight: 900; text-transform: uppercase; }
+
+/* caption boxes */
+.kicker p { font: 900 0.8rem/1 var(--font-heading); letter-spacing: 0.06em; text-transform: uppercase; color: var(--ink); background: var(--yellow); border: var(--panel); padding: 0.5rem 0.75rem; box-shadow: 3px 3px 0 var(--ink); }
+.badge p { background: #fff; border: var(--panel); border-radius: 999px; font-weight: 800; color: var(--ink); box-shadow: 3px 3px 0 var(--ink); }
+.badge p::before { content: ""; width: 0.7em; height: 0.7em; border-radius: 50%; background: var(--red); border: 2px solid var(--ink); }
+
+/* the dot fields: red dots on the left, cyan on the right, on a 45° screen; each field
+ * fades toward the column, which is how a printed tone thins */
+body::before { content: ""; background:
+  radial-gradient(circle, var(--red) 0 5.5px, transparent 6.3px) 0 0 / 22px 22px,
+  radial-gradient(circle, var(--red) 0 5.5px, transparent 6.3px) 11px 11px / 22px 22px;
+  mask-image: linear-gradient(90deg, #000 0, #000 calc(var(--edge) * 0.35), transparent var(--edge), transparent 100%); }
+body::after { content: ""; background:
+  radial-gradient(circle, var(--cyan) 0 5.5px, transparent 6.3px) 0 0 / 22px 22px,
+  radial-gradient(circle, var(--cyan) 0 5.5px, transparent 6.3px) 11px 11px / 22px 22px;
+  mask-image: linear-gradient(270deg, #000 0, #000 calc(var(--edge) * 0.35), transparent var(--edge), transparent 100%); }
+/* the starburst: sixteen yellow points round a red core, top of the right margin, over
+ * the dots (z-index 0: body::after, later in the tree, would paint over it at -1) */
+@media (min-width: 1300px) {
+  main::before { content: ""; inset: auto; z-index: 0; top: 16vh; right: calc(var(--edge) / 2); translate: 50% 0; width: min(220px, var(--edge)); aspect-ratio: 1;
+    background: radial-gradient(circle, var(--red) 0 24%, var(--ink) 24.5% 26.5%, var(--yellow) 27%);
+    /* sixteen points, outer radius 50%, inner 34%, generated once and written out */
+    clip-path: polygon(50.0% 0.0%, 56.6% 16.7%, 69.1% 3.8%, 68.9% 21.7%, 85.4% 14.6%, 78.3% 31.1%, 96.2% 30.9%, 83.3% 43.4%, 100.0% 50.0%, 83.3% 56.6%, 96.2% 69.1%, 78.3% 68.9%, 85.4% 85.4%, 68.9% 78.3%, 69.1% 96.2%, 56.6% 83.3%, 50.0% 100.0%, 43.4% 83.3%, 30.9% 96.2%, 31.1% 78.3%, 14.6% 85.4%, 21.7% 68.9%, 3.8% 69.1%, 16.7% 56.6%, 0.0% 50.0%, 16.7% 43.4%, 3.8% 30.9%, 21.7% 31.1%, 14.6% 14.6%, 31.1% 21.7%, 30.9% 3.8%, 43.4% 16.7%); }
+}
+main:not(:has(> .hero))::before { display: none; }
+
+.actions a { border-radius: 0; border: var(--panel); background: #fff; color: var(--ink); text-transform: uppercase; font-family: var(--font-heading); font-weight: 900; font-style: italic; box-shadow: 4px 4px 0 var(--ink); transition: transform 0.1s, box-shadow 0.1s; }
+.actions li:first-child a { background: var(--red); color: #fff; }
+.actions a:hover { transform: translate(-2px, -2px); box-shadow: 6px 6px 0 var(--ink); }
+
+/* comic panels, each a little askew */
+.pillars ul, .features ul, .steps ol, .links ul { gap: 1.4rem; }
+.pillars li, .features li, .steps li, .links li { background: #fff; border: var(--panel); border-radius: 0; box-shadow: 6px 6px 0 var(--ink); }
+:is(.pillars, .features, .steps, .links) li:nth-child(odd) { rotate: -0.6deg; }
+:is(.pillars, .features, .steps, .links) li:nth-child(even) { rotate: 0.5deg; }
+:is(.pillars, .features) li:nth-child(4n+2) { background: var(--yellow); }
+:is(.pillars, .features) li:nth-child(4n+3) { background: color-mix(in srgb, var(--cyan) 18%, #fff); }
+.pillars li strong, .features li strong:first-of-type { font-family: var(--font-heading); font-weight: 900; text-transform: uppercase; font-style: italic; color: var(--ink); }
+.steps li::before { font: italic 900 2.2rem/1 var(--font-heading); color: var(--red); text-shadow: 2px 2px 0 var(--yellow); }
+.links li a { color: var(--link); font-weight: 800; }
+
+/* the callout is a speech bubble with its tail; the call to action a yellow splash panel,
+ * its colour the record's per-block value (§3.4) */
+.callout { position: relative; background: #fff; border: var(--panel); border-radius: 46px; padding: 1.4rem 2rem; box-shadow: 5px 5px 0 var(--ink); }
+.callout::after { content: ""; position: absolute; left: 3.5rem; bottom: -22px; width: 28px; height: 22px; background: var(--ink); clip-path: polygon(0 0, 100% 0, 10% 100%); }
+.callout::before { content: ""; position: absolute; left: calc(3.5rem + 4px); bottom: -14px; width: 20px; height: 16px; background: #fff; clip-path: polygon(0 0, 100% 0, 8% 100%); z-index: 1; }
+.cta { border: var(--panel); box-shadow: 8px 8px 0 var(--ink); }
+blockquote { border-left: 6px solid var(--red); }
+
+} /* @layer theme */
+
+/* signature — the black outlines, the red turn, the caption boxes. Calm halftone loses the
+ * dots, the burst and the tilt; panels keep their outline. */
+@layer signature {
+html[data-intensity="minimal"] :is(.features li, .steps li, .links li, .pillars li) { border: var(--panel); padding: 1.4rem; rotate: none; }
+html[data-intensity="minimal"] :is(.features ul, .steps ol, .links ul, .pillars ul) { gap: 1.2rem; }
+html[data-intensity="minimal"] .kicker p { background: var(--yellow); color: var(--ink); border: var(--panel); padding: 0.5rem 0.75rem; }
+html[data-intensity="minimal"] :is(h1, h2) em { color: var(--red); }
+} /* @layer signature */

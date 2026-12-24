@@ -167,7 +167,7 @@ impl EntityApp {
                 Action::NoticeOpen { kind, key } => {
                     let sys = self.notices.system().to_string();
                     let record = notices::read_one(&self.peer_manager, &sys, kind, key);
-                    notices::mark_seen(&self.peer_manager, &sys, vec![(kind.clone(), key.clone())]);
+                    notices::delete(&self.peer_manager, &sys, vec![(kind.clone(), key.clone())]);
                     tracing::info!(kind = %kind, key = %key, found = record.is_some(), "NoticeOpen");
                     match record.map(|r| r.opens) {
                         Some(notices::Opens::Chat { peer }) => {
@@ -210,18 +210,22 @@ impl EntityApp {
                         Some(notices::Opens::Nothing) | None => {}
                     }
                 }
-                Action::NoticeDismiss { kind, key } => {
-                    notices::dismiss(&self.peer_manager, self.notices.system(), vec![(kind.clone(), key.clone())]);
-                }
-                Action::NoticeDelete { kind, key } => {
+                Action::NoticeClear { kind, key } => {
                     notices::delete(&self.peer_manager, self.notices.system(), vec![(kind.clone(), key.clone())]);
+                }
+                Action::NoticesClearAll => {
+                    notices::clear_all(&self.peer_manager, self.notices.system());
+                    #[cfg(target_arch = "wasm32")]
+                    crate::adapters::browser::notice_centre::clear_events();
                 }
                 Action::NoticesAllSeen => {
                     self.notices.opened(&self.peer_manager);
                     self.notices.draw(&self.peer_manager);
                 }
-                Action::NoticesDeleteDismissed => {
-                    notices::delete_dismissed(&self.peer_manager, self.notices.system());
+                Action::SetNoticePopups(on) => {
+                    let sys = self.peer_manager.system_peer_id().to_string();
+                    crate::shell::views::settings::model::set_notice_popups(&self.peer_manager, &sys, *on);
+                    crate::shell::dom::top_bar_prefs::set_popups(*on);
                 }
                 Action::SetNoticeBell(key) => {
                     let mode = crate::base::notice_record::BellMode::from_key(key);

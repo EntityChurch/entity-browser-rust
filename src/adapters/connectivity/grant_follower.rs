@@ -24,6 +24,11 @@
 //! so a take-back that revokes it ends the subscription too (the engine checks a subscriber's
 //! capability at every delivery) — its next request is refused, renews and subscribes again. That one
 //! is an ask (a subscribe presenting a capability of the caller's choosing), not ours to paper over.
+//!
+//! ⭐ **The 403 ladder is on the SDK road too since `B-421`**: `DispatchHandle::execute` renews once on a
+//! remote refusal and asks again, on both arms. That is the net against a peer with no doorbell — every
+//! browser today: only B's `default` gives one, so a subscribe here at a browser is refused and asked
+//! again every [`RETRY_MS`]. A doorbell on browser peers is deferred to the permissions review (`B-421`).
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};

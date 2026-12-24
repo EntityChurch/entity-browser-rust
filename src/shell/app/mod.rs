@@ -29,6 +29,8 @@ mod authorization;
 mod actions;
 mod writers;
 mod palette;
+mod lobby_room;
+mod peer_network;
 // The notification centre's producers and the person's acts on its records (toolset model §6b).
 pub mod notices;
 // `start()`, the browser's boot entry, out of main.rs (plan §3b Q4).
@@ -194,6 +196,12 @@ pub struct EntityApp {
     /// somebody happened to open a window the cold boot does not open. Holds its
     /// own watch on the backend-auth prefix (`D27`).
     device_auth: crate::adapters::desktop::device_authorizations::PendingDevices,
+    /// ⭐⭐ **The lobby room, by default** (`B-415`, CHAT §6a.4): joined, granted to the person's
+    /// connections and followed from each, whatever window is open. Its own watch (`D27`).
+    lobby_room: lobby_room::LobbyRoomDefault,
+    /// ⭐ **Every connected peer asked what it serves** (`REFERENCE-CONNECTIONS-UI` §3b): the Peer Network's
+    /// Capability lens, read app-wide on a link opening. Its own watch (`D27`).
+    peer_network: peer_network::PeerNetwork,
     /// ⭐⭐ **The notification centre's records, app-wide** (toolset model §6b): its subscription (`D27`), the
     /// producers that raise the person's events (a chat message to them first), the drop-down's redraw.
     notices: notices::Notices,
@@ -1533,6 +1541,8 @@ impl EntityApp {
         let device_auth = crate::adapters::desktop::device_authorizations::PendingDevices::new(&peer_manager);
         let grant_follower = crate::adapters::connectivity::grant_follower::GrantFollower::new(&peer_manager);
         let notices = notices::Notices::new(&peer_manager);
+        let lobby_room = lobby_room::LobbyRoomDefault::new(&peer_manager);
+        let peer_network = peer_network::PeerNetwork::new(&peer_manager);
         let backend_silence = crate::adapters::desktop::backend_silence::BackendSilence::new(&peer_manager);
         let connectors = crate::adapters::connectivity::connectors::ConnectorRegistry::new(&peer_manager);
         // Capture what this session booted with, BEFORE any frame can run —
@@ -1735,6 +1745,8 @@ impl EntityApp {
             _files_handler: files_handler,
             _feed_handler: feed_handler,
             device_auth,
+            lobby_room,
+            peer_network,
             notices,
             grant_follower,
             palette: None,
@@ -1887,18 +1899,27 @@ impl EntityApp {
         // ⭐ What this page may do on each connected peer, followed (AUDIT-2026-12-17-a): its doorbell,
         // a renew on a ring, the held token recorded in our tree for every reader to watch.
         self.grant_follower.tick(&self.peer_manager, crate::base::clock::now_ms());
-        // ⭐ The notification centre's producers, whatever window is open (toolset model §6b). What an open window
-        // shows is raised already seen: a window does not notify about what it shows.
+        // ⭐ The notification centre's producers, whatever window is open (toolset model §6b). What the person is
+        // LOOKING AT is raised already seen: a window does not notify about what it shows. ⛔ Looking at, not open
+        // (operator 12-19 (f)): a Chat window open behind another one, in a hidden tab or a browser in the
+        // background swallowed every message — none reached the bell. The window holding focus in a visible,
+        // focused page (`notice_bell::looking_at`); on native nothing is looked at.
         {
+            #[cfg(target_arch = "wasm32")]
+            let looking_at = crate::shell::dom::notice_bell::looking_at();
+            #[cfg(not(target_arch = "wasm32"))]
+            let looking_at: Option<crate::base::ids::WindowId> = None;
             let on_screen = notices::OnScreen(
                 self.window_manager
                     .windows
                     .iter()
-                    .filter(|w| w.open)
+                    .filter(|w| w.open && Some(w.id) == looking_at)
                     .map(|w| (w.view.type_name(), w.view.maintained_remotes()))
                     .collect(),
             );
             let _due = self.notices.tick(&self.peer_manager, crate::base::clock::now_ms(), &on_screen);
+            self.lobby_room.tick(&self.peer_manager, crate::base::clock::now_ms());
+            self.peer_network.tick(&self.peer_manager, crate::base::clock::now_ms());
             #[cfg(target_arch = "wasm32")]
             if _due {
                 self.notices.draw(&self.peer_manager);

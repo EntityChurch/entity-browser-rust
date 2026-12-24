@@ -1,0 +1,18 @@
+{
+  "title": "Xerox",
+  "values": {
+    "background": "#e7e5df", "surface": "#f3f2ee",
+    "text": "#151515", "text_strong": "#000000", "text_muted": "#474644",
+    "border": "#151515", "accent": "#c8102e", "on_accent": "#ffffff", "link": "#151515",
+    "font_body": ["Helvetica Neue", "Helvetica", "Arial", "Nimbus Sans", "Liberation Sans", "sans-serif"], "font_heading": ["Bahnschrift", "DIN Alternate", "DIN Condensed", "Franklin Gothic Medium", "Nimbus Sans Narrow", "Noto Sans Condensed", "Arial Narrow", "sans-serif"], "font_mono": ["Courier New", "Nimbus Mono PS", "Courier", "monospace"],
+    "type_scale": 1.24, "line_height": 1.5, "measure": "38em", "radius": "0px", "space": "16px",
+    "text_size": "16px", "page_width": "1040px",
+    "toner": "#1b1b1b", "grey": "#8d8b86"
+  },
+  "blocks": {
+    "callout": { "surface": "#151515", "text": "#e7e5df", "border": "#c8102e" },
+    "cta": { "surface": "#ffffff" }
+  },
+  "intensity": { "signature": [] },
+  "sheets": [{ "media_type": "text/css", "ref": "theme.css" }]
+}

@@ -1,0 +1,90 @@
+/* aurora — dark glass, glowing orbs, gradient serif accents. The SaaS-launch look.
+ * The sheet of the `aurora` theme record (theme.json); colours and fonts are its values. */
+
+@layer base, theme, intensity, signature;
+@import "../base.css" layer(base);
+@import "../intensity.css" layer(intensity);
+
+@property --angle { syntax: "<angle>"; initial-value: 0deg; inherits: false; }
+
+@layer theme {
+
+body { -webkit-font-smoothing: antialiased; }
+h1, h2 { letter-spacing: -0.025em; font-weight: 800; }
+h2 { font-weight: 750; }
+
+h1 em, h2 em {
+  font-family: var(--font-accent); font-style: italic; font-weight: 400; padding-right: 0.08em;
+  background: linear-gradient(100deg, #818cf8 0%, #c084fc 35%, #22d3ee 70%, #818cf8 100%); background-size: 200% 100%;
+  -webkit-background-clip: text; background-clip: text; color: transparent;
+  animation: shift 7s linear infinite;
+}
+
+/* ornament: a faint grid and three drifting orbs, on the page's own pseudo-elements */
+body::before {
+  content: "";
+  background-image:
+    linear-gradient(#ffffff09 1px, transparent 1px),
+    linear-gradient(90deg, #ffffff09 1px, transparent 1px);
+  background-size: 56px 56px;
+  mask-image: radial-gradient(ellipse 80% 60% at 50% 0%, #000 40%, transparent 100%);
+}
+body::after, main::before, main::after {
+  content: ""; inset: auto; border-radius: 50%; filter: blur(90px); opacity: 0.55;
+  animation: float 18s ease-in-out infinite alternate;
+}
+body::after { width: 520px; height: 520px; left: -120px; top: -140px; background: var(--indigo); }
+main::before { width: 460px; height: 460px; right: -100px; top: 120px; background: var(--violet); animation-delay: -6s; }
+main::after { width: 380px; height: 380px; left: 40%; top: 520px; background: var(--cyan); opacity: 0.25; animation-delay: -12s; }
+@keyframes float { to { transform: translate(40px, 60px) scale(1.12); } }
+@keyframes shift { to { background-position: 200% 0; } }
+
+/* blocks */
+.kicker p { color: var(--cyan); }
+.hero > p, main > .section > p:first-of-type { font-size: 1.12rem; }
+.badge p { border-radius: 999px; background: var(--glass); border: 1px solid #a855f766; box-shadow: 0 0 30px #a855f72e; }
+.badge p::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: var(--emerald); animation: ping 2s ease-out infinite; }
+@keyframes ping { from { box-shadow: 0 0 0 0 #34d399b3; } to { box-shadow: 0 0 0 10px #34d39900; } }
+
+.actions a { border-radius: 12px; color: var(--text-strong); background: var(--glass); border: 1px solid var(--border); transition: transform 0.2s, box-shadow 0.2s, background 0.2s; }
+.actions li:first-child a { color: #fff; background: linear-gradient(135deg, var(--indigo), var(--violet)); border-color: transparent; box-shadow: 0 10px 40px -10px #8b5cf6cc, inset 0 1px 0 #ffffff40; }
+.actions a:hover { transform: translateY(-2px); background: var(--glass-strong); }
+
+.pillars ul { gap: 1px; background: var(--border); border: 1px solid var(--border); border-radius: var(--radius); overflow: hidden; }
+.pillars li { background: var(--surface); }
+.pillars li strong { background: linear-gradient(100deg, #818cf8 0%, #c084fc 35%, #22d3ee 70%, #818cf8 100%); -webkit-background-clip: text; background-clip: text; color: transparent; }
+
+.features li { background: linear-gradient(180deg, var(--glass-strong), var(--glass)); border: 1px solid var(--border); overflow: hidden; transition: transform 0.25s, border-color 0.25s; }
+.features li:hover { transform: translateY(-4px); border-color: #a855f773; }
+.features li::before { content: ""; position: absolute; inset: -1px -1px auto -1px; height: 1px; background: linear-gradient(90deg, transparent, #c084fccc, transparent); }
+.features li:first-child {
+  border: 1px solid transparent;
+  background:
+    linear-gradient(var(--surface), var(--surface)) padding-box,
+    conic-gradient(from var(--angle), transparent 0 70%, var(--violet) 80%, var(--cyan) 90%, transparent 100%) border-box;
+  animation: spin 6s linear infinite;
+}
+@keyframes spin { to { --angle: 360deg; } }
+
+.steps li { background: var(--glass); border: 1px solid var(--border); }
+.steps li::before { color: var(--violet); }
+
+.callout { background: linear-gradient(135deg, #fbbf2414, #ec48990d); border: 1px solid #fbbf2447; border-left: 4px solid var(--amber); }
+
+.cta { border-radius: 28px; border: 1px solid #a855f759;
+  background: radial-gradient(ellipse at top, #8b5cf659, transparent 60%), radial-gradient(ellipse at bottom right, #22d3ee33, transparent 55%), var(--surface); }
+
+.links li { border-radius: 14px; background: var(--glass); border: 1px solid var(--border); transition: border-color 0.2s, background 0.2s; }
+.links li:hover { border-color: #22d3ee73; background: var(--glass-strong); }
+.links li a { color: var(--text-strong); }
+
+} /* @layer theme */
+
+/* signature — what makes this style itself; no intensity takes it away (intensity.css) */
+@layer signature {
+/* the gradient serif accent in a heading. It stops moving; it stays. */
+html[data-intensity="minimal"] :is(h1 em, h2 em) {
+  background: linear-gradient(100deg, #818cf8 0%, #c084fc 35%, #22d3ee 70%, #818cf8 100%); -webkit-background-clip: text; background-clip: text;
+  color: transparent; -webkit-text-fill-color: transparent;
+}
+} /* @layer signature */

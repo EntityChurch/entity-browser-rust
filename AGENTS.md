@@ -387,7 +387,6 @@ can fetch. Commit, then `git push origin dev`, in the same breath. The AGENTS-ST
 binds — never force-push, never touch the Codeberg mirror, and a *tag* is still a deliberate
 release act, never automatic.
 
-**Do not tell the operator what happens after the current milestone.** Sequencing past the thing in
-front of us is theirs to decide; ours is to report state, finish the work, and name what is ready.
-A "this week / after Friday" split in a status report is the failure mode — report what is done,
-what is blocked, and what is next-ready, and stop there.
+**Do not tell the operator what happens after the current milestone**: report what is done,
+blocked and next-ready, and stop. ⛔ **No question menus** (operator 12-20 (e), (f)): a call the code
+settles, make and report; an open one, evaluate and bring as an assessment to discuss.

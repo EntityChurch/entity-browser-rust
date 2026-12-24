@@ -1,0 +1,16 @@
+{
+  "title": "Academic",
+  "values": {
+    "background": "#fffff8", "surface": "#f6f5ea",
+    "text": "#111111", "text_strong": "#111111", "text_muted": "#55554d",
+    "border": "#1111112e", "accent": "#111111", "on_accent": "#fffff8", "link": "#111111",
+    "font_body": ["et-book", "ETBembo", "Palatino Linotype", "Palatino", "Book Antiqua", "Georgia", "serif"],
+    "font_heading": ["et-book", "ETBembo", "Palatino Linotype", "Palatino", "Book Antiqua", "Georgia", "serif"],
+    "font_mono": ["Consolas", "Liberation Mono", "Menlo", "Courier", "monospace"],
+    "type_scale": 1.29, "line_height": 1.43, "measure": "33em", "radius": "0px", "space": "16px",
+    "text_size": "20px", "page_width": "960px",
+    "margin_rule": "#d6454a"
+  },
+  "intensity": { "signature": ["type_scale", "line_height"] },
+  "sheets": [{ "media_type": "text/css", "ref": "theme.css" }]
+}

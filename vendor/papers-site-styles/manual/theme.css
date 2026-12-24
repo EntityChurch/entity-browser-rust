@@ -1,0 +1,55 @@
+/* manual — technical documentation: cool paper, a blue rule down the edge of every
+ * section, numbered parts, links that look like links. Built for long reading.
+ * The sheet of the `manual` theme record (theme.json). */
+
+@layer base, theme, intensity, signature;
+@import "../base.css" layer(base);
+@import "../intensity.css" layer(intensity);
+
+@layer theme {
+
+main { counter-reset: part; }
+h1 { font-weight: 700; letter-spacing: -0.02em; }
+h2 { font-weight: 650; letter-spacing: -0.015em; }
+h1 em, h2 em { font-style: normal; color: var(--accent); }
+main > .section h2::before { counter-increment: part; content: counter(part) ". "; color: var(--text-muted); font-weight: 500; }
+
+.hero { text-align: left; border-bottom: 1px solid var(--border); padding-bottom: 3rem; }
+.hero h1, .hero > p { margin-left: 0; }
+.hero .actions ul { justify-content: flex-start; }
+
+main > .section { border-left: 3px solid var(--accent); padding-left: 1.6rem; margin-top: 3.5rem; padding-top: 0.2rem; }
+
+.kicker p { color: var(--accent); letter-spacing: 0.08em; font-size: 0.72rem; }
+.badge p { padding-left: 0; color: var(--text-muted); font-family: var(--font-mono); font-size: 0.8rem; }
+.badge p::before { content: "ⓘ"; color: var(--accent); }
+
+.actions a { background: var(--background); color: var(--accent); border: 1px solid var(--border); padding: 0.65rem 1.1rem; }
+.actions li:first-child a { border-color: var(--accent); }
+.actions a:hover { border-color: var(--accent); }
+
+.pillars ul { margin-left: 0; gap: 1rem; }
+.pillars li { background: var(--surface); border-radius: var(--radius); }
+.pillars li strong { font-size: 1.05rem; }
+
+.features ul { gap: 1rem; }
+.features li { background: var(--background); border: 1px solid var(--border); padding: 1.3rem 1.4rem; }
+.features li::first-line { font-size: 1.4rem; }
+.features li strong:first-of-type { font-size: 1.05rem; }
+.steps li { background: var(--surface); }
+.steps li::before { color: var(--accent); }
+/* the callout's amber is the record's per-block values (§3.4) */
+.callout { border: 1px solid var(--border); border-left: 4px solid var(--accent); }
+.cta { border: 1px solid var(--border); text-align: left; }
+.cta .actions ul { justify-content: flex-start; }
+.cta > p { margin-left: 0; }
+.links li { border: 1px solid var(--border); }
+.links li:hover { border-color: var(--accent); }
+
+} /* @layer theme */
+
+/* signature — what makes this style itself; no intensity takes it away (intensity.css) */
+@layer signature {
+/* the blue rule down every section and the numbered parts: carried by the theme
+ * layer, untouched by intensity. Nothing to restate. */
+} /* @layer signature */

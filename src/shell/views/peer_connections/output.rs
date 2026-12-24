@@ -253,6 +253,9 @@ pub struct KnownPeer {
     /// connected one too (12-19: the line that outlasts a Reconnect) — the
     /// details line ([`crate::adapters::connectivity::reachability::LastAttempt`]).
     pub last_attempt: Option<crate::adapters::connectivity::reachability::LastAttempt>,
+    /// ⭐ **What it is, by what it serves** (`REFERENCE-CONNECTIONS-UI` §3b): its roster as last read from it,
+    /// classed. `None` until it has been read: the row shows no class rather than a guessed one.
+    pub capability: Option<crate::adapters::connectivity::peer_rosters::Roster>,
 }
 
 /// **What a row says about reaching a peer** — one of §4's states, never a dash.

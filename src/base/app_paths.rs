@@ -305,6 +305,29 @@ pub fn user_theme_path(app_id: &str, peer_id: &str, name: &str) -> String {
     format!("{}{}", user_themes_prefix(app_id, peer_id), name)
 }
 
+/// Prefix for the person's **site themes** (the Theme Editor's *Site themes*, 12-19 (f)) — one record per theme,
+/// keyed by name, on the system peer: what a site's `theme.json` will say, kept until it is put in a site.
+/// e.g. `user_site_themes_prefix(APP_ID, me)` → `"/{me}/app/entity-browser/site-themes/"`
+pub fn user_site_themes_prefix(app_id: &str, peer_id: &str) -> String {
+    format!("/{}/app/{}/site-themes/", peer_id, app_id)
+}
+
+/// Path for one site theme, keyed by its name (`[a-z0-9-]`, as a desktop theme's).
+pub fn user_site_theme_path(app_id: &str, peer_id: &str, name: &str) -> String {
+    format!("{}{}", user_site_themes_prefix(app_id, peer_id), name)
+}
+
+/// Which site theme a site the person made takes (the Site Creator's choice), keyed by the site's id: our record
+/// about the site, never a field of its manifest. The site itself carries the theme's record and sheet.
+pub fn site_theme_choice_path(app_id: &str, peer_id: &str, site_id: &str) -> String {
+    format!("/{}/app/{}/site-theme-choice/{}", peer_id, app_id, site_id)
+}
+
+/// Prefix of every [`site_theme_choice_path`] (trailing slash).
+pub fn site_theme_choices_prefix(app_id: &str, peer_id: &str) -> String {
+    format!("/{}/app/{}/site-theme-choice/", peer_id, app_id)
+}
+
 /// Prefix for the **connector registry** — the durable, user-editable list of
 /// signaling nodes this deployment may rendezvous through (§5.5 of
 /// `REVIEW-CONNECTIVITY-LAYER-COHERENCE-2026-08-11`). One entity per node.

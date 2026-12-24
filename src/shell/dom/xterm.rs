@@ -10,6 +10,7 @@
 //! [`Xterm::fit`] to the element). Nothing else of xterm's API leaves this file, so replacing it
 //! touches nothing but this file.
 
+use crate::base::theme_tokens::THEME_CHANGE_EVENT;
 use wasm_bindgen::prelude::*;
 use wasm_bindgen::JsCast;
 
@@ -41,6 +42,9 @@ extern "C" {
     fn dispose(this: &JsTerminal);
     #[wasm_bindgen(method, getter)]
     fn cols(this: &JsTerminal) -> u16;
+    /// xterm's live options: setting `theme` on it repaints the screen in the new colours.
+    #[wasm_bindgen(method, getter, js_name = options)]
+    fn live_options(this: &JsTerminal) -> JsValue;
     #[wasm_bindgen(method, getter)]
     fn rows(this: &JsTerminal) -> u16;
 
@@ -121,28 +125,38 @@ fn resolve(style: &Option<web_sys::CssStyleDeclaration>, var: &str) -> String {
         .unwrap_or_else(|| default.trim().to_string())
 }
 
-/// xterm's options: the theme's terminal palette (`theme::TERM_*`, the tokens the window drew with
-/// before), its monospace font, and a scrollback.
-fn options() -> JsValue {
-    use crate::shell::dom::theme::{TERM_ANSI, TERM_BG, TERM_FG, TERM_FONT};
-    let style = web_sys::window()
-        .and_then(|w| w.document().and_then(|d| d.document_element()).and_then(|e| w.get_computed_style(&e).ok().flatten()));
-    let set = |o: &js_sys::Object, k: &str, v: JsValue| {
-        let _ = js_sys::Reflect::set(o, &JsValue::from_str(k), &v);
-    };
+fn page_style() -> Option<web_sys::CssStyleDeclaration> {
+    web_sys::window()
+        .and_then(|w| w.document().and_then(|d| d.document_element()).and_then(|e| w.get_computed_style(&e).ok().flatten()))
+}
+
+fn set(o: &js_sys::Object, k: &str, v: JsValue) {
+    let _ = js_sys::Reflect::set(o, &JsValue::from_str(k), &v);
+}
+
+/// The theme's terminal palette (`theme::TERM_*`, the tokens the window drew with before), resolved now.
+fn palette(style: &Option<web_sys::CssStyleDeclaration>) -> js_sys::Object {
+    use crate::shell::dom::theme::{TERM_ANSI, TERM_BG, TERM_FG};
     let theme = js_sys::Object::new();
-    set(&theme, "background", resolve(&style, TERM_BG).into());
-    set(&theme, "foreground", resolve(&style, TERM_FG).into());
-    set(&theme, "cursor", resolve(&style, TERM_FG).into());
+    set(&theme, "background", resolve(style, TERM_BG).into());
+    set(&theme, "foreground", resolve(style, TERM_FG).into());
+    set(&theme, "cursor", resolve(style, TERM_FG).into());
     const ANSI: [&str; 16] = [
         "black", "red", "green", "yellow", "blue", "magenta", "cyan", "white", // i18n-ignore — xterm theme keys
         "brightBlack", "brightRed", "brightGreen", "brightYellow", "brightBlue", "brightMagenta", "brightCyan", "brightWhite", // i18n-ignore — xterm theme keys
     ];
     for (name, var) in ANSI.iter().zip(TERM_ANSI) {
-        set(&theme, name, resolve(&style, var).into());
+        set(&theme, name, resolve(style, var).into());
     }
+    theme
+}
+
+/// xterm's options: the palette, its monospace font, and a scrollback.
+fn options() -> JsValue {
+    use crate::shell::dom::theme::TERM_FONT;
+    let style = page_style();
     let o = js_sys::Object::new();
-    set(&o, "theme", theme.into());
+    set(&o, "theme", palette(&style).into());
     set(&o, "fontFamily", resolve(&style, TERM_FONT).into());
     set(&o, "fontSize", 13.into());
     set(&o, "scrollback", 2000.into());
@@ -158,6 +172,9 @@ pub struct Xterm {
     fit: FitAddon,
     subscriptions: Vec<Disposable>,
     _closures: (Closure<dyn FnMut(String)>, Closure<dyn FnMut(String)>, Closure<dyn FnMut(JsValue)>),
+    /// Re-reads the palette when the app theme changes ([`THEME_CHANGE_EVENT`]): xterm draws resolved colours, so
+    /// an open screen kept the old theme's until it was reopened (operator 12-20 audit). Removed on drop.
+    on_theme: Closure<dyn FnMut()>,
 }
 
 impl Xterm {
@@ -190,7 +207,17 @@ impl Xterm {
             }
         }) as Box<dyn FnMut(JsValue)>);
         let subscriptions = vec![term.on_data(&data), term.on_binary(&binary), term.on_resize(&resized)];
-        Ok(Xterm { parent: parent.clone(), term, fit, subscriptions, _closures: (data, binary, resized) })
+        let on_theme = {
+            let term: JsTerminal = term.clone().unchecked_into();
+            Closure::wrap(Box::new(move || {
+                let live = term.live_options();
+                let _ = js_sys::Reflect::set(&live, &JsValue::from_str("theme"), &palette(&page_style()).into());
+            }) as Box<dyn FnMut()>)
+        };
+        if let Some(w) = web_sys::window() {
+            let _ = w.add_event_listener_with_callback(THEME_CHANGE_EVENT, on_theme.as_ref().unchecked_ref());
+        }
+        Ok(Xterm { parent: parent.clone(), term, fit, subscriptions, _closures: (data, binary, resized), on_theme })
     }
 
     /// What the program printed.
@@ -219,6 +246,9 @@ impl Xterm {
 
 impl Drop for Xterm {
     fn drop(&mut self) {
+        if let Some(w) = web_sys::window() {
+            let _ = w.remove_event_listener_with_callback(THEME_CHANGE_EVENT, self.on_theme.as_ref().unchecked_ref());
+        }
         for s in &self.subscriptions {
             s.release();
         }

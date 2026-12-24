@@ -1,0 +1,13 @@
+{
+  "title": "Nocturne",
+  "values": {
+    "background": "#0f1419", "surface": "#161d24",
+    "text": "#b9b6ae", "text_strong": "#e8e6e1", "text_muted": "#7d8590",
+    "border": "#e8e6e11c", "accent": "#6fc2b0", "on_accent": "#0b1a17", "link": "#6fc2b0",
+    "font_body": ["Iowan Old Style", "Palatino Linotype", "Palatino", "Georgia", "serif"], "font_heading": ["Iowan Old Style", "Palatino Linotype", "Palatino", "Georgia", "serif"], "font_mono": ["SF Mono", "Menlo", "Consolas", "Liberation Mono", "monospace"], "font_ui": ["Segoe UI", "Roboto", "Helvetica Neue", "Arial", "sans-serif"],
+    "type_scale": 1.37, "line_height": 1.7, "measure": "40em", "radius": "10px", "space": "16px",
+    "text_size": "18.5px", "page_width": "1120px"
+  },
+  "intensity": { "signature": [] },
+  "sheets": [{ "media_type": "text/css", "ref": "theme.css" }]
+}

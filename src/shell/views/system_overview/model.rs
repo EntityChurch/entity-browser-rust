@@ -188,6 +188,7 @@ impl SystemOverviewModel {
                 port_mapping_note: rec.port_mapping_note,
                 terminal: rec.terminal_serving,
                 terminal_program: rec.terminal_program,
+                terminal_unavailable: rec.terminal_unavailable,
             }
         });
         let app_server = record
@@ -530,6 +531,7 @@ mod tests {
             terminal: true,
             terminal_serving: true,
             terminal_program: Some("/bin/bash".into()),
+            terminal_unavailable: false,
         }
     }
 
@@ -573,6 +575,21 @@ mod tests {
         );
         assert_eq!(out.log_level, "debug");
         assert_eq!(model.settings_host().as_deref(), Some("2KDesk"), "the level selector asks the peer shown");
+    }
+
+    /// ⭐ **A host with no terminal says so in its record, and the view carries it** (operator 12-20 (f):
+    /// *"on Windows we don't have the terminal so it won't offer the terminal"*): the row is drawn from
+    /// `terminal_unavailable`, never from a guess about the window's own OS.
+    #[test]
+    fn a_host_with_no_terminal_carries_that_to_the_view() {
+        let peers = Peers::new_direct();
+        let model = SystemOverviewModel::new();
+        let dials = crate::adapters::connectivity::dial_markers::DialMarkers::new();
+        mirror(&peers, "2KDesk", &record());
+        assert!(!model.render_output(&peers, &dials).backend.unwrap().terminal_unavailable);
+        let windows = entity_browser_host_settings::HostSettingsRecord { terminal_unavailable: true, ..record() };
+        mirror(&peers, "2KDesk", &windows);
+        assert!(model.render_output(&peers, &dials).backend.unwrap().terminal_unavailable, "B's record says it has none");
     }
 
     /// ⭐ **A setting asked for shows as being applied until B's record shows it in effect** —

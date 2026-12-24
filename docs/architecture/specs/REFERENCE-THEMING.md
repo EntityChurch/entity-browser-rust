@@ -1,10 +1,11 @@
 # Theming — Closeout Reference
 
 **The single authoritative doc for how theming works, how to change a
-color, and how to add a theme.** The appearance arc is closed for now:
-the in-app **chrome** and the **content-site overlay** both theme, with a
-two-control Settings UI (System appearance + Site appearance). Fonts and
-per-site/custom themes are deliberately deferred (see §9).
+color, and how to add a theme.** There are two kinds of theme, **app
+themes** (this application's look) and **site themes** (a site's look, an
+`app/theme` record of the entity system's theme convention), and §0 says
+how they differ and where they overlap. The rest of this document is
+mostly the app-theme mechanism and the site frame's `--site-*` layer.
 
 This supersedes the build-time notes scattered in handoffs. The companion
 `REFERENCE-THEMING-SURVEY.md` is the *pre-build inventory* (the
@@ -18,7 +19,47 @@ raw color/font survey); read it only if you need the original audit. For
 
 ---
 
-## 1. The one mechanism (read this first)
+## 0. Two kinds of theme — app themes and site themes (read this first)
+
+The browser has **two kinds of theme**, and they are different things that happen to overlap.
+
+| | **App theme** | **Site theme** |
+|---|---|---|
+| What it colours | this application: its windows, panels, menus, status bar, and the Site Browser's own controls (the sites list, *My / All / External*) | a site's pages and the site's own navigation, wherever the site is read |
+| What it is | a palette of this application's CSS custom properties (`--bg`, `--text`, `--accent`, …) | an **`app/theme` record**, as the entity system's theme convention (`APP-CONVENTION-THEME`) defines it: a title, named **values** (colours, font lists, numbers, lengths), optional **schemes** (light/dark), per-block values, and the **sheets** it ranks, plus a stylesheet |
+| Whose format | ours. Nothing in the entity system knows it, and another client would not read it | the convention's, so any renderer, from any implementation, reads the same record |
+| Who chooses it | the reader, in Settings → *App theme* (or the Theme Editor's *Use this theme*) | the **site's author**: a site carries its theme (the record next to its manifest, and the sheet as one of its assets). The **reader** may override it with *Site appearance* |
+| Where yours are kept | `/{peer}/app/entity-browser/themes/{name}` | `/{peer}/app/entity-browser/site-themes/{name}` |
+
+**Where they overlap.** The 36 vendored site styles (`vendor/papers-site-styles/`) are listed in both. As a *site*
+theme a style is its own record and stylesheet, with its blocks and decoration. As an *app* theme
+(`style-…` in `theme_tokens`) it is only its colours, mapped onto this application's tokens. They share a name by
+convention and nothing else, so editing one never changes the other. The Theme Editor's Gallery shows any theme
+both ways: a sample window as the app, and a sample page as a site.
+
+**What a person can do with each:**
+- **Make one.** Theme Editor → *App themes* or *Site themes* → *New theme from* (any theme, your own first).
+- **Edit one.** An app theme is a table of tokens. A site theme has its values (a table), its **stylesheet** (the
+  CSS, editable, which starts with the shared base sheet every style imports), and **the whole record as text**,
+  in **CBOR diagnostic notation** (below). The sample page is redrawn as you type.
+- **Use one.** An app theme: Settings → *App theme*, or *Use this theme*. A site theme, either:
+  - **as the author:** Site Creator → *Site theme* on a site you made. The site then carries a copy of the record
+    and its compiled sheet (`/{peer}/sites/{site}/theme`, `…/assets/theme.css`), its manifest names the record, and
+    it is published with them. Editing that site theme later rewrites the copy in every site that uses it; or
+  - **as the reader:** *Site appearance* (Settings, or the Site Browser's *Show sites in*). *Site's theme* (the
+    default) draws each site as its author themed it. A site theme there (a style or one of yours) draws **every**
+    site's pages in it instead. An app theme there colours the site's frame only. *Match the app theme* makes the
+    frame follow the app theme.
+
+**The text form is CBOR diagnostic notation, not JSON.** A theme record is stored as deterministic CBOR, like every
+entity. When a person reads or edits it as text, the text is CBOR diagnostic notation (RFC 8949 §8): maps, arrays,
+text, numbers, `true`/`false`/`null`, `h'…'` byte strings and `/ comments /`. It is printed and parsed by
+`src/base/cbor_diag.rs`. ⚠ A site authored as a **source directory** on disk still names its theme as a
+`theme.json` file. That file format is the convention's (`APP-CONVENTION-THEME` §3.1) and is read at ingest only.
+
+---
+
+## 1. The one mechanism
 
 Theming works through **CSS custom properties** (`--token`) defined once
 on the document `:root`, in a `<style>` element in `<head>`. **Switching a
@@ -37,8 +78,8 @@ element, each installed the same way:
 
 | Family | `<style id>` | Drives | Source of truth |
 |---|---|---|---|
-| **Chrome** `--*` | `theme-vars` | windows, panels, palette, settings, status bar, the 15 views, banners | `src/base/theme_tokens.rs` `THEMES` (`DARK`, `LIGHT`) |
-| **Site overlay** `--site-*` | `site-theme-vars` | the Content Site overlay + window directory rail (`content_site.rs`, `site_directory.rs`) | `src/base/theme_tokens.rs` `SITE_TOKENS` |
+| **Chrome** `--*` | `theme-vars` | windows, panels, palette, settings, status bar, the 15 views, banners, the Site Browser's directory rail | `src/base/theme_tokens.rs` `THEMES` (`DARK`, `LIGHT`) |
+| **Site overlay** `--site-*` | `site-theme-vars` | the Content Site overlay and the site inside the Site Browser window (`content_site.rs`) | `src/base/theme_tokens.rs` `SITE_TOKENS` |
 
 Both layers live in `src/base/theme_tokens.rs` (crate root — **not** under
 `src/shell/dom/`, which is `#[cfg(target_arch="wasm32")]`; native `model.rs` and
@@ -102,10 +143,17 @@ Native builds get no-op stubs for the wasm fns; the pure data
 
 ## 3. Site overlay layer (`--site-*`)
 
-The Content Site overlay (`#site-layer`) and the Content Site **window's**
-directory rail carry their own palette — they never receive
+The Content Site overlay (`#site-layer`) and the site shown inside the Site
+Browser window carry their own palette — they never receive
 `dom::style::DOM_STYLES`, and by design the site surface reads
 *independently* of the chrome theme. So they are a second token family.
+
+⛔ **The window's directory rail (*Sites*, *My / All / External*, the site rows) is
+not the site.** It is the window's frame and reads the **chrome** tokens
+(`var(--bg)`, `var(--border)`, `var(--accent)`, …) directly: on the `--site-*`
+family it stayed dark under every app theme, because the default *Site
+appearance* (`"site"`) defines none of them (operator, 2026-12-20).
+`--site-rail-bg` and `--site-toggle-bg-rail` were the rail's own and are gone.
 
 `src/base/theme_tokens.rs`:
 
@@ -140,7 +188,7 @@ directory rail carry their own palette — they never receive
 - **`apply_site_appearance(mode)`** *(wasm)* — LS write + `install_site_root`.
 
 Because `--site-*` is defined on `:root` (head), it inherits into **both**
-the light-DOM overlay and the shadow-DOM window rail — one block, both
+the light-DOM overlay and the shadow-DOM Site Browser window — one block, both
 surfaces.
 
 ### 3.1 Manifest site theme — the container-scope precedence rule (S-T2)
@@ -177,7 +225,7 @@ Mechanics (`DESIGN-MANIFEST-SITE-THEME.md` is the full rationale):
   strict override. `site_appearance_current()` (the LS mirror, read per
   frame) supplies the mode.
 - Container scope also means two differently-themed sites coexist, the
-  window's directory rail keeps the default palette, and cleanup is
+  window's directory rail keeps the app theme, and cleanup is
   structural (the wrapper is rebuilt per render).
 - **Static export parity:** the exporter freezes the site's *effective own*
   palette — the manifest theme's values when declared & registered, else
@@ -195,14 +243,18 @@ Mechanics (`DESIGN-MANIFEST-SITE-THEME.md` is the full rationale):
 Settings → **Appearance** (`src/shell/dom/settings.rs render_appearance`,
 registry-driven):
 
-1. **Theme** (chrome) — dropdown `select[name^="theme-"]`, one
+1. **App theme** (chrome) — dropdown `select[name^="theme-"]`, one
    `<option>` per `THEMES` entry → event `set_theme`.
 2. **Site appearance** — dropdown `select[name^="site-appearance-"]`, one
-   `<option>` per `site_appearance_catalog()` entry → event
-   `set_site_appearance`.
+   `<option>` per `site_appearance_choices()` entry → event
+   `set_site_appearance`: *Site's theme*, *Match the app theme*, the
+   person's own site themes (`site:{name}`), then every registered theme.
 
 Both are `<select>` dropdowns (registry-driven), so adding a theme
-populates both automatically.
+populates both automatically. **Site appearance has a second face**: the
+Site Browser's *Show sites in*, in its sites list
+(`settings::model::set_site_appearance`). It is the same setting, so
+changing it in either place changes both.
 
 ---
 
@@ -361,7 +413,12 @@ theme consts in `theme_tokens.rs`. If this app ever grows an in-app
 - Chrome: `src/shell/dom/style.rs`, `src/shell/dom/theme.rs` consts, `index.html`
   `<style>`, and ~19 view/banner files (`var(--token, #literal)`).
 - Overlay: `src/shell/dom/content_site.rs` (`RESPONSIVE_CSS` + every inline
-  style) and `src/shell/dom/site_directory.rs` (the directory rail rows).
+  style, except the `.cs-rail*` rules, which are chrome).
+- Chrome, not overlay: `src/shell/dom/site_directory.rs` (the directory rail rows).
+- **Resolved, so it is told:** the terminal (`src/shell/dom/xterm.rs`) draws colours it can parse, and a `var()` is
+  not one — it resolves `theme::TERM_*` when it opens. Every reinstall of `theme-vars` sends
+  `theme_tokens::THEME_CHANGE_EVENT` (`entity-theme-change`) on `window`; an open screen re-reads its palette on it
+  (before 2026-12-20 it kept the old theme's until reopened). Anything else that resolves a token listens the same way.
 
 **Intentionally raw (NOT bugs — documented decisions):**
 - **Emitted static-export CSS** — `src/domain/content_site/static_export.rs`
@@ -374,7 +431,7 @@ theme consts in `theme_tokens.rs`. If this app ever grows an in-app
   surface, self-contained by design).
 - **Semantic icon accents** — the directory rail's bookmark gold
   (`#e8c34a`) and keep-offline green (`#5fc27e`) **on-states**; their
-  off-states *are* tokenized (`--site-text-faint-2`). Like syntax colors,
+  off-states *are* tokenized (`--text-faint`). Like syntax colors,
   these read on both themes and are conventionally theme-agnostic.
 - **The fast-paint "connecting…" toast** (`src/shell/boot_fast_paint.rs`) — a
   fixed translucent badge with its **own** dark `rgba(0,0,0,.55)`

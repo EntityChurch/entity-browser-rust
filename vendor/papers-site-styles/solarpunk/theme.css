@@ -1,0 +1,83 @@
+/* solarpunk — the optimistic one (docs/SITE-THEME-GAP-SURVEY.md §2.3): leaf green, solar
+ * gold, sky blue, terracotta; Art Nouveau's organic curves; "a hand-printed poster" [G20].
+ * The set had no green, hopeful style at all. So: a cream page, leaf-shaped corners (a
+ * radius on two opposite corners only), a sun in the left margin and a wind turbine in the
+ * right, both over rolling hills. Humanist type, a sun-gold underline on the turn.
+ * Nothing under the text. The sheet of the `solarpunk` record. */
+
+@layer base, theme, intensity, signature;
+@import "../base.css" layer(base);
+@import "../intensity.css" layer(intensity);
+
+@layer theme {
+
+:root {
+  --col: calc(50% - min(var(--page-width), 100vw - 2.5rem) / 2);
+  --edge: calc(var(--col) - 2.5rem);
+  --leafy: var(--radius) 3px var(--radius) 3px;
+}
+
+h1, h2 { font-weight: 700; letter-spacing: -0.01em; }
+h1 em, h2 em { font-style: normal; color: var(--accent); text-decoration: underline; text-decoration-color: var(--sun); text-decoration-thickness: 0.09em; text-underline-offset: 0.12em; text-decoration-skip-ink: none; }
+
+.kicker p { font: 600 0.8rem/1 var(--font-body); letter-spacing: 0.14em; text-transform: uppercase; color: var(--accent); background: color-mix(in srgb, var(--leaf-light) 40%, transparent); padding: 0.45rem 0.8rem; border-radius: var(--leafy); }
+.badge p { background: var(--surface); border: 1px solid var(--border); border-radius: var(--leafy); color: var(--text); }
+.badge p::before { content: ""; width: 0.7em; height: 0.7em; border-radius: 0 100% 0 100%; background: var(--leaf); }
+
+/* the land, in both margins: sky at the top fading into the page's cream, then far hills
+ * and near hills at the foot. Hills are ellipses placed by length from each edge. */
+body::before { content: ""; background:
+  radial-gradient(240px 120px at 40px calc(100% + 30px), var(--hill) 98%, transparent),
+  radial-gradient(200px 90px at 210px calc(100% + 20px), color-mix(in srgb, var(--hill) 85%, var(--leaf)) 98%, transparent),
+  radial-gradient(260px 150px at 130px 100%, var(--hill-far) 98%, transparent),
+  radial-gradient(250px 115px at calc(100% - 60px) calc(100% + 25px), var(--hill) 98%, transparent),
+  radial-gradient(280px 160px at calc(100% - 200px) 100%, var(--hill-far) 98%, transparent),
+  linear-gradient(var(--sky), color-mix(in srgb, var(--sky) 30%, var(--background)) 55%, var(--background) 80%);
+  mask-image: linear-gradient(90deg, #000 calc(var(--edge) - 1px), transparent var(--edge), transparent calc(100% - var(--edge)), #000 calc(100% - var(--edge) + 1px)); }
+
+/* the sun (left) and the turbine (right), each its own box in its margin */
+@media (min-width: 1300px) {
+  main::before { content: ""; inset: auto; top: 14vh; left: calc(var(--edge) / 2); translate: -50% 0; width: min(240px, var(--edge)); aspect-ratio: 1;
+    background:
+      radial-gradient(circle, var(--sun) 0 21%, color-mix(in srgb, var(--sun) 50%, transparent) 22%, transparent 24%),
+      repeating-conic-gradient(color-mix(in srgb, var(--sun) 55%, transparent) 0 7deg, transparent 7deg 22.5deg);
+    mask-image: radial-gradient(circle, #000 30%, transparent 70%); }
+  /* the turbine: a white pole from the hub to the hills, three thin blades, a hub */
+  main::after { content: ""; inset: auto; top: 24vh; bottom: 0; right: calc(var(--edge) / 2); translate: 50% 0; width: 180px;
+    background:
+      radial-gradient(circle at 50% 90px, #fff 0 6px, var(--text-muted) 6.5px 7.5px, transparent 8px),
+      linear-gradient(90deg, transparent calc(50% - 3px), #fff calc(50% - 3px) calc(50% + 2px), #d8d8cf calc(50% + 2px) calc(50% + 3px), transparent calc(50% + 3px)) 0 90px / 100% 100% no-repeat,
+      repeating-conic-gradient(from 12deg at 50% 90px, #fff 0 4deg, #e5e5dc 4deg 6deg, transparent 6deg 120deg);
+    mask-image: radial-gradient(circle 84px at 50% 90px, #000 99%, transparent), linear-gradient(90deg, transparent calc(50% - 4px), #000 calc(50% - 4px) calc(50% + 4px), transparent calc(50% + 4px)); }
+}
+main:not(:has(> .hero))::before, main:not(:has(> .hero))::after { display: none; }
+
+.actions a { border-radius: 999px; border: 2px solid var(--accent); background: transparent; color: var(--accent); }
+.actions li:first-child a { background: var(--accent); color: var(--on-accent); }
+.actions a:hover { background: color-mix(in srgb, var(--leaf-light) 35%, transparent); }
+.actions li:first-child a:hover { background: var(--leaf); border-color: var(--leaf); }
+
+/* cards: leaf-cornered panels, a leaf on each */
+.pillars ul, .features ul { gap: 1.3rem; }
+.pillars li, .features li, .steps li, .links li { position: relative; background: var(--surface); border: 1px solid var(--border); border-radius: var(--leafy); box-shadow: 0 8px 20px -12px color-mix(in srgb, var(--accent) 45%, transparent); }
+:is(.pillars, .features) li::after { content: ""; position: absolute; top: 14px; right: 16px; width: 16px; height: 16px; border-radius: 0 100% 0 100%; background: var(--leaf-light); }
+:is(.pillars, .features) li:nth-child(3n+2)::after { background: var(--sun); }
+:is(.pillars, .features) li:nth-child(3n)::after { background: var(--terracotta); }
+.pillars li strong, .features li strong:first-of-type { color: var(--text-strong); }
+.steps li::before { font: 700 1.5rem/1 var(--font-heading); color: var(--accent); }
+.links li a { color: var(--link); }
+
+/* the callout is sky, the call to action a green field; both are the record's per-block
+ * values (§3.4) */
+.callout { border-left: 4px solid var(--border); border-radius: var(--leafy); }
+.cta { border-radius: var(--leafy); background: radial-gradient(60% 90% at 100% 100%, color-mix(in srgb, var(--leaf) 60%, transparent), transparent 70%), var(--surface); }
+blockquote { border-left: 4px solid var(--leaf-light); }
+
+} /* @layer theme */
+
+/* signature — green and gold, leaf corners. Calm solarpunk loses the land, the sun and the
+ * turbine; it keeps the leaf corners and the gold underline. */
+@layer signature {
+html[data-intensity="minimal"] :is(h1, h2) em { color: var(--accent); text-decoration: underline; text-decoration-color: var(--sun); text-decoration-thickness: 0.09em; }
+html[data-intensity="minimal"] .actions a { border-radius: 999px; }
+} /* @layer signature */

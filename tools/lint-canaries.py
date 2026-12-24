@@ -449,6 +449,8 @@ EXEMPT = {
     SELF: "this harness; it fails on a lint with no row, which is its own falsification",
     "python3 tools/rustlex.py": "the shared lexer's own vectors; it reads no tree, so no move can narrow it — "
                                 "every lint that imports it is canaried here",
+    "python3 tools/auto-reclaim.py --self-test": "its own vectors: a fake tree with each rule's keep and remove case, "
+                                                 "and it reads no tree of ours, so no move can narrow it",
     "./tools/tree-hygiene.sh": "asks git's index whether .gitignore covers a tracked path; it names no path and "
                                "globs no directory, so a move cannot take its input from it",
 }

@@ -865,7 +865,8 @@ fn describe_ledger_item(what: &str) -> String {
     };
     let app_id = |rest: &str| rest.split('/').nth(1).unwrap_or(rest).to_string();
     match kind {
-        "site" => t("doctor.check3.what.site", &[("name", name)]),
+        // A site's look is named as the site: what a reader acts on is the site, not its record.
+        "site" | "theme" => t("doctor.check3.what.site", &[("name", name)]),
         "set" => t("doctor.check3.what.set", &[("name", name)]),
         "app" => t("doctor.check3.what.app", &[("name", &app_id(name))]),
         "app-files" => t("doctor.check3.what.app_files", &[("name", &app_id(name))]),
@@ -1144,6 +1145,7 @@ mod tests {
         let p = || "2Kpublisher".to_string();
         let cases = [
             (ForeignArtifact::Manifest { peer: p(), site: "blog".into() }, "blog"),
+            (ForeignArtifact::SiteTheme { peer: p(), site: "blog".into() }, "blog"),
             (ForeignArtifact::AppCatalog { peer: p(), set: "games".into() }, "games"),
             (ForeignArtifact::AppBundle { peer: p(), set: "apps".into(), id: "doom".into() }, "doom"),
             (

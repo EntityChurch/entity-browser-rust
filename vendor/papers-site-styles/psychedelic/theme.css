@@ -1,0 +1,76 @@
+/* psychedelic — the mid-to-late-1960s concert poster (the landscape row, source [24] in
+ * docs/SITE-THEME-LANDSCAPE.md; no live site exists, so this translates print for the
+ * web): clashing saturated complementaries that vibrate where they meet, heavy swollen
+ * display type, organic shapes. The poster's warped lettering cannot be had without a
+ * web font; a tall, tight, heavy heading with a vibrating offset stands in for it. The
+ * op-art rings stay in the margins, never under text. The sheet of the `psychedelic`
+ * record. */
+
+@layer base, theme, intensity, signature;
+@import "../base.css" layer(base);
+@import "../intensity.css" layer(intensity);
+
+@layer theme {
+
+:root {
+  --col: calc(50% - min(var(--page-width), 100vw - 2.5rem) / 2);
+  --swirl: linear-gradient(100deg, var(--orange), var(--magenta) 45%, var(--violet) 70%, var(--cyan));
+}
+
+/* the lettering: heavy, tall and tight, with a complementary offset that vibrates */
+h1, h2 { font-weight: 900; letter-spacing: -0.02em; line-height: 0.95; }
+.hero h1 { transform: scaleY(1.18); transform-origin: 50% 100%; margin-top: 0.6em; text-shadow: 3px 3px 0 var(--magenta), 6px 6px 0 var(--violet); }
+h1 em { font-style: normal; background: var(--swirl); -webkit-background-clip: text; background-clip: text; -webkit-text-fill-color: transparent; text-shadow: none; }
+h2 em { font-style: normal; color: var(--lime); text-shadow: 2px 2px 0 var(--magenta); }
+h3 { color: var(--yellow); }
+
+/* concentric rings out of both side margins, the spectrum in sequence, each band easing
+ * into a dark seam over 5px. 12-18, twice: first two ring sets beating into moiré with
+ * hard stops read as jagged; then 1.5px feathers still broke up, because Firefox draws a
+ * repeating gradient from a coarse lookup table that smears any stop finer than a few
+ * pixels (the dark gaps came out as slivers; the pixels said so). Wide soft transitions
+ * survive it. Held in the margins, gone before the page column. */
+body::before { content: ""; background:
+  repeating-radial-gradient(circle at -24% 30%, var(--background) 0, var(--magenta) 2px 15px, var(--background) 20px 22px, var(--orange) 26px 39px, var(--background) 44px 46px, var(--yellow) 50px 63px, var(--background) 68px 70px, var(--lime) 74px 87px, var(--background) 92px 94px, var(--cyan) 98px 111px, var(--background) 116px 118px, var(--violet) 122px 135px, var(--background) 140px 142px, var(--background) 144px) 0 0 / 50% 100% no-repeat,
+  repeating-radial-gradient(circle at 124% 72%, var(--background) 0, var(--orange) 2px 15px, var(--background) 20px 22px, var(--magenta) 26px 39px, var(--background) 44px 46px, var(--violet) 50px 63px, var(--background) 68px 70px, var(--cyan) 74px 87px, var(--background) 92px 94px, var(--lime) 98px 111px, var(--background) 116px 118px, var(--yellow) 122px 135px, var(--background) 140px 142px, var(--background) 144px) 100% 0 / 50% 100% no-repeat;
+  opacity: 0.75;
+  mask-image: linear-gradient(90deg, #000 calc(var(--col) - 4rem), transparent var(--col), transparent calc(100% - var(--col)), #000 calc(100% - var(--col) + 4rem)); }
+/* a glow of the warm half behind the hero only */
+body::after { content: ""; background: radial-gradient(60% 40% at 50% 0, color-mix(in srgb, var(--magenta) 28%, transparent), transparent 70%); }
+
+.kicker p { color: var(--lime); letter-spacing: 0.2em; }
+.badge p { border-radius: 999px; background: var(--surface); border: 2px solid var(--magenta); color: var(--text-strong); }
+.badge p::before { content: ""; width: 0.7em; height: 0.7em; border-radius: 50%; background: conic-gradient(var(--orange), var(--magenta), var(--violet), var(--cyan), var(--lime), var(--orange)); }
+
+.actions a { border-radius: 999px; border: 3px solid var(--magenta); color: var(--text-strong); background: transparent; transition: background 0.2s, color 0.2s; }
+.actions li:first-child a { background: var(--orange); border-color: var(--yellow); color: var(--on-accent); box-shadow: 4px 4px 0 var(--magenta); }
+.actions a:hover { background: var(--magenta); color: var(--background); }
+
+/* cards: blobs, each a different organic corner set and a different hue at the edge */
+.pillars ul, .features ul { gap: 1.4rem; }
+.pillars li, .features li, .steps li, .links li { background: var(--surface); border: 3px solid var(--hue, var(--magenta)); border-radius: 46% 54% 42% 58% / 14% 18% 16% 12%; }
+:is(.pillars, .features, .links) li:nth-child(4n+1) { --hue: var(--magenta); }
+:is(.pillars, .features, .links) li:nth-child(4n+2) { --hue: var(--orange); border-radius: 58% 42% 55% 45% / 16% 12% 18% 14%; }
+:is(.pillars, .features, .links) li:nth-child(4n+3) { --hue: var(--lime); border-radius: 40% 60% 48% 52% / 12% 16% 12% 18%; }
+:is(.pillars, .features, .links) li:nth-child(4n+4) { --hue: var(--cyan); border-radius: 52% 48% 60% 40% / 18% 14% 16% 12%; }
+.pillars li strong, .features li strong:first-of-type { font-family: var(--font-heading); font-weight: 900; color: var(--hue, var(--yellow)); }
+.steps li::before { font-family: var(--font-heading); font-size: 2.6rem; color: var(--orange); text-shadow: 2px 2px 0 var(--magenta); }
+.links li a { color: var(--yellow); }
+
+/* the callout's magenta edge is the record's per-block values (§3.4) */
+.callout { border: 3px solid var(--border); border-radius: var(--radius); }
+.cta { background: radial-gradient(120% 140% at 50% 120%, var(--violet), var(--surface) 60%); border: 3px solid var(--orange); border-radius: var(--radius); }
+:not(pre) > code { background: var(--background); color: var(--lime); border-radius: 6px; }
+blockquote { border-left-color: var(--magenta); }
+
+} /* @layer theme */
+
+/* signature — the palette and the heavy swollen heading. Calm psychedelic loses the rings,
+ * the glow, the vibration and the blobs; it keeps the colour in the title's turn and a
+ * coloured edge on each card. */
+@layer signature {
+html[data-intensity="minimal"] h1, html[data-intensity="minimal"] h2 { font-weight: 900; }
+html[data-intensity="minimal"] h1 em { color: var(--orange); -webkit-text-fill-color: var(--orange); }
+html[data-intensity="minimal"] h2 em { color: var(--lime); }
+html[data-intensity="minimal"] :is(.features li, .steps li, .links li, .pillars li) { border-left: 4px solid var(--hue, var(--magenta)); }
+} /* @layer signature */

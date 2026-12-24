@@ -52,6 +52,7 @@ src/domain/feed/feed_follows.rs follow deliberate-our-own-follow-row
 # and should be built when it is reachable, not before.
 src/shell/views/site_editor/model.rs manifest deliberate-editing-our-own-site
 src/shell/views/site_editor/model.rs sp deliberate-editing-our-own-site
+src/shell/user_site_themes.rs m deliberate-editing-our-own-site
 
 # -- Name reuse, not a decode --------------------------------------------------
 # `WorkFile { .. }` is constructed fresh from the caller's bytes at the write

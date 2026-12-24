@@ -68,7 +68,9 @@ const RECONCILERS: &[(&str, &str, &[&str], &str)] = &[
     ),
     ("UserThemes", "src/shell/user_themes.rs", &["themes_prefix"], "reconciles the runtime theme registry"),
     ("PendingDevices", "src/adapters/desktop/device_authorizations.rs", &["backend_auth_prefix"], "asks whether a device is waiting (B-107)"),
+    ("LobbyRoomDefault", "src/shell/app/lobby_room.rs", &["connections_prefix"], "joins the lobby room, grants it to the connections and follows each, whenever they change (B-415)"),
     ("BackendSilence", "src/adapters/desktop/backend_silence.rs", &["peer_status_prefix"], "asks whether B has stopped answering (B-223)"),
+    ("PeerNetwork", "src/shell/app/peer_network.rs", &["peer_status_prefix"], "asks each connected peer what it serves when its link opens, for the Peer Network (REFERENCE-CONNECTIONS-UI §3b)"),
     (
         "Notices",
         "src/shell/app/notices.rs",
@@ -215,6 +217,8 @@ const KEPT_KINDS: &[(&str, &str, &[&str])] = &[
     ("AppCatalogKind", "src/domain/kept.rs", &["adoptions_prefix"]),
     // ⭐ The first kind on the one keep declaration (K-6, `B-408`): `keeps/repository/`, written only by `app/keep`.
     ("RepositoryKind", "../entity-core-rust/bindings/sdk-conventions/repos/src/kept.rs", &["kind_prefix", "armed"]),
+    // A named room followed from one holder (B-415, CHAT §6a.3): `named-room-follows/{id}/{holder}`.
+    ("FollowKind", "../entity-core-rust/bindings/sdk-conventions/chat/src/lobby.rs", &["named_room_follows_prefix"]),
 ];
 
 /// Every shipped `impl KeptKind<…> for X`, by file.

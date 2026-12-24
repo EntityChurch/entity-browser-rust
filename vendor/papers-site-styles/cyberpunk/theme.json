@@ -1,0 +1,17 @@
+{
+  "title": "Cyberpunk",
+  "values": {
+    "background": "#0b0d12", "surface": "#121722",
+    "text": "#d7e2ea", "text_strong": "#f3f8fb", "text_muted": "#8d9caa",
+    "border": "#263247", "accent": "#f3e600", "on_accent": "#0b0d12", "link": "#05d9e8",
+    "font_body": ["Inter", "Roboto", "Helvetica Neue", "Noto Sans", "Arial", "sans-serif"], "font_heading": ["Bahnschrift", "DIN Alternate", "DIN Condensed", "Noto Sans Condensed", "Nimbus Sans Narrow", "Arial Narrow", "sans-serif"], "font_mono": ["JetBrains Mono", "SF Mono", "Consolas", "Noto Sans Mono", "Liberation Mono", "monospace"],
+    "type_scale": 1.34, "line_height": 1.6, "measure": "40em", "radius": "0px", "space": "16px",
+    "text_size": "16px", "page_width": "1100px",
+    "magenta": "#ff2a6d", "cyan": "#05d9e8", "yellow": "#f3e600", "night": "#06070b", "tower": "#10131d", "haze": "#3b0f4f"
+  },
+  "blocks": {
+    "callout": { "surface": "#1a1030", "border": "#ff2a6d" }
+  },
+  "intensity": { "signature": [] },
+  "sheets": [{ "media_type": "text/css", "ref": "theme.css" }]
+}

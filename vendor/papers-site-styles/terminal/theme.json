@@ -1,0 +1,17 @@
+{
+  "title": "Terminal",
+  "values": {
+    "background": "#020a04", "surface": "#06140a",
+    "text": "#7ee89a", "text_strong": "#b6ffc8", "text_muted": "#4f9e63",
+    "border": "#50ff824d", "accent": "#e6ff6b", "on_accent": "#002211", "link": "#e6ff6b",
+    "font_body": ["SF Mono", "Menlo", "Consolas", "Liberation Mono", "monospace"], "font_heading": ["SF Mono", "Menlo", "Consolas", "Liberation Mono", "monospace"], "font_mono": ["SF Mono", "Menlo", "Consolas", "Liberation Mono", "monospace"],
+    "type_scale": 1.29, "line_height": 1.65, "measure": "42em", "radius": "0px", "space": "16px",
+    "text_size": "16px", "page_width": "1120px",
+    "phosphor": "#39ff7a", "amber": "#ffcc33"
+  },
+  "blocks": {
+    "callout": { "text": "#ffcc33", "text_strong": "#ffcc33", "border": "#ffcc33" }
+  },
+  "intensity": { "signature": [] },
+  "sheets": [{ "media_type": "text/css", "ref": "theme.css" }]
+}

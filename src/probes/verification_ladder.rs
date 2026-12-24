@@ -265,6 +265,7 @@ fn a_site_page_was_never_given_a_signature_to_carry() {
         ],
         assets: vec![],
         content: Vec::new(),
+        theme: None,
     };
     emit_owned_sites(dir.path(), std::slice::from_ref(&site), "", Some(&mut root)).unwrap();
     let signed_root = root.finish(dir.path()).unwrap();

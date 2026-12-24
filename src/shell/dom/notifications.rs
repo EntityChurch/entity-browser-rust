@@ -1,7 +1,7 @@
 //! The Notifications window's renderer — a pure consumer of
 //! [`NotificationsView`](crate::shell::views::notifications::model::NotificationsView), from `components` atoms.
 //!
-//! S2: two groups — what to do to the list (one primary: *Mark all as read*), then the list. S7: the records are a
+//! S2: two groups — what to do to the list (*Clear all*, and the way to the settings), then the list. S7: the records are a
 //! table. S4: where each stands is a `state_mark`. S5: the empty state says what will arrive here. Every button is an
 //! app-level `Action` (`components::button_action`); the window writes nothing itself.
 
@@ -11,7 +11,7 @@ use crate::shell::action::Action;
 use crate::shell::dom::components::{self, ButtonKind};
 use crate::shell::dom::theme;
 use crate::shell::dom::util::{self, DomCtx};
-use crate::shell::views::notifications::model::{NotificationsView, Row, Standing};
+use crate::shell::views::notifications::model::{NotificationsView, Row};
 
 pub fn render(container: &Element, view: &NotificationsView, ctx: &DomCtx) {
     util::clear_children(container);
@@ -22,20 +22,10 @@ pub fn render(container: &Element, view: &NotificationsView, ctx: &DomCtx) {
     // The list's own acts.
     let bar = util::create_element("div");
     bar.set_attribute("style", theme::ROW_START).ok();
-    let all_read = components::button_action(ctx, &crate::i18n::t("notice.mark_all_read", &[]), ButtonKind::Primary, Action::NoticesAllSeen);
-    all_read.set_attribute("data-act", "mark-all-read").ok();
-    if !view.any_new {
-        components::disable(&all_read);
-    }
-    util::append(&bar, &all_read);
-    let clear = components::button_action(
-        ctx,
-        &crate::i18n::t("notice.delete_dismissed", &[]),
-        ButtonKind::Secondary,
-        Action::NoticesDeleteDismissed,
-    );
-    clear.set_attribute("data-act", "delete-dismissed").ok();
-    if !view.any_dismissed {
+    // ⭐ One act empties the list (12-19 (f)): there is no *dismissed* pile to delete afterwards.
+    let clear = components::button_action(ctx, &crate::i18n::t("notice.clear_all", &[]), ButtonKind::Secondary, Action::NoticesClearAll);
+    clear.set_attribute("data-act", "clear-all").ok();
+    if view.rows.is_empty() {
         components::disable(&clear);
     }
     util::append(&bar, &clear);
@@ -91,12 +81,8 @@ fn tr(row: &Row, ctx: &DomCtx) -> Element {
         let (kind, key) = address();
         util::append(&acts, &components::button_action(ctx, &crate::i18n::t("notice.open", &[]), ButtonKind::Small, Action::NoticeOpen { kind, key }));
     }
-    if row.standing != Standing::Dismissed {
-        let (kind, key) = address();
-        util::append(&acts, &components::button_action(ctx, &crate::i18n::t("btn.dismiss", &[]), ButtonKind::Small, Action::NoticeDismiss { kind, key }));
-    }
     let (kind, key) = address();
-    util::append(&acts, &components::button_action(ctx, &crate::i18n::t("btn.delete", &[]), ButtonKind::Small, Action::NoticeDelete { kind, key }));
+    util::append(&acts, &components::button_action(ctx, &crate::i18n::t("btn.clear", &[]), ButtonKind::Small, Action::NoticeClear { kind, key }));
 
     let tr = components::tr(vec![
         components::td_text(&util::local_when(row.at_ms)),

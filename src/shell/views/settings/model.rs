@@ -58,6 +58,16 @@ pub fn read_state_for(peers: &Peers, peer_id: &str) -> SettingsState {
 /// value, never invert one (a toggle decides from what its window shows). ⛔
 /// `B-161`: a record held and not read yet is left alone. Answers whether the
 /// write was taken, so a live apply (theme, locale) follows only a kept choice.
+/// ⭐ **The app theme, set** — the one road for Settings' *App theme* and the Theme Editor's *Use this theme*.
+pub fn set_app_theme(peers: &Peers, peer_id: &str, value: &str) {
+    let v = value.to_string();
+    if change_state(peers, peer_id, move |state| state.theme = v.clone()) {
+        // Recolor the live page + mirror the choice for next boot. The tree
+        // write above is the durable record; this is the appearance side.
+        crate::base::theme_tokens::apply_and_persist(value);
+    }
+}
+
 fn change_state(peers: &Peers, peer_id: &str, f: impl Fn(&mut SettingsState) + 'static) -> bool {
     let written = peers.rewrite(peer_id, state_path_for(peer_id), move |now| {
         let mut state = now.map(SettingsState::from_entity).unwrap_or_default();
@@ -65,6 +75,32 @@ fn change_state(peers: &Peers, peer_id: &str, f: impl Fn(&mut SettingsState) + '
         Some(state.to_entity())
     });
     matches!(written, crate::adapters::entity::peers::Rewrite::Wrote | crate::adapters::entity::peers::Rewrite::Sent)
+}
+
+/// Set *Site appearance* from outside a Settings window — the Site Browser's own choice of it (one setting, two
+/// faces). As [`set_app_theme`]: the tree is the record, `apply_site_appearance` the look.
+pub fn set_site_appearance(peers: &Peers, peer_id: &str, value: &str) {
+    if !crate::base::theme_tokens::is_valid_site_appearance(value) {
+        return;
+    }
+    let v = value.to_string();
+    if change_state(peers, peer_id, move |state| state.site_appearance = v.clone()) {
+        crate::base::theme_tokens::apply_site_appearance(value);
+    }
+}
+
+/// Every *Site appearance* choice, the person's own site themes among them: `(value, label, selected)`.
+pub fn site_appearance_options(peers: &Peers, peer_id: &str) -> Vec<(String, String, bool)> {
+    let current = read_state_for(peers, peer_id).site_appearance;
+    let own: Vec<(String, String)> =
+        crate::shell::user_site_themes::list(peers).into_iter().map(|t| (t.name, t.title)).collect();
+    crate::base::theme_tokens::site_appearance_choices(&own)
+        .into_iter()
+        .map(|(v, l)| {
+            let on = v == current;
+            (v, l, on)
+        })
+        .collect()
 }
 
 /// Set the tiled mode's arrangement from outside a Settings window.
@@ -83,6 +119,11 @@ pub fn set_tile_preset(peers: &Peers, peer_id: &str, key: &str) {
 /// item 1: one setting, two faces). A SET, never a flip, so a record another face wrote meanwhile is not undone.
 pub fn set_notice_bell(peers: &Peers, peer_id: &str, mode: crate::base::notice_record::BellMode) {
     change_state(peers, peer_id, move |state| state.notice_bell = mode);
+}
+
+/// ⭐ **Pop-ups on or off from outside a Settings window** — the drop-down's switch. A SET, never a flip.
+pub fn set_notice_popups(peers: &Peers, peer_id: &str, on: bool) {
+    change_state(peers, peer_id, move |state| state.notice_popups = on);
 }
 
 /// Persisted settings state.
@@ -119,6 +160,11 @@ pub struct SettingsState {
     /// Notifications and the drop-down's own switch both write it ([`set_notice_bell`]). Mute hides the mark only;
     /// every notification is still listed.
     pub notice_bell: crate::base::notice_record::BellMode,
+    /// ⭐ **Pop-ups** (operator 12-19 (f): *"make it a setting"*): a counted notification also shows a small card in
+    /// the corner for a few seconds — what Windows calls a *banner*. **Off by default**: the bell and its list are
+    /// the notification; a pop-up is what a person turns on, and what they turn off to be left alone (*do not
+    /// disturb*). One field, two faces: Settings → Notifications and the drop-down's switch.
+    pub notice_popups: bool,
     /// Re-open the previous session's windows at boot
     /// ([`crate::shell::app::EntityApp::restore_windows`]).
     ///
@@ -205,6 +251,7 @@ impl Default for SettingsState {
             top_banners: true,
             command_palette: true,
             notice_bell: crate::base::notice_record::BellMode::default(),
+            notice_popups: false,
             // ON — see the field's note on why this one defaults to the NEW
             // behaviour while every other bool here defaults to the old.
             restore_windows: true,
@@ -278,6 +325,11 @@ impl SettingsState {
                         state.notice_bell = crate::base::notice_record::BellMode::from_key(s);
                     }
                 }
+                Some("notice_popups") => {
+                    if let Some(b) = v.as_bool() {
+                        state.notice_popups = b;
+                    }
+                }
                 Some("restore_windows") => {
                     if let Some(b) = v.as_bool() {
                         state.restore_windows = b;
@@ -335,6 +387,7 @@ impl SettingsState {
             "top_banners" => entity_ecf::bool_val(self.top_banners),
             "command_palette" => entity_ecf::bool_val(self.command_palette),
             "notice_bell" => entity_ecf::text(self.notice_bell.key()),
+            "notice_popups" => entity_ecf::bool_val(self.notice_popups),
             "status_gauges" => entity_ecf::bool_val(self.status_gauges),
             "windowing_mode" => entity_ecf::text(&self.windowing_mode),
             "tile_preset" => entity_ecf::text(&self.tile_preset),
@@ -399,12 +452,7 @@ impl SettingsModel {
     // -- Action methods (read-modify-write directly to tree) --
 
     pub fn set_theme(&self, value: &str, peers: &Peers) {
-        let v = value.to_string();
-        if self.change(move |state| state.theme = v.clone(), peers) {
-            // Recolor the live page + mirror the choice for next boot. The tree
-            // write above is the durable record; this is the appearance side.
-            crate::base::theme_tokens::apply_and_persist(value);
-        }
+        set_app_theme(peers, &self.peer_id, value);
     }
 
     /// Set the UI locale. Mirrors [`set_theme`](Self::set_theme): the tree
@@ -455,6 +503,12 @@ impl SettingsModel {
     pub fn set_notice_bell(&self, peers: &Peers, value: &str) {
         let mode = crate::base::notice_record::BellMode::from_key(value);
         self.change(move |state| state.notice_bell = mode, peers);
+    }
+
+    /// Flip [`SettingsState::notice_popups`].
+    pub fn toggle_notice_popups(&self, peers: &Peers) {
+        let on = !self.read_state(peers).notice_popups;
+        self.change(move |state| state.notice_popups = on, peers);
     }
 
     /// Flip [`SettingsState::command_palette`].
@@ -804,13 +858,9 @@ impl SettingsModel {
         // Site appearance: two fixed modes ("Site's theme" / "Match system
         // theme") + a strict override per registered theme. Registry-driven via
         // the catalog so adding a theme adds an "Always X" override.
-        let site_appearance = crate::base::theme_tokens::site_appearance_catalog()
+        let site_appearance = site_appearance_options(peers, &self.peer_id)
             .into_iter()
-            .map(|(value, label)| SiteAppearanceOption {
-                selected: state.site_appearance == value,
-                value: value.to_string(),
-                label,
-            })
+            .map(|(value, label, selected)| SiteAppearanceOption { selected, value, label })
             .collect();
 
         let cfg = session_config::read(peers, &self.peer_id);
@@ -897,6 +947,7 @@ impl SettingsModel {
             top_banners: state.top_banners,
             command_palette: state.command_palette,
             notice_bell: state.notice_bell,
+            notice_popups: state.notice_popups,
             notice_kinds: crate::base::notice_record::KINDS
                 .iter()
                 .filter_map(|(kind, _)| {
@@ -1259,6 +1310,8 @@ mod tests {
             command_palette: false,
             // Not the default: carried only if a round trip keeps it.
             notice_bell: crate::base::notice_record::BellMode::Dot,
+            // Off by default: carried only if a round trip keeps an ON.
+            notice_popups: true,
             windowing_mode: crate::shell::windowing::windowing_mode::WindowingMode::Solo.key().into(),
             tile_preset: crate::shell::windowing::tiling::TilePreset::Grid.key().into(),
             new_window_at: crate::shell::windowing::window_order::NewWindowAt::Last.key().into(),
@@ -1307,6 +1360,8 @@ mod tests {
             command_palette: false,
             // Not the default: carried only if a round trip keeps it.
             notice_bell: crate::base::notice_record::BellMode::Dot,
+            // Off by default: carried only if a round trip keeps an ON.
+            notice_popups: true,
             windowing_mode: crate::shell::windowing::windowing_mode::WindowingMode::Solo.key().into(),
             tile_preset: crate::shell::windowing::tiling::TilePreset::Grid.key().into(),
             new_window_at: crate::shell::windowing::window_order::NewWindowAt::Last.key().into(),
@@ -1516,7 +1571,7 @@ mod tests {
         model.ensure_state(&pm);
 
         let out = model.render_output(&pm);
-        assert_eq!(out.themes.len(), crate::base::theme_tokens::THEMES.len());
+        assert_eq!(out.themes.len(), crate::base::theme_tokens::all_themes().len());
         assert!(out.themes[0].selected); // "dark"
         assert!(!out.themes[1].selected);
         assert!(out.show_inspector);

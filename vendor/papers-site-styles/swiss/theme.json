@@ -1,0 +1,17 @@
+{
+  "title": "Swiss",
+  "values": {
+    "background": "#ffffff", "surface": "#f2f2f2",
+    "text": "#1c1c1c", "text_strong": "#000000", "text_muted": "#6b6b6b",
+    "border": "#000000", "accent": "#e3000f", "on_accent": "#ffffff", "link": "#e3000f",
+    "font_body": ["Helvetica Neue", "Helvetica", "Nimbus Sans", "Arial", "sans-serif"],
+    "font_heading": ["Helvetica Neue", "Helvetica", "Nimbus Sans", "Arial", "sans-serif"], "font_mono": ["SF Mono", "Menlo", "Consolas", "Liberation Mono", "monospace"],
+    "type_scale": 1.48, "line_height": 1.65, "measure": "42em", "radius": "0px", "space": "16px",
+    "text_size": "17px", "page_width": "1120px"
+  },
+  "blocks": {
+    "cta": { "surface": "#e3000f", "text": "#ffffff", "text_strong": "#ffffff", "border": "#ffffff" }
+  },
+  "intensity": { "signature": ["type_scale"] },
+  "sheets": [{ "media_type": "text/css", "ref": "theme.css" }]
+}

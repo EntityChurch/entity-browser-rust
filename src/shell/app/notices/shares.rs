@@ -16,6 +16,11 @@
 //! answer from a peer tells every share not yet kept. **Retracted** when the owner answers without it (the share was
 //! withdrawn); a refused or unanswered ask retracts nothing. One record per folder, keyed `{owner}.{folder}`, opening
 //! Files at that folder through *Shared with me* (`Opens::WindowAt`, the Files window's `aim`).
+//!
+//! ⭐ **A room is asked in the same round** (`B-415`): after the folders, `entity_sdk_chat::room::rooms_shared_with` at
+//! the same person, on the renew the folders' ask just made. A room is news by the same rule (not in the mark, not
+//! already held here: a keep of that person in it); it is told as a CHAT notice, keyed `invite.{owner}.{room}`,
+//! opening the Chat window aimed at the room (its `aim` joins it).
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
@@ -25,8 +30,10 @@ use super::{set_mark, Opens, Producer, Raise, Scan};
 use crate::adapters::connectivity::peer_liveness::{self, LiveStatus};
 use crate::adapters::entity::peers::Peers;
 use crate::adapters::entity::window_watch::WindowWatch;
-use crate::base::notice_record::{self as rec, KIND_SHARED_WITH_ME};
+use crate::base::notice_record::{self as rec, KIND_CHAT, KIND_SHARED_WITH_ME};
 use crate::domain::files::person_files::{self, SharedFolder};
+use entity_sdk_chat::room::{self, SharedRoom};
+use entity_sdk_port::port::HostPeer;
 
 /// How often a connected person is asked again, when nothing else asked. A connection is the main trigger; this
 /// catches a share made while both stay connected. Each ask is a renew and a listing (`B-104`), so not often.
@@ -34,12 +41,14 @@ pub const ASK_EVERY_MS: f64 = 5.0 * 60.0 * 1000.0;
 
 /// One owner's answer, waiting for the next look: the folders, or the refusal's kind.
 type Landed = Vec<(String, Result<Vec<SharedFolder>, &'static str>)>;
+/// One owner's answer about rooms (`B-415`).
+type LandedRooms = Vec<(String, Result<Vec<SharedRoom>, &'static str>)>;
 
 /// ⭐ **What one owner's answer tells the person** — pure, so its rule has its own test.
 #[derive(Debug, Default, PartialEq, Eq)]
-pub struct Decision {
-    /// Folders to raise.
-    pub raise: Vec<SharedFolder>,
+pub struct Decision<T = SharedFolder> {
+    /// Folders (or rooms) to raise.
+    pub raise: Vec<T>,
     /// Folder ids told before and no longer shared: retract their records.
     pub retract: Vec<String>,
     /// The mark to keep: every folder id this answer holds.
@@ -49,11 +58,21 @@ pub struct Decision {
 /// `mark` is what was accounted for (`None`: never asked before); `kept` the folder ids this peer already keeps from
 /// that owner.
 pub fn decide(mark: Option<&BTreeSet<String>>, found: &[SharedFolder], kept: &BTreeSet<String>) -> Decision {
-    let found: Vec<&SharedFolder> = found.iter().filter(|f| rec::segment_ok(&f.folder_id)).collect();
-    let now: BTreeSet<String> = found.iter().map(|f| f.folder_id.clone()).collect();
-    let told = |id: &String| mark.is_some_and(|m| m.contains(id));
+    decide_by(mark, found, |f| &f.folder_id, kept)
+}
+
+/// [`decide`] over anything with an id: a room is news by the folder's rule (`B-415`).
+pub fn decide_by<T: Clone>(
+    mark: Option<&BTreeSet<String>>,
+    found: &[T],
+    id: impl Fn(&T) -> &str,
+    kept: &BTreeSet<String>,
+) -> Decision<T> {
+    let found: Vec<&T> = found.iter().filter(|f| rec::segment_ok(id(f))).collect();
+    let now: BTreeSet<String> = found.iter().map(|f| id(f).to_string()).collect();
+    let told = |i: &str| mark.is_some_and(|m| m.contains(i));
     Decision {
-        raise: found.into_iter().filter(|f| !told(&f.folder_id) && !kept.contains(&f.folder_id)).cloned().collect(),
+        raise: found.into_iter().filter(|f| !told(id(f)) && !kept.contains(id(f))).cloned().collect(),
         retract: mark.map(|m| m.difference(&now).cloned().collect()).unwrap_or_default(),
         mark: now,
     }
@@ -64,10 +83,20 @@ pub fn key(owner: &str, folder_id: &str) -> String {
     format!("{owner}.{folder_id}")
 }
 
+/// A room invitation's record key (KIND_CHAT), and the key of the mark of what `owner` shared in rooms.
+pub fn room_key(owner: &str, room: &str) -> String {
+    format!("invite.{owner}.{room}")
+}
+fn rooms_mark(owner: &str) -> String {
+    format!("rooms.{owner}")
+}
+
 #[derive(Default)]
 pub struct SharedWithMe {
     /// Answers that came back since the last look.
     landed: Rc<RefCell<Landed>>,
+    /// Answers about rooms (`B-415`).
+    landed_rooms: Rc<RefCell<LandedRooms>>,
     /// Owners with an ask in flight — never two at once.
     asking: Rc<RefCell<HashSet<String>>>,
     /// The people connected at the last look: one not in it is asked now.
@@ -101,11 +130,17 @@ impl SharedWithMe {
         let renew = peers.renew_peer(me, owner);
         let (me, owner) = (me.to_string(), owner.to_string());
         let (landed, asking, who) = (self.landed.clone(), self.asking.clone(), owner.clone());
+        let rooms_landed = self.landed_rooms.clone();
+        let (d2, owner2, me2) = (d.clone(), owner.clone(), me.clone());
         super::act(
             async move { person_files::folders_shared_with_renewing(&d, &owner, &me, renew).await },
             move |r| {
-                asking.borrow_mut().remove(&who);
-                landed.borrow_mut().push((who, r.map_err(|e| e.kind())));
+                landed.borrow_mut().push((who.clone(), r.map_err(|e| e.kind())));
+                // The rooms after the folders: on the renew that ask just made (`B-415`).
+                super::act(async move { room::rooms_shared_with(&d2, &owner2, &me2).await }, move |r| {
+                    asking.borrow_mut().remove(&who);
+                    rooms_landed.borrow_mut().push((who, r.map_err(|e| e.kind())));
+                });
             },
         );
     }
@@ -159,6 +194,58 @@ impl SharedWithMe {
             set_mark(peers, system, KIND_SHARED_WITH_ME, owner.to_string(), d.mark);
         }
     }
+
+    /// Tell the person which rooms one owner's answer invites them to (`B-415`).
+    fn land_rooms(&mut self, cx: &Scan<'_>, me: &str, owner: &str, found: &[SharedRoom]) {
+        let (peers, system) = (cx.peers, cx.system);
+        let mark_key = rooms_mark(owner);
+        let Some(mark_path) = rec::mark_path(system, KIND_SHARED_WITH_ME, &mark_key) else { return };
+        let mark = self
+            .marks
+            .get(&mark_key)
+            .cloned()
+            .or_else(|| peers.get_entity(system, &mark_path).as_ref().and_then(rec::mark_from_entity));
+        // Held here already: this peer keeps that person in the room (it was opened, or made, here).
+        let port = peers.folder_peer(me);
+        let held: BTreeSet<String> = found
+            .iter()
+            .filter(|r| {
+                port.hash_at(&entity_sdk_chat::keep::keep_path(me, &r.conversation_id, owner)).is_some()
+            })
+            .map(|r| r.conversation_id.clone())
+            .collect();
+        let d = decide_by(mark.as_ref(), found, |r| &r.conversation_id, &held);
+        for id in &d.retract {
+            cx.retract(KIND_CHAT, &room_key(owner, id));
+        }
+        let who = crate::shell::views::display_name(peers, owner);
+        for r in &d.raise {
+            let k = room_key(owner, &r.conversation_id);
+            if super::read_one(peers, system, KIND_CHAT, &k).is_some() {
+                continue;
+            }
+            let at = crate::base::entity_ref::EntityRef::live(
+                owner,
+                format!("{}/{}", crate::shell::views::chat::ROOM_SEGMENT, r.conversation_id),
+            );
+            let Ok(at) = at.to_uri() else { continue };
+            let name = r.room.title.clone().unwrap_or_else(|| crate::i18n::t("chat.a_group", &[]));
+            tracing::info!(owner, room = %r.conversation_id, "notices: a room was shared with me");
+            cx.raise(Raise {
+                kind: KIND_CHAT.into(),
+                key: k,
+                title: crate::i18n::t("notice.chat.invited.title", &[("who", &who), ("room", &name)]),
+                body: crate::i18n::t("notice.chat.invited.body", &[]),
+                opens: Opens::WindowAt { window: crate::shell::views::chat::TYPE_NAME.into(), at },
+                count: 1,
+                seen: false,
+            });
+        }
+        if mark.as_ref() != Some(&d.mark) {
+            self.marks.insert(mark_key.clone(), d.mark.clone());
+            set_mark(peers, system, KIND_SHARED_WITH_ME, mark_key, d.mark);
+        }
+    }
 }
 
 impl Producer for SharedWithMe {
@@ -173,6 +260,12 @@ impl Producer for SharedWithMe {
         peers.watch_prefix(watch, system, connections);
         let me = peers.primary_peer_id().to_string();
         peers.watch_prefix(watch, &me, crate::domain::files::folder_sync::members_prefix(&me));
+        // What a room's *already held* reads: the keeps (`B-415`).
+        peers.watch_prefix(
+            watch,
+            &me,
+            entity_sdk_convention::app_paths::conversation_keeps_prefix(entity_sdk_convention::app_paths::CONVENTION_NS, &me),
+        );
     }
 
     fn scan(&mut self, cx: &mut Scan<'_>) {
@@ -185,6 +278,14 @@ impl Producer for SharedWithMe {
                 Ok(_) => {}
                 // D13: said, and nothing retracted — a refusal is not *nothing is shared*.
                 Err(kind) => tracing::debug!(owner = %owner, kind, "notices: shared-with-me ask did not answer"),
+            }
+        }
+        let landed_rooms: LandedRooms = std::mem::take(&mut *self.landed_rooms.borrow_mut());
+        for (owner, answer) in landed_rooms {
+            match answer {
+                Ok(found) if rec::segment_ok(&owner) => self.land_rooms(cx, &me, &owner, &found),
+                Ok(_) => {}
+                Err(kind) => tracing::debug!(owner = %owner, kind, "notices: shared-rooms ask did not answer"),
             }
         }
 

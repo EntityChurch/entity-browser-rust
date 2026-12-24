@@ -15078,6 +15078,7 @@ async fn worker_boots_and_opens_all_windows() -> Result<(), Box<dyn std::error::
     let spawn_editor = click_spawn_btn(&client, "+ Theme Editor").await?;
     assert_eq!(spawn_editor, "clicked", "Phase 26.8: no '+ Theme Editor' palette button");
     sleep(Duration::from_millis(600)).await;
+    theme_editor_desktop_pane(&client).await?;
 
     // Create "e2e-neon" from the dark base.
     let created = client
@@ -15368,6 +15369,7 @@ async fn worker_boots_and_opens_all_windows() -> Result<(), Box<dyn std::error::
     let spawn_editor2 = click_spawn_btn(&client, "+ Theme Editor").await?;
     assert_eq!(spawn_editor2, "clicked", "Phase 26.8: editor respawn failed");
     sleep(Duration::from_millis(600)).await;
+    theme_editor_desktop_pane(&client).await?;
     let deleted = client
         .execute(
             r#"
@@ -15544,6 +15546,7 @@ async fn worker_boots_and_opens_all_windows() -> Result<(), Box<dyn std::error::
     let spawn_editor3 = click_spawn_btn(&client, "+ Theme Editor").await?;
     assert_eq!(spawn_editor3, "clicked", "Phase 26.9: editor respawn failed");
     sleep(Duration::from_millis(600)).await;
+    theme_editor_desktop_pane(&client).await?;
 
     let ghost_created = client
         .execute(
@@ -20801,6 +20804,389 @@ async fn the_notification_centre_holds_the_standing_facts_and_the_top_bar_only_i
     r
 }
 
+/// ⭐⭐ **The Theme Editor shows every theme, and a copy of a style becomes a site theme** (operator 12-19 (f): *"I'm
+/// not even really sure what these site themes look like … make desktop themes, make site themes, and view them"*).
+/// 1. **The Gallery is first**, and lists the 12 palettes and papers' 36 styles as cards.
+/// 2. **Picking a style shows it twice**: a sample window whose tokens are set on it alone (the app around it is
+///    unchanged), and a sample page in a frame that runs nothing, with the style's own sheet inlined — its `@import`s
+///    of the shared sheets resolved, nothing left to fetch.
+/// 3. **Edit a copy as a site theme** opens *Site themes* on a kept copy, its values listed, its `theme.json` export
+///    naming the style's sheet; typing a value redraws the sample page from the draft; *Save* keeps it.
+#[tokio::test(flavor = "current_thread")]
+async fn the_theme_editor_shows_every_theme_and_a_style_copy_becomes_a_site_theme() -> Result<(), Box<dyn std::error::Error>> {
+    let label = "themes";
+    let (client, _server) = setup().await?;
+    let url = format!("http://localhost:{}/", http_server_port());
+    let r = async {
+        client.goto(&url).await?;
+        wipe_all_storage(&client).await?;
+        client.goto(&url).await?;
+        wait_for_boot(&client, 30_000).await?;
+        assert_eq!(click_spawn_btn(&client, "+ Theme Editor").await?, "clicked", "[{label}] no Theme Editor button");
+        let probe = r#"const root = document.getElementById('dom-layer').shadowRoot;
+            const w = [...root.querySelectorAll('section.window')].find(s => s.getAttribute('data-window-type') === 'Theme Editor');
+            if (!w) return null;
+            const tab = w.querySelector("[data-field='theme-editor-tab'][aria-selected='true']");
+            const shown = w.querySelector('[data-gallery-shown]');
+            const desk = w.querySelector("[data-sample='desktop']");
+            const frame = w.querySelector("iframe[data-sample='site']");
+            const site = w.querySelector('[data-site-theme]');
+            const exp = w.querySelector("textarea[data-field^='site-text-']");
+            const sheet = w.querySelector("textarea[data-field^='site-sheet-']");
+            const st = w.querySelector("[data-field='theme-editor-status']");
+            return {
+                status: st ? st.textContent : null,
+                kept: [...w.querySelectorAll("[data-field='site-theme-load'] option")].map(o => o.value),
+                tab: tab ? tab.getAttribute('data-tab') : null,
+                cards: w.querySelectorAll('[data-theme]').length,
+                styles: w.querySelectorAll("[data-theme^='style-']").length,
+                shown: shown ? shown.getAttribute('data-gallery-shown') : null,
+                desk_bg: desk ? desk.style.getPropertyValue('--bg') : null,
+                page_bg: getComputedStyle(document.documentElement).getPropertyValue('--bg').trim(),
+                sandbox: frame ? frame.getAttribute('sandbox') : null,
+                doc_has_sample: frame ? (frame.getAttribute('srcdoc') || '').includes('A sample page') : false,
+                doc_has_import: frame ? (frame.getAttribute('srcdoc') || '').includes('@import') : null,
+                doc_len: frame ? (frame.getAttribute('srcdoc') || '').length : 0,
+                site: site ? site.getAttribute('data-site-theme') : null,
+                values: w.querySelectorAll('[data-site-value]').length,
+                export: exp ? exp.value : null,
+                sheet: sheet ? sheet.value : null,
+            };"#;
+        let p = poll_json(&client, probe, ASYNC_ROUND_TRIP_BUDGET, |v| v["cards"].as_u64().is_some_and(|n| n >= 48)).await?;
+        println!("  [{label}] opened: {p}");
+        assert_eq!(p["tab"], "gallery", "[{label}] the Gallery is not the first pane: {p}");
+        assert!(p["styles"].as_u64().is_some_and(|n| n >= 36), "[{label}] papers' styles are not listed: {p}");
+        assert_eq!(p["sandbox"], "", "[{label}] the sample page's frame may run something: {p}");
+
+        // 2. Pick a style.
+        client
+            .execute(
+                r#"document.getElementById('dom-layer').shadowRoot.querySelector("[data-theme='style-rubric']").click();"#,
+                vec![],
+            )
+            .await?;
+        let p = poll_json(&client, probe, ASYNC_ROUND_TRIP_BUDGET, |v| v["shown"] == "style-rubric").await?;
+        println!("  [{label}] rubric: shown={} desk_bg={} page_bg={} doc_len={}", p["shown"], p["desk_bg"], p["page_bg"], p["doc_len"]);
+        assert!(p["desk_bg"].as_str().is_some_and(|b| !b.is_empty() && Some(b) != p["page_bg"].as_str()), "[{label}] the sample window is not in the style's colours, or the app changed with it: {p}");
+        assert_eq!(p["doc_has_sample"], true, "[{label}] no sample page: {p}");
+        assert_eq!(p["doc_has_import"], false, "[{label}] the style's sheet still imports (not compiled): {p}");
+
+        // 3. A copy as a site theme.
+        client
+            .execute(
+                r#"document.getElementById('dom-layer').shadowRoot.querySelector("[data-field='theme-copy-site']").click();"#,
+                vec![],
+            )
+            .await?;
+        let p = poll_json(&client, probe, ASYNC_ROUND_TRIP_BUDGET, |v| v["site"] == "rubric-copy").await?;
+        println!("  [{label}] copied: site={} values={}", p["site"], p["values"]);
+        assert_eq!(p["tab"], "site", "[{label}] the copy did not open Site themes: {p}");
+        assert!(p["values"].as_u64().is_some_and(|n| n >= 8), "[{label}] the values are not listed: {p}");
+        // ⭐ The whole record, as CBOR diagnostic notation, and the sheet's own text (operator 12-20: *is this the full
+        // theme?* — it named `theme.css` and showed none of it).
+        assert!(p["export"].as_str().is_some_and(|e| e.contains("\"blocks\"") && e.contains("\"sheets\"") && e.contains("\"accent\"")), "[{label}] the record as text: {p}");
+        assert!(p["sheet"].as_str().is_some_and(|c| c.contains("@import") && c.len() > 200), "[{label}] the sheet's text: {p}");
+
+        // Typing a value redraws the page from the draft; Save keeps it.
+        let typed = client
+            .execute(
+                r#"const root = document.getElementById('dom-layer').shadowRoot;
+                   const i = root.querySelector("[data-site-value='accent']");
+                   const f = root.querySelector("[data-site-theme] iframe[data-sample='site']");
+                   const before = f.getAttribute('srcdoc');
+                   i.value = '#123456';
+                   i.dispatchEvent(new Event('input', { bubbles: true }));
+                   const after = root.querySelector("[data-site-theme] iframe[data-sample='site']").getAttribute('srcdoc');
+                   root.querySelector("[data-field='site-theme-save']").click();
+                   return { changed: before !== after, carries: after.includes('#123456') };"#,
+                vec![],
+            )
+            .await?;
+        assert_eq!(typed, serde_json::json!({ "changed": true, "carries": true }), "[{label}] the draft did not redraw the page");
+        let p = poll_json(&client, probe, ASYNC_ROUND_TRIP_BUDGET, |v| v["export"].as_str().is_some_and(|e| e.contains("#123456"))).await?;
+        assert!(p["export"].as_str().is_some_and(|e| e.contains("#123456")), "[{label}] Save did not keep the value: {p}");
+        Ok::<(), Box<dyn std::error::Error>>(())
+    }
+    .await;
+    client.close().await.ok();
+    r
+}
+
+/// ⭐⭐ **Use this theme sets the app theme, and the Site Browser's rail is drawn in it** (operator 12-20: the Site Browser's rail, for every kind of site,
+/// did not follow the theme; and *Try* read as if it changed the setting).
+/// 1. In the Gallery, Light then **Use this theme**: the setting's boot mirror says `light`, the page's `--bg` is
+///    Light's, and the status says so.
+/// 2. A **Site Browser** opened after it: the rail's background is the app's `--bg` (Light's), not the site palette's
+///    `#0d0d14` it kept under every theme, while *Site appearance* is still its default.
+#[tokio::test(flavor = "current_thread")]
+async fn use_this_theme_sets_the_app_theme_and_the_site_browser_rail_follows_it() -> Result<(), Box<dyn std::error::Error>> {
+    let label = "rail";
+    let (client, _server) = setup().await?;
+    let url = format!("http://localhost:{}/", http_server_port());
+    let r = async {
+        client.goto(&url).await?;
+        wipe_all_storage(&client).await?;
+        client.goto(&url).await?;
+        wait_for_boot(&client, 30_000).await?;
+        assert_eq!(click_spawn_btn(&client, "+ Theme Editor").await?, "clicked", "[{label}] no Theme Editor button");
+        let probe = r#"const root = document.getElementById('dom-layer').shadowRoot;
+            const w = [...root.querySelectorAll('section.window')].find(s => s.getAttribute('data-window-type') === 'Theme Editor');
+            if (!w) return null;
+            const shown = w.querySelector('[data-gallery-shown]');
+            const st = w.querySelector("[data-field='theme-editor-status']");
+            return {
+                cards: w.querySelectorAll('[data-theme]').length,
+                shown: shown ? shown.getAttribute('data-gallery-shown') : null,
+                use: !!w.querySelector("[data-field='theme-use']"),
+                status: st ? st.textContent : null,
+                mirror: localStorage.getItem('entity_theme'),
+                page_bg: getComputedStyle(document.documentElement).getPropertyValue('--bg').trim(),
+            };"#;
+        poll_json(&client, probe, ASYNC_ROUND_TRIP_BUDGET, |v| v["cards"].as_u64().is_some_and(|n| n >= 48)).await?;
+        client
+            .execute(r#"document.getElementById('dom-layer').shadowRoot.querySelector("[data-theme='light']").click();"#, vec![])
+            .await?;
+        let p = poll_json(&client, probe, ASYNC_ROUND_TRIP_BUDGET, |v| v["shown"] == "light" && v["use"] == true).await?;
+        assert_eq!(p["use"], true, "[{label}] no Use this theme button: {p}");
+        client
+            .execute(r#"document.getElementById('dom-layer').shadowRoot.querySelector("[data-field='theme-use']").click();"#, vec![])
+            .await?;
+        // The mirror is set at the click; the status arrives with the editor's own state write, after it.
+        let p = poll_json(&client, probe, ASYNC_ROUND_TRIP_BUDGET, |v| v["mirror"] == "light" && !v["status"].is_null()).await?;
+        println!("  [{label}] used: {p}");
+        assert_eq!(p["mirror"], "light", "[{label}] Use this theme did not set the app theme: {p}");
+        assert_eq!(p["page_bg"], "#f4f4f8", "[{label}] the page is not in Light: {p}");
+        assert!(p["status"].as_str().is_some_and(|s| s.contains("app theme")), "[{label}] the status does not say so: {p}");
+
+        spawn_window_labeled(&client, "+ Site Browser").await?;
+        let rail = r#"const root = document.getElementById('dom-layer').shadowRoot;
+            const rail = root.querySelector('section.window[data-window-type="Site Browser"] .cs-rail');
+            if (!rail) return null;
+            const ref = document.createElement('div');
+            ref.style.background = 'var(--bg)';
+            rail.parentElement.appendChild(ref);
+            const want = getComputedStyle(ref).backgroundColor;
+            ref.remove();
+            return { rail: getComputedStyle(rail).backgroundColor, want, site_mode: localStorage.getItem('entity_site_appearance') };"#;
+        let p = poll_json(&client, rail, ASYNC_ROUND_TRIP_BUDGET, |v| !v.is_null()).await?;
+        println!("  [{label}] rail: {p}");
+        assert_eq!(p["want"], "rgb(244, 244, 248)", "[{label}] the app's --bg is not Light's: {p}");
+        assert_eq!(p["rail"], p["want"], "[{label}] the Site Browser's rail is not in the app theme: {p}");
+        Ok::<(), Box<dyn std::error::Error>>(())
+    }
+    .await;
+    client.close().await.ok();
+    r
+}
+
+/// ⭐⭐ **A site theme opens where its dropdown says, the Site Browser draws a site in any site theme, and a site you
+/// made carries one** (operator 12-20: *"it doesn't show the thing until you trigger the drop-down change"*; *"a
+/// drop-down in the Site Browser that says override the theme to this"*; *"just make it so you can select the
+/// theme"*).
+/// 1. A site theme is made (a copy of Rubric). A **second** Theme Editor — a window that has named none — opens
+///    *Site themes* on it: the editor is there, with the record's text, before any dropdown is touched.
+/// 2. A site is made in the Site Creator and opened in the Site Browser: no theme, so no document frame.
+/// 3. The rail's *Show sites in* set to Rubric: the page is drawn as its own document (the themed frame); the setting's
+///    boot mirror says so; back to *Site's theme*, the frame goes.
+/// 4. The Site Creator's *Site theme* set to the person's own site theme: the site carries it, and the Site Browser,
+///    under *Site's theme*, draws it.
+#[tokio::test(flavor = "current_thread")]
+async fn a_site_theme_opens_shown_overrides_any_site_and_a_site_you_made_carries_one() -> Result<(), Box<dyn std::error::Error>> {
+    let label = "site-themes";
+    let (client, _server) = setup().await?;
+    let url = format!("http://localhost:{}/", http_server_port());
+    let r = async {
+        client.goto(&url).await?;
+        wipe_all_storage(&client).await?;
+        client.goto(&url).await?;
+        wait_for_boot(&client, 30_000).await?;
+        assert_eq!(click_spawn_btn(&client, "+ Theme Editor").await?, "clicked", "[{label}] no Theme Editor button");
+        let editors = r#"const root = document.getElementById('dom-layer').shadowRoot;
+            const ws = [...root.querySelectorAll('section.window')].filter(s => s.getAttribute('data-window-type') === 'Theme Editor');
+            return ws.map(w => {
+                const site = w.querySelector('[data-site-theme]');
+                const load = w.querySelector("[data-field='site-theme-load']");
+                const text = w.querySelector("textarea[data-field^='site-text-']");
+                return { cards: w.querySelectorAll('[data-theme]').length, site: site ? site.getAttribute('data-site-theme') : null,
+                         load: load ? load.value : null, text: text ? text.value.length : 0 };
+            });"#;
+        poll_json(&client, editors, ASYNC_ROUND_TRIP_BUDGET, |v| v[0]["cards"].as_u64().is_some_and(|n| n >= 48)).await?;
+        client
+            .execute(
+                r#"const root = document.getElementById('dom-layer').shadowRoot;
+                   root.querySelector("[data-theme='style-rubric']").click();"#,
+                vec![],
+            )
+            .await?;
+        sleep(Duration::from_millis(600)).await;
+        client
+            .execute(r#"document.getElementById('dom-layer').shadowRoot.querySelector("[data-field='theme-copy-site']").click();"#, vec![])
+            .await?;
+        poll_json(&client, editors, ASYNC_ROUND_TRIP_BUDGET, |v| v[0]["site"] == "rubric-copy").await?;
+
+        // 1. A second editor, which has named none, opens on it.
+        assert_eq!(click_spawn_btn(&client, "+ Theme Editor").await?, "clicked", "[{label}] no second Theme Editor");
+        poll_json(&client, editors, ASYNC_ROUND_TRIP_BUDGET, |v| v.as_array().is_some_and(|a| a.len() == 2)).await?;
+        client
+            .execute(
+                r#"const root = document.getElementById('dom-layer').shadowRoot;
+                   // The new one is the one on its Gallery (the first went to Site themes with the copy); DOM order
+                   // is not opening order, so it is tagged.
+                   const ws = [...root.querySelectorAll('section.window')].filter(s => s.getAttribute('data-window-type') === 'Theme Editor');
+                   const fresh = ws.find(w => w.querySelector('[data-gallery-shown]'));
+                   fresh.setAttribute('data-e2e-fresh', '1');
+                   fresh.querySelector("[data-field='theme-editor-tab'][data-tab='site']").click();"#,
+                vec![],
+            )
+            .await?;
+        let second = r#"const root = document.getElementById('dom-layer').shadowRoot;
+            const w = root.querySelector("section.window[data-e2e-fresh]");
+            if (!w) return null;
+            const site = w.querySelector('[data-site-theme]');
+            const load = w.querySelector("[data-field='site-theme-load']");
+            const text = w.querySelector("textarea[data-field^='site-text-']");
+            return { tab: !!w.querySelector("[data-field='site-new-name-0'], [data-field^='site-new-name-']"),
+                     site: site ? site.getAttribute('data-site-theme') : null, load: load ? load.value : null,
+                     text: text ? text.value.length : 0 };"#;
+        let p = poll_json(&client, second, ASYNC_ROUND_TRIP_BUDGET, |v| !v["load"].is_null()).await?;
+        println!("  [{label}] second editor: {p}");
+        assert_eq!(p["load"], "rubric-copy", "[{label}] the dropdown: {p}");
+        assert_eq!(p["site"], "rubric-copy", "[{label}] the dropdown shows a theme the editor does not: {p}");
+        assert!(p["text"].as_u64().is_some_and(|n| n > 100), "[{label}] no record text: {p}");
+
+        // 2. A site made here, opened in the Site Browser.
+        spawn_window_labeled(&client, "+ Site Creator").await?;
+        sleep(Duration::from_millis(800)).await;
+        client
+            .execute(
+                r#"const root = document.getElementById('dom-layer').shadowRoot;
+                   for (const sec of root.querySelectorAll('section.window')) {
+                       if (!sec.querySelector('.site-editor')) continue;
+                       if (sec.querySelector('input[data-field="new_site_id"]')) return;
+                       for (const b of sec.querySelectorAll('button')) if (b.textContent.includes('New site')) { b.click(); return; }
+                   }"#,
+                vec![],
+            )
+            .await?;
+        sleep(Duration::from_millis(800)).await;
+        let made = client
+            .execute(
+                r#"const root = document.getElementById('dom-layer').shadowRoot;
+                   for (const sec of root.querySelectorAll('section.window')) {
+                       if (!sec.querySelector('.site-editor')) continue;
+                       const id = sec.querySelector('input[data-field="new_site_id"]');
+                       if (!id) return 'no form';
+                       id.value = 'e2e-themed';
+                       id.dispatchEvent(new Event('input', { bubbles: true }));
+                       for (const b of sec.querySelectorAll('button')) if (b.textContent.trim() === 'Create site') { b.click(); return 'ok'; }
+                       return 'no button';
+                   }
+                   return 'no window';"#,
+                vec![],
+            )
+            .await?;
+        assert_eq!(made, "ok", "[{label}] the site was not made");
+        let creator = r#"const root = document.getElementById('dom-layer').shadowRoot;
+            const sel = root.querySelector("select[data-field='site-editor-theme']");
+            return sel ? { value: sel.value, options: [...sel.options].map(o => o.value) } : null;"#;
+        let p = poll_json(&client, creator, ASYNC_ROUND_TRIP_BUDGET, |v| !v.is_null()).await?;
+        println!("  [{label}] site creator: {p}");
+        assert!(p["options"].as_array().is_some_and(|o| o.iter().any(|v| v == "site:rubric-copy") && o.iter().any(|v| v == "style-rubric")), "[{label}] the choices: {p}");
+        assert_eq!(p["value"], "", "[{label}] a new site names no theme: {p}");
+
+        spawn_window_labeled(&client, "+ Site Browser").await?;
+        let browser = r#"const root = document.getElementById('dom-layer').shadowRoot;
+            const w = root.querySelector('section.window[data-window-type="Site Browser"]');
+            if (!w) return null;
+            const row = w.querySelector("[data-key$='/e2e-themed']");
+            const sel = w.querySelector("select[data-field='site-appearance']");
+            return { row: !!row, current: row ? row.getAttribute('style').includes('selected-bg') : false,
+                     frame: !!w.querySelector('iframe.cs-docframe'), appearance: sel ? sel.value : null,
+                     options: sel ? [...sel.options].map(o => o.value) : [], mirror: localStorage.getItem('entity_site_appearance') };"#;
+        poll_json(&client, browser, ASYNC_ROUND_TRIP_BUDGET, |v| v["row"] == true).await?;
+        client
+            .execute(
+                r#"const root = document.getElementById('dom-layer').shadowRoot;
+                   const row = root.querySelector('section.window[data-window-type="Site Browser"] [data-key$="/e2e-themed"]');
+                   const leaf = [...row.querySelectorAll('*')].reverse().find(e => e.children.length === 0 && /e2e-themed/.test(e.textContent));
+                   (leaf || row).click();"#,
+                vec![],
+            )
+            .await?;
+        let p = poll_json(&client, browser, ASYNC_ROUND_TRIP_BUDGET, |v| v["current"] == true).await?;
+        println!("  [{label}] opened: {p}");
+        assert_eq!(p["frame"], false, "[{label}] an unthemed site is drawn as a themed document: {p}");
+        assert!(p["options"].as_array().is_some_and(|o| o.iter().any(|v| v == "site:rubric-copy")), "[{label}] Show sites in lacks the person's site theme: {p}");
+
+        // 3. Show sites in: Rubric.
+        let choose = |v: &str| {
+            format!(
+                r#"const root = document.getElementById('dom-layer').shadowRoot;
+                   const sel = root.querySelector("section.window[data-window-type='Site Browser'] select[data-field='site-appearance']");
+                   sel.value = '{v}';
+                   sel.dispatchEvent(new Event('change', {{ bubbles: true }}));"#
+            )
+        };
+        client.execute(&choose("style-rubric"), vec![]).await?;
+        let p = poll_json(&client, browser, ASYNC_ROUND_TRIP_BUDGET, |v| v["frame"] == true).await?;
+        println!("  [{label}] in rubric: {p}");
+        assert_eq!(p["frame"], true, "[{label}] the page is not drawn in the chosen site theme: {p}");
+        assert_eq!(p["mirror"], "style-rubric", "[{label}] the setting: {p}");
+        assert_eq!(p["appearance"], "style-rubric", "[{label}] the choice shown: {p}");
+        client.execute(&choose("site"), vec![]).await?;
+        let p = poll_json(&client, browser, ASYNC_ROUND_TRIP_BUDGET, |v| v["frame"] == false).await?;
+        assert_eq!(p["frame"], false, "[{label}] the site's own look did not come back: {p}");
+
+        // 4. The site you made takes your site theme, and carries it.
+        client
+            .execute(
+                r#"const root = document.getElementById('dom-layer').shadowRoot;
+                   const sel = root.querySelector("select[data-field='site-editor-theme']");
+                   sel.value = 'site:rubric-copy';
+                   sel.dispatchEvent(new Event('change', { bubbles: true }));"#,
+                vec![],
+            )
+            .await?;
+        let p = poll_json(&client, creator, ASYNC_ROUND_TRIP_BUDGET, |v| v["value"] == "site:rubric-copy").await?;
+        assert_eq!(p["value"], "site:rubric-copy", "[{label}] the Site Creator does not show the choice: {p}");
+        // The Site Browser redraws on its own subscription to the site; nudge it with a reopen of the same site.
+        client
+            .execute(
+                r#"const root = document.getElementById('dom-layer').shadowRoot;
+                   const row = root.querySelector('section.window[data-window-type="Site Browser"] [data-key$="/e2e-themed"]');
+                   const leaf = [...row.querySelectorAll('*')].reverse().find(e => e.children.length === 0 && /e2e-themed/.test(e.textContent));
+                   (leaf || row).click();"#,
+                vec![],
+            )
+            .await?;
+        let p = poll_json(&client, browser, ASYNC_ROUND_TRIP_BUDGET, |v| v["frame"] == true).await?;
+        println!("  [{label}] carries it: {p}");
+        assert_eq!(p["frame"], true, "[{label}] the site does not carry its theme: {p}");
+        assert_eq!(p["appearance"], "site", "[{label}] it is the site's own look, not an override: {p}");
+        Ok::<(), Box<dyn std::error::Error>>(())
+    }
+    .await;
+    client.close().await.ok();
+    r
+}
+
+/// The Theme Editor opens on its Gallery (12-19 (f)); a phase that edits a desktop theme opens the *Desktop themes*
+/// pane first, by its `data-tab` (never its caption). Every editor window open is switched: the press is idempotent.
+async fn theme_editor_desktop_pane(client: &fantoccini::Client) -> Result<(), Box<dyn std::error::Error>> {
+    let n = client
+        .execute(
+            r#"const root = document.getElementById('dom-layer').shadowRoot;
+               const tabs = [...root.querySelectorAll("[data-field='theme-editor-tab'][data-tab='desktop']")];
+               tabs.forEach(t => t.click());
+               return tabs.length;"#,
+            vec![],
+        )
+        .await?;
+    assert!(n.as_u64().is_some_and(|n| n > 0), "no Theme Editor Desktop tab to press: {n}");
+    sleep(Duration::from_millis(600)).await;
+    Ok(())
+}
+
 /// ⭐⭐ **A chat message to me reaches the bell, the drop-down and the Notifications window** (toolset model §6b,
 /// operator 12-18 (d)) — the whole road through the real store, on the default (Direct, IndexedDB) arm.
 ///
@@ -20812,8 +21198,9 @@ async fn the_notification_centre_holds_the_standing_facts_and_the_top_bar_only_i
 /// 4. **The switch is the setting**: *Dot* from the drop-down puts `data-notice-bell="dot"` on the page; a second
 ///    message is the SAME record (count 2) and the bell draws a dot, not a number; Settings shows *Dot* chosen.
 /// 5. **A reload keeps it all**: the mode and the record (count 2) come back from the tree.
-/// 6. **The window is the history**: *All notifications* opens it with the one row; *Open* opens Chat; *Dismiss*
-///    takes the record out of the drop-down and marks the row dismissed; *Delete dismissed* empties the window.
+/// 6. **The window lists them all**: *All notifications* opens it with the one row; *Open* opens Chat and the
+///    notification is done with — cleared (operator 12-19 (f): one act, no *dismissed* pile); a further message is
+///    listed again, and *Clear all* in the drop-down empties both the drop-down and the window.
 #[tokio::test(flavor = "current_thread")]
 async fn a_chat_message_to_me_reaches_the_bell_the_drop_down_and_the_notifications_window(
 ) -> Result<(), Box<dyn std::error::Error>> {
@@ -20986,18 +21373,54 @@ async fn a_chat_message_to_me_reaches_the_bell_the_drop_down_and_the_notificatio
         sleep(Duration::from_millis(1_200)).await;
         let p = client.execute(probe, vec![]).await?;
         assert!(p["windows"].as_array().is_some_and(|w| w.iter().any(|t| t == "Chat")), "[{label}] Open did not open Chat: {p}");
-        assert_eq!(press("Dismiss").await?, true, "[{label}] no Dismiss in the window");
-        sleep(Duration::from_millis(1_200)).await;
-        let p = client.execute(probe, vec![]).await?;
-        println!("  [{label}] dismissed: {p}");
-        assert_eq!(p["window_rows"][0]["mark"], "dismissed", "[{label}] the row is not dismissed: {p}");
-        assert_eq!(p["records"], serde_json::json!([]), "[{label}] a dismissed record is still in the drop-down: {p}");
-        assert_eq!(press("Delete dismissed").await?, true, "[{label}] no Delete dismissed in the window");
-        sleep(Duration::from_millis(1_200)).await;
-        let p = client.execute(probe, vec![]).await?;
-        println!("  [{label}] deleted: {p}");
-        assert_eq!(p["window_rows"], serde_json::json!([]), "[{label}] the window still lists the record: {p}");
+        println!("  [{label}] opened: {p}");
+        assert_eq!(p["window_rows"], serde_json::json!([]), "[{label}] Open did not clear the notification: {p}");
+        assert_eq!(p["records"], serde_json::json!([]), "[{label}] an opened notification is still in the drop-down: {p}");
         assert!(p["window_text"].as_str().is_some_and(|t| t.contains("No notifications yet")), "[{label}] no empty state: {p}");
+        // Pop-ups on, from the drop-down's switch (off by default).
+        let popup_probe = r#"return [...document.querySelectorAll('#toasts .toast[data-popup]')].map(t => t.textContent);"#;
+        assert_eq!(client.execute(popup_probe, vec![]).await?, serde_json::json!([]), "[{label}] a pop-up while they are off");
+        client.find(fantoccini::Locator::Css("#notice-bell")).await?.click().await?;
+        sleep(Duration::from_millis(400)).await;
+        client.find(fantoccini::Locator::Css("#notice-popups [data-on='true']")).await?.click().await?;
+        sleep(Duration::from_millis(400)).await;
+        type_keys(&client, ESC).await?;
+        // A further message is listed again; *Clear all* in the drop-down takes it from both faces.
+        shell_submit(&client, &message("m3", "third from e2e", 4), 600).await?;
+        let mut p = serde_json::Value::Null;
+        for _ in 0..30 {
+            p = client.execute(probe, vec![]).await?;
+            if p["records"].as_array().is_some_and(|r| r.len() == 1) {
+                break;
+            }
+            sleep(Duration::from_millis(300)).await;
+        }
+        assert_eq!(p["records"].as_array().map(Vec::len), Some(1), "[{label}] a further message is not listed: {p}");
+        // ⭐ The operator's 12-19 (f) red: Chat is OPEN on this conversation, but the person is typing in the Shell
+        // — not looking at Chat — so the message reaches the bell. (It used to arrive already seen: *open* was
+        // read as *on screen*.)
+        for _ in 0..20 {
+            if p["count"] == "1" {
+                break;
+            }
+            sleep(Duration::from_millis(300)).await;
+            p = client.execute(probe, vec![]).await?;
+        }
+        assert_eq!(p["count"], "1", "[{label}] a message to a Chat window open behind the Shell missed the bell: {p}");
+        let popups = client.execute(popup_probe, vec![]).await?;
+        println!("  [{label}] pop-ups: {popups}");
+        assert!(
+            popups.as_array().is_some_and(|t| t.iter().any(|t| t.as_str().is_some_and(|t| t.contains("third from e2e")))),
+            "[{label}] pop-ups are on and the message popped nothing up: {popups}"
+        );
+        client.find(fantoccini::Locator::Css("#notice-bell")).await?.click().await?;
+        sleep(Duration::from_millis(500)).await;
+        client.find(fantoccini::Locator::Css("#notice-centre-clear")).await?.click().await?;
+        sleep(Duration::from_millis(1_200)).await;
+        let p = client.execute(probe, vec![]).await?;
+        println!("  [{label}] cleared all: {p}");
+        assert_eq!(p["records"], serde_json::json!([]), "[{label}] Clear all left a record in the drop-down: {p}");
+        assert_eq!(p["window_rows"], serde_json::json!([]), "[{label}] Clear all left a row in the window: {p}");
         Ok::<(), Box<dyn std::error::Error>>(())
     }
     .await;
@@ -21068,6 +21491,7 @@ async fn what_notifies_you_is_the_persons_per_kind_and_raise_honours_it(
                 { "kind": "chat", "chosen": "count", "choices": 3 },
                 { "kind": "peer-connected", "chosen": "list", "choices": 3 },
                 { "kind": "peer-disconnected", "chosen": "off", "choices": 3 },
+                { "kind": "shared-with-me", "chosen": "count", "choices": 3 },
             ]),
             "[{label}] the kinds and their defaults"
         );

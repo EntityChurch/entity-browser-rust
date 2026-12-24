@@ -1,0 +1,15 @@
+{
+  "title": "Aurora",
+  "values": {
+    "background": "#05060f", "surface": "#0b0e1f",
+    "text": "#c4cad8", "text_strong": "#f4f6fb", "text_muted": "#8d95a8",
+    "border": "#ffffff1a", "accent": "#a5b4fc", "on_accent": "#05060f", "link": "#a5b4fc",
+    "font_body": ["Segoe UI", "Roboto", "Helvetica Neue", "Arial", "sans-serif"], "font_heading": ["Segoe UI", "Roboto", "Helvetica Neue", "Arial", "sans-serif"], "font_mono": ["SF Mono", "Menlo", "Consolas", "Liberation Mono", "monospace"], "font_accent": ["Iowan Old Style", "Palatino Linotype", "Palatino", "Georgia", "serif"],
+    "type_scale": 1.37, "line_height": 1.65, "measure": "42em", "radius": "18px", "space": "16px",
+    "text_size": "17px", "page_width": "1120px",
+    "indigo": "#6366f1", "violet": "#a855f7", "cyan": "#22d3ee", "emerald": "#34d399", "amber": "#fbbf24",
+    "glass": "#ffffff0b", "glass_strong": "#ffffff14"
+  },
+  "intensity": { "signature": [] },
+  "sheets": [{ "media_type": "text/css", "ref": "theme.css" }]
+}

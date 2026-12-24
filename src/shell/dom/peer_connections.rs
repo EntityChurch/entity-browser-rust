@@ -526,6 +526,47 @@ fn someone_else(output: &PeerConnectionsOutput, addr: &str, expected: &str, answ
 /// A row's Reach (`REFERENCE-CONNECTIONS-UI` §4): the chip, and under it what
 /// a person needs next — that the other side must be trying too, or why the
 /// last try failed — and, while not connected, what that try saw.
+/// ⭐ **What the peer is, by what it serves** (`REFERENCE-CONNECTIONS-UI` §3b): a mark for its class, then what
+/// it offers. Nothing until its roster has been read: never a guessed class.
+fn render_row_capability(wrap: &Element, kp: &KnownPeer) {
+    use crate::adapters::connectivity::peer_rosters::{PeerClass, Roster};
+    let Some(roster) = &kp.capability else { return };
+    let cell = util::create_element("div");
+    cell.set_attribute("data-field", "row-capability").ok();
+    match roster {
+        Roster::Known(c) => {
+            let (label, word) = match c.class {
+                PeerClass::Native => (crate::i18n::t("peerconn.class_native", &[]), "native"),
+                PeerClass::Browser => (crate::i18n::t("peerconn.class_browser", &[]), "browser"),
+            };
+            util::append(&cell, &components::state_mark(&label, word));
+            let offers: Vec<String> = [
+                (c.disk, "peerconn.offers_disk"),
+                (c.terminal, "peerconn.offers_terminal"),
+                (c.builds, "peerconn.offers_builds"),
+                (c.meeting_point, "peerconn.offers_meeting_point"),
+                (c.keeps_folders, "peerconn.offers_keeps_folders"),
+            ]
+            .into_iter()
+            .filter(|(on, _)| *on)
+            .map(|(_, key)| crate::i18n::t(key, &[]))
+            .collect();
+            let line = match c.class {
+                PeerClass::Native if offers.is_empty() => crate::i18n::t("peerconn.native_keeps", &[]),
+                PeerClass::Native => {
+                    crate::i18n::t("peerconn.native_offers", &[("offers", &offers.join(" · "))]) // i18n-ignore — a separator
+                }
+                PeerClass::Browser => crate::i18n::t("peerconn.browser_comes_and_goes", &[]),
+            };
+            util::append(&cell, &components::hint_line(&line));
+        }
+        Roster::NotKnown(_) => {
+            util::append(&cell, &components::hint_line(&crate::i18n::t("peerconn.serves_not_known", &[])));
+        }
+    }
+    util::append(wrap, &cell);
+}
+
 fn render_row_reach(wrap: &Element, kp: &KnownPeer) {
     use crate::shell::views::peer_connections::output::RowReach;
     match kp.reach {
@@ -691,6 +732,7 @@ fn rows_table(card: &Element, rows: &[&KnownPeer], output: &PeerConnectionsOutpu
             let name = util::create_element("div");
             util::set_text(&name, &kp.display);
             util::append(&wrap, &name);
+            render_row_capability(&wrap, kp);
             util::append(&wrap, &components::copy_code(ctx, &kp.remote_pid, None));
             // A Reconnect pressed on this row that reached someone else says so
             // HERE, where it was pressed; the row stays (`DialPlan`).
@@ -1593,28 +1635,25 @@ fn node_edit_body(
     }
     // Draft ids per node, so a half-typed edit of one node never fills another's.
     let id = |k: &str| format!("node_edit_{k}:{}", c.node_peer_id); // i18n-ignore — a draft key
+    // ⭐ **One reflector box, holding what is used** (operator 12-19 (d): two
+    // fields, one read-only, *"seems confusing"*): the node's own, then the
+    // typed. Saving stores only what is beyond the node's own
+    // (`connectors::typed_beyond`), so the node's keep following the node.
+    let in_use = c.serves.reflectors_learned.iter().chain(&c.serves.reflectors_typed).cloned().collect::<Vec<_>>().join(" ");
+    let ice_help = if c.serves.reflectors_learned.is_empty() {
+        crate::i18n::t("peerconn.node_edit_ice_help_none", &[])
+    } else {
+        crate::i18n::t("peerconn.node_edit_ice_help", &[("own", &c.serves.reflectors_learned.join(" "))])
+    };
     let fields: [(String, &str, String, &str); 6] = [
         (id("addr"), "label.address", c.node_addr.clone(), "peerconn.node_addr_help"),
         (id("label"), "label.label", c.label.clone(), ""),
-        (id("ice"), "peerconn.node_edit_ice", c.ice_typed.clone(), "peerconn.node_edit_ice_help"),
+        (id("ice"), "label.ice_servers", in_use, "peerconn.node_edit_ice_help"),
         (id("relay"), "label.relay", c.relay.clone(), "peerconn.relay_help"),
         (id("relay_user"), "label.relay_username", c.relay_username.clone(), ""),
         (id("relay_cred"), "label.relay_credential", c.relay_credential.clone(), "peerconn.relay_secret_help"),
     ];
     for (i, (field, label, initial, help)) in fields.iter().enumerate() {
-        // ⭐ **The node's own reflectors, where the reflector box is** — shown,
-        // not typed into (operator 12-19: *"it shows that there's a reflector
-        // STUN, it doesn't populate the text box on edit"*). Not put IN the box:
-        // they are the node's, asked for again on every road, so deleting one
-        // there would save nothing and keep using it.
-        if field.ends_with(&format!("ice:{}", c.node_peer_id)) && !c.serves.reflectors_learned.is_empty() {
-            let own = components::copy_code(ctx, &c.serves.reflectors_learned.join(" "), None);
-            own.set_attribute("data-field", "node-edit-learned").ok();
-            util::append(
-                panel,
-                &components::field(&crate::i18n::t("peerconn.node_edit_learned", &[]), &crate::i18n::t("peerconn.node_edit_learned_help", &[]), &own),
-            );
-        }
         let input = components::text_input(ctx, field, initial, "");
         if i == 0 {
             util::refocus_when_attached(&input);
@@ -1622,7 +1661,13 @@ fn node_edit_body(
         if field.contains("relay_cred") {
             input.set_attribute("type", "password").ok();
         }
-        let help = if help.is_empty() { String::new() } else { crate::i18n::t(help, &[]) };
+        let help = if *help == "peerconn.node_edit_ice_help" {
+            ice_help.clone()
+        } else if help.is_empty() {
+            String::new()
+        } else {
+            crate::i18n::t(help, &[])
+        };
         util::append(panel, &components::field(&crate::i18n::t(label, &[]), &help, &input));
     }
     let save = components::button_el(&crate::i18n::t("btn.save", &[]), components::ButtonKind::Primary);

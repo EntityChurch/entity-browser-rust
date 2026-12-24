@@ -45,28 +45,34 @@ pub const REPOS_ROOT: &str = "src/";
 /// file's bytes (`app/repos` `get-request`). ⚠ The refs live at `system/revision/{hash of the
 /// prefix}/…`, which no static scope can name per repository, so `get` covers B's revision refs
 /// and signatures as a whole: the manager reads which version each of B's prefixes is at, never
-/// what a prefix outside the root holds. Not delegable: no `backend_auth` profile confers it.
+/// what a prefix outside the root holds. A signature is fetched by the path a reader forms from what
+/// it holds, never listed: the listing address is excluded (`entity_sdk_files::share::signature_listing`,
+/// arch `-20-g`). Not delegable: no `backend_auth` profile confers it.
 fn repos_entries(backend_pid: &str) -> Vec<GrantEntry> {
     let scoped = |p: &str| format!("/{backend_pid}/{p}");
     let root = scoped(&format!("{REPOS_ROOT}*"));
-    let entry = |handler: &str, resources: Vec<String>, ops: &[&str]| GrantEntry {
+    let entry_in = |handler: &str, resources: PathScope, ops: &[&str]| GrantEntry {
         readable: true,
         handlers: PathScope::new(vec![handler.to_string()]),
-        resources: PathScope::new(resources),
+        resources,
         operations: IdScope::new(ops.iter().map(|o| o.to_string()).collect()),
         peers: None,
         constraints: None,
         allowances: None,
     };
+    let entry = |handler: &str, resources: Vec<String>, ops: &[&str]| entry_in(handler, PathScope::new(resources), ops);
     vec![
         entry(
             "system/tree",
             vec![scoped(&format!("{}/*", entity_sdk_repos::records::repos_key())), root.clone()],
             &["get", "list"],
         ),
-        entry(
+        entry_in(
             "system/tree",
-            vec![scoped("system/revision/*"), scoped("system/signature/*")],
+            PathScope::with_exclude(
+                vec![scoped("system/revision/*"), entity_sdk_files::share::signature_pointers(backend_pid)],
+                vec![entity_sdk_files::share::signature_listing(backend_pid)],
+            ),
             &["get"],
         ),
         entry("system/revision", vec![root.clone()], &["fetch", "fetch-entities"]),

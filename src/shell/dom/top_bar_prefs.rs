@@ -10,11 +10,15 @@
 //! - `data-notice-bell="count|dot|mute"` — the bell's mode (`SettingsState::notice_bell`, toolset model §6b item 1):
 //!   the bell's `data-count` drawn as a number, as a dot, or not at all; and the drop-down's switch shows which is on.
 //!
-//! Absent attributes mean ON (and the bell counts), so the page before the first read behaves as the defaults say.
+//! - `data-notice-popups="on|off"` — pop-ups (`SettingsState::notice_popups`): read by [`popups_on`] when a
+//!   notification arrives. **Absent means OFF** — the one attribute here whose default is off.
+//!
+//! Absent attributes (but that one) mean ON (and the bell counts), so the page before the first read behaves as the defaults say.
 
 const BANNERS: &str = "data-top-bars"; // i18n-ignore — attribute name
 const PALETTE: &str = "data-command-palette"; // i18n-ignore — attribute name
 const BELL: &str = "data-notice-bell"; // i18n-ignore — attribute name
+const POPUPS: &str = "data-notice-popups"; // i18n-ignore — attribute name
 
 fn root() -> Option<web_sys::Element> {
     web_sys::window()?.document()?.document_element()
@@ -38,6 +42,21 @@ pub fn set_bell(mode: crate::base::notice_record::BellMode) {
         let _ = root.set_attribute(BELL, mode.key());
         crate::shell::dom::notice_bell::press(mode);
     }
+}
+
+/// Mirror *pop-ups* onto `<html>` (and onto the drop-down's switch); a write only when it changed.
+pub fn set_popups(on: bool) {
+    let Some(root) = root() else { return };
+    let want = if on { "on" } else { "off" };
+    if root.get_attribute(POPUPS).as_deref() != Some(want) {
+        let _ = root.set_attribute(POPUPS, want);
+        crate::shell::dom::notice_bell::press_popups(on);
+    }
+}
+
+/// Does a counted notification show a pop-up? `false` until the first read says otherwise.
+pub fn popups_on() -> bool {
+    root().and_then(|r| r.get_attribute(POPUPS)).as_deref() == Some("on")
 }
 
 /// Is the command palette offered? `true` until the first read says otherwise.

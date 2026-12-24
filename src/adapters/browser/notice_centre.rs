@@ -153,10 +153,11 @@ pub fn show_event(id: &str, body: &str, action: Option<(&str, &str)>) {
     text.set_text_content(Some(body));
     let _ = entry.append_child(&text);
     let _ = row.set_attribute("class", "notice-entry-actions");
-    let dismiss = crate::i18n::t("btn.dismiss", &[]);
+    let clear = crate::i18n::t("btn.clear", &[]);
     let mut buttons: Vec<(&str, &str)> = action.into_iter().collect();
-    // The entry goes; the bell's count was cleared when the centre opened. (Inline: no closure, AP1.)
-    buttons.push((&dismiss, "this.closest('li').remove()"));
+    // *Clear*: the entry goes, as every notification's does (12-19 (f)); the bell's count was cleared when the
+    // centre opened. (Inline: no closure, AP1.)
+    buttons.push((&clear, "this.closest('li').remove()"));
     for (label, js) in buttons {
         if let Ok(btn) = doc.create_element("button") {
             let _ = btn.set_attribute("type", "button");
@@ -205,6 +206,23 @@ pub fn cap_events() {
             let _ = if over { e.set_attribute("data-overflow", "") } else { e.remove_attribute("data-overflow") };
         }
     }
+}
+
+/// *Clear all*: every event goes from the drop-down — the page's own and the drawn records (whose tree records the
+/// app deletes in the same act). Facts stay: they hold while true and are never cleared.
+#[cfg(target_arch = "wasm32")]
+pub fn clear_events() {
+    let Some(list) = web_sys::window().and_then(|w| w.document()).and_then(|d| d.get_element_by_id(LIST_ID)) else {
+        return;
+    };
+    if let Ok(all) = list.query_selector_all(":scope > [data-class=\"event\"]") {
+        for i in 0..all.length() {
+            if let Some(e) = all.item(i).and_then(|n| n.dyn_into::<web_sys::Element>().ok()) {
+                e.remove();
+            }
+        }
+    }
+    recount();
 }
 
 /// The bell's count: the unseen events. `data-count` on `#notice-bell` (drawn by CSS), absent at zero.

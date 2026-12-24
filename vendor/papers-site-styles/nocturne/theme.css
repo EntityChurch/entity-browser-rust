@@ -1,0 +1,41 @@
+/* nocturne — a calm dark reading room: deep slate, a serif body, muted teal, soft
+ * cards, one slow glow. Editorial's dark sibling. The sheet of the `nocturne` record. */
+
+@layer base, theme, intensity, signature;
+@import "../base.css" layer(base);
+@import "../intensity.css" layer(intensity);
+
+@layer theme {
+
+h1, h2 { font-weight: 400; letter-spacing: -0.02em; }
+h1 em, h2 em { color: var(--accent); }
+
+body::before { content: ""; inset: auto; left: 50%; top: -260px; width: 900px; height: 600px; transform: translateX(-50%); border-radius: 50%; background: radial-gradient(closest-side, #6fc2b029, transparent); animation: breathe 14s ease-in-out infinite alternate; }
+@keyframes breathe { to { opacity: 0.55; transform: translateX(-50%) scale(1.08); } }
+
+.kicker p { color: var(--accent); }
+.badge p { border: 1px solid var(--border); border-radius: 999px; color: var(--text); font-family: var(--font-ui); }
+
+.actions a { font-family: var(--font-ui); border-radius: 999px; background: transparent; color: var(--text-strong); border: 1px solid var(--border); transition: border-color 0.2s, background 0.2s; }
+.actions li:first-child a { border-color: var(--accent); }
+.actions a:hover { border-color: var(--accent); }
+
+.pillars ul { gap: 1px; background: var(--border); border-radius: var(--radius); overflow: hidden; }
+.pillars li { background: var(--surface); }
+.pillars li strong { font-weight: 400; font-size: 1.4rem; color: var(--accent); }
+
+.features li, .steps li, .links li { background: var(--surface); border: 1px solid var(--border); transition: border-color 0.2s; }
+.features li:hover, .links li:hover { border-color: #6fc2b073; }
+.features li strong:first-of-type { font-weight: 400; font-size: 1.35rem; }
+.steps li::before { color: var(--accent); }
+.callout { border: 1px solid #e0b66659; background: #e0b6660f; }
+.cta { border-radius: 18px; background: radial-gradient(ellipse at top, #6fc2b024, transparent 65%), var(--surface); border: 1px solid var(--border); }
+.links li a { color: var(--text-strong); font-weight: 400; font-size: 1.1rem; }
+
+} /* @layer theme */
+
+/* signature — what makes this style itself; no intensity takes it away (intensity.css) */
+@layer signature {
+/* a serif body on deep slate with one muted teal: carried by values, which no
+ * intensity changes. Nothing to restate. */
+} /* @layer signature */

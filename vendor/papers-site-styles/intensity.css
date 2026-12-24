@@ -1,0 +1,109 @@
+/* intensity.css — the CSS half of the intensity experiment (render/themes/README.md).
+ * A site asset each style's sheet imports into its `intensity` layer.
+ *
+ * Intensity is not in APP-CONVENTION-THEME DRAFT 1; it is the draft's open item 2, and
+ * this is one reading of it, not a settled one. A level moves a style along the ordered
+ * dimensions of docs/SITE-THEME-LANDSCAPE.md. It has two halves:
+ *
+ *   values  space, type scale, line height, page width: moves on theme values, made by
+ *           the renderer (render/themes/intensity.json) before it writes them. Any
+ *           renderer can make them, native ones included.
+ *   CSS     this file: effects, containment, and colour breadth, which are not values.
+ *
+ *   maximal   the style as written
+ *   moderate  the same look, standing still (values: a little roomier)
+ *   minimal   calm: open rows instead of cards, one accent, no effects
+ *             (values: more space, a flatter scale, longer leading, a narrower page)
+ *
+ * The level is an attribute the renderer sets on the page's <html>, which §4.3 does not
+ * provide for. Layers: base → theme → intensity → signature. This layer beats any theme
+ * rule without !important; a style's `signature` layer beats this one. */
+
+/* --- moderate: standing still ------------------------------------------------------ */
+
+html[data-intensity="moderate"] *,
+html[data-intensity="moderate"] *::before,
+html[data-intensity="moderate"] *::after { animation: none; }
+html[data-intensity="moderate"] :is(body, main)::before,
+html[data-intensity="moderate"] :is(body, main)::after { opacity: 0.45; }
+html[data-intensity="moderate"] .features li:first-child { background: var(--surface); border: 1px solid var(--border); }
+
+/* --- minimal: calm --------------------------------------------------------------- */
+
+/* depth, ornament, motion → none */
+html[data-intensity="minimal"] *,
+html[data-intensity="minimal"] *::before,
+html[data-intensity="minimal"] *::after {
+  animation: none;
+  transition: none;
+  box-shadow: none;
+  text-shadow: none;
+  filter: none;
+  backdrop-filter: none;
+}
+html[data-intensity="minimal"] :is(body, main)::before,
+html[data-intensity="minimal"] :is(body, main)::after { display: none; }
+html[data-intensity="minimal"] body { background-image: none; }
+html[data-intensity="minimal"] :is(.features li, .links li, .actions a, .steps li):hover { transform: none; }
+
+/* type: the scale is a value move; what is left is the lead and the card titles */
+html[data-intensity="minimal"] h1, html[data-intensity="minimal"] h2 { line-height: 1.15; }
+html[data-intensity="minimal"] .hero > p { font-size: 1.1rem; }
+html[data-intensity="minimal"] .features li::first-line { font-size: 1.3rem; line-height: 2; }
+html[data-intensity="minimal"] .features li strong:first-of-type { font-size: 1.1rem; }
+html[data-intensity="minimal"] .pillars li strong { font-size: 1.1rem; }
+
+/* colour → one accent: no fills, no gradient text */
+html[data-intensity="minimal"] :is(h1, h1 em, h2 em, .pillars li strong) {
+  background: none;
+  -webkit-text-fill-color: currentColor;
+}
+html[data-intensity="minimal"] h1 { color: var(--text-strong, var(--text)); }
+html[data-intensity="minimal"] :is(h1 em, h2 em) { color: var(--accent); transform: none; border: 0; padding: 0; }
+html[data-intensity="minimal"] .pillars li strong { color: var(--text-strong, var(--text)); }
+html[data-intensity="minimal"] .kicker p { background: none; color: var(--accent); padding-left: 0; padding-right: 0; }
+html[data-intensity="minimal"] .badge p { background: none; border: 0; padding-left: 0; color: var(--text-muted); }
+
+/* form → open: lists lose their cards and become rows under a hairline */
+html[data-intensity="minimal"] :is(.features ul, .steps ol, .links ul, .pillars ul) {
+  background: none;
+  border: 0;
+  gap: 0 3rem;
+}
+html[data-intensity="minimal"] .features ul { grid-template-columns: repeat(2, 1fr); }
+html[data-intensity="minimal"] .features li { grid-column: auto; }
+html[data-intensity="minimal"] :is(.features li, .steps li, .links li, .pillars li) {
+  background: none;
+  border: 0;
+  border-top: 1px solid var(--border);
+  border-radius: 0;
+  padding: 1.4rem 0;
+}
+html[data-intensity="minimal"] .callout {
+  background: none;
+  border: 0;
+  border-left: 2px solid var(--accent);
+  border-radius: 0;
+  padding: 0.4rem 0 0.4rem 1.2rem;
+}
+html[data-intensity="minimal"] .cta {
+  background: none;
+  border: 0;
+  border-top: 1px solid var(--border);
+  border-radius: 0;
+  padding: 3rem 0 0;
+}
+/* an open band sits on the page, so it takes the page's colours, not its own (§3.4).
+ * A block's values are rules in the renderer's layer beneath every sheet's (§11.3), so
+ * an ordinary rule reaches them; until §11 it took !important (F11, DRAFT-1-FIT.md). */
+html[data-intensity="minimal"] :is(.cta, .callout) {
+  --surface: inherit; --text: inherit; --text-strong: inherit;
+  --border: inherit; --accent: inherit;
+  color: var(--text);
+}
+html[data-intensity="minimal"] .actions a { background: transparent; color: var(--text-strong, var(--text)); border: 1px solid var(--border); }
+html[data-intensity="minimal"] .actions li:first-child a { background: var(--accent); color: var(--on-accent); border-color: var(--accent); }
+
+@media (max-width: 860px) {
+  html[data-intensity="minimal"] .features ul { grid-template-columns: 1fr; }
+}

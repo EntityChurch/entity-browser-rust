@@ -1,0 +1,80 @@
+/* academic — Tufte's handouts on the web: ivory paper, one book serif at one weight,
+ * italic headings, links in the text colour, notes in the margin. No colour, no boxes,
+ * no motion. The values are Tufte CSS's own (docs/SITE-THEME-LANDSCAPE.md [11]). The
+ * sheet of the `academic` theme record. */
+
+@layer base, theme, intensity, signature;
+@import "../base.css" layer(base);
+@import "../intensity.css" layer(intensity);
+
+@layer theme {
+
+/* maximal only: ruled paper, faint lines at the body's leading, and a margin rule in the
+ * red of a ruled notebook's margin line, the page's one touch of colour. The calm views
+ * keep Tufte's bare ivory. */
+html[data-intensity="maximal"] body::before { content: "";
+  --at: max(0.6rem, 50% - min(var(--page-width), 100vw - 2.5rem) / 2 - 1.2rem);
+  background:
+    linear-gradient(90deg, transparent var(--at), color-mix(in srgb, var(--margin-rule) 85%, transparent) 0 calc(var(--at) + 2px), transparent 0),
+    linear-gradient(transparent calc(1lh - 1px), color-mix(in srgb, var(--border) 38%, transparent) 0) 0 0 / 100% 1lh; }
+
+/* one weight everywhere; h2 and h3 italic; the title is a book title, not a poster */
+h1, h2, h3, strong, th { font-weight: 400; }
+h1, h2, h3 { letter-spacing: 0; line-height: 1.05; }
+h2, h3 { font-style: italic; }
+main > div h1 { font-size: calc(pow(var(--type-scale), 3.3) * 1em); }
+main > div h2 { font-size: calc(pow(var(--type-scale), 2) * 1em); }
+h1 em, h2 em { font-style: italic; }
+h2 em { font-style: normal; }
+strong { font-style: italic; }
+
+a { color: inherit; text-decoration-thickness: 0.05em; text-underline-offset: 0.1em; }
+
+/* a landing page reads as a handout: flush left, one column with a wide margin */
+.hero, .cta { text-align: left; }
+.hero h1, .hero > p, .cta > p { margin-left: 0; }
+.hero .actions ul, .cta .actions ul { justify-content: flex-start; }
+main > div > p, .hero > p { max-width: var(--measure); }
+.hero > p { font-size: 1em; font-style: italic; }
+
+/* small caps for labels, the book's only ornament */
+.kicker p { font: 1em/1 var(--font-body); font-variant: small-caps; letter-spacing: 0.06em; text-transform: lowercase; color: var(--text); }
+.badge p { padding: 0; font-style: italic; font-weight: 400; color: var(--text-muted); font-size: 0.9em; }
+
+/* actions are links, not buttons */
+.actions ul { gap: 1.6rem; }
+.actions a, .actions li:first-child a { padding: 0; background: none; color: var(--text); font-weight: 400; text-decoration: underline; text-decoration-thickness: 0.05em; }
+.actions a::after { content: ""; }
+
+/* lists stay lists: no cards, no grid tiles */
+.pillars ul, .features ul, .steps ol, .links ul { display: block; max-width: var(--measure); margin-left: 0; }
+.pillars li, .features li, .steps li, .links li { padding: 0; margin: 0 0 1em; font-size: 1em; }
+.pillars li strong, .features li strong:first-of-type { display: inline; font-size: 1em; margin: 0; font-family: var(--font-body); }
+.features li::first-line { font-size: 1em; line-height: inherit; }
+.steps ol { list-style: decimal; padding-left: 1.4em; }
+.steps li::before { content: none; }
+.links li a { display: inline; font-weight: 400; font-size: 1em; }
+
+/* the callout is a margin note when there is a margin, an indented aside when not */
+.callout { background: none; padding: 0; font-size: 0.8em; line-height: 1.35; max-width: var(--measure); }
+@media (min-width: 1100px) {
+  .callout { float: right; width: 14rem; margin: calc(var(--space) * 3) 0 1rem 2rem; }
+}
+@media (max-width: 1099px) {
+  .callout { margin-left: 2em; border-left: 1px solid var(--border); padding-left: 1em; }
+}
+
+.cta { background: none; padding: 2rem 0 0; border-top: 1px solid var(--border); }
+.gallery img { background: none; border: 0; padding: 0; }
+blockquote { border-left: 0; font-style: italic; color: var(--text); }
+:not(pre) > code { background: none; padding: 0; }
+
+} /* @layer theme */
+
+/* signature — one serif at one weight, italic heads, no colour. Minimal changes almost
+ * nothing, because there is almost nothing to take away. */
+@layer signature {
+html[data-intensity="minimal"] .actions a, html[data-intensity="minimal"] .actions li:first-child a { background: none; border: 0; padding: 0; color: var(--text); }
+html[data-intensity="minimal"] :is(.features li, .steps li, .links li, .pillars li) { border-top: 0; padding: 0; margin-bottom: 1em; }
+html[data-intensity="minimal"] .callout { border-left: 0; }
+} /* @layer signature */

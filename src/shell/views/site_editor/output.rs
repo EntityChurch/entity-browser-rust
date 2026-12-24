@@ -58,6 +58,8 @@ pub struct SelectedSite {
     pub page_unreadable: bool,
     /// Is the live-preview pane shown? (Off = focus mode, textarea only.)
     pub show_preview: bool,
+    /// ⭐ *Site theme*: `(value, label, selected)` — none, the person's site themes, the styles.
+    pub themes: Vec<(String, String, bool)>,
 }
 
 /// The whole window's render input.

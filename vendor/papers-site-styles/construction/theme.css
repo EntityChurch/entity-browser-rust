@@ -1,0 +1,72 @@
+/* construction — the building site as a page: steel plate, hazard stripes, stencilled
+ * capitals, riveted panels, equipment-plate labels, safety yellow and one orange. Built
+ * first as `industrial`; the operator read it as a construction site rather than
+ * industrial, liked it as that, and kept it under this name. No source: the common
+ * visual vocabulary, read by us. The diamond plate stays in the margins, never under
+ * text. The sheet of the `construction` record. */
+
+@layer base, theme, intensity, signature;
+@import "../base.css" layer(base);
+@import "../intensity.css" layer(intensity);
+
+@layer theme {
+
+:root {
+  --col: calc(50% - min(var(--page-width), 100vw - 2.5rem) / 2);
+  --hazard-band: repeating-linear-gradient(-45deg, var(--hazard) 0 18px, var(--deep) 18px 36px);
+  /* a rivet: a lit dome with a shadow below it */
+  --rivet: radial-gradient(circle at 40% 35%, #9aa0a6 0 1.5px, var(--steel) 2.5px 4px, rgba(0 0 0 / 0.5) 4.5px, transparent 5.5px);
+}
+
+h1, h2 { font-weight: 800; text-transform: uppercase; letter-spacing: 0.04em; line-height: 1; }
+h1 em { font-style: normal; color: var(--hazard); }
+h2 em { font-style: normal; color: var(--safety); }
+h3 { text-transform: uppercase; letter-spacing: 0.06em; }
+
+/* diamond plate in the side margins, gone 3rem before the page column; the hazard band
+ * across the top, over it */
+body::after { content: ""; background: var(--hazard-band) 0 0 / 100% 14px no-repeat; }
+body::before { content: ""; background:
+  linear-gradient(45deg, transparent 44%, rgba(255 255 255 / 0.10) 44% 56%, transparent 56%) 0 0 / 22px 22px,
+  linear-gradient(-45deg, transparent 44%, rgba(0 0 0 / 0.35) 44% 56%, transparent 56%) 11px 11px / 22px 22px,
+  var(--plate);
+  mask-image: linear-gradient(90deg, #000 calc(var(--col) - 3rem), transparent var(--col), transparent calc(100% - var(--col)), #000 calc(100% - var(--col) + 3rem)); }
+
+/* labels are equipment plates: mono, boxed, stamped */
+.kicker p { font: 700 0.78rem/1 var(--font-mono); letter-spacing: 0.16em; color: var(--deep); background: var(--hazard); padding: 0.45rem 0.7rem; }
+.badge p { font: 600 0.8rem/1 var(--font-mono); text-transform: uppercase; letter-spacing: 0.1em; background: var(--deep); color: var(--text); border: 1px solid var(--steel); border-radius: var(--radius); }
+.badge p::before { content: ""; width: 0.6em; height: 0.6em; border-radius: 50%; background: var(--safety); box-shadow: 0 0 6px var(--safety); }
+
+.actions a { border-radius: var(--radius); border: 2px solid var(--steel); background: var(--surface); color: var(--text-strong); text-transform: uppercase; letter-spacing: 0.08em; font-family: var(--font-heading); }
+.actions li:first-child a { background: var(--hazard); color: var(--on-accent); border-color: var(--hazard); }
+.actions a:hover { border-color: var(--safety); }
+.actions li:first-child a:hover { background: var(--safety); border-color: var(--safety); }
+
+/* cards: riveted steel panels, a rivet in each corner */
+.pillars ul, .features ul { gap: 1rem; }
+.pillars li, .features li, .steps li, .links li { border: 1px solid var(--border); border-radius: var(--radius);
+  background:
+    var(--rivet) 6px 6px / 12px 12px no-repeat, var(--rivet) calc(100% - 6px) 6px / 12px 12px no-repeat,
+    var(--rivet) 6px calc(100% - 6px) / 12px 12px no-repeat, var(--rivet) calc(100% - 6px) calc(100% - 6px) / 12px 12px no-repeat,
+    linear-gradient(180deg, color-mix(in srgb, var(--surface) 88%, #fff), var(--surface) 40%);
+  box-shadow: inset 0 1px 0 rgba(255 255 255 / 0.06), 0 2px 0 var(--deep); }
+.pillars li strong, .features li strong:first-of-type { font-family: var(--font-heading); text-transform: uppercase; letter-spacing: 0.05em; color: var(--hazard); }
+.steps li::before { font-family: var(--font-mono); font-size: 2rem; color: var(--hazard); }
+.links li a { color: var(--hazard); }
+
+/* the callout is a caution sign: hazard band on its top edge; its colours are the
+ * record's per-block values (§3.4) */
+.callout { border: 2px solid var(--hazard); border-top: 0; background: var(--hazard-band) 0 0 / 100% 10px no-repeat, var(--surface); padding-top: calc(var(--space) * 2); border-radius: var(--radius); }
+.cta { background: var(--hazard-band) 0 0 / 100% 12px no-repeat, var(--hazard-band) 0 100% / 100% 12px no-repeat, var(--deep); border-radius: var(--radius); }
+:not(pre) > code { background: var(--deep); color: var(--hazard); border-radius: 2px; }
+blockquote { border-left: 6px solid var(--safety); }
+
+} /* @layer theme */
+
+/* signature — steel, stencilled capitals, safety yellow, one hazard band. Calm construction
+ * loses the diamond plate and the rivets, and keeps a thin band across the top. */
+@layer signature {
+html[data-intensity="minimal"] body::after { display: block; background: var(--hazard-band) 0 0 / 100% 6px no-repeat; }
+html[data-intensity="minimal"] h1, html[data-intensity="minimal"] h2 { text-transform: uppercase; }
+html[data-intensity="minimal"] .kicker p { background: none; color: var(--hazard); padding: 0; }
+} /* @layer signature */

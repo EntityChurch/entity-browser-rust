@@ -1,0 +1,19 @@
+{
+  "title": "Aero",
+  "values": {
+    "background": "#e6f4fc", "surface": "#ffffff",
+    "text": "#1d3346", "text_strong": "#0a2236", "text_muted": "#456075",
+    "border": "#8fc3e3", "accent": "#1675c9", "on_accent": "#ffffff", "link": "#0d62b0",
+    "font_body": ["Segoe UI", "Frutiger", "Myriad Pro", "Lucida Grande", "Helvetica Neue", "Arial", "sans-serif"],
+    "font_heading": ["Segoe UI", "Frutiger", "Myriad Pro", "Lucida Grande", "Helvetica Neue", "Arial", "sans-serif"],
+    "font_mono": ["Consolas", "Menlo", "Liberation Mono", "monospace"],
+    "type_scale": 1.3, "line_height": 1.6, "measure": "40em", "radius": "14px", "space": "16px",
+    "text_size": "16px", "page_width": "1080px",
+    "sky": "#9fd6f5", "aqua": "#2fa8e6", "gel_top": "#5cc2f2", "gel_base": "#0b5fb0", "leaf": "#5fbf3f"
+  },
+  "blocks": {
+    "cta": { "surface": "#0d5fae", "text": "#ffffff", "text_strong": "#ffffff", "border": "#ffffff8c", "accent": "#ffffff", "on_accent": "#0a3f78" }
+  },
+  "intensity": { "signature": ["radius"] },
+  "sheets": [{ "media_type": "text/css", "ref": "theme.css" }]
+}

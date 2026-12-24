@@ -96,6 +96,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "arrayvec"
+version = "0.7.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "47a64a0fd06e123e9e3cf3ad01432af17dcab8185e8023edcf184fe696f9675d"
+
+[[package]]
 name = "async-broadcast"
 version = "0.7.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -271,6 +277,15 @@ name = "autocfg"
 version = "1.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f2032f911046de80f0a198e0901378627c33f59ea0ac00e363d481118bd70a53"
+
+[[package]]
+name = "avt"
+version = "0.21.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5388f4bc60842cc41e641528a61f70bf7c5c01ac5b9665704d87c1d495a6eedc"
+dependencies = [
+ "unicode-width",
+]
 
 [[package]]
 name = "base16ct"
@@ -1950,6 +1965,7 @@ dependencies = [
  "entity-ecf",
  "entity-entity",
  "entity-sdk",
+ "thiserror 2.0.19",
 ]
 
 [[package]]
@@ -1983,12 +1999,14 @@ dependencies = [
  "ciborium",
  "entity-ecf",
  "entity-entity",
+ "entity-hash",
  "entity-sdk",
  "entity-sdk-convention",
  "entity-sdk-dispatch",
  "entity-sdk-exchange",
  "entity-sdk-files",
  "entity-sdk-port",
+ "entity-sdk-records",
  "tracing",
  "web-time",
 ]
@@ -2202,6 +2220,7 @@ dependencies = [
 name = "entity-sdk-process"
 version = "0.11.0"
 dependencies = [
+ "avt",
  "ciborium",
  "entity-capability",
  "entity-crypto",
@@ -2216,6 +2235,7 @@ dependencies = [
  "libc",
  "tokio",
  "tracing",
+ "vte",
 ]
 
 [[package]]
@@ -2246,6 +2266,7 @@ dependencies = [
  "entity-ecf",
  "entity-entity",
  "entity-hash",
+ "entity-sdk",
  "entity-types",
 ]
 
@@ -6671,6 +6692,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c6f5d3c3b1bf09027a88a6bc961fc00497d651009560b5463668dc81b0fa87a8"
 
 [[package]]
+name = "unicode-width"
+version = "0.2.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ca718471876992059f251e33aafc334346ada08042b7661dd1fe313a9bced557"
+
+[[package]]
 name = "universal-hash"
 version = "0.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6765,6 +6792,16 @@ checksum = "fb067e4cbd1ff067d1df46c9194b5de0e98efd2810bbc95c5d5e5f25a3231150"
 dependencies = [
  "cc",
  "libc",
+]
+
+[[package]]
+name = "vte"
+version = "0.15.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a5924018406ce0063cd67f8e008104968b74b563ee1b85dde3ed1f7cb87d3dbd"
+dependencies = [
+ "arrayvec",
+ "memchr",
 ]
 
 [[package]]

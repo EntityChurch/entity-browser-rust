@@ -55,8 +55,10 @@ declare -a EXPECT=(
   "net_b=entity-rtc-nat-b"
   "ctr_a=rtc-a"
   "ctr_b=rtc-b"
+  "ctr_c=rtc-c"
   "port_a=4446"
   "port_b=4447"
+  "port_c=4448"
   "wsport=4071"
   "distport=8092"
   "node_log=/tmp/sig_repro.out"
@@ -71,7 +73,7 @@ done
 # satisfy nothing above only by way of the greps failing — but a future one that
 # renamed the KEYS would fail every row for the wrong reason. Assert the shape.
 n_keys=$(grep -cE '^[a-z_]+=' <<<"$S0")
-[ "${n_keys:-0}" -ge 13 ] || { red "VACUOUS: 'slot' printed $n_keys keys, expected >= 13"; row1=1; }
+[ "${n_keys:-0}" -ge 15 ] || { red "VACUOUS: 'slot' printed $n_keys keys, expected >= 15"; row1=1; }
 [ "$row1" = 0 ] && ok "slot 0 is unchanged ($n_keys keys, every historical literal intact)"
 
 # --- Row 2: slots are pairwise disjoint ---------------------------------------

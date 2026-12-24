@@ -101,6 +101,8 @@ pub struct SiteDirectory {
     pub entries: Vec<SiteEntry>,
     /// The active view filter (drives the rail's My/All/External control).
     pub filter: RailFilter,
+    /// ⭐ *Show sites in*: every *Site appearance* choice `(value, label, selected)` — the same setting Settings shows.
+    pub appearance: Vec<(String, String, bool)>,
 }
 
 /// Which subset of the directory the rail shows. A session-only view filter

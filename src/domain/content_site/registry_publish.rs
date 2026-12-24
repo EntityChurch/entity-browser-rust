@@ -1023,6 +1023,7 @@ mod tests {
             pages: vec![("index".into(), SitePage::markdown("Home", "# named bytes"))],
             assets: vec![],
             content: Vec::new(),
+            theme: None,
         };
         emit_owned_sites(dir, std::slice::from_ref(&site), "", Some(&mut root)).unwrap();
         root.finish(dir).unwrap();

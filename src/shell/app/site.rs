@@ -159,7 +159,7 @@ impl EntityApp {
             discovery::scan_local_sites(&self.peer_manager, me)
                 .into_iter()
                 .filter(|r| !r.owned)
-                .map(|r| ForeignArtifact::Manifest { peer: r.peer, site: r.site })
+                .flat_map(|r| discovery::with_theme(r.peer, r.site))
                 .collect();
         let held = foreign_cache::held_set(&self.peer_manager.folder_peer(me), &held_artifacts);
         let Some(writer) = self.peer_manager.dispatch_handle(me) else {
@@ -179,6 +179,10 @@ impl EntityApp {
                 };
                 let (mut fetched, mut current) = (0usize, 0usize);
                 for site in &site_ids {
+                    discovery::refresh_held_theme(
+                        &src, &writer, &held, &origin, &foreign, site, entity_sdk::exchange::Trigger::Startup,
+                    )
+                    .await;
                     let what =
                         ForeignArtifact::Manifest { peer: foreign.clone(), site: site.clone() };
                     match foreign_cache::ensure_current(

@@ -1,0 +1,137 @@
+/* industrial — the fourth try, the operator's own reading (12-18): a concrete wall in urban
+ * decay, with words spray-painted on it. Board-formed concrete in both margins, water
+ * stains running down from the top, grime, a crack in each margin, rust under two
+ * bolts; on it, one sprayed word per margin, with overspray and runs. Heavy condensed
+ * capitals; the turn of each heading is sprayed (no runs on headings: they break where a
+ * heading wraps). The page column is smooth poured
+ * concrete and stands 2.5rem clear of the wall, so text never meets its edge. No speckle
+ * and no texture finer than a crack (pipeworks' dots read as noise).
+ *
+ * Earlier tries: steel and hazard tape (now `construction`); concrete and pipes (parked,
+ * `pipeworks`); soot, chain-link and a streetlight (replaced by this, in git history).
+ * The sourced reading, Industrial Records' deadpan, is its own style: `xerox`
+ * (docs/SITE-THEME-GAP-SURVEY.md §1).
+ *
+ * The two sprayed tags are text this sheet adds, hidden from assistive technology, so
+ * every site in this style shows them. The operator's (12-19): project tags, a demo's
+ * "ENTITY CORE WAS HERE" and "ECF FOR LIFE", not random words (was "NOISE", "DECAY").
+ * The sheet of the `industrial` record. */
+
+@layer base, theme, intensity, signature;
+@import "../base.css" layer(base);
+@import "../intensity.css" layer(intensity);
+
+@layer theme {
+
+:root {
+  --col: calc(50% - min(var(--page-width), 100vw - 2.5rem) / 2);
+  /* where the wall stops: 2.5rem outside the text column */
+  --edge: calc(var(--col) - 2.5rem);
+  --overspray: 0 0 1px currentColor, 0 0 6px color-mix(in srgb, currentColor 50%, transparent), 0 0 16px color-mix(in srgb, currentColor 22%, transparent);
+  /* a crack: a 1px dark line, feathered, along a box's diagonal */
+  --crack: transparent calc(50% - 1.6px), var(--stain) calc(50% - 0.5px) calc(50% + 0.5px), transparent calc(50% + 1.6px);
+}
+
+h1, h2 { font-weight: 400; text-transform: uppercase; letter-spacing: 0.015em; line-height: 0.98; }
+h3 { text-transform: uppercase; letter-spacing: 0.06em; }
+
+/* the turn of each heading is sprayed, with its overspray */
+h1 em, h2 em { font-style: normal; text-shadow: var(--overspray); }
+h1 em { color: var(--spray); }
+h2 em { color: var(--spray-blue); }
+/* the wall, in both margins, painted back to front from the last layer: the concrete; its
+ * board seams every 140px; grime toward the foot; water stains run down from the top; a
+ * patch of old green paint, half gone; two bolts with rust bled under them; a crack in each
+ * margin, in short straight runs (a diagonal stroke through a box joins two of its
+ * corners, so each run starts where the last one ends). Placed in px from the window's
+ * edges, never by percentage, so nothing lands in the column. */
+body::before { content: ""; background:
+  /* the left crack: (34,250) → (84,330) → (102,410) → (148,452); a branch to (60,470) */
+  linear-gradient(to top right, var(--crack)) left 34px top 250px / 50px 80px no-repeat,
+  linear-gradient(to top right, var(--crack)) left 84px top 330px / 18px 80px no-repeat,
+  linear-gradient(to top right, var(--crack)) left 102px top 410px / 46px 42px no-repeat,
+  linear-gradient(to bottom right, var(--crack)) left 60px top 410px / 42px 60px no-repeat,
+  /* the right crack, from the top: (right 40, 120) → (right 96, 196) → (right 110, 300) */
+  linear-gradient(to bottom right, var(--crack)) right 40px top 120px / 56px 76px no-repeat,
+  linear-gradient(to bottom right, var(--crack)) right 96px top 196px / 14px 104px no-repeat,
+  /* bolts, and the rust they bleed */
+  radial-gradient(circle, var(--stain) 0 4px, color-mix(in srgb, var(--rust) 70%, transparent) 5px 6px, transparent 7px) left 28px top 96px / 16px 16px no-repeat,
+  linear-gradient(color-mix(in srgb, var(--rust) 55%, transparent), transparent) left 32px top 106px / 8px 220px no-repeat,
+  radial-gradient(circle, var(--stain) 0 4px, color-mix(in srgb, var(--rust) 70%, transparent) 5px 6px, transparent 7px) right 30px top 420px / 16px 16px no-repeat,
+  linear-gradient(color-mix(in srgb, var(--rust) 50%, transparent), transparent) right 34px top 430px / 8px 260px no-repeat,
+  /* grime: broad soft patches, darker low down */
+  radial-gradient(14% 18% at 5% 72%, rgba(0 0 0 / 0.16), transparent 70%),
+  radial-gradient(10% 22% at 96% 88%, rgba(0 0 0 / 0.18), transparent 70%),
+  radial-gradient(12% 10% at 12% 46%, rgba(0 0 0 / 0.1), transparent 70%),
+  /* water stains, long and soft */
+  radial-gradient(5% 70% at 9% 0, color-mix(in srgb, var(--stain) 45%, transparent), transparent 75%),
+  radial-gradient(3% 45% at 16% 0, color-mix(in srgb, var(--stain) 35%, transparent), transparent 75%),
+  radial-gradient(6% 80% at 93% 0, color-mix(in srgb, var(--stain) 40%, transparent), transparent 75%),
+  radial-gradient(3% 35% at 86% 0, color-mix(in srgb, var(--rust) 35%, transparent), transparent 75%),
+  linear-gradient(transparent 55%, rgba(0 0 0 / 0.22)),
+  linear-gradient(var(--seam) 2px, rgba(255 255 255 / 0.28) 2px 3px, transparent 3px) 0 0 / 100% 140px,
+  var(--wall);
+  mask-image: linear-gradient(90deg, #000 calc(var(--edge) - 1px), transparent var(--edge), transparent calc(100% - var(--edge)), #000 calc(100% - var(--edge) + 1px)); }
+/* the column's two edges: a shadow where the poured floor meets the wall */
+body::after { content: ""; background:
+  linear-gradient(90deg, transparent calc(var(--edge) - 12px), rgba(0 0 0 / 0.3) var(--edge), transparent var(--edge),
+    transparent calc(100% - var(--edge)), rgba(0 0 0 / 0.3) calc(100% - var(--edge)), transparent calc(100% - var(--edge) + 12px)); }
+
+/* the sprayed tags: one per margin, stacked a word to a line, only where a margin can hold one. Sized from the
+ * margin's own width, centred in it, with overspray and runs. A run starts 0.1em above the
+ * baseline (0.9em above the box's foot: the padding and the descent), so it joins the letter. */
+@media (min-width: 1440px) {
+  main::before, main::after { inset: auto; z-index: -1;
+    --m: calc((100vw - var(--page-width)) / 2 - 2.5rem);
+    font: 400 calc(var(--m) * 0.27)/0.95 var(--font-heading); letter-spacing: 0.02em; white-space: pre; text-align: center;
+    text-shadow: var(--overspray); padding-bottom: 0.7em; }
+  main::before { content: "ENTITY\A CORE\A WAS HERE" / ""; font-size: calc(var(--m) * 0.17); color: var(--spray); top: 24vh; left: calc(var(--m) / 2); translate: -50% 0; rotate: -7deg;
+    background:
+      radial-gradient(circle, var(--spray) 0 3px, transparent 4px) left 22% bottom calc(0.9em - 0.6em - 4.5px) / 9px 9px no-repeat,
+      linear-gradient(90deg, transparent 3px, var(--spray) 3px 6px, transparent 6px) left 22% bottom calc(0.9em - 0.6em) / 9px calc(0.12em + 0.6em) no-repeat,
+      radial-gradient(circle, var(--spray) 0 3px, transparent 4px) left 71% bottom calc(0.9em - 0.38em - 4.5px) / 9px 9px no-repeat,
+      linear-gradient(90deg, transparent 3px, var(--spray) 3px 6px, transparent 6px) left 71% bottom calc(0.9em - 0.38em) / 9px calc(0.12em + 0.38em) no-repeat; }
+  main::after { content: "ECF\A FOR\A LIFE" / ""; font-size: calc(var(--m) * 0.3); color: var(--spray-blue); top: 56vh; right: calc(var(--m) / 2); translate: 50% 0; rotate: 5deg;
+    background:
+      radial-gradient(circle, var(--spray-blue) 0 3px, transparent 4px) left 36% bottom calc(0.9em - 0.5em - 4.5px) / 9px 9px no-repeat,
+      linear-gradient(90deg, transparent 3px, var(--spray-blue) 3px 6px, transparent 6px) left 36% bottom calc(0.9em - 0.5em) / 9px calc(0.12em + 0.5em) no-repeat; }
+}
+main:not(:has(> .hero))::before, main:not(:has(> .hero))::after { display: none; }
+
+/* labels are stencilled through a card and sprayed black */
+.kicker p { font: 400 0.95rem/1 var(--font-heading); letter-spacing: 0.28em; text-transform: uppercase; color: var(--spray-black); text-shadow: var(--overspray); }
+.badge p { font: 600 0.8rem/1 var(--font-mono); text-transform: uppercase; letter-spacing: 0.1em; background: var(--surface); color: var(--text-strong); border: 2px solid var(--text-strong); }
+.badge p::before { content: ""; width: 0.6em; height: 0.6em; border-radius: 50%; background: var(--spray); box-shadow: 0 0 6px var(--spray); }
+
+.actions a { border: 2px solid var(--text-strong); background: transparent; color: var(--text-strong); text-transform: uppercase; letter-spacing: 0.08em; font-family: var(--font-heading); font-weight: 400; font-size: 1.1rem; }
+.actions li:first-child a { background: var(--accent); color: var(--on-accent); border-color: var(--accent); box-shadow: 0 0 12px color-mix(in srgb, var(--accent) 40%, transparent); }
+.actions a:hover { background: var(--surface); }
+.actions li:first-child a:hover { background: var(--link); border-color: var(--link); }
+
+/* cards: precast slabs */
+.pillars ul, .features ul { gap: 1rem; }
+.pillars li, .features li, .steps li, .links li { border: 0; border-top: 3px solid var(--seam);
+  background:
+    linear-gradient(transparent 60%, rgba(0 0 0 / 0.06)),
+    var(--surface);
+  box-shadow: 0 3px 0 rgba(0 0 0 / 0.12); }
+.pillars li strong, .features li strong:first-of-type { font-family: var(--font-heading); font-weight: 400; text-transform: uppercase; letter-spacing: 0.04em; font-size: 1.3em; color: var(--text-strong); }
+.steps li::before { font-family: var(--font-heading); font-weight: 400; font-size: 2.6rem; color: var(--spray); text-shadow: var(--overspray); }
+.links li a { color: var(--link); }
+
+/* the callout is a patch sprayed blue at its edge; its colours are the record's per-block
+ * values (§3.4). The call to action has a sprayed stripe. */
+.callout { border: 0; border-left: 6px solid var(--border); box-shadow: -4px 0 10px -4px var(--border); }
+.cta { background: var(--surface); border-left: 10px solid var(--spray); box-shadow: -6px 0 14px -6px var(--spray); }
+:not(pre) > code { background: var(--surface); color: var(--text-strong); border: 1px solid var(--border); border-radius: 0; }
+blockquote { border-left: 6px solid var(--spray-blue); }
+
+} /* @layer theme */
+
+/* signature — concrete grey, condensed capitals, the sprayed turn. Calm industrial loses
+ * the wall, the words and the runs; the turn stays in spray red. */
+@layer signature {
+html[data-intensity="minimal"] h1, html[data-intensity="minimal"] h2 { text-transform: uppercase; }
+html[data-intensity="minimal"] h1 em { color: var(--spray); }
+html[data-intensity="minimal"] h2 em { color: var(--spray-blue); }
+} /* @layer signature */

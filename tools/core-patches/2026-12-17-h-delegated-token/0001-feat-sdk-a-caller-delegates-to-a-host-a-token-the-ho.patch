@@ -1,0 +1,393 @@
+From d927504cdc071b461dcacc56904b7d9555d31869 Mon Sep 17 00:00:00 2001
+From: Entity Dev <dev@example.invalid>
+Date: Thu, 17 Dec 2026 13:26:49 -0600
+Subject: [PATCH] =?UTF-8?q?feat(sdk):=20a=20caller=20delegates=20to=20a=20?=
+ =?UTF-8?q?host=20a=20token=20the=20host=20wields=20=E2=80=94=20mint=5Fcap?=
+ =?UTF-8?q?ability=5Fdelegated=5Fto=5Fremote=20and=20keep=5Fdelegated=5Fca?=
+ =?UTF-8?q?pability=20(build-file=20Am.=201=20=C2=A79.2's=20dispatch=5Fcap?=
+ =?UTF-8?q?ability;=20browser-rust=20BR-17c-1)?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+The mint is mint_cross_peer_chain_capability's chain with the remote as the
+grantee (read from the root's granter), and every relative resource path
+qualified in the remote's frame: a link's relative path is read in its
+granter's, so `files/r1/*` signed by the caller was the caller's tree and the
+host refused the chain (AttenuationViolation, measured). The keep is
+CONTINUATION §3.2 step 5's for a delegated token: carried, grantee this peer,
+the caller in the chain (check_creator_authority), then keep_chain_async —
+stored links alone do not verify later.
+
+Row a_token_delegated_to_the_host_is_wielded_by_it: the host is served under
+the delegated token, refused under the caller's own, and refused once the
+caller's grant is revoked. Falsified: grantee left local (red), paths left
+relative (red, 403).
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Signed-off-by: Entity Dev <dev@example.invalid>
+---
+ bindings/sdk/src/cross_peer_cap.rs            | 115 ++++++++++-
+ ..._delegated_to_the_host_is_wielded_by_it.rs | 187 ++++++++++++++++++
+ 2 files changed, 301 insertions(+), 1 deletion(-)
+ create mode 100644 bindings/sdk/tests/a_token_delegated_to_the_host_is_wielded_by_it.rs
+
+diff --git a/bindings/sdk/src/cross_peer_cap.rs b/bindings/sdk/src/cross_peer_cap.rs
+index 7c3b2550..142e65d9 100644
+--- a/bindings/sdk/src/cross_peer_cap.rs
++++ b/bindings/sdk/src/cross_peer_cap.rs
+@@ -90,6 +90,7 @@ impl PeerContext {
+             remote_peer_id.to_string(),
+             grants,
+             expires_at,
++            false,
+         )
+     }
+ 
+@@ -106,9 +107,84 @@ impl PeerContext {
+             remote_peer_id.to_string(),
+             grants,
+             expires_at,
++            false,
+         )
+     }
+ 
++    /// ⭐ **Delegate to `remote_peer_id` itself** a child of the connection grant it conferred: the
++    /// same chain as [`mint_cross_peer_chain_capability`](Self::mint_cross_peer_chain_capability),
++    /// rooted at the remote, this peer the leaf granter, but **the remote is the grantee**. What a
++    /// caller hands a host that will act later on its behalf, presenting the token on each act: a
++    /// press (`PROPOSAL-APP-CONVENTION-BUILD-FILE` Am. 1 §9.2, `dispatch_capability`), whose every
++    /// step is then admitted by the caller's own authority and refused once any link is revoked.
++    ///
++    /// The grantee is read from the root's granter, never supplied, and every relative resource path
++    /// is qualified in the remote's frame (a link's relative path is read in its granter's, which
++    /// would be this peer's). Same persistence and expiry as the other mint; bundle its chain with [`bundle_cross_peer_chain`](Self::bundle_cross_peer_chain).
++    #[cfg(not(target_arch = "wasm32"))]
++    pub fn mint_capability_delegated_to_remote(
++        &self,
++        remote_peer_id: &str,
++        grants: Vec<GrantEntry>,
++        expires_at: Option<u64>,
++    ) -> impl std::future::Future<Output = Result<Entity, SdkError>> + Send + 'static {
++        mint_cross_peer(self.shared.clone(), remote_peer_id.to_string(), grants, expires_at, true)
++    }
++
++    /// WASM variant — no `Send` bound.
++    #[cfg(target_arch = "wasm32")]
++    pub fn mint_capability_delegated_to_remote(
++        &self,
++        remote_peer_id: &str,
++        grants: Vec<GrantEntry>,
++        expires_at: Option<u64>,
++    ) -> impl std::future::Future<Output = Result<Entity, SdkError>> + 'static {
++        mint_cross_peer(self.shared.clone(), remote_peer_id.to_string(), grants, expires_at, true)
++    }
++
++    /// ⭐ **Keep a capability another peer delegated to THIS one**, so this peer can present it later,
++    /// outside the request that carried it: the receiving half of
++    /// [`mint_capability_delegated_to_remote`](Self::mint_capability_delegated_to_remote), and what
++    /// CONTINUATION §3.2 step 5 does for a `dispatch_capability` (a press keeps its caller's token the
++    /// same way, `PROPOSAL-APP-CONVENTION-BUILD-FILE` Am. 1 §9.2).
++    ///
++    /// Refused unless `cap` is carried in `included`, its grantee is this peer, and `caller` is a
++    /// granter in its chain (§3.1a's in-chain check, `check_creator_authority`). Then every link is
++    /// retained under `effect` and each signature **kept** at its pointer (`keep_chain_async`):
++    /// storing the entities alone is not held, and a later presentation fails to verify a chain
++    /// that was good when it arrived. Release `effect` when the act it served ends.
++    pub async fn keep_delegated_capability(
++        &self,
++        cap: &Hash,
++        caller: &Hash,
++        included: &std::collections::HashMap<Hash, Entity>,
++        effect: &str,
++    ) -> Result<(), SdkError> {
++        let leaf = included
++            .get(cap)
++            .ok_or_else(|| SdkError::HandlerError("the delegated capability is not carried in included".into()))?;
++        let token = entity_capability::CapabilityToken::from_entity(leaf)
++            .map_err(|e| SdkError::HandlerError(format!("the delegated capability does not decode: {e}")))?;
++        if token.grantee != self.shared.identity_hash {
++            return Err(SdkError::HandlerError("the delegated capability's grantee is not this peer".into()));
++        }
++        let found = entity_protocol::check_creator_authority(cap, caller, included)
++            .map_err(|e| SdkError::HandlerError(format!("the delegated capability's chain: {e:?}")))?;
++        if !found.found {
++            return Err(SdkError::HandlerError("the caller is not a granter in the delegated capability's chain".into()));
++        }
++        entity_handler::keep_chain_async(
++            &found.chain,
++            included,
++            effect,
++            self.shared.content_store.as_ref(),
++            self.shared.pipeline.as_ref(),
++            &self.shared.retentions,
++        )
++        .await
++        .map_err(|e| SdkError::HandlerError(format!("keep the delegated capability's chain: {}", e.message())))
++    }
++
+     /// Assemble the full set of entities the remote verifier needs to
+     /// validate `leaf_cap`'s authority chain end-to-end — every cap
+     /// from leaf to root, plus each link's granter identity entity
+@@ -221,6 +297,7 @@ async fn mint_cross_peer(
+     remote_peer_id: String,
+     grants: Vec<GrantEntry>,
+     expires_at: Option<u64>,
++    to_remote: bool,
+ ) -> Result<Entity, SdkError> {
+     let remote_peer_id = remote_peer_id.as_str();
+     if remote_peer_id.is_empty() {
+@@ -309,13 +386,34 @@ async fn mint_cross_peer(
+     // this mint is the host application's own act and not S-15's subject.
+     let expires_at = expires_at.or(parent_cap_token_expiry(&parent_cap));
+ 
++    // ⛔ **A relative path in a link is read in its GRANTER's frame**: this peer signs the leaf, so
++    // `files/x/*` would mean this peer's tree, and a host verifying the chain finds the leaf wider
++    // than the root it granted (`AttenuationViolation`, measured: the row in
++    // `a_token_delegated_to_the_host_is_wielded_by_it`). Delegated to the remote, every relative
++    // path is meant in the remote's tree, so it is qualified there.
++    let grants = if to_remote { qualified_in(grants, remote_peer_id) } else { grants };
++
++    // ⭐ Who wields it: this peer (a continuation it dispatches), or the remote itself (a host that
++    // acts later on this peer's behalf, `PROPOSAL-APP-CONVENTION-BUILD-FILE` Am. 1 §9.2). The remote is
++    // the connection grant's granter, so its identity is read from the root and never supplied.
++    let grantee = if to_remote {
++        entity_capability::CapabilityToken::from_entity(&parent_cap)
++            .map_err(|e| SdkError::HandlerError(format!("the connection grant does not decode: {e}")))?
++            .granter
++            .as_single()
++            .copied()
++            .ok_or_else(|| SdkError::HandlerError("the connection grant has no single granter".into()))?
++    } else {
++        local_identity_hash
++    };
++
+     let (cap_entity, sig_entity) = entity_capability::mint_reattenuated(
+         shared
+             .keypair
+             .as_ed25519()
+             .expect("entity-sdk peers are Ed25519-only (Ed448 backends use core PeerBuilder)"),
+         &local_identity_entity,
+-        local_identity_hash, // grantee = dispatching host peer (same as installer locally)
++        grantee,
+         &parent_cap,
+         grants,
+         now_ms,
+@@ -381,6 +479,21 @@ fn mint_err_msg(e: &MintError) -> String {
+ /// stops being true, this must fail rather than fall through: *cannot tell* is
+ /// not *does not apply* (`0.8.2.29` §3.6 rule 4, the same asymmetry as an
+ /// unresolvable `peers` exclude).
++/// Every relative resource path of `grants` qualified in `peer`'s frame (`/{peer}/…`); a qualified
++/// one is left as it is.
++fn qualified_in(mut grants: Vec<GrantEntry>, peer: &str) -> Vec<GrantEntry> {
++    let q = |p: &mut String| {
++        if !p.starts_with('/') {
++            *p = format!("/{peer}/{p}");
++        }
++    };
++    for g in &mut grants {
++        g.resources.include.iter_mut().for_each(q);
++        g.resources.exclude.iter_mut().for_each(q);
++    }
++    grants
++}
++
+ fn parent_cap_token_expiry(parent: &Entity) -> Option<u64> {
+     entity_capability::CapabilityToken::from_entity(parent)
+         .ok()
+diff --git a/bindings/sdk/tests/a_token_delegated_to_the_host_is_wielded_by_it.rs b/bindings/sdk/tests/a_token_delegated_to_the_host_is_wielded_by_it.rs
+new file mode 100644
+index 00000000..2531c168
+--- /dev/null
++++ b/bindings/sdk/tests/a_token_delegated_to_the_host_is_wielded_by_it.rs
+@@ -0,0 +1,187 @@
++// Rows build fixtures with the synchronous L0 writes until step 5 deletes them (K-55).
++#![allow(deprecated)]
++//! ⭐ **A caller delegates to a host a token the HOST wields** — `PeerContext::
++//! mint_capability_delegated_to_remote` (`PROPOSAL-APP-CONVENTION-BUILD-FILE` Am. 1 §9.2: a press's
++//! `dispatch_capability`, a token *"the caller delegates to this host from its own authority on it"*).
++//!
++//! B dials A and holds A's connection grant. B mints a child of it whose grantee is **A**, and hands
++//! A the chain. A presents it on a dispatch of its own and is served: the chain roots at A, B is in
++//! it, and the author is the grantee. The other mint's token (grantee B) is refused when A presents
++//! it, so the row tells the two apart; and once A revokes B's connection grant, the delegated token
++//! is refused too, so A acts only as far as B still may.
++//!
++//! **Falsified:** `mint_capability_delegated_to_remote` minting to the local identity (the other
++//! mint's grantee) turns row 1 red; so does leaving its relative paths unqualified
++//! (`AttenuationViolation`: `files/r1/*` in a link B signs is B's tree, not A's).
++#![cfg(not(target_arch = "wasm32"))]
++
++use std::sync::Arc;
++use std::time::Duration;
++
++use entity_entity::Entity;
++use entity_handler::ExecuteOptions;
++use entity_peer::transport::{MemoryConnector, MemoryListener, MemoryTransportRegistry};
++use entity_peer::PeerShared;
++use entity_sdk::{PeerContext, PeerContextBuilder};
++
++const DEADLINE: Duration = Duration::from_secs(10);
++
++async fn within<F: std::future::Future>(what: &str, f: F) -> F::Output {
++    tokio::time::timeout(DEADLINE, f)
++        .await
++        .unwrap_or_else(|_| panic!("{what}: timed out after {DEADLINE:?}"))
++}
++
++fn peer(reg: &Arc<MemoryTransportRegistry>) -> PeerContext {
++    PeerContextBuilder::new()
++        .generate_keypair()
++        .connector(Arc::new(MemoryConnector::new(reg.clone())))
++        .build()
++        .expect("peer builds")
++}
++
++/// Serve `ctx` on the memory registry under its own peer id.
++fn listen(ctx: &PeerContext, reg: &Arc<MemoryTransportRegistry>) -> tokio::task::JoinHandle<()> {
++    let listener = MemoryListener::bind(ctx.peer_id().to_string(), reg.clone()).expect("bind");
++    let shared = ctx.peer_shared();
++    tokio::spawn(async move {
++        let _ = entity_peer::server::run(listener, shared).await;
++    })
++}
++
++fn note(s: &str) -> Entity {
++    Entity::new("app/note", entity_ecf::to_ecf(&entity_ecf::text(s))).unwrap()
++}
++
++fn grant(handler: &str, resource: &str, ops: &[&str]) -> entity_capability::GrantEntry {
++    entity_capability::GrantEntry {
++        readable: true,
++        handlers: entity_capability::PathScope::new(vec![handler.into()]),
++        resources: entity_capability::PathScope::new(vec![resource.into()]),
++        operations: entity_capability::IdScope::new(ops.iter().map(|o| o.to_string()).collect()),
++        peers: None,
++        constraints: None,
++        allowances: None,
++    }
++}
++
++/// ⭐ **A widens its policy for `grantee` — AFTER the handshake.** §4.4's
++/// assembly is floor ∪ the entry at `system/capability/policy/{grantee hex}`,
++/// read at mint time, so the token minted at the handshake does not carry it
++/// and a renew's does.
++///
++/// ⚠ **One entry per handler**: §3's advertisement filter drops an entry no
++/// single advertised handler covers (`assemble_inbound_grants`), and a dropped
++/// entry would make the post-renew arm fail for a reason unrelated to renew.
++fn widen_policy(
++    granter: &Arc<PeerShared>,
++    grantee: &Arc<PeerShared>,
++    grants: &[entity_capability::GrantEntry],
++) {
++    assert!(
++        granter
++            .handler_registry
++            .get(&format!("/{}/system/capability", granter.peer_id))
++            .is_some(),
++        "§4.4's policy union reads the capability handler; without it this file measures nothing"
++    );
++    let segment = grantee.identity_hash.to_hex();
++    let arr: Vec<entity_ecf::Value> = grants
++        .iter()
++        .map(entity_capability::encode_grant_entry)
++        .collect::<Result<_, _>>()
++        .expect("the grants encode");
++    let entry = Entity::new(
++        entity_types::TYPE_CAP_POLICY_ENTRY,
++        entity_ecf::to_ecf(&entity_ecf::Value::Map(vec![
++            (entity_ecf::text("grants"), entity_ecf::Value::Array(arr)),
++            (entity_ecf::text("peer_pattern"), entity_ecf::text(&segment)),
++        ])),
++    )
++    .expect("the policy entry encodes");
++    let hash = granter.content_store.put(entry).expect("stored");
++    granter.location_index.set(
++        &format!("/{}/system/capability/policy/{}", granter.peer_id, segment),
++        hash,
++    );
++}
++
++fn status_and_code(r: &entity_handler::HandlerResult) -> (u32, Option<String>) {
++    let code = if r.status >= 400 {
++        entity_handler::decode_error_entity(&r.result).and_then(|(c, _)| c)
++    } else {
++        None
++    };
++    (r.status, code)
++}
++
++/// `tree:get` of `path` on `host` BY `host`, presenting `cap` with its chain.
++async fn get_presenting(host: &PeerContext, path: &str, cap: &Entity, chain: &std::collections::HashMap<entity_hash::Hash, Entity>) -> entity_handler::HandlerResult {
++    let opts = ExecuteOptions {
++        resource: Some(entity_capability::ResourceTarget { targets: vec![path.into()], exclude: vec![] }),
++        capability: Some(cap.clone()),
++        included: chain.values().cloned().collect(),
++        ..Default::default()
++    };
++    let params = Entity::new("system/empty", entity_ecf::to_ecf(&entity_ecf::Value::Null)).unwrap();
++    within("host tree:get", host.execute(format!("/{}/system/tree", host.peer_id()), "get", params, opts))
++        .await
++        .expect("the dispatch runs")
++}
++
++#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
++async fn a_token_delegated_to_the_host_is_wielded_by_the_host_and_only_while_the_caller_may() {
++    let reg = MemoryTransportRegistry::new();
++    let a = peer(&reg);
++    let b = peer(&reg);
++    let a_pid = a.peer_id().to_string();
++    let _server = listen(&a, &reg);
++
++    let path = format!("/{a_pid}/files/r1/note.md");
++    a.store().put_async(&path, note("the host's own")).await.unwrap();
++    let scope = [grant("system/tree", "files/r1/*", &["get"])];
++    widen_policy(&a.peer_shared(), &b.peer_shared(), &scope);
++    within("dial", b.connect_to(&format!("memory://{a_pid}"))).await.expect("B dials A");
++
++    // Row 1: delegated to A, presented by A — served.
++    // Relative, as A granted it: the mint qualifies it in A's frame (a link's relative path is read
++    // in its granter's, which would be B's).
++    let to_a = within("mint to A", b.mint_capability_delegated_to_remote(&a_pid, scope.to_vec(), None))
++        .await
++        .expect("B delegates to A");
++    let token = entity_capability::CapabilityToken::from_entity(&to_a).unwrap();
++    assert_eq!(token.grantee, a.peer_shared().identity_hash, "the grantee is the remote, read from the root");
++    let chain = b.bundle_cross_peer_chain(&to_a).await.expect("the chain bundles");
++    let b_id = b.peer_shared().identity_hash;
++    a.keep_delegated_capability(&to_a.content_hash, &b_id, &chain, "test/press")
++        .await
++        .expect("A keeps what B delegated to it");
++
++    let r = get_presenting(&a, &path, &to_a, &chain).await;
++    assert_eq!(status_and_code(&r), (200, None), "A wields what B delegated to it: {:?}", entity_handler::decode_error_entity(&r.result));
++
++    // Row 2: the other mint's token (grantee B), presented by A — refused.
++    let to_b = within("mint to B", b.mint_cross_peer_chain_capability(&a_pid, scope.to_vec(), None))
++        .await
++        .expect("B mints for itself");
++    let chain_b = b.bundle_cross_peer_chain(&to_b).await.expect("the chain bundles");
++    assert!(
++        a.keep_delegated_capability(&to_b.content_hash, &b_id, &chain_b, "test/press").await.is_err(),
++        "A kept a token whose grantee is B"
++    );
++    let r = get_presenting(&a, &path, &to_b, &chain_b).await;
++    assert!(r.status >= 400, "A presented a token whose grantee is B and was served: {:?}", status_and_code(&r));
++
++    // Row 3: A revokes B's connection grant (the root's child B holds) — the delegated token falls with it.
++    let parent = token.parent.expect("the delegated token has a parent");
++    let owner = a
++        .store()
++        .get(&entity_sdk::capability::owner_capability_path(&a_pid))
++        .expect("A's owner capability");
++    let params = entity_sdk::capability::revoke_params(&parent, Some("taken back")).unwrap();
++    let opts = ExecuteOptions { capability: Some(owner), ..Default::default() };
++    let rv = within("revoke", a.execute("system/capability", "revoke", params, opts)).await.unwrap();
++    assert!(rv.status < 300, "the revoke ran: {}", rv.status);
++    let r = get_presenting(&a, &path, &to_a, &chain).await;
++    assert!(r.status >= 400, "B's grant was revoked and A still acted on its behalf: {:?}", status_and_code(&r));
++}
+-- 
+2.51.1
+

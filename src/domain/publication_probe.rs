@@ -712,6 +712,7 @@ mod published {
                 pages: vec![("index".into(), SitePage::markdown("Home", "# Hello"))],
                 assets: Vec::new(),
                 content: Vec::new(),
+                theme: None,
             })
             .collect();
         emit_owned_sites(dir.path(), &sites, "", Some(&mut root)).expect("the site half publishes");
@@ -767,6 +768,7 @@ mod published {
                 .collect(),
             assets: Vec::new(),
             content: Vec::new(),
+            theme: None,
         };
         emit_owned_sites(dir.path(), std::slice::from_ref(&site), "", Some(&mut root)).unwrap();
         let nodes = root.finish(dir.path()).expect("one root over one wide site").trie_nodes;

@@ -1,0 +1,18 @@
+{
+  "title": "Memphis",
+  "values": {
+    "background": "#fdf8ef", "surface": "#ffffff",
+    "text": "#1d1d1f", "text_strong": "#111111", "text_muted": "#4d4d55",
+    "border": "#111111", "accent": "#2546d8", "on_accent": "#ffffff", "link": "#2546d8",
+    "font_body": ["Avenir Next", "Avenir", "Century Gothic", "Trebuchet MS", "sans-serif"], "font_heading": ["Futura", "Century Gothic", "Avenir Next", "Trebuchet MS", "sans-serif"], "font_mono": ["SF Mono", "Menlo", "Consolas", "Liberation Mono", "monospace"],
+    "type_scale": 1.33, "line_height": 1.65, "measure": "40em", "radius": "28px", "space": "16px",
+    "text_size": "17px", "page_width": "1120px",
+    "pink": "#ff9ebb", "mint": "#8fe0c3", "lemon": "#ffe14f", "lilac": "#c3a6ff", "tomato": "#ff5a36", "cobalt": "#2546d8"
+  },
+  "blocks": {
+    "callout": { "surface": "#ffe14f" },
+    "cta": { "surface": "#c3a6ff" }
+  },
+  "intensity": { "signature": [] },
+  "sheets": [{ "media_type": "text/css", "ref": "theme.css" }]
+}

@@ -880,6 +880,7 @@ mod tests {
             ],
             assets: vec![],
             content: Vec::new(),
+            theme: None,
         }
     }
 

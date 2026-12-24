@@ -7,14 +7,11 @@ use crate::base::notice_record::{NoticeRecord, Opens};
 pub enum Standing {
     New,
     Read,
-    Dismissed,
 }
 
 impl Standing {
     pub fn of(r: &NoticeRecord) -> Standing {
-        if r.dismissed {
-            Standing::Dismissed
-        } else if r.seen {
+        if r.seen {
             Standing::Read
         } else {
             Standing::New
@@ -26,7 +23,6 @@ impl Standing {
         match self {
             Standing::New => "new",             // i18n-ignore — DOM hook
             Standing::Read => "read",           // i18n-ignore — DOM hook
-            Standing::Dismissed => "dismissed", // i18n-ignore — DOM hook
         }
     }
 
@@ -34,7 +30,6 @@ impl Standing {
         match self {
             Standing::New => "notice.state.new",
             Standing::Read => "notice.state.read",
-            Standing::Dismissed => "notice.state.dismissed",
         }
     }
 }
@@ -57,16 +52,15 @@ pub struct Row {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NotificationsView {
     pub rows: Vec<Row>,
-    /// Is anything new — *Mark all as read* has something to do.
-    pub any_new: bool,
-    /// Is anything dismissed — *Delete dismissed* has something to do.
-    pub any_dismissed: bool,
 }
 
-/// The records (newest first, as `read_all` answers them) as rows.
+/// The records (newest first, as `read_all` answers them) as rows. ⭐ **There is no *dismissed* standing** (operator
+/// 12-19 (f)): clearing a notification removes it, as on every phone and desktop. A record an earlier build marked
+/// dismissed is a cleared one, not shown, and the notifier deletes it ([`crate::shell::app::notices`]).
 pub fn view(records: &[NoticeRecord]) -> NotificationsView {
     let rows: Vec<Row> = records
         .iter()
+        .filter(|r| !r.dismissed)
         .map(|r| Row {
             kind: r.kind.clone(),
             key: r.key.clone(),
@@ -78,11 +72,7 @@ pub fn view(records: &[NoticeRecord]) -> NotificationsView {
             opens: r.opens != Opens::Nothing,
         })
         .collect();
-    NotificationsView {
-        any_new: rows.iter().any(|r| r.standing == Standing::New),
-        any_dismissed: rows.iter().any(|r| r.standing == Standing::Dismissed),
-        rows,
-    }
+    NotificationsView { rows }
 }
 
 #[cfg(test)]
@@ -108,9 +98,8 @@ mod tests {
         gone.dismissed = true;
         let v = view(&[new, read, gone]);
         let standings: Vec<_> = v.rows.iter().map(|r| r.standing).collect();
-        assert_eq!(standings, vec![Standing::New, Standing::Read, Standing::Dismissed]);
-        assert_eq!(v.rows.iter().map(|r| r.opens).collect::<Vec<_>>(), vec![true, false, false]);
-        assert!(v.any_new && v.any_dismissed);
-        assert!(!view(&[]).any_new);
+        assert_eq!(standings, vec![Standing::New, Standing::Read], "a dismissed record is a cleared one: not listed");
+        assert_eq!(v.rows.iter().map(|r| r.opens).collect::<Vec<_>>(), vec![true, false]);
+        assert!(view(&[]).rows.is_empty());
     }
 }

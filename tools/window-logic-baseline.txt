@@ -27,6 +27,7 @@ src/shell/app/connectivity.rs execute 2
 src/shell/app/connectivity.rs spawn 5
 src/shell/app/files.rs dispatch 8
 src/shell/app/files.rs spawn 7
+src/shell/app/lobby_room.rs dispatch 1
 src/shell/app/mod.rs dispatch 1
 src/shell/app/mod.rs handle 1
 src/shell/app/mod.rs spawn 6
@@ -37,6 +38,7 @@ src/shell/app/palette.rs dispatch 1
 src/shell/app/peer_hosting.rs handle 3
 src/shell/app/peer_hosting.rs spawn 8
 src/shell/app/peer_hosting.rs spawn-via 1
+src/shell/app/peer_network.rs dispatch 1
 src/shell/app/site.rs dispatch 1
 src/shell/app/site.rs spawn 1
 src/shell/app/site.rs write 1
@@ -73,8 +75,7 @@ src/shell/views/builds/mod.rs dispatch 1
 src/shell/views/chain_trace/mod.rs spawn-via 1
 src/shell/views/chain_trace/model.rs spawner-def 1
 src/shell/views/chain_trace/model.rs write 1
-src/shell/views/chat/mod.rs dispatch 2
-src/shell/views/chat/mod.rs spawn-via 2
+src/shell/views/chat/mod.rs dispatch 1
 src/shell/views/chat/mod.rs write 1
 src/shell/views/chat/model.rs write 1
 src/shell/views/content_site/mod.rs spawn-via 1

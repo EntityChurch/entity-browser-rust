@@ -1,4 +1,6 @@
-//! Theme Editor window — create, edit, and delete user-defined themes.
+//! Theme Editor window — look at every theme, and make your own: desktop themes (the app) and site themes (a
+//! site's look). Three panes (12-19 (f)): **Gallery** (every theme as the app and as a site, `preview`),
+//! **Desktop themes** (the app's tokens), **Site themes** (`shell::user_site_themes`).
 //!
 //! Architecture (settings-window pattern):
 //! - The **model** (`model.rs`) is a thin typed accessor over the editor's
@@ -10,6 +12,7 @@
 //!   DOM inputs, read back at preview/save time.
 
 pub mod model;
+pub mod preview;
 
 #[allow(unused_imports)]
 use crate::shell::action::Action;
@@ -55,6 +58,12 @@ impl ThemeEditorWindow {
                     &window.peer_id,
                     crate::app_paths::user_themes_prefix(crate::app_paths::APP_ID, &window.peer_id),
                 );
+                // … the person's site themes (the site pane lists and loads them, D27) …
+                pm.watch_prefix(
+                    &mut window.watch,
+                    &window.peer_id,
+                    crate::app_paths::user_site_themes_prefix(crate::app_paths::APP_ID, &window.peer_id),
+                );
                 // … and the settings entity (the in-use flag on Delete
                 // follows the current chrome theme / site override).
                 pm.watch_prefix(
@@ -97,6 +106,18 @@ impl WindowView for ThemeEditorWindow {
                 "save_theme" => self.model.save_theme(value, peers),
                 "revert_theme" => self.model.revert(peers),
                 "delete_theme" => self.model.delete_theme(peers),
+                "set_tab" => self.model.set_tab(value, peers),
+                "look_at" => self.model.look_at(value, peers),
+                "try_theme" => self.model.try_theme(value, peers),
+                "use_theme" => self.model.use_theme(value, peers),
+                "untry_theme" => self.model.untry(peers),
+                "copy_as_desktop" => self.model.copy_as_desktop(value, peers),
+                "copy_as_site" => self.model.copy_as_site(value, peers),
+                "create_site" => self.model.create_site(value, peers),
+                "load_site" => self.model.load_site(value, peers),
+                "save_site" => self.model.save_site(value, peers),
+                "save_site_text" => self.model.save_site_text(value, peers),
+                "delete_site" => self.model.delete_site(peers),
                 _ => {}
             }
         }

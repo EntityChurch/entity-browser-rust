@@ -39,18 +39,19 @@ pub enum Action {
     /// ⭐ **The notification centre** (toolset model §6b) — the person's acts on one record, by its address
     /// (`base::notice_record`), from the drop-down or the Notifications window. App-level: the record is the
     /// system peer's, and the drop-down is no window.
-    /// Go to the place it is about (§6 item 6), and mark it seen.
+    /// Go to the place it is about (§6 item 6), and clear it — opening a notification is done with it, as on every
+    /// phone and desktop.
     NoticeOpen { kind: String, key: String },
-    /// Acknowledge it: kept in the history, out of the drop-down.
-    NoticeDismiss { kind: String, key: String },
-    /// Delete it from the history.
-    NoticeDelete { kind: String, key: String },
-    /// Every record is seen: the drop-down was opened, or *Mark all as read*.
+    /// *Clear*: the notification is gone (operator 12-19 (f): one act, never *dismiss* then *delete*).
+    NoticeClear { kind: String, key: String },
+    /// *Clear all*, from the drop-down or the Notifications window.
+    NoticesClearAll,
+    /// Every record is seen: the drop-down was opened.
     NoticesAllSeen,
-    /// *Delete dismissed*, in the Notifications window.
-    NoticesDeleteDismissed,
     /// The bell's mode, by its key (`BellMode::key`), from the drop-down's switch (Settings writes it itself).
     SetNoticeBell(String),
+    /// *Pop-ups* on or off, from the drop-down's switch (Settings writes it itself).
+    SetNoticePopups(bool),
     /// Bring a window into view: restore any OTHER maximized window and scroll
     /// this one's section into view. Changes no tree state.
     ShowWindow(WindowId),

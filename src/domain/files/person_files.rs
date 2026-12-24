@@ -1421,13 +1421,12 @@ mod two_peer_tests {
         assert!(wrote.iter().any(|(k, _)| *k == crate::domain::share::policy_key_for(&pid_reader)), "no entry for the reader: {wrote:?}");
 
         // ── Before a renew: B holds the old grant and is refused.
-        match folders_shared_with(&dispatch_b, &pid_owner, &pid_reader).await {
-            Err(e) => assert_eq!(e.kind(), "not-shared", "expected B-104's refusal, got {e}"),
-            Ok(found) => panic!(
-                "B found {found:?} on the handshake's grant — the share reached a connected \
-                 peer without a renew, so this test no longer measures B-104"
-            ),
-        }
+        let shares = entity_sdk_convention::app_paths::shares_prefix(entity_sdk_convention::app_paths::CONVENTION_NS, &pid_owner);
+        let stale = crate::adapters::entity::peers::memory_transport_tests::refused_on_the_held_grant(&reader, &pid_reader, &pid_owner, &shares);
+        assert!(stale.await, "B's handshake grant already covers the shares prefix: this no longer measures B-104");
+        // ⭐ `B-421`: the plain listing renews on that refusal itself.
+        let plain = folders_shared_with(&dispatch_b, &pid_owner, &pid_reader).await.expect("the plain listing renews and reads");
+        assert_eq!(plain.iter().map(|f| f.folder_id.as_str()).collect::<Vec<_>>(), [id.as_str()]);
 
         // ── The product's road: refused, one renew, ask again.
         let found = folders_shared_with_renewing(

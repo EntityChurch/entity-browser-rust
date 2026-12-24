@@ -157,12 +157,24 @@ fn render_notifications(parent: &Element, output: &SettingsOutput, ctx: &DomCtx)
         util::append(&card, &row);
         util::append(&card, &components::choice_hint(&crate::i18n::t(&format!("{}.hint", mode.label_key()), &[])));
     }
+    // ⭐ Pop-ups (12-19 (f)): one switch, off by default; the drop-down under the bell has the same one.
+    util::append(
+        &card,
+        &components::checkbox(
+            ctx,
+            "notice_popups",
+            output.notice_popups,
+            "toggle_notice_popups",
+            &format!(" {}", crate::i18n::t("settings.notice_popups", &[])),
+        ),
+    );
+    util::append(&card, &components::hint_line(&crate::i18n::t("notice.popups.hint", &[])));
     render_notice_kinds(&card, output, ctx);
     util::append(parent, &card);
 }
 
-/// ⭐ **What notifies you** (toolset model §6 item 5) — one row per kind: its name, what it is, and *Count it* ·
-/// *List only* · *Off*. Each radio's value is `{kind}:{choice}`; the window turns it into the SDK's `set_delivery`.
+/// ⭐ **What notifies you** (toolset model §6 item 5) — one row per kind: its name, what it is, and *Show and count
+/// on the bell* · *Show without counting* · *Off*. Each radio's value is `{kind}:{choice}`; the window turns it into the SDK's `set_delivery`.
 fn render_notice_kinds(card: &Element, output: &SettingsOutput, ctx: &DomCtx) {
     let label = util::create_element("span");
     label.set_attribute("style", theme::LABEL).ok();

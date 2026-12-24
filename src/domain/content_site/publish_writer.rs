@@ -71,6 +71,9 @@ pub fn emit_owned_sites(
             &site.content,
             root.as_deref_mut(),
         )?;
+        if let Some(theme) = &site.theme {
+            write_entity(&base, &site.peer_id, &format!("sites/{}/theme", site.site_id), theme, root.as_deref_mut())?;
+        }
     }
     // The per-peer `sites.list` enumeration artifact — the PEER-level sibling of
     // each site's `pages.list`. Every site_id a peer hosts, one per line. The
@@ -547,6 +550,7 @@ mod tests {
             ],
             assets: Vec::new(),
             content: Vec::new(),
+            theme: None,
         };
         let n = emit_owned_sites(&dir, std::slice::from_ref(&site), "", None).unwrap();
         assert_eq!(n, 1);
@@ -897,6 +901,7 @@ mod tests {
                 SiteAsset::inline("image/svg+xml", b"<svg/>".to_vec()),
             )],
             content: Vec::new(),
+            theme: None,
         };
         emit_owned_sites(&dir, std::slice::from_ref(&site), "", None).unwrap();
 
@@ -964,6 +969,7 @@ mod tests {
                 pages: vec![("index".into(), SitePage::markdown("Home", "# Main"))],
                 assets: Vec::new(),
                 content: Vec::new(),
+                theme: None,
             },
             OwnedSite {
                 peer_id: "PEERC".into(),
@@ -972,6 +978,7 @@ mod tests {
                 pages: vec![("index".into(), SitePage::markdown("Home", "# Research"))],
                 assets: Vec::new(),
                 content: Vec::new(),
+                theme: None,
             },
         ];
         emit_owned_sites(&dir, &sites, "", None).unwrap();
@@ -1009,6 +1016,7 @@ mod tests {
             pages: vec![("index".into(), SitePage::markdown("Home", "# Owned\n\nFrom the tree."))],
             assets: Vec::new(),
             content: Vec::new(),
+            theme: None,
         };
         emit_owned_sites(&dir, std::slice::from_ref(&site), "hosted-peers/PEERX", None).unwrap();
 

@@ -806,6 +806,7 @@ mod tests {
             )],
             assets: vec![],
             content: Vec::new(),
+            theme: None,
         };
         emit_owned_sites(&dir, std::slice::from_ref(&site), "", Some(&mut projector)).unwrap();
         projector.finish(&dir).unwrap();

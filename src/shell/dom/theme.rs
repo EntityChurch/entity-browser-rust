@@ -588,3 +588,61 @@ pub const GUIDE_STEPS: &str = "margin:0;padding-inline-start:20px;display:flex;f
 pub const GUIDE_STEP: &str = "display:flex;flex-wrap:wrap;align-items:center;gap:8px;min-width:0;overflow-wrap:anywhere";
 /// The command a step's button runs, shown so a person can type it next time.
 pub const GUIDE_COMMAND: &str = "font-family:var(--font-mono,monospace);font-size:11px;color:var(--text-dim,#888)";
+
+// -- Theme Editor samples (`dom::theme_editor`, 12-19 (f)) --
+
+/// The two samples side by side, stacking on a narrow window.
+pub const THEME_SAMPLES: &str = "display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,320px),1fr));\
+gap:12px;margin:8px 0 12px";
+/// A sample's caption.
+pub const THEME_SAMPLE_CAPTION: &str = "font-size:12px;font-weight:bold;color:var(--text-dim,#888);margin:0 0 4px";
+/// The desktop sample: the app's base in the theme (its tokens are set on this element, so every `var(--…)`
+/// inside it reads the theme and nothing outside it changes).
+pub const THEME_SAMPLE_DESK: &str = "background:var(--bg,#1a1a2e);color:var(--text,#e0e0e0);\
+font-family:var(--font-ui,system-ui,sans-serif);font-size:var(--fs-base,14px);padding:12px;border-radius:6px;\
+border:1px solid var(--border-strong,#444);min-height:240px";
+/// The sample window inside it.
+pub const THEME_SAMPLE_WINDOW: &str = "background:var(--surface-max,#14141c);border:1px solid var(--border,#333);\
+border-radius:6px;overflow:hidden";
+/// The sample window's title bar.
+pub const THEME_SAMPLE_HEADER: &str = "background:var(--surface-header,#1e1e3e);color:var(--title-muted,#a0a0c0);\
+padding:6px 10px;font-weight:600;border-bottom:1px solid var(--border,#333)";
+/// The sample window's body.
+pub const THEME_SAMPLE_BODY: &str = "padding:10px;display:flex;flex-direction:column;gap:8px";
+/// Muted text in the sample.
+pub const THEME_SAMPLE_MUTED: &str = "color:var(--text-dim,#888);font-size:12px";
+/// A link in the sample.
+pub const THEME_SAMPLE_LINK: &str = "color:var(--accent,#90d0ff);text-decoration:underline";
+/// The three status words in the sample.
+pub const THEME_SAMPLE_OK: &str = "color:var(--status-ok,#6c6)";
+pub const THEME_SAMPLE_WARN: &str = "color:var(--status-warn,#fc9)";
+pub const THEME_SAMPLE_ERR: &str = "color:var(--status-err,#f66)";
+/// The sample page: its own document in a frame with no scripts.
+pub const THEME_SAMPLE_FRAME: &str = "width:100%;height:420px;border:1px solid var(--border-strong,#444);\
+border-radius:6px;background:var(--bg-body,#111)";
+/// The gallery's cards.
+pub const THEME_GALLERY_GRID: &str = "display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));\
+gap:6px;margin:4px 0 12px";
+/// One gallery card (a button).
+pub const THEME_GALLERY_CARD: &str = "display:flex;flex-direction:column;align-items:stretch;gap:4px;text-align:start;\
+padding:6px;cursor:pointer;background:var(--surface,#2a2a4e);color:var(--text,#e0e0e0);\
+border:1px solid var(--border,#333);border-radius:6px;font:inherit;font-size:12px";
+/// The card of the theme shown.
+pub const THEME_GALLERY_CARD_SELECTED: &str = "display:flex;flex-direction:column;align-items:stretch;gap:4px;\
+text-align:start;padding:6px;cursor:pointer;background:var(--selected-bg,#2a4a6e);color:var(--text,#e0e0e0);\
+border:1px solid var(--accent,#90d0ff);border-radius:6px;font:inherit;font-size:12px";
+/// A card's row of colours.
+pub const THEME_SWATCH_ROW: &str = "display:flex;height:16px;border-radius:3px;overflow:hidden;\
+border:1px solid var(--border,#333)";
+/// One colour in it (its background is the colour, set as data).
+pub const THEME_SWATCH: &str = "flex:1 1 0";
+/// The Site Browser rail's *Show sites in* choice: the rail's width, the app's colours.
+pub const RAIL_SELECT: &str = "display:block;width:100%;box-sizing:border-box;font-size:12px;padding:3px 4px;\
+background:var(--input-bg,#0e0e1e);color:var(--text,#e0e0e0);border:1px solid var(--border,#333);border-radius:4px";
+/// A site theme as text: its sheet, or its whole record in CBOR diagnostic notation (both editable).
+pub const THEME_TEXT: &str = "display:block;width:100%;min-height:260px;background:var(--input-bg,#0e0e1e);\
+color:var(--text,#e0e0e0);border:1px solid var(--border-strong,#444);padding:8px;border-radius:4px;\
+font-family:var(--font-mono,monospace);font-size:12px;line-height:1.45;white-space:pre;overflow:auto;\
+box-sizing:border-box;margin:4px 0;resize:vertical;tab-size:2";
+/// The site editor's sample page stays in view while the values beside it scroll.
+pub const THEME_SAMPLE_STICKY: &str = "position:sticky;top:8px;align-self:start";

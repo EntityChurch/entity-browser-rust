@@ -1,0 +1,65 @@
+/* glass — glassmorphism as the live sites use it: frosted translucent cards over soft
+ * blobs of colour, a white hairline on every glass edge. The glass is on the cards and
+ * the controls; the text you read sits on the solid page ([26] in
+ * docs/SITE-THEME-LANDSCAPE.md). The sheet of the `glass` theme record. */
+
+@layer base, theme, intensity, signature;
+@import "../base.css" layer(base);
+@import "../intensity.css" layer(intensity);
+
+@layer theme {
+
+:root {
+  --frost: blur(18px) saturate(170%);
+  --glass-shadow: 0 10px 30px var(--edge-shade), 0 1px 0 #ffffff inset;
+}
+
+/* the colour behind the glass: four large soft blobs, still */
+body::before { content: ""; background:
+  radial-gradient(circle at 12% 18%, var(--blob-a) 0, transparent 28%),
+  radial-gradient(circle at 88% 12%, var(--blob-b) 0, transparent 30%),
+  radial-gradient(circle at 78% 78%, var(--blob-c) 0, transparent 28%),
+  radial-gradient(circle at 20% 85%, var(--blob-d) 0, transparent 24%);
+  opacity: 0.55; filter: blur(40px); }
+
+h1, h2 { font-weight: 650; letter-spacing: -0.035em; }
+h1 em, h2 em { font-style: normal; color: var(--accent); }
+
+.kicker p { color: var(--accent); font-family: var(--font-body); letter-spacing: 0.1em; }
+
+/* glass controls */
+.badge p, .actions a, .pillars li, .features li, .steps li, .links li, .callout {
+  background: var(--surface); border: 1px solid var(--border); box-shadow: var(--glass-shadow);
+  -webkit-backdrop-filter: var(--frost); backdrop-filter: var(--frost); }
+.badge p { border-radius: 999px; }
+.actions a { border-radius: 999px; color: var(--text-strong); transition: background 0.2s, transform 0.2s; }
+.actions li:first-child a { background: var(--accent); color: var(--on-accent); border-color: #ffffff66; }
+.actions a:hover { background: #ffffffd9; transform: translateY(-1px); }
+.actions li:first-child a:hover { background: #4338c8; }
+
+.pillars ul { gap: 1rem; }
+.pillars li, .features li, .steps li, .links li { border-radius: var(--radius); }
+.features li strong:first-of-type, .pillars li strong { color: var(--text-strong); }
+.steps li::before { color: var(--accent); }
+.links li a { color: var(--link); }
+.callout { border-radius: var(--radius); }
+
+/* the cta: one large pane with a tinted edge */
+.cta { background: linear-gradient(135deg, #ffffffb3, #ffffff66); border: 1px solid var(--border); box-shadow: var(--glass-shadow);
+  -webkit-backdrop-filter: var(--frost); backdrop-filter: var(--frost); }
+.cta::before { content: ""; position: absolute; inset: 0; border-radius: inherit; pointer-events: none;
+  background: radial-gradient(circle at 0% 0%, #7aa2ff40, transparent 45%), radial-gradient(circle at 100% 100%, #ff8fc440, transparent 45%); }
+.cta > * { position: relative; }
+
+} /* @layer theme */
+
+/* signature — translucency and the frosted blur on cards and controls, round corners.
+ * Calm glass keeps the panes, and the colour behind them fades to a wash. */
+@layer signature {
+html[data-intensity="minimal"] :is(.features li, .steps li, .links li, .pillars li, .callout) {
+  background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: 1.4rem;
+  -webkit-backdrop-filter: var(--frost); backdrop-filter: var(--frost); }
+html[data-intensity="minimal"] :is(.features ul, .steps ol, .links ul, .pillars ul) { gap: 1rem; }
+html[data-intensity="minimal"] body::before { display: block; opacity: 0.25; filter: blur(40px); }
+html[data-intensity="minimal"] .actions a { border-radius: 999px; }
+} /* @layer signature */

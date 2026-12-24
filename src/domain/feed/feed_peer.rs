@@ -366,8 +366,8 @@ mod live_tests {
     /// you"* — and a source holding one renew reads all three posts. Every other
     /// gate here authored the share before the dial, which is why none saw it.
     ///
-    /// **The first half is the falsifier:** it is the read the Feed window made
-    /// before the renew existed, and it must still be refused.
+    /// **The first half is the falsifier:** the handshake's grant must still refuse the feed's
+    /// head (a raw read); since `B-421` the plain source renews on it and reads all three.
     #[tokio::test]
     async fn a_feed_shared_after_connecting_is_read_after_one_renew() {
         let registry = MemoryTransportRegistry::new();
@@ -399,11 +399,11 @@ mod live_tests {
         assert!(!wrote.is_empty(), "the reconcile authored no policy entry at all");
 
         let dispatch = reader.dispatch_handle(&pid_reader).expect("the reader has a handle");
-        let stale = read_feed(&PeerTreeSource::new(dispatch.clone(), &pid_author), &pid_author, 10).await;
-        assert!(
-            stale.is_err(),
-            "without a renew the handshake's grant predates the share, so the read must be refused"
-        );
+        let head = format!("/{pid_author}/{}", crate::domain::feed::index_head_key());
+        let stale = crate::adapters::entity::peers::memory_transport_tests::refused_on_the_held_grant(&reader, &pid_reader, &pid_author, &head);
+        assert!(stale.await, "the handshake's grant already covers the feed: this no longer measures a late grant");
+        let plain = read_feed(&PeerTreeSource::new(dispatch.clone(), &pid_author), &pid_author, 10).await;
+        assert_eq!(plain.expect("B-421: the plain source renews and reads").len(), 3, "all three posts, plain");
 
         let src = PeerTreeSource::with_renew(dispatch, &pid_author, reader.renew_peer(&pid_reader, &pid_author));
         let read = read_feed(&src, &pid_author, 10)

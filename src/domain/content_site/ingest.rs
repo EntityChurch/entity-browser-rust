@@ -143,6 +143,8 @@ pub(crate) struct IngestedSite {
     /// a second obligation that lives in a caller's memory is the shape AP44
     /// names.
     pub content: Vec<Entity>,
+    /// The site's `app/theme` record, when its manifest names one (stored at [`paths::theme_path`]).
+    pub theme: Option<entity_sdk_site::theme::Theme>,
 }
 
 /// Read one site directory into entities. Pure with respect to the tree and
@@ -185,16 +187,56 @@ pub(crate) fn read_site_dir(
     if let Some(t) = v["tagline"].as_str().filter(|s| !s.is_empty()) {
         manifest.params.insert("tagline".into(), t.into());
     }
-    if let Some(t) = v["theme"].as_str().filter(|s| !s.is_empty()) {
-        manifest.params.insert("theme".into(), t.into());
-    }
+    // `theme` is a site-relative path to an `app/theme` record (`APP-CONVENTION-THEME` §6), or a
+    // bare name — a registered palette (S-T2), the legacy reading every published manifest has.
+    let theme = match v["theme"].as_str().filter(|s| !s.is_empty()) {
+        Some(t) if t.contains('/') || t.ends_with(".json") => Some(read_theme(dir, t)?),
+        Some(t) => {
+            manifest.params.insert("theme".into(), t.into());
+            None
+        }
+        None => None,
+    };
+    manifest.theme = theme.as_ref().map(|_| paths::THEME_LINK.to_string());
+    manifest.blocks = parse_blocks(&v["blocks"]);
 
-    // Stage the asset subgraph (images) before the pages, so a body's embed
-    // ref has its bytes present in the same ingest. Content-addressed: the
-    // store dedups identical bytes across sites.
+    // Stage the asset subgraph (images, and a theme's sheets) before the pages, so a body's embed
+    // ref has its bytes present in the same ingest. Content-addressed: the store dedups identical
+    // bytes across sites.
     let (assets, content) = collect_assets(&dir.join("assets"), store)?;
 
-    Ok(IngestedSite { site_id, manifest, pages, assets, content })
+    Ok(IngestedSite { site_id, manifest, pages, assets, content, theme })
+}
+
+/// Read the theme record at `rel` (site-relative, under `assets/`), its sheet refs made
+/// site-root-relative so they resolve from the record's tree path (§6.2).
+fn read_theme(dir: &Path, rel: &str) -> Result<entity_sdk_site::theme::Theme, String> {
+    let path = entity_sdk_site::web::resolve_in_site("", rel)
+        .filter(|p| p.starts_with("assets/"))
+        .ok_or_else(|| format!("theme {rel:?}: not a path under the site's assets/"))?;
+    let txt = std::fs::read_to_string(dir.join(&path)).map_err(|e| format!("read theme {path}: {e}"))?;
+    let mut theme = entity_sdk_site::theme::Theme::from_json(&txt).map_err(|e| format!("{path}: {e}"))?;
+    for s in &mut theme.sheets {
+        s.href = entity_sdk_site::web::resolve_in_site(&path, &s.href)
+            .ok_or_else(|| format!("{path}: sheet {:?} is not inside the site", s.href))?;
+    }
+    for p in theme.problems() {
+        tracing::warn!(theme = %path, "{p}");
+    }
+    Ok(theme)
+}
+
+/// A manifest's `blocks` (§2.4): `{ name: { summary?, extends? } }`; a key that is not a block name
+/// is skipped.
+fn parse_blocks(v: &serde_json::Value) -> BTreeMap<String, entity_sdk_site::blocks::BlockDef> {
+    let Some(m) = v.as_object() else { return BTreeMap::new() };
+    m.iter()
+        .filter(|(k, _)| entity_sdk_site::blocks::is_block_name(k))
+        .map(|(k, d)| {
+            let field = |f: &str| d[f].as_str().map(str::to_string);
+            (k.clone(), entity_sdk_site::blocks::BlockDef { summary: field("summary"), extends: field("extends") })
+        })
+        .collect()
 }
 
 /// Ingest a single site directory (one that contains `site.manifest.json`)
@@ -238,6 +280,9 @@ fn ingest_site_dir(peers: &Peers, peer_id: &str, dir: &Path) -> Result<String, S
             paths::page_path(peer_id, &site_id, slug),
             page.to_entity(),
         );
+    }
+    if let Some(theme) = &site.theme {
+        peers.seed_write(peer_id, paths::theme_path(peer_id, &site_id), theme.to_entity());
     }
 
     Ok(site_id)

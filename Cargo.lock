@@ -49,6 +49,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "arrayvec"
+version = "0.7.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "47a64a0fd06e123e9e3cf3ad01432af17dcab8185e8023edcf184fe696f9675d"
+
+[[package]]
 name = "async-trait"
 version = "0.1.89"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -81,6 +87,15 @@ name = "autocfg"
 version = "1.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f2032f911046de80f0a198e0901378627c33f59ea0ac00e363d481118bd70a53"
+
+[[package]]
+name = "avt"
+version = "0.21.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5388f4bc60842cc41e641528a61f70bf7c5c01ac5b9665704d87c1d495a6eedc"
+dependencies = [
+ "unicode-width",
+]
 
 [[package]]
 name = "base16ct"
@@ -816,6 +831,7 @@ dependencies = [
  "entity-sdk-files-handler",
  "entity-sdk-keep",
  "entity-sdk-notices",
+ "entity-sdk-peer-network",
  "entity-sdk-port",
  "entity-sdk-process",
  "entity-sdk-program",
@@ -1485,6 +1501,7 @@ dependencies = [
  "entity-ecf",
  "entity-entity",
  "entity-sdk",
+ "thiserror 2.0.18",
 ]
 
 [[package]]
@@ -1518,12 +1535,14 @@ dependencies = [
  "ciborium",
  "entity-ecf",
  "entity-entity",
+ "entity-hash",
  "entity-sdk",
  "entity-sdk-convention",
  "entity-sdk-dispatch",
  "entity-sdk-exchange",
  "entity-sdk-files",
  "entity-sdk-port",
+ "entity-sdk-records",
  "tracing",
  "web-time",
 ]
@@ -1729,6 +1748,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "entity-sdk-peer-network"
+version = "0.11.0"
+dependencies = [
+ "entity-sdk",
+ "entity-sdk-dispatch",
+]
+
+[[package]]
 name = "entity-sdk-port"
 version = "0.11.0"
 dependencies = [
@@ -1750,6 +1777,7 @@ dependencies = [
 name = "entity-sdk-process"
 version = "0.11.0"
 dependencies = [
+ "avt",
  "ciborium",
  "entity-capability",
  "entity-crypto",
@@ -1764,6 +1792,7 @@ dependencies = [
  "libc",
  "tokio",
  "tracing",
+ "vte",
 ]
 
 [[package]]
@@ -1805,6 +1834,7 @@ dependencies = [
  "entity-ecf",
  "entity-entity",
  "entity-hash",
+ "entity-sdk",
  "entity-types",
 ]
 
@@ -1852,6 +1882,7 @@ dependencies = [
  "entity-hash",
  "entity-sdk-files",
  "entity-sdk-records",
+ "serde_json",
 ]
 
 [[package]]
@@ -1904,8 +1935,10 @@ dependencies = [
  "entity-hash",
  "entity-local-files",
  "entity-sdk-builds-handler",
+ "entity-sdk-chat",
  "entity-sdk-dispatch",
  "entity-sdk-keep",
+ "entity-sdk-peer-network",
  "entity-sdk-process",
  "entity-sdk-repos",
  "entity-sdk-workload",
@@ -4623,6 +4656,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "unicode-width"
+version = "0.2.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ca718471876992059f251e33aafc334346ada08042b7661dd1fe313a9bced557"
+
+[[package]]
 name = "unicode-xid"
 version = "0.2.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4673,6 +4712,16 @@ name = "version_check"
 version = "0.9.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
+
+[[package]]
+name = "vte"
+version = "0.15.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a5924018406ce0063cd67f8e008104968b74b563ee1b85dde3ed1f7cb87d3dbd"
+dependencies = [
+ "arrayvec",
+ "memchr",
+]
 
 [[package]]
 name = "walkdir"

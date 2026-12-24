@@ -1,0 +1,18 @@
+{
+  "title": "Secession",
+  "values": {
+    "background": "#f7f3e8", "surface": "#fffdf7",
+    "text": "#1a1a1a", "text_strong": "#0b0b0b", "text_muted": "#4f4c45",
+    "border": "#1a1a1a", "accent": "#1a1a1a", "on_accent": "#f7f3e8", "link": "#6e5210",
+    "font_body": ["Iowan Old Style", "Palatino Linotype", "Palatino", "P052", "Georgia", "serif"], "font_heading": ["Futura", "Century Gothic", "URW Gothic", "Avenir Next", "Trebuchet MS", "sans-serif"], "font_mono": ["SF Mono", "Consolas", "Liberation Mono", "monospace"],
+    "type_scale": 1.3, "line_height": 1.6, "measure": "36em", "radius": "0px", "space": "16px",
+    "text_size": "18px", "page_width": "1000px",
+    "gold": "#c3a046", "gold_light": "#e2c873", "gold_dark": "#8d6c1e", "black": "#111111"
+  },
+  "blocks": {
+    "callout": { "surface": "#111111", "text": "#f7f3e8", "text_strong": "#ffffff", "border": "#c3a046", "link": "#e2c873" },
+    "cta": { "surface": "#efe2bd" }
+  },
+  "intensity": { "signature": [] },
+  "sheets": [{ "media_type": "text/css", "ref": "theme.css" }]
+}

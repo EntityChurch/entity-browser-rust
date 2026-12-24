@@ -197,6 +197,19 @@ pub struct Connector {
 /// node is not the user's to correct, and discarding the user's own working
 /// reflectors over a remote typo is the wrong failure. The typed half is passed
 /// through untouched because [`add_connector`] already refused it whole.
+/// What the person added in Edit's one *Reflectors (STUN)* box, which is shown
+/// holding everything in use: the box minus the node's own. The node's own stay
+/// out of the typed half, so they keep following what the node advertises
+/// (§4.5.1 makes them additional to the typed, never replaced by them).
+pub fn typed_beyond(field: &str, advertised: &str) -> String {
+    let own: Vec<&str> = advertised.split(|c: char| c == ',' || c.is_whitespace()).filter(|s| !s.is_empty()).collect();
+    field
+        .split(|c: char| c == ',' || c.is_whitespace())
+        .filter(|u| !u.is_empty() && !own.contains(u))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 pub fn merge_reflectors(typed: &str, advertised: &str) -> String {
     let split = |s: &str| -> Vec<String> {
         s.split(|c: char| c == ',' || c.is_whitespace())
@@ -1994,6 +2007,16 @@ impl ConnectorRegistry {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    /// `B-411`, operator 12-19 (d): one reflector box, holding what is used.
+    #[test]
+    fn edits_one_box_stores_only_what_the_person_added_beyond_the_nodes_own() {
+        let own = "stun:node.example:3478";
+        assert_eq!(typed_beyond("stun:node.example:3478", own), "", "the node's own, left in the box, is not typed");
+        assert_eq!(typed_beyond("stun:node.example:3478 stun:mine:3478", own), "stun:mine:3478");
+        assert_eq!(typed_beyond("stun:mine:3478", own), "stun:mine:3478", "deleting the node's own stores nothing of it");
+        assert_eq!(typed_beyond("stun:a:1, stun:b:2", ""), "stun:a:1 stun:b:2");
+    }
 
     fn conn(id: &str, addr: &str) -> Connector {
         Connector {

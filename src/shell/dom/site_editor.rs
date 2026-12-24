@@ -23,7 +23,7 @@ use crate::shell::views::site_editor::output::{SelectedSite, SiteEditorOutput, S
 use crate::shell::views::site_editor::{
     EV_ADD_DIR, EV_ADD_PAGE, EV_CD, EV_CREATE, EV_DELETE_PAGE, EV_DELETE_SITE, EV_RENAME_PAGE,
     EV_SAVE_PAGE, EV_SELECT_PAGE, EV_SELECT_SITE, EV_TOGGLE_CREATE, EV_TOGGLE_NODE,
-    EV_TOGGLE_PAGES, EV_TOGGLE_PREVIEW, EV_TOGGLE_SITES,
+    EV_SET_THEME, EV_TOGGLE_PAGES, EV_TOGGLE_PREVIEW, EV_TOGGLE_SITES,
 };
 
 const ROW: &str = "display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin:6px 0";
@@ -230,6 +230,16 @@ fn editor_block(sel: &SelectedSite, ctx: &DomCtx) -> Element {
     );
     util::append(&head, &del_site);
     util::append(&block, &head);
+
+    // ⭐ The site's theme: what it carries, chosen here (operator 12-20).
+    let options: Vec<(&str, &str)> = sel.themes.iter().map(|(v, l, _)| (v.as_str(), l.as_str())).collect();
+    let selected = sel.themes.iter().find(|(_, _, on)| *on).map(|(v, _, _)| v.as_str()).unwrap_or("");
+    let pick = components::select(ctx, &options, selected, EV_SET_THEME);
+    pick.set_attribute("data-field", "site-editor-theme").ok();
+    util::append(
+        &block,
+        &components::field(&crate::i18n::t("siteeditor.theme", &[]), &crate::i18n::t("siteeditor.theme_hint", &[]), &pick),
+    );
 
     // Tree navigator (collapsible).
     util::append(&block, &components::collapsible_header(ctx, &crate::i18n::t("siteeditor.pages", &[]), sel.pages_open, EV_TOGGLE_PAGES));

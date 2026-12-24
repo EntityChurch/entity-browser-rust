@@ -1,0 +1,118 @@
+/* rubric — the manuscript page (docs/SITE-THEME-GAP-SURVEY.md §2.7). Rubrication is
+ * red ink for what the reader must find [G25]: the red initial marked where a passage
+ * began, on a page with no other breaks [G26]. So: black ink on vellum, headings in red,
+ * a red versal opening each section, a pilcrow before each label, the page ruled in faint
+ * red, and an illuminated border down each margin (gold rules, closed at its four corners
+ * by a cornerpiece). No blackletter: it needs a web font, and the rules forbid one; the
+ * text face is an old-style serif any system has. A candidate for the foundation's site.
+ * The sheet of the `rubric` record. */
+
+@layer base, theme, intensity, signature;
+@import "../base.css" layer(base);
+@import "../intensity.css" layer(intensity);
+
+@layer theme {
+
+:root {
+  --col: calc(50% - min(var(--page-width), 100vw - 2.5rem) / 2);
+  --edge: calc(var(--col) - 2rem);
+}
+
+/* vellum: soft uneven tone, nothing with an edge, so it may sit under text */
+body { background:
+  radial-gradient(60% 40% at 20% 10%, rgba(255 250 235 / 0.6), transparent 70%),
+  radial-gradient(50% 50% at 85% 70%, rgba(150 110 60 / 0.08), transparent 70%),
+  var(--background); }
+
+h1, h2, h3 { color: var(--accent); font-weight: 600; letter-spacing: 0.005em; }
+h1 { font-weight: 500; }
+h1 em, h2 em { font-style: italic; color: var(--lapis); }
+h3 { font-variant: small-caps; letter-spacing: 0.04em; }
+
+/* the versal: the first letter of a section's opening paragraph, in red, three lines
+ * deep, on a ground of gold leaf with a lapis frame */
+main > div:not(.hero) > h2 + p::first-letter { float: left; font-size: 3.5em; line-height: 0.82; font-weight: 600; color: var(--accent);
+  padding: 0.1em 0.1em 0.02em; margin: 0.06em 0.14em 0 0; background: color-mix(in srgb, var(--gold) 22%, transparent); border: 2px solid var(--lapis); }
+
+.kicker p { font: 400 1.05rem/1.2 var(--font-heading); font-variant: all-small-caps; letter-spacing: 0.1em; color: var(--accent); text-transform: none; }
+.kicker p::before { content: "\00B6  "; font-variant: normal; }
+.badge p { font-family: var(--font-heading); font-variant: all-small-caps; letter-spacing: 0.08em; font-size: 1rem; color: var(--text-strong); border-top: 1px solid var(--accent); border-bottom: 1px solid var(--accent); border-radius: 0; }
+.badge p::before { content: "\2766"; color: var(--accent); }
+
+/* the ruling: two faint red lines down each side of the text block, as a scribe ruled it,
+ * and the illuminated frame outside them: a 28px band down each margin, ruled in gold each
+ * side, closed at its four corners by a cornerpiece (a gold square, lapis inside, a red
+ * centre, a gold roundel). The frame is the window's, so all four corners always show.
+ * (12-19: the band carried a bead pattern repeating every 104px; the operator did not
+ * like the repeat and asked for the corners alone.) */
+body::before { content: ""; background:
+  linear-gradient(90deg,
+    transparent calc(var(--col) - 1rem - 1px), var(--ruling) calc(var(--col) - 1rem - 1px) calc(var(--col) - 1rem), transparent calc(var(--col) - 1rem),
+    transparent calc(var(--col) - 0.6rem - 1px), var(--ruling) calc(var(--col) - 0.6rem - 1px) calc(var(--col) - 0.6rem), transparent calc(var(--col) - 0.6rem),
+    transparent calc(100% - var(--col) + 0.6rem), var(--ruling) calc(100% - var(--col) + 0.6rem) calc(100% - var(--col) + 0.6rem + 1px), transparent calc(100% - var(--col) + 0.6rem + 1px),
+    transparent calc(100% - var(--col) + 1rem), var(--ruling) calc(100% - var(--col) + 1rem) calc(100% - var(--col) + 1rem + 1px), transparent calc(100% - var(--col) + 1rem + 1px)); }
+/* narrow: no room for corners, so the gold rules alone, the window's height */
+@media (max-width: 1099px) {
+  body::after { content: ""; background:
+    linear-gradient(90deg,
+      transparent calc(var(--edge) - 28px), var(--gold) calc(var(--edge) - 28px) calc(var(--edge) - 26px), transparent calc(var(--edge) - 26px) calc(var(--edge) - 2px), var(--gold) calc(var(--edge) - 2px) var(--edge), transparent var(--edge),
+      transparent calc(100% - var(--edge)), var(--gold) calc(100% - var(--edge)) calc(100% - var(--edge) + 2px), transparent calc(100% - var(--edge) + 2px) calc(100% - var(--edge) + 26px), var(--gold) calc(100% - var(--edge) + 26px) calc(100% - var(--edge) + 28px), transparent calc(100% - var(--edge) + 28px)); }
+}
+/* wide: the closed frame. Each margin is its own box, ending at the band's inner rule, so
+ * everything is placed from the band's side in lengths (never a percentage of position).
+ * --t is the corners' inset from the window's top and bottom. */
+@media (min-width: 1100px) {
+  :root { --t: 6.5rem; }
+  main::before { content: ""; right: auto; width: var(--edge); background:
+    radial-gradient(circle, var(--gold) 0 3px, transparent 3.6px) right 0 top var(--t) / 28px 28px no-repeat,
+    linear-gradient(var(--accent) 0 0) right 8px top calc(var(--t) + 8px) / 12px 12px no-repeat,
+    linear-gradient(var(--lapis) 0 0) right 4px top calc(var(--t) + 4px) / 20px 20px no-repeat,
+    linear-gradient(var(--gold) 0 0) right 0 top var(--t) / 28px 28px no-repeat,
+    radial-gradient(circle, var(--gold) 0 3px, transparent 3.6px) right 0 bottom var(--t) / 28px 28px no-repeat,
+    linear-gradient(var(--accent) 0 0) right 8px bottom calc(var(--t) + 8px) / 12px 12px no-repeat,
+    linear-gradient(var(--lapis) 0 0) right 4px bottom calc(var(--t) + 4px) / 20px 20px no-repeat,
+    linear-gradient(var(--gold) 0 0) right 0 bottom var(--t) / 28px 28px no-repeat,
+    linear-gradient(var(--gold) 0 0) right 0 top var(--t) / 2px calc(100% - 2 * var(--t)) no-repeat,
+    linear-gradient(var(--gold) 0 0) right 26px top var(--t) / 2px calc(100% - 2 * var(--t)) no-repeat; }
+  main::after { content: ""; left: auto; width: var(--edge); background:
+    radial-gradient(circle, var(--gold) 0 3px, transparent 3.6px) left 0 top var(--t) / 28px 28px no-repeat,
+    linear-gradient(var(--accent) 0 0) left 8px top calc(var(--t) + 8px) / 12px 12px no-repeat,
+    linear-gradient(var(--lapis) 0 0) left 4px top calc(var(--t) + 4px) / 20px 20px no-repeat,
+    linear-gradient(var(--gold) 0 0) left 0 top var(--t) / 28px 28px no-repeat,
+    radial-gradient(circle, var(--gold) 0 3px, transparent 3.6px) left 0 bottom var(--t) / 28px 28px no-repeat,
+    linear-gradient(var(--accent) 0 0) left 8px bottom calc(var(--t) + 8px) / 12px 12px no-repeat,
+    linear-gradient(var(--lapis) 0 0) left 4px bottom calc(var(--t) + 4px) / 20px 20px no-repeat,
+    linear-gradient(var(--gold) 0 0) left 0 bottom var(--t) / 28px 28px no-repeat,
+    linear-gradient(var(--gold) 0 0) left 0 top var(--t) / 2px calc(100% - 2 * var(--t)) no-repeat,
+    linear-gradient(var(--gold) 0 0) left 26px top var(--t) / 2px calc(100% - 2 * var(--t)) no-repeat; }
+}
+main:not(:has(> .hero))::before, main:not(:has(> .hero))::after { display: none; }
+
+.actions a { border-radius: 0; border: 1px solid var(--accent); background: transparent; color: var(--accent); font-family: var(--font-heading); font-variant: all-small-caps; letter-spacing: 0.08em; font-size: 1.1rem; }
+.actions li:first-child a { background: var(--accent); color: var(--on-accent); box-shadow: inset 0 0 0 3px var(--accent), inset 0 0 0 4px var(--gold); }
+.actions a:hover { background: color-mix(in srgb, var(--gold) 18%, transparent); }
+.actions li:first-child a:hover { background: var(--link); }
+
+/* cards are not boxes: open entries under a gold rule, their heads in red small capitals */
+.pillars li, .features li, .steps li, .links li { background: transparent; border-top: 1px solid var(--gold); border-radius: 0; }
+.pillars li strong, .features li strong:first-of-type { color: var(--accent); font-variant: small-caps; letter-spacing: 0.03em; font-weight: 600; }
+.steps li::before { content: counter(step, upper-roman) "."; font: 600 1.6rem/1 var(--font-heading); color: var(--accent); }
+.links li a { color: var(--accent); font-variant: small-caps; }
+
+/* the callout is a rubric: a red rule and the note in the margin's hand; its colours are
+ * the record's per-block values (§3.4). The call to action is framed twice in gold. */
+.callout { border-left: 3px solid var(--border); font-style: italic; }
+.cta { background: transparent; border: 1px solid var(--gold); box-shadow: inset 0 0 0 5px var(--background), inset 0 0 0 6px var(--gold); }
+.cta h2 { color: var(--accent); }
+blockquote { border-left: 2px solid var(--accent); font-style: italic; }
+:not(pre) > code { background: color-mix(in srgb, var(--gold) 15%, transparent); }
+
+} /* @layer theme */
+
+/* signature — red headings, the versal, the pilcrow. Calm rubric loses the border and the
+ * ruling and keeps all three. */
+@layer signature {
+html[data-intensity="minimal"] :is(h1, h2) { color: var(--accent); }
+html[data-intensity="minimal"] .kicker p { color: var(--accent); }
+html[data-intensity="minimal"] main > div:not(.hero) > h2 + p::first-letter { float: left; font-size: 3.5em; line-height: 0.82; color: var(--accent); padding: 0.1em 0.1em 0.02em; margin: 0.06em 0.14em 0 0; }
+} /* @layer signature */

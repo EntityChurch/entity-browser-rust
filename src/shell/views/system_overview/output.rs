@@ -33,6 +33,8 @@ pub struct BackendStatusView {
     pub terminal: bool,
     /// The program that grant names, while it does.
     pub terminal_program: Option<String>,
+    /// This computer has no terminal to offer (Windows): no row, no switch.
+    pub terminal_unavailable: bool,
 }
 
 /// The *Problems* section — Entity Doctor's checks, rendered inside System
@@ -344,6 +346,7 @@ mod connect_tests {
             port_mapping_note: None,
             terminal: false,
             terminal_program: None,
+            terminal_unavailable: false,
         }
     }
 
@@ -458,6 +461,7 @@ mod pairing_tests {
             port_mapping_note: None,
             terminal: false,
             terminal_program: None,
+            terminal_unavailable: false,
         }
     }
 

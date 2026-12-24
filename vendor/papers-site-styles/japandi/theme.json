@@ -1,0 +1,17 @@
+{
+  "title": "Japandi",
+  "values": {
+    "background": "#eee8dd", "surface": "#e5dccd",
+    "text": "#2b2722", "text_strong": "#1f1b17", "text_muted": "#5b544a",
+    "border": "#cdc1af", "accent": "#8f5539", "on_accent": "#fbf8f2", "link": "#7a4630",
+    "font_body": ["Optima", "Candara", "Noto Sans", "Avenir Next", "Segoe UI", "sans-serif"], "font_heading": ["Optima", "Candara", "Noto Sans", "Avenir Next", "Segoe UI", "sans-serif"], "font_mono": ["SF Mono", "Consolas", "Liberation Mono", "monospace"],
+    "type_scale": 1.22, "line_height": 1.78, "measure": "34em", "radius": "2px", "space": "18px",
+    "text_size": "17px", "page_width": "1000px",
+    "oak": "#c4a27a", "oak_dark": "#a98660", "charcoal": "#3a3631", "moss": "#7d8a6a", "plaster": "#e7dfd2"
+  },
+  "blocks": {
+    "callout": { "surface": "#e2e1d3" }
+  },
+  "intensity": { "signature": ["line_height"] },
+  "sheets": [{ "media_type": "text/css", "ref": "theme.css" }]
+}

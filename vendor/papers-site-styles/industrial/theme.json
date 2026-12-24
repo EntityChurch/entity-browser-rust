@@ -1,0 +1,18 @@
+{
+  "title": "Industrial",
+  "values": {
+    "background": "#d3d0c9", "surface": "#c4c0b8",
+    "text": "#1c1b19", "text_strong": "#0e0d0c", "text_muted": "#46433e",
+    "border": "#8e897f", "accent": "#c42a1c", "on_accent": "#ffffff", "link": "#9c1d11",
+    "font_body": ["Bahnschrift", "DIN Alternate", "Franklin Gothic Medium", "Nimbus Sans Narrow", "Arial Narrow", "Arial", "sans-serif"], "font_heading": ["Haettenschweiler", "Impact", "Anton", "Noto Sans ExtraCondensed Black", "Oswald", "Arial Narrow Bold", "sans-serif"], "font_mono": ["IBM Plex Mono", "SF Mono", "Consolas", "Liberation Mono", "monospace"],
+    "type_scale": 1.34, "line_height": 1.6, "measure": "40em", "radius": "0px", "space": "16px",
+    "text_size": "17px", "page_width": "1080px",
+    "wall": "#9f9b93", "seam": "#7f7b73", "stain": "#4f4b44", "rust": "#8a4421",
+    "spray": "#d42a1a", "spray_blue": "#1d56d6", "spray_black": "#151413"
+  },
+  "blocks": {
+    "callout": { "surface": "#cdc6bb", "border": "#1d56d6" }
+  },
+  "intensity": { "signature": [] },
+  "sheets": [{ "media_type": "text/css", "ref": "theme.css" }]
+}

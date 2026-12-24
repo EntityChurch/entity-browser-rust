@@ -1,0 +1,73 @@
+/* zine — punk and the photocopied fanzine, late 1970s, and its 1990s descendants (the
+ * landscape's punk/zine row, source [24] in docs/SITE-THEME-LANDSCAPE.md; no live site
+ * carries it whole, so this translates print for the web): black on cheap paper, one
+ * fluorescent ink, condensed capitals, a ransom-note cutout, typewritten labels, slips
+ * of paper taped down crooked, a rubber stamp. The photocopier's halftone grain stays in
+ * the margins, never under text. The sheet of the `zine` record. */
+
+@layer base, theme, intensity, signature;
+@import "../base.css" layer(base);
+@import "../intensity.css" layer(intensity);
+
+@layer theme {
+
+:root {
+  --line: 2px solid var(--border);
+  --col: calc(50% - min(var(--page-width), 100vw - 2.5rem) / 2);
+}
+
+h1, h2 { font-weight: 800; font-stretch: condensed; text-transform: uppercase; letter-spacing: -0.005em; line-height: 0.95; }
+h3 { font-family: var(--font-mono); text-transform: uppercase; letter-spacing: 0.06em; }
+/* the ransom note: the title's turn cut out of another page and pasted on crooked */
+h1 em { display: inline-block; font-style: normal; font-family: var(--font-mono); font-weight: 700; text-transform: lowercase;
+  background: var(--border); color: var(--yellow); padding: 0 0.18em 0.06em; transform: rotate(-2.5deg); box-shadow: 4px 4px 0 var(--pink); }
+/* h2's turn is a highlighter stroke over the full letter, a little off its line */
+h2 em { font-style: normal; background: linear-gradient(176deg, transparent 10%, var(--pink) 10% 94%, transparent 94%); padding: 0 0.1em; }
+
+/* the photocopier's grain: two halftone screens at different pitches, in the margins
+ * only, gone 3rem before the page column */
+body::before { content: ""; background:
+  radial-gradient(circle, var(--border) 0 1.1px, transparent 1.6px) 0 0 / 7px 7px,
+  radial-gradient(circle, var(--border) 0 2.2px, transparent 2.8px) 3px 5px / 23px 19px;
+  opacity: 0.55;
+  mask-image: linear-gradient(90deg, #000 calc(var(--col) - 6rem), rgba(0 0 0 / 0.35) calc(var(--col) - 3rem), transparent var(--col), transparent calc(100% - var(--col)), rgba(0 0 0 / 0.35) calc(100% - var(--col) + 3rem), #000 calc(100% - var(--col) + 6rem)); }
+
+/* typewritten labels on a strip of black */
+.kicker p { font: 700 0.85rem/1 var(--font-mono); letter-spacing: 0.08em; background: var(--border); color: var(--surface); padding: 0.4rem 0.6rem; transform: rotate(-1deg); }
+/* the badge is a rubber stamp */
+.badge p { font: 700 0.8rem/1 var(--font-mono); text-transform: uppercase; letter-spacing: 0.12em; color: var(--pink); border: 3px double var(--pink); padding: 0.4rem 0.7rem; transform: rotate(-3deg); background: transparent; }
+
+.actions a { border: var(--line); border-radius: 0; background: var(--surface); color: var(--text-strong); font-family: var(--font-mono); font-weight: 700; text-transform: uppercase; letter-spacing: 0.04em; transform: rotate(1deg); }
+.actions li:first-child a { background: var(--border); color: var(--yellow); transform: rotate(-1.5deg); box-shadow: 4px 4px 0 var(--pink); }
+.actions a:hover { background: var(--pink); color: var(--text-strong); }
+
+/* cards: slips of paper, each taped down at a different tilt */
+.pillars ul, .features ul { gap: 1.8rem; }
+.pillars li, .features li, .steps li, .links li { position: relative; background: var(--surface); border: 1px solid var(--border); border-radius: 0; transform: rotate(var(--tilt, -0.8deg)); box-shadow: 3px 4px 0 rgba(0 0 0 / 0.18); }
+:is(.pillars, .features, .steps, .links) li:nth-child(3n+2) { --tilt: 1.1deg; }
+:is(.pillars, .features, .steps, .links) li:nth-child(3n) { --tilt: -0.3deg; }
+:is(.pillars, .features) li::after { content: ""; position: absolute; top: -11px; left: 50%; width: 82px; height: 22px; margin-left: -41px;
+  background: color-mix(in srgb, var(--tape) 72%, transparent); transform: rotate(-4deg); }
+:is(.pillars, .features) li:nth-child(even)::after { left: auto; right: -14px; margin: 0; transform: rotate(38deg); }
+.pillars li strong, .features li strong:first-of-type { font-family: var(--font-heading); font-weight: 800; text-transform: uppercase; color: var(--text-strong); }
+.steps li::before { font-family: var(--font-heading); font-size: 2.8rem; color: var(--pink); -webkit-text-stroke: 1px var(--border); }
+.links li a { color: var(--text-strong); font-family: var(--font-mono); font-weight: 700; }
+
+/* the callout's yellow and the cta's pink are the record's per-block values (§3.4) */
+.callout { border: var(--line); transform: rotate(-0.6deg); box-shadow: 5px 5px 0 var(--border); }
+.cta { border: var(--line); transform: rotate(0.5deg); box-shadow: 8px 8px 0 var(--border); }
+.cta .actions li:first-child a { background: var(--border); }
+blockquote { border-left: 6px solid var(--pink); font-family: var(--font-mono); }
+:not(pre) > code { background: var(--yellow); color: var(--text-strong); }
+
+} /* @layer theme */
+
+/* signature — black on paper, condensed capitals, the cutout title, one fluorescent ink.
+ * Calm zine loses the grain, the tape, the stamp and every tilt: it is set straight, and
+ * keeps the cutout and the highlighter. */
+@layer signature {
+html[data-intensity="minimal"] h1 em { background: var(--border); color: var(--yellow); -webkit-text-fill-color: var(--yellow); transform: none; }
+html[data-intensity="minimal"] h2 em { background: linear-gradient(176deg, transparent 10%, var(--pink) 10% 94%, transparent 94%); }
+html[data-intensity="minimal"] :is(.features li, .steps li, .links li, .pillars li, .callout, .cta, .actions a, .kicker p, .badge p) { transform: none; }
+html[data-intensity="minimal"] :is(.pillars, .features) li::after { display: none; }
+} /* @layer signature */

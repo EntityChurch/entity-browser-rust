@@ -1,0 +1,62 @@
+/* gruvbox — the editor palette as a site: warm dark brown, cream type, "pastel 'retro
+ * groove' colors" (its own README; morhetz/gruvbox, MIT). The core values are the ones
+ * entity-browser-rust's `gruvbox-dark` chrome uses, so a site in this style and the
+ * browser around it are one palette. The groove read as 1970s print: a heavy soft serif,
+ * the four-band stripe, the rainbow arc. The sheet of the `gruvbox` theme record. */
+
+@layer base, theme, intensity, signature;
+@import "../base.css" layer(base);
+@import "../intensity.css" layer(intensity);
+
+@layer theme {
+
+:root {
+  --stripe: linear-gradient(var(--red) 0 25%, var(--orange) 0 50%, var(--yellow) 0 75%, var(--green) 0);
+  --col: calc(50% - min(var(--page-width), 100vw - 2.5rem) / 2);
+}
+
+h1, h2 { font-weight: 900; letter-spacing: -0.015em; line-height: 1.05; }
+h1 em, h2 em { font-style: normal; color: var(--accent); }
+h2 em { color: var(--orange); }
+
+/* the stripe across the top, and the rainbow arc rising out of the lower left corner,
+ * held in the margin: it fades out before the page column, never under the text */
+body::before { content: ""; background: var(--stripe) 0 0 / 100% 20px no-repeat; }
+body::after { content: ""; background: radial-gradient(circle at 0 100%,
+  transparent 0 120px, var(--green) 0 150px, var(--yellow) 0 180px, var(--orange) 0 210px, var(--red) 0 240px, transparent 0);
+  opacity: 0.85;
+  mask-image: linear-gradient(90deg, #000 calc(var(--col) - 3rem), transparent var(--col)); }
+
+.kicker p { font: 600 0.78rem/1 var(--font-mono); color: var(--aqua); letter-spacing: 0.1em; }
+.badge p { border-radius: 999px; background: var(--surface); border: 1px solid var(--border); color: var(--text); }
+.badge p::before { content: ""; width: 0.6em; height: 0.6em; border-radius: 50%; background: var(--green); }
+
+.actions a { border-radius: 999px; background: transparent; color: var(--text-strong); border: 2px solid var(--border); transition: border-color 0.2s, background 0.2s; }
+.actions li:first-child a { background: var(--accent); color: var(--on-accent); border-color: var(--accent); }
+.actions a:hover { border-color: var(--orange); }
+.actions li:first-child a:hover { background: var(--orange); border-color: var(--orange); }
+
+/* cards: the editor's raised panel, a stripe of one hue down the left edge */
+.pillars ul, .features ul { gap: 1rem; }
+.pillars li, .features li, .steps li, .links li { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); border-left: 6px solid var(--hue, var(--accent)); }
+:is(.pillars, .features, .links) li:nth-child(4n+1) { --hue: var(--red); }
+:is(.pillars, .features, .links) li:nth-child(4n+2) { --hue: var(--orange); }
+:is(.pillars, .features, .links) li:nth-child(4n+3) { --hue: var(--yellow); }
+:is(.pillars, .features, .links) li:nth-child(4n+4) { --hue: var(--green); }
+.pillars li strong, .features li strong:first-of-type { font-family: var(--font-heading); font-weight: 900; color: var(--text-strong); }
+.steps li::before { font-family: var(--font-heading); font-size: 2.2rem; color: var(--orange); }
+.links li a { color: var(--aqua); }
+
+/* the callout's orange edge is the record's per-block values (§3.4) */
+.callout { border: 1px solid var(--border); border-left: 6px solid var(--orange); border-radius: var(--radius); }
+.cta { background: var(--stripe) 0 0 / 100% 12px no-repeat, var(--deep); border-radius: var(--radius); }
+:not(pre) > code { background: var(--deep); color: var(--yellow); border-radius: 4px; }
+
+} /* @layer theme */
+
+/* signature — the palette, the soft heavy serif, and one stripe. Calm gruvbox loses the
+ * arc and the coloured card edges, and keeps the stripe across the top. */
+@layer signature {
+html[data-intensity="minimal"] body::before { display: block; background: var(--stripe) 0 0 / 100% 8px no-repeat; }
+html[data-intensity="minimal"] h1, html[data-intensity="minimal"] h2 { font-weight: 900; }
+} /* @layer signature */

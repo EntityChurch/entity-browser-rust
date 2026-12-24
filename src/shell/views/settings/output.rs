@@ -35,6 +35,8 @@ pub struct SettingsOutput {
     pub command_palette: bool,
     /// The notification bell's mode (`SettingsState::notice_bell`).
     pub notice_bell: crate::base::notice_record::BellMode,
+    /// Pop-ups on (`SettingsState::notice_popups`).
+    pub notice_popups: bool,
     /// ⭐ **Each kind of notification and how it reaches the person** (toolset model §6 item 5) — one row per kind
     /// the SDK knows (`records::KINDS`), its choice read from the tree (not `SettingsState`: the SDK's `raise`
     /// applies it, on every host).

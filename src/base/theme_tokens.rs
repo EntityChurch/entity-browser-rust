@@ -797,6 +797,13 @@ pub const THEMES: &[Theme] = &[
     MONOKAI,
 ];
 
+/// A compiled-in theme by name: the hand-set palettes ([`THEMES`]), then papers' site styles
+/// ([`super::theme_styles::STYLE_THEMES`], generated). Neither is a user theme: both resolve at boot
+/// from the binary, so neither needs the localStorage paint hint a user theme carries.
+pub fn builtin(name: &str) -> Option<&'static Theme> {
+    THEMES.iter().chain(super::theme_styles::STYLE_THEMES).find(|t| t.name == name)
+}
+
 // ---------------------------------------------------------------------------
 // User-defined themes — the runtime registry
 // ---------------------------------------------------------------------------
@@ -851,7 +858,7 @@ pub fn validate_theme_name(name: &str) -> Result<(), String> {
     if name == "site" || name == "system" {
         return Err(crate::i18n::t("theme.err_name_reserved", &[("name", name)]));
     }
-    if THEMES.iter().any(|t| t.name == name) {
+    if builtin(name).is_some() {
         return Err(crate::i18n::t("theme.err_name_builtin", &[("name", name)]));
     }
     Ok(())
@@ -931,7 +938,7 @@ pub fn user_theme_names() -> Vec<&'static str> {
 /// Every registered theme: built-ins first (DARK the default), then user
 /// themes sorted by name. The ONE iteration surface for dropdowns/catalogs.
 pub fn all_themes() -> Vec<&'static Theme> {
-    let mut v: Vec<&'static Theme> = THEMES.iter().collect();
+    let mut v: Vec<&'static Theme> = THEMES.iter().chain(super::theme_styles::STYLE_THEMES).collect();
     USER_THEMES.with(|u| v.extend(u.borrow().iter().copied()));
     v
 }
@@ -1000,7 +1007,7 @@ pub fn boot_choice() -> String {
 pub fn apply_and_persist(theme_name: &str) {
     ls_set(THEME_LS_KEY, Some(theme_name));
     let user_css = registered(theme_name)
-        .filter(|_| !THEMES.iter().any(|t| t.name == theme_name))
+        .filter(|_| builtin(theme_name).is_none())
         .map(|t| root_block(t));
     ls_set(THEME_CSS_LS_KEY, user_css.as_deref());
     install_root(theme_name);
@@ -1023,9 +1030,7 @@ pub fn lookup(name: &str) -> &'static Theme {
 /// param) must treat an unknown name as "no theme", loudly, not silently
 /// restyle to dark.
 pub fn registered(name: &str) -> Option<&'static Theme> {
-    THEMES
-        .iter()
-        .find(|t| t.name == name)
+    builtin(name)
         .or_else(|| USER_THEMES.with(|u| u.borrow().iter().copied().find(|t| t.name == name)))
 }
 
@@ -1072,6 +1077,11 @@ pub fn install_preview(scheme: &str, vars: &[(String, String)]) {
     install_style_block("theme-vars", Some(&root_block_from_pairs(scheme, vars)));
 }
 
+/// Sent on `window` each time the app theme's `:root` block is (re)installed — a Settings choice, the Theme Editor's
+/// preview and live edits, a user theme syncing. For what draws RESOLVED colours and so cannot follow `var()`: the
+/// terminal (`dom::xterm`). Everything else reads the tokens and follows on its own.
+pub const THEME_CHANGE_EVENT: &str = "entity-theme-change"; // i18n-ignore — a DOM event name
+
 /// Inject (or rewrite) the `<style id>` element in `<head>` with `css`.
 /// `None` means "no block to define": an existing element is **emptied** (so
 /// the CSS `var()` literal fallbacks resume), a missing one is left absent.
@@ -1084,6 +1094,7 @@ fn install_style_block(id: &str, css: Option<&str>) {
     };
     if let Some(existing) = document.get_element_by_id(id) {
         existing.set_text_content(Some(css.unwrap_or("")));
+        announce_theme_change(id);
         return;
     }
     let Some(css) = css else {
@@ -1103,6 +1114,18 @@ fn install_style_block(id: &str, css: Option<&str>) {
         .or_else(|| document.document_element());
     if let Some(host) = host {
         let _ = host.append_child(&style_el);
+    }
+    announce_theme_change(id);
+}
+
+/// [`THEME_CHANGE_EVENT`], for the app theme's block only (`theme-vars`).
+#[cfg(target_arch = "wasm32")]
+fn announce_theme_change(id: &str) {
+    if id != "theme-vars" {
+        return;
+    }
+    if let (Some(w), Ok(e)) = (web_sys::window(), web_sys::Event::new(THEME_CHANGE_EVENT)) {
+        let _ = w.dispatch_event(&e);
     }
 }
 
@@ -1126,9 +1149,11 @@ pub fn install_root(theme_name: &str) {
 // Site overlay theme layer (`--site-*`)
 // ---------------------------------------------------------------------------
 //
-// The Content Site overlay (`#site-layer`) and its window-directory rail carry
-// their OWN palette — they never receive `dom::style::DOM_STYLES`, and by
-// design the site surface reads independently of the chrome theme. So the
+// The Content Site overlay (`#site-layer`) carries its OWN palette — it never
+// receives `dom::style::DOM_STYLES`, and by design the site surface reads
+// independently of the chrome theme. ⛔ The Site Browser window's directory rail
+// (Sites · My / All / External) is NOT the site: it is the window's frame and reads
+// the APP tokens directly (operator 12-20: it stayed dark under every theme). So the
 // overlay's colors are a SECOND token family, `--site-*`, defined the same way
 // (a `:root` block in `<head>`, inherited through the one shadow boundary).
 //
@@ -1154,11 +1179,9 @@ pub const SITE_TOKENS: &[(&str, &str, &str)] = &[
     ("--site-bg", "#101018", "--overlay-bg"),
     ("--site-nav-bg", "#15151f", "--surface-header"),
     ("--site-sidebar-bg", "#13131c", "--surface-header"),
-    ("--site-rail-bg", "#0d0d14", "--bg"),
     ("--site-control-bg", "#22223a", "--surface"),
     ("--site-panel-bg", "#1b1b28", "--surface"),
     ("--site-toggle-bg", "#1a1a26", "--surface"),
-    ("--site-toggle-bg-rail", "#14141f", "--surface"),
     ("--site-exit-bg", "#2a2a4e", "--surface"),
     ("--site-error-bg", "#1c1418", "--input-bg"),
     ("--site-selected-bg", "#1b1b2c", "--selected-bg"), // directory rail current row
@@ -1218,7 +1241,30 @@ pub fn site_appearance_catalog() -> Vec<(&'static str, String)> {
 /// the boot path falls back to the `"site"` default instead of silently
 /// freezing the overlay to a strict override (mirrors [`boot_choice`]'s filter).
 pub fn is_valid_site_appearance(mode: &str) -> bool {
-    mode == "site" || mode == "system" || registered(mode).is_some()
+    mode == "site" || mode == "system" || registered(mode).is_some() || own_site_theme(mode).is_some()
+}
+
+/// ⭐ A *Site appearance* value naming one of the person's own **site themes** (`site:{name}`, kept at
+/// `app_paths::user_site_theme_path`). A theme name is `a-z 0-9 -` only, so it never collides with a registered
+/// theme's name. Every page is drawn in that theme's record and sheet (`shell::user_site_themes::reader_look`).
+pub const OWN_SITE_THEME_PREFIX: &str = "site:"; // i18n-ignore — setting value prefix
+
+/// The site theme's name when `mode` is `site:{name}` with a well-formed name.
+pub fn own_site_theme(mode: &str) -> Option<&str> {
+    mode.strip_prefix(OWN_SITE_THEME_PREFIX)
+        .filter(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-'))
+}
+
+/// [`site_appearance_catalog`] with the person's own site themes (`(name, title)`) after the two modes — what
+/// Settings and the Site Browser both offer (one setting, two faces).
+pub fn site_appearance_choices(own: &[(String, String)]) -> Vec<(String, String)> {
+    let mut v: Vec<(String, String)> = site_appearance_catalog().into_iter().map(|(k, l)| (k.to_string(), l)).collect();
+    let at = 2.min(v.len());
+    for (i, (name, title)) in own.iter().enumerate() {
+        let label = if title.is_empty() { name.as_str() } else { title.as_str() };
+        v.insert(at + i, (format!("{OWN_SITE_THEME_PREFIX}{name}"), crate::i18n::t("theme.always", &[("theme", label)])));
+    }
+    v
 }
 
 /// Look up an app token's value within a theme (e.g. `--text` in [`LIGHT`]).
@@ -1248,6 +1294,9 @@ pub fn site_token_value(theme: &'static Theme, site_token: &str) -> &'static str
 pub fn site_root_block(mode: &str) -> Option<String> {
     match mode {
         "site" => None,
+        // One of the person's site themes: no registered palette to freeze `:root` to — the page and its frame are
+        // drawn from the theme's own values, on the site's container (`site_look::frame_tokens`).
+        m if own_site_theme(m).is_some() => None,
         "system" => {
             let mut s = String::from(":root{");
             for (site, _default, app) in SITE_TOKENS {
@@ -1381,7 +1430,7 @@ pub fn apply_site_appearance(mode: &str) {
     let user_css = (mode != "site" && mode != "system")
         .then(|| registered(mode))
         .flatten()
-        .filter(|_| !THEMES.iter().any(|t| t.name == mode))
+        .filter(|_| builtin(mode).is_none())
         .and_then(|_| site_root_block(mode));
     ls_set(SITE_CSS_LS_KEY, user_css.as_deref());
     install_site_root(mode);
@@ -1441,7 +1490,7 @@ mod tests {
 
     #[test]
     fn every_token_has_a_value() {
-        for theme in THEMES {
+        for theme in THEMES.iter().chain(super::super::theme_styles::STYLE_THEMES) {
             for (k, v) in theme.vars {
                 assert!(k.starts_with("--"), "{}: token {k} must start with --", theme.name);
                 assert!(!v.is_empty(), "{}: token {k} has empty value", theme.name);
@@ -1456,7 +1505,7 @@ mod tests {
         // to the (dark) var() literal on that surface. Same keys, same
         // ORDER (the editor's group tables ride the source order).
         let dark_keys: Vec<&str> = DARK.vars.iter().map(|(k, _)| *k).collect();
-        for theme in THEMES {
+        for theme in THEMES.iter().chain(super::super::theme_styles::STYLE_THEMES) {
             let keys: Vec<&str> = theme.vars.iter().map(|(k, _)| *k).collect();
             assert_eq!(keys, dark_keys, "{} must carry DARK's exact token key set", theme.name);
         }
@@ -1470,7 +1519,7 @@ mod tests {
             // Every app token a site token aliases must exist in every
             // builtin (so "system" / strict modes always resolve, never
             // fall through).
-            for theme in THEMES {
+            for theme in THEMES.iter().chain(super::super::theme_styles::STYLE_THEMES) {
                 assert!(
                     theme_value(theme, app).is_some(),
                     "{} missing {app} (aliased by {site})",
@@ -1542,6 +1591,21 @@ mod tests {
         assert_eq!(site_container_block(""), None);
         assert_eq!(registered("dark").map(|t| t.name), Some("dark"));
         assert_eq!(registered("nonexistent").map(|t| t.name), None);
+    }
+
+    /// The Site Browser's directory rail (*Sites*, *My / All / External*, the rows) is the window's frame, not the
+    /// site: on `--site-*` it stayed dark under every app theme, since the default *Site appearance* defines none of
+    /// them (operator 12-20). Read from the source because the DOM modules are wasm-only.
+    #[test]
+    fn the_site_browser_rail_reads_the_app_theme_never_the_site_palette() {
+        let rail = include_str!("../shell/dom/site_directory.rs");
+        assert!(!rail.contains("var(--site-"), "site_directory.rs must use chrome tokens");
+        let css = include_str!("../shell/dom/content_site.rs");
+        let at = css.find(".cs-rail{").expect("the rail rules are in content_site.rs");
+        let end = at + css[at..].find("}\";").expect("the rail rules end RESPONSIVE_CSS");
+        let rules = &css[at..end];
+        assert!(rules.contains("var(--bg,"), "{rules}");
+        assert!(!rules.contains("--site-"), "the .cs-rail rules must use chrome tokens: {rules}");
     }
 
     #[test]
@@ -1715,9 +1779,11 @@ mod tests {
                 "gruvbox-dark",
                 "gruvbox-light",
                 "monokai",
-                "alpha",
-                "zeta",
             ]
+            .into_iter()
+            .chain(super::super::theme_styles::STYLE_THEMES.iter().map(|t| t.name))
+            .chain(["alpha", "zeta"])
+            .collect::<Vec<_>>()
         );
     }
 
@@ -1726,7 +1792,7 @@ mod tests {
         let cat = site_appearance_catalog();
         assert_eq!(cat[0].0, "site");
         assert_eq!(cat[1].0, "system");
-        assert_eq!(cat.len(), 2 + THEMES.len());
+        assert_eq!(cat.len(), 2 + THEMES.len() + super::super::theme_styles::STYLE_THEMES.len());
         // Each theme yields an "Always <Label>" strict override keyed by name.
         for t in THEMES {
             let entry = cat.iter().find(|(v, _)| *v == t.name).expect("theme override listed");

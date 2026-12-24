@@ -51,7 +51,8 @@ Plain JSON. Only `site_id` is strictly required.
   "site_id": "hello",
   "title": "Hello World",
   "tagline": "optional cover subtitle",
-  "theme": "optional theme name",
+  "theme": "assets/theme/rubric/theme.json",
+  "blocks": { "pricing": { "summary": "plans, as cards", "extends": "features" } },
   "nav": [
     { "title": "Home",  "path": "pages/index.md" },
     { "title": "Guide", "path": "pages/guide/intro.md", "children": [
@@ -67,7 +68,8 @@ Plain JSON. Only `site_id` is strictly required.
 | `site_id` | **yes** | Stable site identity (also the URL segment). **Must be globally unique** across everything published into one peer — use a domain prefix (`billslab-research`) when publishing many sites together. Empty/missing → hard error. |
 | `title` | no | Display title. Defaults to `site_id`. |
 | `tagline` | no | Cover subtitle. Stored in the manifest params bag. |
-| `theme` | no | The site's own theme — a **registered app theme name** (`"dark"`, `"light"`; every future registered theme works automatically). Applied when the reader's Site-appearance mode is *Site's theme* (the default), frozen into static exports, and always overridden by the reader's explicit appearance choice. An unknown name is ignored with a loud warning and the site renders with the default palette — the app owns every CSS byte; site-supplied CSS is not accepted. |
+| `theme` | no | The site's own look (`APP-CONVENTION-THEME` DRAFT 1). **A path** (contains `/` or ends `.json`) names an **`app/theme` record** in the site's `assets/` — JSON: `title`, `values` (named, typed: `#rrggbb` colours, font lists ending in a generic, numbers, `px`/`em` lengths), optional `schemes`, `default_scheme`, `blocks` (per-block values) and `sheets` (`[{ "media_type": "text/css", "ref": "theme.css" }]`, each `ref` relative to the record). The sheet and everything it `@import`s or `url()`s must be files under the site's `assets/`; anything else loads nothing. **A bare name** (`"dark"`, `"light"`) is the older form — a registered app palette — and keeps working. Either applies when the reader's Site-appearance mode is *Site's theme* (the default) and is exported with the site; the reader's explicit choice always wins. A value that misses its form is ignored, with a warning at publish. |
+| `blocks` | no | Block definitions (`APP-CONVENTION-THEME` §2.4): `{ name: { summary?, extends? } }`. A page labels content with `:::` fences (`::: hero` … `:::`; a longer fence nests the shorter ones); `extends` is the name a theme falls back to. Without a theme, fences are dropped and the content shows plainly — a fence is never shown as text. |
 | `nav` | no | Site menu tree. Each node: `title`, `path`, optional `children[]`. |
 
 **`nav[].path`** is an emitted page path (`pages/research/index.md`); it is
@@ -179,7 +181,12 @@ bytes dedupe across sites). The asset **name** is its path under `assets/`
 prefix, so a body's `::embed{ref=assets/figures/dot.svg}` binds the staged bytes.
 
 - Media type is inferred from the extension: `png jpg jpeg gif svg webp avif bmp
-  ico` → the matching `image/*`; anything else → `application/octet-stream`.
+  ico` → the matching `image/*`; `css` → `text/css` (a theme's sheet); `json` →
+  `application/json`; `woff2 woff ttf otf` → `font/*`; anything else →
+  `application/octet-stream`.
+- **A theme lives here** (`assets/theme/…` by convention): its record, its sheet, and
+  the shared layers the sheet imports, keeping their directory shape so a relative
+  `@import "../base.css"` resolves.
 - Files ending in `.placeholder` are skipped (producer's "pinned-but-absent" flag).
 - **Known gap**: an embed `ref` that points *outside* the site dir (e.g.
   `![](../../output/x.png)`) has no file under `assets/` to stage — it stays an

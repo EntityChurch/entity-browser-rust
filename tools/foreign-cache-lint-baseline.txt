@@ -1,6 +1,6 @@
 ../entity-core-rust/bindings/sdk-conventions/feed/src/origin.rs direct_foreign_fetch=2
 ../entity-core-rust/bindings/sdk-conventions/repos/src/publish.rs direct_foreign_fetch=1
 src/domain/content_site/publish_writer.rs direct_foreign_fetch=4
-src/domain/content_site/resolver.rs direct_foreign_fetch=1
+src/domain/content_site/resolver.rs direct_foreign_fetch=2
 src/domain/feed/feed_gather.rs direct_foreign_fetch=1
 src/domain/feed/feed_publish.rs direct_foreign_fetch=2

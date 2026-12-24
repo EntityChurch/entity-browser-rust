@@ -1,0 +1,20 @@
+{
+  "title": "Bauhaus",
+  "values": {
+    "background": "#f3eee2", "surface": "#ffffff",
+    "text": "#1a1a1a", "text_strong": "#000000", "text_muted": "#4d4a44",
+    "border": "#1a1a1a", "accent": "#c8251b", "on_accent": "#ffffff", "link": "#1b4a99",
+    "font_body": ["Avenir Next", "Futura", "Century Gothic", "URW Gothic", "Helvetica Neue", "Arial", "sans-serif"],
+    "font_heading": ["Futura", "Century Gothic", "URW Gothic", "Avenir Next", "Helvetica Neue", "Arial", "sans-serif"],
+    "font_mono": ["SF Mono", "Menlo", "Consolas", "Liberation Mono", "monospace"],
+    "type_scale": 1.5, "line_height": 1.55, "measure": "40em", "radius": "0px", "space": "16px",
+    "text_size": "17px", "page_width": "1160px",
+    "red": "#c8251b", "yellow": "#f2c200", "blue": "#1b4a99"
+  },
+  "blocks": {
+    "cta": { "surface": "#1b4a99", "text": "#ffffff", "text_strong": "#ffffff", "border": "#ffffff", "accent": "#f2c200", "on_accent": "#000000" },
+    "callout": { "surface": "#f2c200", "text": "#000000", "text_strong": "#000000" }
+  },
+  "intensity": { "signature": ["type_scale"] },
+  "sheets": [{ "media_type": "text/css", "ref": "theme.css" }]
+}

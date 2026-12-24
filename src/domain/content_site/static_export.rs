@@ -44,6 +44,32 @@ pub struct ExportAsset {
     pub bytes: Vec<u8>,
 }
 
+/// A site's look for export (`APP-CONVENTION-THEME` §5.2: an export carries the site's theme,
+/// never a reader's choice): its record, and its first `text/css` sheet compiled against the
+/// site's own assets.
+pub struct ExportLook {
+    pub theme: entity_sdk_site::theme::Theme,
+    pub sheet: Option<String>,
+}
+
+impl ExportLook {
+    fn of(site: &OwnedSite, assets: &[(String, ExportAsset)]) -> Option<Self> {
+        let theme = entity_sdk_site::theme::Theme::from_entity(site.theme.as_ref()?);
+        let lookup = |rel: &str| {
+            let name = rel.strip_prefix("assets/")?;
+            assets.iter().find(|(n, _)| n == name).map(|(_, a)| (a.media_type.clone(), a.bytes.clone()))
+        };
+        let mut report = entity_sdk_site::web::SheetReport::default();
+        let sheet = theme
+            .sheet_for(&[entity_sdk_site::theme::CSS_MEDIA_TYPE])
+            .and_then(|r| entity_sdk_site::web::compile_sheet(&r.href, &lookup, &mut report));
+        for (from, what) in report.refused.iter().chain(&report.missing) {
+            tracing::warn!(site = %site.site_id, sheet = %from, reference = %what, "static export: the theme's sheet names something it may not load");
+        }
+        Some(Self { theme, sheet })
+    }
+}
+
 /// One site to export: its identity, manifest, and `(slug, page)` bodies.
 pub struct ExportSite<'a> {
     pub peer_id: &'a str,
@@ -231,18 +257,27 @@ pub fn export_site_set(
     prefix: &str,
     live_base: Option<&str>,
 ) -> std::io::Result<ExportReport> {
+    export_site_set_looks(out_dir, sites, &[], prefix, live_base)
+}
+
+/// [`export_site_set`], each site in its own look (`looks[i]` is `sites[i]`'s; missing is none).
+pub fn export_site_set_looks(
+    out_dir: &Path,
+    sites: &[ExportSite],
+    looks: &[Option<ExportLook>],
+    prefix: &str,
+    live_base: Option<&str>,
+) -> std::io::Result<ExportReport> {
     let audit = LinkAudit::new(sites);
     let ctx = LinkCtx { layout: Layout::Projection, prefix, audit: Some(&audit) };
     let mut written = 0;
-    for site in sites {
+    for (i, site) in sites.iter().enumerate() {
+        let look = looks.get(i).and_then(Option::as_ref);
         let page_slugs: Vec<String> = site.pages.iter().map(|(s, _)| s.to_string()).collect();
         for (slug, page) in site.pages {
-            let html = render_page(site, slug, page, ctx, live_base);
+            let html = render_page(site, slug, page, ctx, live_base, look);
             let path = page_file_path(out_dir, site.peer_id, site.site_id, slug, prefix);
-            if let Some(parent) = path.parent() {
-                fs::create_dir_all(parent)?;
-            }
-            fs::write(&path, html)?;
+            write_page(&path, html)?;
             written += 1;
         }
         // Generated section-index pages for intermediate directories that have
@@ -263,12 +298,9 @@ pub fn export_site_set(
                 continue;
             }
             let idx = super::resolver::section_index_page(&dir, &children);
-            let html = render_page(site, &dir, &idx, ctx, live_base);
+            let html = render_page(site, &dir, &idx, ctx, live_base, look);
             let path = page_file_path(out_dir, site.peer_id, site.site_id, &dir, prefix);
-            if let Some(parent) = path.parent() {
-                fs::create_dir_all(parent)?;
-            }
-            fs::write(&path, html)?;
+            write_page(&path, html)?;
             written += 1;
         }
         // Write the site's raw asset bytes next to its pages, at
@@ -345,7 +377,8 @@ pub fn export_owned_sites(
             assets: av,
         })
         .collect();
-    export_site_set(out_dir, &borrowed, prefix, live_base)
+    let looks: Vec<Option<ExportLook>> = sites.iter().zip(&asset_vecs).map(|(s, av)| ExportLook::of(s, av)).collect();
+    export_site_set_looks(out_dir, &borrowed, &looks, prefix, live_base)
 }
 
 /// Resolve a site's assets to bytes for the static surface.
@@ -403,14 +436,11 @@ pub fn export_bare_root(
     // Auditing here would report every one of them as dangling, which is the
     // cry-wolf failure — the guard would be routed around within a day.
     let ctx = LinkCtx { layout: Layout::BareRoot, prefix: "", audit: None };
+    let look = ExportLook::of(site, &assets);
     for (slug, page) in es.pages {
         // Bare-root is the domain root itself — no hosting prefix applies.
-        let html = render_page(&es, slug, page, ctx, live_base);
-        let path = out_dir.join(format!("{slug}.html"));
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent)?;
-        }
-        fs::write(&path, html)?;
+        let html = render_page(&es, slug, page, ctx, live_base, look.as_ref());
+        write_page(&out_dir.join(format!("{slug}.html")), html)?;
         written += 1;
     }
     // Bare-root assets sit at the domain root: `{out}/assets/{name}`.
@@ -477,25 +507,42 @@ fn render_page(
     page: &SitePage,
     ctx: LinkCtx,
     live_base: Option<&str>,
-) -> String {
+    look: Option<&ExportLook>,
+) -> ExportedPage {
     let current = location::Location {
         peer_id: Some(site.peer_id.to_string()),
         site_id: site.site_id.to_string(),
         page: slug.to_string(),
     };
-    let rendered = super::render::render_page(&page.format, &page.body);
-    let body = match rendered {
-        super::render::PageRender::Document(doc) => return doc,
-        super::render::PageRender::Markup(markup) => markup,
+    // Every link and figure of ours goes through the same three passes, themed or not.
+    let finish = |body: String| {
+        let body = rewrite_hrefs(&body, &current, ctx);
+        // Images need their own pass — rewrite_hrefs only touches href=". Site-relative
+        // `src="assets/…"` becomes a root-absolute static URL (depth-safe).
+        let body = rewrite_img_srcs(&body, site.peer_id, site.site_id, ctx.layout, ctx.prefix);
+        // …then give a standalone figure a way to be opened at full size. Runs
+        // AFTER the src rewrite on purpose: the href is the rewritten src, so the
+        // link can never name an address the image itself did not already resolve.
+        link_figures_to_their_asset(&body)
     };
-    let body = rewrite_hrefs(&body, &current, ctx);
-    // Images need their own pass — rewrite_hrefs only touches href=". Site-relative
-    // `src="assets/…"` becomes a root-absolute static URL (depth-safe).
-    let body = rewrite_img_srcs(&body, site.peer_id, site.site_id, ctx.layout, ctx.prefix);
-    // …then give a standalone figure a way to be opened at full size. Runs
-    // AFTER the src rewrite on purpose: the href is the rewritten src, so the
-    // link can never name an address the image itself did not already resolve.
-    let body = link_figures_to_their_asset(&body);
+    // A site with a theme: the page is its own document beside this one (§4.3), and this page is
+    // the frame around it (§5.1) — `{slug}.page.html`, which links leave for the frame's window.
+    let themed = look.and_then(|l| {
+        super::render::themed_page(page, site.manifest, &l.theme, l.sheet.as_deref(), true, &finish).map(|d| (l, d))
+    });
+    let (body, page_doc) = match themed {
+        Some((l, doc)) => {
+            let file = format!("{}.page.html", slug.rsplit('/').next().unwrap_or(slug));
+            let frame = format!("<iframe class=\"site-page\" src=\"{}\" title=\"{}\"></iframe>", esc(&file), esc(page.title()));
+            (frame, Some((l, doc)))
+        }
+        None => match super::render::render_page(&page.format, &page.body) {
+            super::render::PageRender::Document(doc) | super::render::PageRender::Themed(doc) => {
+                return ExportedPage { frame: doc, page: None }
+            }
+            super::render::PageRender::Markup(markup) => (finish(markup), None),
+        },
+    };
     let nav = render_nav(&site.manifest.nav, &current, slug, ctx);
     let banner = live_base.map(|base| render_live_banner(base, site.peer_id, site.site_id, slug)).unwrap_or_default();
     let page_title = page.title();
@@ -514,7 +561,15 @@ fn render_page(
         Layout::BareRoot => String::new(),
     };
 
-    format!(
+    let (css, main, footer) = match &page_doc {
+        Some((l, _)) => (
+            page_css(None) + &themed_frame_css(&l.theme),
+            body,
+            String::new(),
+        ),
+        None => (page_css(site_theme(site.manifest)), format!("<main class=\"page\">\n{body}\n</main>"), footer),
+    };
+    let frame = format!(
         "<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n\
          <meta charset=\"utf-8\">\n\
          <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n\
@@ -523,11 +578,53 @@ fn render_page(
          </head>\n<body>\n\
          {banner}\
          <header class=\"site-header\"><a class=\"site-title\" href=\"{home}\">{site_title}</a>{nav}</header>\n\
-         <main class=\"page\">\n{body}\n</main>\n\
+         {main}\n\
          {footer}\n\
          </body>\n</html>\n",
-        css = page_css(site_theme(site.manifest)),
         home = esc(&home_href),
+    );
+    ExportedPage { frame, page: page_doc.map(|(_, d)| d) }
+}
+
+/// One exported page: the file at the page's address, and — for a themed site — the page's own
+/// document beside it (`{slug}.page.html`, `APP-CONVENTION-THEME` §4.3).
+struct ExportedPage {
+    frame: String,
+    page: Option<String>,
+}
+
+fn write_page(path: &Path, p: ExportedPage) -> std::io::Result<()> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    if let Some(doc) = &p.page {
+        fs::write(path.with_extension("page.html"), doc)?;
+    }
+    fs::write(path, p.frame)
+}
+
+/// The frame around a themed page, coloured by the site's core values (§5.1) and the page filling
+/// the window under it — the static half of the live frame's `site_look::frame_tokens`.
+fn themed_frame_css(theme: &entity_sdk_site::theme::Theme) -> String {
+    use entity_sdk_site::theme::css::value;
+    let mut v = crate::base::site_look::renderer_values();
+    v.extend(theme.values_in_force(None));
+    let get = |n: &str, or: &str| v.get(n).map(value).or_else(|| v.get(or).map(value)).unwrap_or_default();
+    format!(
+        "html,body{{height:100%}}\
+         body{{display:flex;flex-direction:column;background:{bg};color:{text};font-family:{font}}}\
+         .site-header{{background:{bg};border-bottom-color:{border}}}\
+         .site-title{{color:{text};font-family:{heading}}}\
+         .site-nav a{{color:{muted}}}.site-nav a:hover,.site-nav a.active{{color:{accent}}}\
+         .site-nav details.nav-group>ul{{background:{bg}}}\
+         iframe.site-page{{flex:1;width:100%;border:0;display:block}}",
+        bg = get("background", ""),
+        text = get("text", ""),
+        font = get("font_body", ""),
+        heading = get("font_heading", "font_body"),
+        border = get("border", ""),
+        muted = get("text_muted", "text"),
+        accent = get("accent", ""),
     )
 }
 
@@ -1725,6 +1822,7 @@ mod tests {
             ],
             assets: Vec::new(),
             content: Vec::new(),
+            theme: None,
         };
 
         let dir = std::env::temp_dir().join("entity-browser-bare-root-test");
@@ -2037,6 +2135,7 @@ mod tests {
             pages: vec![("index".into(), SitePage::markdown("A", "[X](site:elsewhere/index)"))],
             assets: vec![],
             content: Vec::new(),
+            theme: None,
         };
         let dir = std::env::temp_dir().join("entity-browser-static-export-bareroot-audit-test");
         let _ = fs::remove_dir_all(&dir);

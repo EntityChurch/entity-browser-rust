@@ -161,6 +161,7 @@ impl WindowView for SettingsWindow {
                 "toggle_top_banners" => self.model.toggle_top_banners(peers),
                 "toggle_command_palette" => self.model.toggle_command_palette(peers),
                 "set_notice_bell" => self.model.set_notice_bell(peers, value),
+                "toggle_notice_popups" => self.model.toggle_notice_popups(peers),
                 "set_notice_delivery" => {
                     // `{kind}:{choice}` (the renderer's radio value). A choice this build does not know is refused.
                     let parsed = value.split_once(':').and_then(|(kind, choice)| {

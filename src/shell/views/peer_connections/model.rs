@@ -514,6 +514,7 @@ impl PeerConnectionsModel {
                 full_access_terminal: false,
                 reach: crate::shell::views::peer_connections::output::RowReach::NotYet,
                 last_attempt: None,
+                capability: None,
             })
             .collect();
 
@@ -578,6 +579,7 @@ impl PeerConnectionsModel {
                 full_access_terminal: false,
                 reach: crate::shell::views::peer_connections::output::RowReach::NotYet,
                 last_attempt: None,
+                capability: None,
             });
         }
         // A registry row for the desktop's own peer is the same peer: native,
@@ -599,6 +601,7 @@ impl PeerConnectionsModel {
             // On every row, connected too: what the last try did, and since when,
             // is the line that stays after a Reconnect's flash (operator 12-19).
             kp.last_attempt = crate::adapters::connectivity::reachability::last_attempt_for(&kp.remote_pid);
+            kp.capability = crate::adapters::connectivity::peer_rosters::global().get(&kp.remote_pid).map(|(r, _)| r);
         }
 
         // ⭐ **The Requests, and who sees nothing** (`REFERENCE-CONNECTIONS-UI`
@@ -693,6 +696,9 @@ impl PeerConnectionsModel {
         known_peers.retain(|kp| {
             !requests.iter().chain(earlier.iter()).any(|r| r.remote_pid.as_deref() == Some(kp.remote_pid.as_str()))
         });
+        // ⭐ Native peers first in every group (§3b): the ones that keep things when browsers close. Stable, so
+        // the order within a class is what it was.
+        known_peers.sort_by_key(|kp| native_rank(kp.capability.as_ref()));
 
         // QR pairing advertises an address a phone / another device dials
         // to reach a peer *here*. The WebView frontend never binds a
@@ -900,8 +906,15 @@ impl PeerConnectionsModel {
     /// Refused ⇒ the panel stays open and says why; saved ⇒ it closes and the
     /// node is asked again what it serves, since its address may have moved.
     pub fn save_node_edit(&self, peers: &Peers, value: &str) {
-        let c = node_edit_from(value);
+        let mut c = node_edit_from(value);
         let sys = peers.system_peer_id().to_string();
+        // The box shows the node's own beside the typed; only the typed is stored.
+        let own = crate::adapters::connectivity::connectors::read_connectors(peers, &sys)
+            .into_iter()
+            .find(|r| r.node_peer_id == c.node_peer_id)
+            .map(|r| r.ice_advertised)
+            .unwrap_or_default();
+        c.ice = crate::adapters::connectivity::connectors::typed_beyond(&c.ice, &own);
         match crate::adapters::connectivity::connectors::add_connector(peers, &sys, &c) {
             Ok(_) => {
                 crate::adapters::connectivity::connectors::learn_node_reflectors(peers, &sys, &c);
@@ -1339,6 +1352,16 @@ mod connector_row_tests {
     }
 }
 
+/// Where a row sorts by what it is (§3b): native access first, then a browser peer, then one not read yet.
+pub fn native_rank(capability: Option<&crate::adapters::connectivity::peer_rosters::Roster>) -> u8 {
+    use crate::adapters::connectivity::peer_rosters::{PeerClass, Roster};
+    match capability {
+        Some(Roster::Known(c)) if c.class == PeerClass::Native => 0,
+        Some(Roster::Known(_)) => 1,
+        _ => 2,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1416,6 +1439,45 @@ mod tests {
     /// system backend is up and connected, the registry is empty and the device
     /// list rendered nothing at all — the user sees an empty window while the
     /// link is fine. Metadata + the kernel read-model is what knows.
+    /// ⭐ **The Peer Network's Capability lens** (`REFERENCE-CONNECTIONS-UI` §3b): a row carries what the peer
+    /// said it serves, and shows nothing before it said; native peers sort ahead of browser peers, then the unread.
+    #[test]
+    fn a_row_carries_what_the_peer_serves_and_native_peers_come_first() {
+        use crate::adapters::connectivity::peer_rosters::{self, Capabilities, PeerClass, Roster};
+        let mut peers = crate::adapters::entity::peers::PeerHost::new(Peers::new_direct());
+        let pid = peers.system_peer_id().to_string();
+        let backend = "2KNativeRosterRow".to_string();
+        peers.register_backend_peer_primary(backend.clone(), None, vec!["ws://192.168.68.56:4041".to_string()]);
+        let model = PeerConnectionsModel::new(7, pid);
+        let render = || {
+            model.render_output(
+                &peers,
+                &crate::adapters::connectivity::dial_markers::DialMarkers::new(),
+                &crate::adapters::runtime::connect_attempt::ConnectAttempt::new(),
+                false,
+            )
+        };
+        let row = |out: &PeerConnectionsOutput| out.known_peers.iter().find(|k| k.remote_pid == backend).cloned();
+        assert_eq!(row(&render()).expect("the row").capability, None, "not read yet: no class, never a guess");
+
+        let native = Capabilities {
+            class: PeerClass::Native,
+            disk: true,
+            terminal: false,
+            builds: false,
+            meeting_point: true,
+            keeps_folders: true,
+            handlers: 40,
+        };
+        peer_rosters::global().set(&backend, Roster::Known(native.clone()), 1.0);
+        assert_eq!(row(&render()).expect("the row").capability, Some(Roster::Known(native.clone())));
+
+        let browser = Roster::Known(Capabilities { class: PeerClass::Browser, disk: false, meeting_point: false, keeps_folders: false, ..native.clone() });
+        let mut ranks = [Some(&browser), None, Some(&Roster::Known(native))].map(native_rank);
+        ranks.sort();
+        assert_eq!(ranks, [0, 1, 2], "native, then a browser peer, then one not read");
+    }
+
     #[test]
     fn a_reachable_backend_appears_even_with_an_empty_registry() {
         let mut peers = crate::adapters::entity::peers::PeerHost::new(Peers::new_direct());

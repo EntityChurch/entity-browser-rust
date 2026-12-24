@@ -1,0 +1,19 @@
+{
+  "title": "Mid-century",
+  "values": {
+    "background": "#f5e8d0", "surface": "#fbf3e3",
+    "text": "#4a3520", "text_strong": "#2e2013", "text_muted": "#6b563f",
+    "border": "#4a352033", "accent": "#d4823a", "on_accent": "#2e2013", "link": "#2c5f4a",
+    "font_body": ["Gill Sans", "Gill Sans MT", "Avenir Next", "Trebuchet MS", "Helvetica Neue", "sans-serif"],
+    "font_heading": ["Futura", "Century Gothic", "Avenir Next", "Gill Sans", "Trebuchet MS", "sans-serif"],
+    "font_mono": ["Courier New", "Courier", "Liberation Mono", "monospace"],
+    "type_scale": 1.32, "line_height": 1.6, "measure": "38em", "radius": "28px", "space": "18px",
+    "text_size": "17px", "page_width": "1080px",
+    "mustard": "#e0a93b", "teal": "#2c5f4a", "tomato": "#c4532d", "sage": "#9fae8a", "walnut": "#6b4426"
+  },
+  "blocks": {
+    "cta": { "surface": "#2c5f4a", "text": "#f5e8d0", "text_strong": "#fbf3e3", "border": "#f5e8d0", "accent": "#e0a93b", "on_accent": "#2e2013" }
+  },
+  "intensity": { "signature": ["radius"] },
+  "sheets": [{ "media_type": "text/css", "ref": "theme.css" }]
+}

@@ -505,7 +505,7 @@ pub fn warm_peer_sites(peers: &Peers, me: &str, targets: Vec<(String, String)>, 
     let held_artifacts: Vec<ForeignArtifact> = scan_local_sites(peers, me)
         .into_iter()
         .filter(|r| !r.owned)
-        .map(|r| ForeignArtifact::Manifest { peer: r.peer, site: r.site })
+        .flat_map(|r| with_theme(r.peer, r.site))
         .collect();
     let held = foreign_cache::held_set(&peers.folder_peer(me), &held_artifacts);
     let me = me.to_string();
@@ -521,6 +521,7 @@ pub fn warm_peer_sites(peers: &Peers, me: &str, targets: Vec<(String, String)>, 
             };
             let (mut fetched, mut current) = (0usize, 0usize);
             for site in &sites {
+                refresh_held_theme(&FetchBinSource, &writer, &held, &origin, &peer, site, trigger).await;
                 let what = ForeignArtifact::Manifest { peer: peer.clone(), site: site.clone() };
                 let pin = held.get(&what);
                 match foreign_cache::ensure_current(
@@ -602,6 +603,44 @@ pub fn warm_peer_sites(peers: &Peers, me: &str, targets: Vec<(String, String)>, 
             );
         }
     });
+}
+
+/// The pins a warm sweep snapshots for one foreign site: its manifest, and its look
+/// (`ForeignArtifact::SiteTheme`). [`foreign_cache::held_set`] keeps only what is in the store, so
+/// a site whose theme we never cached costs nothing here.
+pub(crate) fn with_theme(peer: String, site: String) -> [super::foreign_cache::ForeignArtifact; 2] {
+    use super::foreign_cache::ForeignArtifact;
+    [ForeignArtifact::SiteTheme { peer: peer.clone(), site: site.clone() }, ForeignArtifact::Manifest { peer, site }]
+}
+
+/// **A site's look we hold is checked whenever its manifest is** (D24). The manifest names the
+/// record by path, so its pin does not move when a publisher re-themes: the record needs its own
+/// hop 1. Only a held record is asked about: one we never cached has nothing to go stale, and the
+/// page resolve fetches it on a visit.
+#[cfg(target_arch = "wasm32")]
+pub(crate) async fn refresh_held_theme(
+    src: &dyn super::http_poll::BinSource,
+    writer: &crate::adapters::entity::dispatch_handle::DispatchHandle,
+    held: &super::foreign_cache::HeldSet,
+    origin: &str,
+    peer: &str,
+    site: &str,
+    trigger: entity_sdk::exchange::Trigger,
+) {
+    use super::foreign_cache::{self, Currency, ForeignArtifact};
+    let what = ForeignArtifact::SiteTheme { peer: peer.to_string(), site: site.to_string() };
+    let pin = held.get(&what);
+    if pin.hex().is_none() {
+        return;
+    }
+    match foreign_cache::ensure_current(src, writer, pin, origin, &what, trigger).await {
+        Currency::Fetched(_) => tracing::info!(peer = %peer, site = %site, "warm: the site's theme moved — the new record is kept"),
+        Currency::Unchanged | Currency::NotLooked => {}
+        Currency::NotKept(e) => tracing::warn!(peer = %peer, site = %site, error = %e, "warm: the fetched theme was not kept"),
+        Currency::Unavailable(o) => tracing::debug!(peer = %peer, site = %site, outcome = ?o,
+            "warm: theme check failed — the copy we hold stands"),
+        Currency::Unbound => tracing::info!(peer = %peer, site = %site, "warm: the signed root does not bind this theme"),
+    }
 }
 
 /// Native stub — the frontend runs natively only under test, and the live warm

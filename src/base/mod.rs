@@ -7,6 +7,8 @@
 //! wrong-way callers and nothing else (`PLAN-2026-11-20-a` P4).
 
 pub mod addr;
+// CBOR diagnostic notation: the text form of a record a person reads and edits (operator 12-20).
+pub mod cbor_diag;
 // A spawned task's result, handed to the next frame: the app's spawned-task queues (P6).
 // Generic and uses nothing of ours, so it is base (REVIEW-2026-11-23-b §3.2).
 pub mod inbox;
@@ -59,7 +61,10 @@ pub mod rebuild_attribution;
 pub mod vault_codec;
 pub mod render_policy;
 pub mod reconcile;
+pub mod site_styles;
+pub mod theme_styles;
 pub mod theme_tokens;
+pub mod site_look;
 // THE cache-immutability rule (C15) — one expression, four call sites, pinned
 // to tools/cache-policy-vectors.txt. A mis-cached mutable file is a deployment
 // nobody can correct for a year. In THIS crate only tests read it; the shipped

@@ -1,0 +1,17 @@
+{
+  "title": "Psychedelic",
+  "values": {
+    "background": "#26113b", "surface": "#341a50",
+    "text": "#fbead2", "text_strong": "#fff6e6", "text_muted": "#d9c2e8",
+    "border": "#6b3d8f", "accent": "#ff7a1a", "on_accent": "#26113b", "link": "#ffd23f",
+    "font_body": ["Optima", "Candara", "Segoe UI", "Trebuchet MS", "sans-serif"], "font_heading": ["Arnold Boecklin", "Hobo Std", "Cooper Black", "Bookman Old Style", "Georgia", "serif"], "font_mono": ["SF Mono", "Menlo", "Consolas", "Liberation Mono", "monospace"],
+    "type_scale": 1.38, "line_height": 1.65, "measure": "38em", "radius": "40px", "space": "16px",
+    "text_size": "17px", "page_width": "1080px",
+    "magenta": "#ff3fa4", "lime": "#b6f03c", "orange": "#ff7a1a", "cyan": "#3fd6e6", "violet": "#8a4dff", "yellow": "#ffd23f"
+  },
+  "blocks": {
+    "callout": { "surface": "#3f1a4d", "border": "#ff3fa4" }
+  },
+  "intensity": { "signature": [] },
+  "sheets": [{ "media_type": "text/css", "ref": "theme.css" }]
+}

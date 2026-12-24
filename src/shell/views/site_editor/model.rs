@@ -245,6 +245,23 @@ impl SiteEditorModel {
         );
     }
 
+    /// ⭐ *Site theme*: the open site takes `choice` (`""` none, a style, or `site:{name}`) and carries it
+    /// (`user_site_themes::apply_to_site`).
+    pub fn set_theme(&self, peers: &Peers, peer_id: &str, choice: &str) {
+        let Some(site) = self.inner.lock().unwrap().selected_site.clone() else { return };
+        let mark = peers.written_so_far(peer_id);
+        match crate::shell::user_site_themes::apply_to_site(peers, peer_id, &site, choice) {
+            Ok(()) => {
+                let said = match crate::shell::user_site_themes::chosen_look(peers, choice) {
+                    Some((t, _)) => crate::i18n::t("siteeditor.theme_set", &[("site_id", &site), ("theme", &t.title)]),
+                    None => crate::i18n::t("siteeditor.theme_cleared", &[("site_id", &site)]),
+                };
+                crate::shell::monitor::save_ack::acknowledge(mark.again(), said, self.notice_slot());
+            }
+            Err(reason) => self.set_notice(reason, true),
+        }
+    }
+
     /// Select an existing owned site for editing; opens it at its manifest root.
     pub fn select_site(&self, peers: &Peers, peer_id: &str, site_id: &str) {
         let root = peers
@@ -769,6 +786,7 @@ impl SiteEditorModel {
                     page_loading,
                     page_unreadable,
                     show_preview: inner.show_preview,
+                    themes: theme_options(peers, peer_id, site),
                 }
             });
 
@@ -780,6 +798,22 @@ impl SiteEditorModel {
             notice: inner.notice.clone(),
         }
     }
+}
+
+/// The *Site theme* choices for `site`: none, then the person's own site themes, then the styles — each a theme a
+/// site carries (an app theme is no site's: it colours the app).
+fn theme_options(peers: &Peers, peer_id: &str, site: &str) -> Vec<(String, String, bool)> {
+    use crate::shell::user_site_themes as ust;
+    let current = ust::site_choice(peers, peer_id, site);
+    let mut out = vec![(String::new(), crate::i18n::t("siteeditor.theme_none", &[]))];
+    for t in ust::list(peers) {
+        let label = if t.title.is_empty() { t.name.clone() } else { t.title.clone() };
+        out.push((format!("{}{}", crate::base::theme_tokens::OWN_SITE_THEME_PREFIX, t.name), label));
+    }
+    for t in crate::base::theme_tokens::all_themes().into_iter().filter(|t| t.name.starts_with("style-")) {
+        out.push((t.name.to_string(), crate::base::theme_tokens::display_label(t)));
+    }
+    out.into_iter().map(|(v, l)| { let on = v == current; (v, l, on) }).collect()
 }
 
 impl Default for SiteEditorModel {

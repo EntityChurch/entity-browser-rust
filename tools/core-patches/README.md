@@ -24,7 +24,10 @@ a vendor fork.
 ⭐ **Live: `2026-12-17-p/`** — `BR-17h-1`, each build step applied armed with the caller's capability, on core-rust
 `3d84c9f8`. **Held, not routed**: in our lane, but it fails `build_on_the_host` and `BF-12` because the supervisor
 refuses the step's input (the caller may not `get` the held bundle; WORKLOAD §4.2 row 1), which is arch's to rule.
-Before it: ⭐ **no live file from 2026-12-09 (l).** The last pin patch (`B-345-read-for-write-on-311d17a6.patch`, `B-345`
+⭐ **Kept: `2026-12-17-h-delegated-token/`** — the salvage of `AUDIT-2026-12-17-h` row 6 (an SDK mint of a token delegated to
+a remote, and its keep; one falsified row), on core-rust `c3409809`. **Not routed**: the audit ruled a token is
+handed only where B writes into the caller's tree, so this is a measured reference, exported 12-20 (e) when our old
+clone's build was cleared so it lives on more than one disk. Before it: ⭐ **no live file from 2026-12-09 (l).** The last pin patch (`B-345-read-for-write-on-311d17a6.patch`, `B-345`
 phase 2's `HostPeer::read_for_write`) was deleted when our tree began running at their `dev` again (`B-349`).
 `K-72-experiment.patch` is a measurement kept for its record.
 

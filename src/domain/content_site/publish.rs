@@ -4510,6 +4510,7 @@ mod tests {
             pages,
             assets: Vec::new(),
             content: Vec::new(),
+            theme: None,
         };
         let mut dangling = dangling_nav_targets(&site);
         dangling.sort();
@@ -4539,6 +4540,7 @@ mod tests {
             pages: vec![("index".to_string(), SitePage::markdown("I", "hi"))],
             assets: Vec::new(),
             content: Vec::new(),
+            theme: None,
         };
         let existing = vec!["alpha".to_string(), "beta".to_string(), "gamma".to_string()];
 
@@ -7378,6 +7380,7 @@ mod tests {
             pages: vec![("index".to_string(), SitePage::markdown("I", "hi"))],
             assets: Vec::new(),
             content: Vec::new(),
+            theme: None,
         };
         let existing = vec!["alpha".to_string(), "beta".to_string(), "gamma".to_string()];
         let incoming = [site("beta"), site("delta")];

@@ -1,0 +1,19 @@
+{
+  "title": "Bento",
+  "values": {
+    "background": "#f5f5f7", "surface": "#ffffff",
+    "text": "#1d1d1f", "text_strong": "#000000", "text_muted": "#5f5f65",
+    "border": "#d2d2d7", "accent": "#0066cc", "on_accent": "#ffffff", "link": "#0066cc",
+    "font_body": ["SF Pro Text", "Inter", "Helvetica Neue", "Arial", "sans-serif"],
+    "font_heading": ["SF Pro Display", "Inter", "Helvetica Neue", "Arial", "sans-serif"],
+    "font_mono": ["SF Mono", "Menlo", "Consolas", "Liberation Mono", "monospace"],
+    "type_scale": 1.42, "line_height": 1.5, "measure": "38em", "radius": "20px", "space": "16px",
+    "text_size": "17px", "page_width": "1080px",
+    "tile_dark": "#1d1d1f", "tile_dark_text": "#f5f5f7", "tile_tint": "#e8f1fc", "tile_warm": "#fdf1e4"
+  },
+  "blocks": {
+    "cta": { "surface": "#1d1d1f", "text": "#d2d2d7", "text_strong": "#ffffff", "border": "#424245", "accent": "#2997ff", "on_accent": "#000000" }
+  },
+  "intensity": { "signature": ["radius"] },
+  "sheets": [{ "media_type": "text/css", "ref": "theme.css" }]
+}

@@ -847,6 +847,7 @@ mod tests {
             pages: vec![("index".to_string(), SitePage::markdown("Index", "hello"))],
             assets: vec![],
             content: Default::default(),
+            theme: None,
         }
     }
 

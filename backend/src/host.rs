@@ -777,7 +777,7 @@ async fn start_backend_peer(
     // `host/process` for the manager's terminal, only when the person turned it on (`B-375`).
     // Refused, not logged, as the other handlers are: a B asked for a terminal that silently has
     // none would tell its record one thing and do another.
-    let terminal = if wants_terminal {
+    let terminal = if wants_terminal && !NO_TERMINAL_HERE {
         crate::terminal::install(&ctx)
             .await
             .map_err(|e| format!("Failed to install host/process on the backend peer: {e}"))?
@@ -789,7 +789,10 @@ async fn start_backend_peer(
     // the image a build's first step names (`crate::builds`). A `config.toml` that names a
     // `workload_runner` adds a probe at start on that image. Without a peer folder there is no scratch.
     let peer_dir = sqlite_path.as_deref().and_then(|p| p.parent()).map(Path::to_path_buf);
-    let builds = match peer_dir.as_deref() {
+    // ⛔ **Not on Windows** (operator 12-20 (f): *"turning off terminal and the process and the builder
+    // on the windows back end"*): a build's steps run on rootless podman, which a Windows desktop does
+    // not have, and nothing there has run. B serves no `host/workload`, so no screen offers a build.
+    let builds = match peer_dir.as_deref().filter(|_| !NO_BUILDS_HERE) {
         Some(dir) => {
             let runner = persistence::workload_runner(dir);
             let served = crate::builds::install(&ctx, runner.as_deref(), dir.join("workload-runs"), dir.join("workload-images"))
@@ -1484,6 +1487,13 @@ impl Backend {
 }
 
 /// The peer listener's port when nothing overrides it.
+/// ⭐ **What this host cannot serve, by its OS** (operator 12-20 (f)): a peer offers what it serves, and
+/// a screen follows its record. Windows has no pseudo-terminal (PROCESS 15.6: a terminal there is `403
+/// os_refused`), so B installs no `host/process` and its record says `terminal_unavailable`.
+pub(crate) const NO_TERMINAL_HERE: bool = cfg!(windows);
+/// Windows: no `host/workload`, so no builds (rootless podman is the only runner B has).
+pub(crate) const NO_BUILDS_HERE: bool = cfg!(windows);
+
 const DEFAULT_PEER_PORT: u16 = 4041;
 /// Overrides for the two fixed ports. `0` means "any free port" — a caller
 /// asking to move, which is the only way either port moves.
@@ -1907,6 +1917,7 @@ impl Backend {
             terminal: bp.terminal,
             terminal_serving: terminal_program.is_some(),
             terminal_program,
+            terminal_unavailable: NO_TERMINAL_HERE,
         })
     }
 
@@ -1981,6 +1992,9 @@ impl Backend {
                 self.set_backend_app_server(assets, peer_id.to_string(), enabled)?;
                 self.refresh_host_settings_records().await;
                 Ok(Outcome::Applied)
+            }
+            Setting::Terminal(true) if NO_TERMINAL_HERE => {
+                Err("this computer has no terminal to offer (no pseudo-terminal on Windows)".into())
             }
             Setting::SignalingNode(enabled) | Setting::PortMapping(enabled) | Setting::Terminal(enabled) => {
                 let flag = match setting {

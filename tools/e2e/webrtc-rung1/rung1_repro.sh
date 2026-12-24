@@ -86,6 +86,10 @@ NET_A=entity-rtc-nat-a$SFX
 NET_B=entity-rtc-nat-b$SFX
 CTR_A=rtc-a$SFX
 CTR_B=rtc-b$SFX
+# RTC_THIRD=1 — a third browser, C, on the shared bridge (`B-415`: the lobby room's A–B–C line, where A
+# and C never connect). Shared topology only; every other run is exactly as before.
+RTC_THIRD="${RTC_THIRD:-}"
+CTR_C=rtc-c$SFX
 CORE=../entity-core-rust
 # Overridable. On a host with no `cargo` the build step below uses
 # `make e2e-signaling-node` (inside the image) and points this at its output.
@@ -99,6 +103,7 @@ WSPORT=$(( 4071 + STRIDE ))
 NODE_LISTEN_PORT=$(( 4050 + STRIDE ))
 PORT_A=$(( 4446 + STRIDE ))
 PORT_B=$(( 4447 + STRIDE ))
+PORT_C=$(( 4448 + STRIDE ))
 SCRATCH="$(dirname "$0")"
 # The node vantage and the dist server's log. Per-slot for the same reason the
 # containers are: two rigs appending to one file makes the deposit counting
@@ -107,11 +112,12 @@ NODE_LOG=/tmp/sig_repro$SFX.out
 DIST_LOG=/tmp/dist_repro$SFX.log
 # nat_topology.sh builds its own containers and networks and must land in the
 # same slot, or a `TOPOLOGY=nat` run tears down the shared rig's peers by name.
-export RTC_SLOT SFX STRIDE CTR_A CTR_B
+export RTC_SLOT SFX STRIDE CTR_A CTR_B CTR_C RTC_THIRD
 # The spikes hardcoded these five literals. They read the environment now, with
 # today's values as the defaults, so a bare `python3 spike_*.py` still works.
 export RTC_A_BASE="http://localhost:$PORT_A"
 export RTC_B_BASE="http://localhost:$PORT_B"
+export RTC_C_BASE="http://localhost:$PORT_C"
 # RIG_APP_EXTERNAL=<url> — the app is ALREADY served by somebody else (`make preview`
 # serves a whole deployment, one port per origin), so this rig starts no dist server
 # and the spikes load that URL. RTC_ADD_HOST=<name> adds `--add-host <name>:host-gateway`
@@ -199,7 +205,7 @@ warn_foreign_holder() {
 
 teardown() {
   echo ">> teardown (slot $RTC_SLOT)"
-  podman rm -f "$CTR_A" "$CTR_B" >/dev/null 2>&1 || true
+  podman rm -f "$CTR_A" "$CTR_B" "$CTR_C" >/dev/null 2>&1 || true
   podman network rm "$NET" >/dev/null 2>&1 || true
   podman network rm "$NET_A" "$NET_B" >/dev/null 2>&1 || true
   bash "$(dirname "$0")/nat_topology.sh" down >/dev/null 2>&1 || true
@@ -219,8 +225,8 @@ teardown() {
 if [ "${1:-}" = "slot" ]; then
   echo "slot=$RTC_SLOT"
   for kv in "net=$NET" "net_a=$NET_A" "net_b=$NET_B" \
-            "ctr_a=$CTR_A" "ctr_b=$CTR_B" \
-            "port_a=$PORT_A" "port_b=$PORT_B" "wsport=$WSPORT" "distport=$DISTPORT" \
+            "ctr_a=$CTR_A" "ctr_b=$CTR_B" "ctr_c=$CTR_C" \
+            "port_a=$PORT_A" "port_b=$PORT_B" "port_c=$PORT_C" "wsport=$WSPORT" "distport=$DISTPORT" \
             "node_log=$NODE_LOG" "dist_log=$DIST_LOG" "keypair=$NODE_KEYPAIR" \
             "lock=$LOCK"; do echo "$kv"; done
   if lock_owner_alive; then
@@ -441,8 +447,13 @@ else
   # exercises.
   podman container exists "$CTR_A" || podman run -d --rm --name "$CTR_A" --shm-size=2g --network "$NET" "${ADD_HOST[@]}" -p $PORT_A:4444 "$IMG_A" >/dev/null
   podman container exists "$CTR_B" || podman run -d --rm --name "$CTR_B" --shm-size=2g --network "$NET" "${ADD_HOST[@]}" -p $PORT_B:4444 "$IMG_B" >/dev/null
+  if [ -n "$RTC_THIRD" ]; then
+    echo ">> RTC_THIRD: a third browser, C, on the same bridge ($ENGINE_B)"
+    podman container exists "$CTR_C" || podman run -d --rm --name "$CTR_C" --shm-size=2g --network "$NET" "${ADD_HOST[@]}" -p $PORT_C:4444 "$IMG_B" >/dev/null
+  fi
 fi
-for p in $PORT_A $PORT_B; do
+[ -n "$RTC_THIRD" ] && [ "$TOPOLOGY" != "shared" ] && { echo "!! RTC_THIRD runs on TOPOLOGY=shared only"; exit 1; }
+for p in $PORT_A $PORT_B ${RTC_THIRD:+$PORT_C}; do
   for i in $(seq 1 30); do curl -s -m2 localhost:$p/status 2>/dev/null | grep -q '"ready": *true' && break; sleep 1; done
 done
 A_IP=$(podman inspect "$CTR_A" --format '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}')

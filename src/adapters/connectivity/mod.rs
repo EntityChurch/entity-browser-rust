@@ -13,6 +13,7 @@ pub mod grant_follower;
 pub mod peer_liveness;
 pub mod late_establish;
 pub mod link_guard;
+pub mod peer_rosters;
 pub mod reach_keeper;
 pub mod reach_window;
 // The one expression of "send the cheapest thing that goes through the full

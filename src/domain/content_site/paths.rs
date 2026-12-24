@@ -140,6 +140,15 @@ pub fn page_path(peer_id: &str, site_id: &str, page: &str) -> String {
     format!("/{}/{}/{}/pages/{}", peer_id, SITES_SUBPATH, site_id, page)
 }
 
+/// Where a site's `app/theme` record lives, and the link its manifest names it by (root-absolute
+/// within the site, `APP-CONVENTION-REFERENCE` §3.4; `APP-CONVENTION-THEME` §6.2).
+#[cfg(not(target_arch = "wasm32"))]
+pub const THEME_LINK: &str = "/theme";
+
+pub fn theme_path(peer_id: &str, site_id: &str) -> String {
+    format!("/{}/{}/{}/theme", peer_id, SITES_SUBPATH, site_id)
+}
+
 /// Prefix for a site's assets (trailing slash).
 #[cfg(not(target_arch = "wasm32"))]
 pub fn assets_prefix(peer_id: &str, site_id: &str) -> String {

@@ -15,6 +15,7 @@
 //! full-screen `#site-layer` overlay in P2. This renderer is identical
 //! either way.
 
+use wasm_bindgen::closure::Closure;
 use wasm_bindgen::JsCast;
 use web_sys::Element;
 
@@ -239,19 +240,19 @@ border:1px solid var(--site-control-border, #3a3a52);border-radius:6px;\
 padding:6px 12px;font-family:inherit;font-size:13px;cursor:pointer;}\
 .cs-window-row{display:flex;height:100%;overflow:hidden;}\
 .cs-rail{flex-shrink:0;width:188px;overflow:auto;padding:14px 10px;\
-border-inline-end:1px solid var(--site-border, #20202e);\
-background:var(--site-rail-bg, #0d0d14);display:flex;\
+border-inline-end:1px solid var(--border, #333);\
+background:var(--bg, #1a1a2e);display:flex;\
 flex-direction:column;gap:3px;}\
 .cs-rail-toggle{display:none;}\
 .cs-rail-list{display:flex;flex-direction:column;gap:3px;}\
 @container (max-width:NARROW_CONTENT){\
 .cs-window-row{flex-direction:column;overflow:auto;}\
 .cs-rail{width:auto;overflow:visible;padding:8px 10px;border-inline-end:none;\
-border-bottom:1px solid var(--site-border, #20202e);gap:0;}\
+border-bottom:1px solid var(--border, #333);gap:0;}\
 .cs-rail-toggle{display:flex;align-items:center;justify-content:space-between;\
-width:100%;background:var(--site-toggle-bg-rail, #14141f);\
-color:var(--site-text-strong, #c3c9d6);\
-border:1px solid var(--site-border-2, #2a2a3e);\
+width:100%;background:var(--surface, #2a2a4e);\
+color:var(--text-muted, #c0c0c0);\
+border:1px solid var(--border, #333);\
 border-radius:6px;padding:9px 12px;font-family:inherit;font-size:13px;\
 cursor:pointer;}\
 .cs-rail-list{display:none;padding-top:8px;max-height:45vh;overflow:auto;}\
@@ -318,6 +319,9 @@ pub fn render(
     // untouched. The output field is already mode-gated and registry-
     // validated (see `SiteRenderOutput::site_theme_css`); dropped with the
     // wrapper on every rebuild, so site-switch/exit cleanup is structural.
+    // The frame's face is the site's `font_body`: `base::site_look::frame_tokens`
+    // appends a `font-family` that overrides ours (it wrote an unread `--site-font`
+    // until the operator's 12-19 hand run showed a themed page in a frame set in ours).
     // `position:relative` is load-bearing for the zoom overlay: it makes this
     // wrapper the containing block, so the overlay covers **the site surface**
     // and not the screen. `position:fixed` would be measured against the
@@ -1083,6 +1087,9 @@ fn render_content(
             // document — neither rewriter runs, by construction: they operate
             // on elements, and there are no elements of ours to operate on.
             PageRender::Document(doc) => render_document_frame(&pane, doc, &output.page_title, host),
+            // A page in its site's theme: its own document, in the same frame — but every element in it
+            // is ours, so its figures are bound and its links route in-app.
+            PageRender::Themed(doc) => render_themed_frame(&pane, doc, output, ctx, host, resolve_asset),
         }
     }
 
@@ -1268,6 +1275,7 @@ fn host_key(host: SiteNavHost) -> Option<WindowId> {
 /// renderer drops a closed window's section, the one place that knows.
 pub fn retire_window_document(id: WindowId) {
     retire_live_document_url(Some(id));
+    THEMED_LINKS.with(|slots| slots.borrow_mut().remove(&Some(id)));
 }
 
 /// Revoke the object URL of the document we are replacing.
@@ -1365,6 +1373,118 @@ fn render_document_frame(pane: &Element, doc: &str, title: &str, host: SiteNavHo
     // navigates the frame away from it.
     mount_document_blob(&frame, doc, host);
     util::append(pane, &frame);
+}
+
+/// Mount a page in its site's theme (`APP-CONVENTION-THEME` §4.3): its own document, in the
+/// document frame, so the site's sheet reaches the page and nothing of ours (§4.2, §11.3).
+///
+/// **Two things a `format:html` document does not get, because this one is ours:**
+/// - its figures are bound **before** it mounts: the document is parsed, each `<img>` resolved
+///   through this pass's `resolve_asset` to a `data:` URL (the document's policy admits `data:`
+///   images and nothing else), and serialised again;
+/// - its links route in-app: one click handler on the frame's document, delegated, so a link to
+///   another page of the site navigates this surface and an external link opens a tab.
+///
+/// ⚠ **The frame outlives a redraw** (`mount_document_blob`: the same document keeps its URL, and
+/// the morph keeps the frame), so a `load` listener alone would leave a kept frame holding the
+/// previous pass's handler — freed with that pass's closures. So each pass also attaches its own
+/// handler to an already-loaded document, and removes the one before it ([`THEMED_LINKS`]).
+fn render_themed_frame(
+    pane: &Element,
+    doc: &str,
+    output: &SiteRenderOutput,
+    ctx: &DomCtx,
+    host: SiteNavHost,
+    resolve_asset: &AssetResolver,
+) {
+    let doc = bind_figures(doc, resolve_asset).unwrap_or_else(|| doc.to_string());
+    let frame = util::create_element_with_class("iframe", "cs-docframe");
+    util::set_attr(&frame, "sandbox", DOCUMENT_SANDBOX);
+    util::set_attr(&frame, "title", &output.page_title);
+    mount_document_blob(&frame, &doc, host);
+    util::append(pane, &frame);
+
+    let current = Location {
+        peer_id: output.peer.clone(),
+        site_id: output.site_id.clone(),
+        page: output.current_page.clone(),
+    };
+    let (actions, rp) = (ctx.actions.clone(), ctx.repaint.clone());
+    let click = Closure::wrap(Box::new(move |evt: web_sys::Event| {
+        let Some(a) = evt
+            .target()
+            .and_then(|t| t.dyn_into::<Element>().ok())
+            .and_then(|e| e.closest("a[href]").ok().flatten())
+        else {
+            return;
+        };
+        let href = a.get_attribute("href").unwrap_or_default();
+        if href.starts_with('#') {
+            return; // the page's own anchor: the document scrolls itself
+        }
+        evt.prevent_default();
+        match classify_link(&href, &current) {
+            LinkTarget::External { .. } => {
+                if let Some(w) = web_sys::window() {
+                    let _ = w.open_with_url_and_target_and_features(&href, "_blank", "noopener,noreferrer");
+                }
+            }
+            _ => {
+                actions.push(host.nav_action(href));
+                rp();
+            }
+        }
+    }) as Box<dyn Fn(web_sys::Event)>);
+    let handler: js_sys::Function = click.as_ref().unchecked_ref::<js_sys::Function>().clone();
+    ctx.closures.borrow_mut().push(Box::new(click));
+    let key = host_key(host);
+    attach_themed_links(&frame, &handler, key);
+    let f = frame.clone();
+    ctx.listen(&frame, "load", move |_| attach_themed_links(&morph::live(&f), &handler, key));
+}
+
+/// Bind a themed document's figures to `data:` URLs through `resolve_asset`; an image that does
+/// not resolve loses its `src` (the browser never fetches it — and the policy would refuse it).
+fn bind_figures(doc: &str, resolve_asset: &AssetResolver) -> Option<String> {
+    let parsed = web_sys::DomParser::new().ok()?.parse_from_string(doc, web_sys::SupportedType::TextHtml).ok()?;
+    let imgs = parsed.query_selector_all("img[src]").ok()?;
+    for i in 0..imgs.length() {
+        let Some(img) = imgs.item(i).and_then(|n| n.dyn_into::<Element>().ok()) else { continue };
+        match resolve_asset(&img.get_attribute("src").unwrap_or_default()) {
+            Some((media_type, bytes)) => {
+                img.set_attribute("src", &data_url(&media_type, &bytes)).ok();
+            }
+            None => {
+                img.remove_attribute("src").ok();
+            }
+        }
+    }
+    Some(format!("<!DOCTYPE html>\n{}", parsed.document_element()?.outer_html()))
+}
+
+/// Put `handler` on the frame's loaded document as its click handler, replacing the one an
+/// earlier pass put there. A frame still loading is left to its `load` listener.
+fn attach_themed_links(frame: &Element, handler: &js_sys::Function, key: Option<WindowId>) {
+    let Some(doc) = frame.dyn_ref::<web_sys::HtmlIFrameElement>().and_then(|f| f.content_document()) else { return };
+    if doc.ready_state() != "complete" || doc.url().map(|u| u == "about:blank").unwrap_or(true) {
+        return;
+    }
+    THEMED_LINKS.with(|slots| {
+        let mut slots = slots.borrow_mut();
+        if let Some((old_doc, old)) = slots.remove(&key) {
+            let _ = old_doc.remove_event_listener_with_callback("click", &old);
+        }
+        if doc.add_event_listener_with_callback("click", handler).is_ok() {
+            slots.insert(key, (doc, handler.clone()));
+        }
+    });
+}
+
+thread_local! {
+    /// The click handler each surface's themed document carries now, so the next pass removes it
+    /// before attaching its own. Keyed like [`LIVE_DOCUMENT_URL`].
+    static THEMED_LINKS: std::cell::RefCell<std::collections::HashMap<Option<WindowId>, (web_sys::Document, js_sys::Function)>> =
+        std::cell::RefCell::new(std::collections::HashMap::new());
 }
 
 /// Rewrite the mounted markdown's `<a href>` links: in-system links

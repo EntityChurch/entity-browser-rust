@@ -1,0 +1,74 @@
+/* midcentury — 1950s print, warm: a cream ground, walnut text, a cool teal anchor and
+ * one bright mustard or orange accent in about 60-30-10; boomerang and atomic-star
+ * marks, organic rounded shapes ([32] in docs/SITE-THEME-LANDSCAPE.md). The sheet of
+ * the `midcentury` theme record. */
+
+@layer base, theme, intensity, signature;
+@import "../base.css" layer(base);
+@import "../intensity.css" layer(intensity);
+
+@layer theme {
+
+/* an organic shape: a pebble, not a rounded rectangle */
+:root { --pebble: 42% 58% 46% 54% / 55% 44% 56% 45%; }
+
+/* atomic stars and boomerangs scattered at the edges of the page, still */
+body::before { content: ""; background:
+  conic-gradient(from 0deg at 50% 50%, var(--mustard) 0 4deg, transparent 4deg 86deg, var(--mustard) 86deg 94deg, transparent 94deg 176deg, var(--mustard) 176deg 184deg, transparent 184deg 266deg, var(--mustard) 266deg 274deg, transparent 274deg) 6% 14% / 56px 56px no-repeat,
+  radial-gradient(circle, var(--tomato) 0 5px, transparent 6px) 6% 14% / 56px 56px no-repeat,
+  conic-gradient(from 45deg at 50% 50%, var(--teal) 0 4deg, transparent 4deg 86deg, var(--teal) 86deg 94deg, transparent 94deg 176deg, var(--teal) 176deg 184deg, transparent 184deg 266deg, var(--teal) 266deg 274deg, transparent 274deg) 94% 62% / 44px 44px no-repeat,
+  radial-gradient(circle, var(--mustard) 0 4px, transparent 5px) 94% 62% / 44px 44px no-repeat;
+  opacity: 0.8; }
+
+h1, h2 { font-weight: 500; letter-spacing: -0.01em; line-height: 1.08; color: var(--text-strong); }
+h1 em, h2 em { font-style: italic; color: var(--tomato); }
+
+.kicker p { font: 600 0.8rem/1 var(--font-heading); letter-spacing: 0.24em; color: var(--teal); }
+.kicker p::before { content: "✦ "; color: var(--mustard); }
+
+/* the hero: a big mustard pebble behind the title, half off the page */
+.hero { position: relative; isolation: isolate; }
+.hero::before { content: ""; position: absolute; z-index: -1; width: min(520px, 70vw); aspect-ratio: 1.2; left: 50%; top: 6%; transform: translateX(-62%) rotate(-12deg);
+  background: var(--mustard); border-radius: var(--pebble); opacity: 0.35; }
+.hero::after { content: ""; position: absolute; z-index: -1; width: min(260px, 40vw); aspect-ratio: 1.5; left: 50%; top: 2%; transform: translateX(95%) rotate(18deg);
+  background: var(--sage); border-radius: var(--pebble); opacity: 0.35; }
+.badge p { background: var(--surface); border-radius: 999px; border: 2px solid var(--teal); color: var(--teal); font-weight: 600; }
+
+.actions a { border-radius: 999px; background: transparent; color: var(--text-strong); border: 2px solid var(--text-strong); font-family: var(--font-heading); letter-spacing: 0.04em; transition: background 0.2s; }
+.actions li:first-child a { background: var(--accent); color: var(--on-accent); border-color: var(--accent); }
+.actions a:hover { background: var(--mustard); border-color: var(--mustard); color: var(--on-accent); }
+
+/* pillars: three pebbles in the three colours */
+.pillars ul { gap: 1.2rem; }
+.pillars li { border-radius: var(--pebble); padding: 1.8rem 2rem; background: var(--surface); }
+.pillars li:nth-child(3n+1) { background: #e0a93b40; }
+.pillars li:nth-child(3n+2) { background: #2c5f4a26; }
+.pillars li:nth-child(3n) { background: #c4532d26; }
+
+.features ul { gap: 1.4rem; }
+.features li, .steps li, .links li { background: var(--surface); border-radius: var(--radius); }
+.features li:nth-child(odd) { border-radius: var(--radius) 6px var(--radius) 6px; }
+.features li:nth-child(even) { border-radius: 6px var(--radius) 6px var(--radius); }
+.features li strong:first-of-type { font-family: var(--font-heading); font-weight: 500; font-size: 1.3rem; color: var(--teal); }
+.steps li::before { width: 2.8rem; height: 2.8rem; display: grid; place-items: center; border-radius: var(--pebble); background: var(--mustard); color: var(--text-strong); font: 600 1rem/1 var(--font-heading); }
+.steps li:nth-child(2)::before { background: var(--tomato); color: #fff; }
+.steps li:nth-child(3)::before { background: var(--teal); color: #fff; }
+.links li a { color: var(--teal); font-family: var(--font-heading); }
+
+.callout { background: #e0a93b33; border-radius: var(--radius); }
+/* the cta's teal ground is the record's per-block values (§3.4); a boomerang crosses it */
+.cta { border-radius: calc(var(--radius) * 1.5); }
+.cta::after { content: ""; position: absolute; width: 18rem; height: 7rem; right: -3rem; top: 1.5rem; border-radius: 0 100% 0 100% / 0 60% 0 60%; background: var(--mustard); opacity: 0.35; transform: rotate(-20deg); }
+.cta > * { position: relative; z-index: 1; }
+.cta h1 em, .cta h2 em { color: var(--mustard); }
+
+} /* @layer theme */
+
+/* signature — the warm cream and walnut, the teal anchor, one bright accent, soft
+ * organic corners. Calm mid-century drops the stars and the pebbles. */
+@layer signature {
+html[data-intensity="minimal"] :is(.hero, .cta)::before, html[data-intensity="minimal"] :is(.hero, .cta)::after { display: none; }
+html[data-intensity="minimal"] :is(.features li, .steps li, .links li, .pillars li) { border-radius: var(--radius); background: var(--surface); padding: 1.6rem; border-top: 0; }
+html[data-intensity="minimal"] :is(.features ul, .steps ol, .links ul, .pillars ul) { gap: 1.2rem; }
+html[data-intensity="minimal"] .actions a { border-radius: 999px; }
+} /* @layer signature */

@@ -1,0 +1,91 @@
+/* bauhaus — the school's primaries and basic shapes: Kandinsky's yellow triangle, red
+ * square and blue circle; geometric type in lowercase after Bayer; heavy black lines;
+ * an asymmetric grid of solid colour blocks. The sheet of the `bauhaus` theme record. */
+
+@layer base, theme, intensity, signature;
+@import "../base.css" layer(base);
+@import "../intensity.css" layer(intensity);
+
+@layer theme {
+
+:root { --rule: 6px solid var(--border); }
+
+/* Bayer's universal lowercase, set heavy and tight */
+h1, h2, h3 { font-weight: 700; text-transform: lowercase; letter-spacing: -0.03em; line-height: 0.98; }
+h1 em, h2 em { font-style: normal; color: var(--red); }
+h2 { border-top: var(--rule); padding-top: 0.5rem; display: inline-block; min-width: 40%; }
+
+.kicker p { font: 700 0.8rem/1 var(--font-heading); letter-spacing: 0.05em; text-transform: lowercase; background: var(--border); color: var(--background); padding: 0.45rem 0.7rem; }
+
+/* the hero: flush left, the three shapes composed to its right */
+.hero { text-align: left; position: relative; isolation: isolate; }
+.hero h1 { margin-left: 0; max-width: 11ch; }
+.hero > p { margin-left: 0; max-width: 30rem; }
+.hero .actions ul { justify-content: flex-start; }
+.hero::after { content: ""; position: absolute; z-index: -1; right: 0; top: clamp(2rem, 6vw, 5rem); width: min(42vw, 460px); aspect-ratio: 1;
+  background:
+    radial-gradient(circle at 70% 30%, var(--blue) 0 27%, transparent 27.3%),
+    linear-gradient(var(--red), var(--red)) 8% 78% / 38% 38% no-repeat,
+    conic-gradient(from 150deg at 50% 0%, var(--yellow) 0 60deg, transparent 60deg) 92% 100% / 48% 48% no-repeat; }
+@media (max-width: 900px) { .hero::after { opacity: 0.18; } }
+.badge p { padding-left: 0; font-weight: 700; text-transform: lowercase; }
+.badge p::before { content: ""; width: 0.8em; height: 0.8em; border-radius: 50%; background: var(--red); }
+
+.actions a { border-radius: 0; background: var(--surface); color: var(--text-strong); border: 3px solid var(--border); text-transform: lowercase; }
+.actions li:first-child a { background: var(--red); color: var(--on-accent); border-color: var(--red); }
+.actions a:hover { background: var(--yellow); color: #000; border-color: var(--border); }
+
+/* pillars: three cells, each opened by its shape */
+.pillars ul { margin-left: 0; gap: 0; border-top: var(--rule); }
+.pillars li { padding-left: 0; padding-right: 1.5rem; }
+.pillars li::before { content: ""; display: block; width: 1.4rem; height: 1.4rem; margin-bottom: 0.7rem; }
+.pillars li:nth-child(3n+1)::before { background: var(--red); }
+.pillars li:nth-child(3n+2)::before { background: var(--yellow); clip-path: polygon(50% 0, 100% 100%, 0 100%); }
+.pillars li:nth-child(3n)::before { background: var(--blue); border-radius: 50%; }
+.pillars li strong { text-transform: lowercase; font-size: 1.4rem; }
+
+/* features: solid blocks on an asymmetric grid, black lines between */
+.features ul { gap: 0; border: 3px solid var(--border); background: var(--border); grid-gap: 3px; }
+.features li { border-radius: 0; background: var(--surface); }
+.features li:nth-child(1) { grid-column: span 4; background: var(--yellow); color: #000; }
+.features li:nth-child(2) { grid-column: span 2; background: var(--blue); color: #fff; }
+.features li:nth-child(2) strong { color: #fff; }
+.features li:nth-child(3) { grid-column: span 2; }
+.features li:nth-child(4) { grid-column: span 2; background: var(--red); color: #fff; }
+.features li:nth-child(4) strong { color: #fff; }
+.features li:nth-child(5) { grid-column: span 2; }
+.features li:nth-child(6):last-child { grid-column: 1 / -1; }
+.features li strong:first-of-type { text-transform: lowercase; font-size: 1.35rem; letter-spacing: -0.02em; }
+
+/* steps: the numeral inside its shape */
+.steps li { border-top: var(--rule); padding-left: 0; }
+.steps li::before { width: 3.2rem; height: 3.2rem; display: grid; place-items: center; font: 700 1.1rem/1 var(--font-heading); color: #fff; background: var(--red); }
+.steps li:nth-child(3n+2)::before { background: var(--yellow); color: #000; clip-path: polygon(50% 0, 100% 100%, 0 100%); padding-top: 1rem; }
+.steps li:nth-child(3n)::before { background: var(--blue); border-radius: 50%; }
+
+/* the callout's yellow and the cta's blue are the record's per-block values (§3.4) */
+.callout { border: 3px solid var(--border); border-radius: 0; }
+.cta { text-align: left; border-radius: 0; }
+.cta > p { margin-left: 0; }
+.cta h2 { border-top-color: var(--accent); }
+.cta .actions ul { justify-content: flex-start; }
+.cta .actions a { background: transparent; color: var(--text-strong); border-color: var(--border); }
+.cta .actions li:first-child a { background: var(--accent); color: var(--on-accent); border-color: var(--accent); }
+.cta::after { content: ""; position: absolute; right: -4rem; bottom: -4rem; width: 16rem; height: 16rem; border-radius: 50%; background: var(--red); opacity: 0.9; }
+.cta > * { position: relative; z-index: 1; }
+
+.links li { border-top: var(--rule); padding-left: 0; }
+.links li a { color: var(--text-strong); text-transform: lowercase; font-size: 1.15rem; }
+.links li a:hover { color: var(--red); }
+
+} /* @layer theme */
+
+/* signature — primaries, the three shapes, heavy black lines, lowercase. Calm Bauhaus
+ * keeps the shapes as marks and the rules, and drops the colour blocks. */
+@layer signature {
+html[data-intensity="minimal"] :is(.features li, .steps li, .links li, .pillars li) { border-top: var(--rule); color: var(--text); }
+html[data-intensity="minimal"] .features li strong { color: var(--text-strong); }
+html[data-intensity="minimal"] :is(.features ul, .pillars ul) { border-top: var(--rule); }
+html[data-intensity="minimal"] .cta::after { display: none; }
+html[data-intensity="minimal"] .actions li:first-child a { background: var(--red); color: #fff; border: 3px solid var(--red); }
+} /* @layer signature */

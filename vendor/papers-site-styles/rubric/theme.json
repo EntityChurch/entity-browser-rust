@@ -1,0 +1,17 @@
+{
+  "title": "Rubric",
+  "values": {
+    "background": "#f3ead6", "surface": "#ede2c8",
+    "text": "#241c14", "text_strong": "#1a140e", "text_muted": "#5a4b3a",
+    "border": "#c3ae8a", "accent": "#a3231b", "on_accent": "#fbf5e6", "link": "#8e1d16",
+    "font_body": ["Iowan Old Style", "Palatino Linotype", "Palatino", "URW Palladio L", "P052", "Book Antiqua", "Georgia", "serif"], "font_heading": ["Iowan Old Style", "Palatino Linotype", "Palatino", "URW Palladio L", "P052", "Book Antiqua", "Georgia", "serif"], "font_mono": ["Courier New", "Nimbus Mono PS", "Courier", "monospace"],
+    "type_scale": 1.25, "line_height": 1.62, "measure": "34em", "radius": "0px", "space": "16px",
+    "text_size": "19px", "page_width": "980px",
+    "gold": "#b08a3e", "lapis": "#2b4f8e", "verdigris": "#3e7a64", "ruling": "#c98f7a"
+  },
+  "blocks": {
+    "callout": { "surface": "#e8dcbd", "border": "#a3231b" }
+  },
+  "intensity": { "signature": [] },
+  "sheets": [{ "media_type": "text/css", "ref": "theme.css" }]
+}

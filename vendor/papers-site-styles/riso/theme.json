@@ -1,0 +1,19 @@
+{
+  "title": "Riso",
+  "values": {
+    "background": "#f7f1e3", "surface": "#fbf7ec",
+    "text": "#2a2832", "text_strong": "#1c1a22", "text_muted": "#5a5664",
+    "border": "#2a283233", "accent": "#ff4f8b", "on_accent": "#1c1a22", "link": "#0a58a8",
+    "font_body": ["Helvetica Neue", "Nimbus Sans", "Arial", "sans-serif"],
+    "font_heading": ["Arial Black", "Helvetica Neue", "Nimbus Sans", "Arial", "sans-serif"],
+    "font_mono": ["Courier New", "Courier", "Liberation Mono", "monospace"],
+    "type_scale": 1.45, "line_height": 1.55, "measure": "38em", "radius": "0px", "space": "16px",
+    "text_size": "17px", "page_width": "1100px",
+    "pink": "#ff4f8b", "blue": "#0078bf", "pink_wash": "#ff4f8b40", "blue_wash": "#0078bf38"
+  },
+  "blocks": {
+    "cta": { "surface": "#0a58a8", "text": "#ffffff", "text_strong": "#ffffff", "border": "#ffffff", "accent": "#ff4f8b", "on_accent": "#1c1a22" }
+  },
+  "intensity": { "signature": [] },
+  "sheets": [{ "media_type": "text/css", "ref": "theme.css" }]
+}

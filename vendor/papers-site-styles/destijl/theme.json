@@ -1,0 +1,18 @@
+{
+  "title": "De Stijl",
+  "values": {
+    "background": "#ffffff", "surface": "#ffffff",
+    "text": "#111111", "text_strong": "#000000", "text_muted": "#444444",
+    "border": "#000000", "accent": "#d40920", "on_accent": "#ffffff", "link": "#1356a2",
+    "font_body": ["Helvetica Neue", "Helvetica", "Arial", "Nimbus Sans", "Liberation Sans", "sans-serif"], "font_heading": ["Helvetica Neue", "Helvetica", "Arial", "Nimbus Sans", "Liberation Sans", "sans-serif"], "font_mono": ["SF Mono", "Consolas", "Liberation Mono", "monospace"],
+    "type_scale": 1.36, "line_height": 1.55, "measure": "38em", "radius": "0px", "space": "16px",
+    "text_size": "17px", "page_width": "1080px",
+    "red": "#d40920", "blue": "#1356a2", "yellow": "#f7d117", "line": "#000000"
+  },
+  "blocks": {
+    "callout": { "surface": "#f7d117" },
+    "cta": { "surface": "#1356a2", "text": "#ffffff", "text_strong": "#ffffff", "accent": "#f7d117", "on_accent": "#000000", "link": "#ffffff" }
+  },
+  "intensity": { "signature": [] },
+  "sheets": [{ "media_type": "text/css", "ref": "theme.css" }]
+}

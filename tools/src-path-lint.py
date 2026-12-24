@@ -113,9 +113,28 @@ def declared_docs():
             if os.path.isfile(os.path.join(ROOT, p)) and not any(p.startswith(d) for d in dated)]
 
 
+def tracked(d):
+    """The files under `d` git does not ignore (tracked, or new and not yet added), or None when git cannot say (no repo, no binary).
+
+    ⛔ **What the tree holds, never what an ignored run left on this disk**: a git-ignored `tools/run-env/`
+    left by a September run cited a path the five-parts move retired, and the lint went red on
+    one host for every branch — a finding about nobody's tree."""
+    import subprocess
+    try:
+        out = subprocess.run(["git", "-C", ROOT, "ls-files", "-z", "-co", "--exclude-standard", "--", d],
+                             capture_output=True, check=True).stdout
+    except (OSError, subprocess.CalledProcessError):
+        return None
+    return [p for p in out.decode("utf-8", "replace").split("\0") if p]
+
+
 def sources():
     yield from declared_docs()
     for d in SCAN_DIRS:
+        files = tracked(d)
+        if files is not None:
+            yield from (p for p in files if not set(p.split("/")[:-1]) & set(SKIP_DIRS))
+            continue
         for dirpath, dirnames, filenames in os.walk(os.path.join(ROOT, d)):
             dirnames[:] = [n for n in dirnames if n not in SKIP_DIRS]
             for n in filenames:

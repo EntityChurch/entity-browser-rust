@@ -625,6 +625,12 @@ pub fn filter_chip(
     event: &str,
     value: &str,
 ) -> Element {
+    toggle_chip(ctx, &format!("{label} {count}"), selected, event, value)
+}
+
+/// A two-state toggle carrying the value it picks — [`filter_chip`] without a count (a person picked
+/// for a group, `B-415`).
+pub fn toggle_chip(ctx: &util::DomCtx, label: &str, selected: bool, event: &str, value: &str) -> Element {
     let b = util::create_element("button");
     b.set_attribute("type", "button").ok();
     b.set_attribute(
@@ -642,7 +648,7 @@ pub fn filter_chip(
         b.set_attribute("aria-pressed", "true").ok();
     }
     b.set_attribute("data-chip", value).ok();
-    util::set_text(&b, &format!("{label} {count}"));
+    util::set_text(&b, label);
     ctx.on_window_event(&b, "click", event, value);
     b
 }

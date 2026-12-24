@@ -1,0 +1,16 @@
+{
+  "title": "Glass",
+  "values": {
+    "background": "#eef0f7", "surface": "#ffffffa6",
+    "text": "#1f2433", "text_strong": "#0c1020", "text_muted": "#4c556b",
+    "border": "#ffffffd9", "accent": "#5146d8", "on_accent": "#ffffff", "link": "#4338c8",
+    "font_body": ["SF Pro Text", "Segoe UI", "Roboto", "Helvetica Neue", "Arial", "sans-serif"],
+    "font_heading": ["SF Pro Display", "Segoe UI", "Roboto", "Helvetica Neue", "Arial", "sans-serif"],
+    "font_mono": ["SF Mono", "Menlo", "Consolas", "Liberation Mono", "monospace"],
+    "type_scale": 1.33, "line_height": 1.6, "measure": "40em", "radius": "22px", "space": "16px",
+    "text_size": "17px", "page_width": "1100px",
+    "blob_a": "#ff8fc4", "blob_b": "#7aa2ff", "blob_c": "#6fe3d0", "blob_d": "#ffc56b", "edge_shade": "#1f243314"
+  },
+  "intensity": { "signature": ["radius"] },
+  "sheets": [{ "media_type": "text/css", "ref": "theme.css" }]
+}

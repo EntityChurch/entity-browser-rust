@@ -1,0 +1,113 @@
+/* pixel — 8-bit game art (docs/SITE-THEME-GAP-SURVEY.md §2.2, §2.8): the operator named
+ * games and pixel art (12-18); NES.css is the no-script precedent [G29]. Everything on an
+ * 8px grid with square steps for curves: a pixel outline is four flat shadows, one per side,
+ * so its corners are notched; buttons carry a darker bottom-right edge. In the margins: sky,
+ * blocky clouds, stepped hills and a strip of ground. Monospace throughout; no pixel font,
+ * which would need a web font. Generic scenery, no game's own sprites.
+ * The sheet of the `pixel` record. */
+
+@layer base, theme, intensity, signature;
+@import "../base.css" layer(base);
+@import "../intensity.css" layer(intensity);
+
+@layer theme {
+
+:root {
+  --col: calc(50% - min(var(--page-width), 100vw - 2.5rem) / 2);
+  --edge: calc(var(--col) - 2.5rem);
+  --px: 4px;
+  --outline: 0 calc(var(--px) * -1) 0 0 var(--ink), 0 var(--px) 0 0 var(--ink), calc(var(--px) * -1) 0 0 0 var(--ink), var(--px) 0 0 0 var(--ink);
+  --press: inset calc(var(--px) * -1) calc(var(--px) * -1) 0 0 rgba(0 0 0 / 0.28);
+}
+
+h1, h2, h3 { font-weight: 800; text-transform: uppercase; letter-spacing: 0.02em; line-height: 1.12; }
+h1 { text-shadow: 4px 4px 0 color-mix(in srgb, var(--sky) 55%, transparent); }
+h1 em, h2 em { font-style: normal; color: var(--accent); }
+
+.kicker p { font: 700 0.8rem/1 var(--font-mono); letter-spacing: 0.08em; text-transform: uppercase; color: var(--text-strong); }
+.kicker p::before { content: "\25B6  "; color: var(--accent); }
+.badge p { background: var(--surface); box-shadow: var(--outline); color: var(--text-strong); border-radius: 0; font-weight: 700; margin: var(--px); }
+.badge p::before { content: ""; width: 0.6em; height: 0.6em; background: var(--coin); box-shadow: 0 0 0 2px var(--ink); }
+
+/* the world, in both margins: sky, clouds (rows of 8px blocks, a shade row under each),
+ * stepped hills, and the ground: a grass strip over dirt blocks */
+body::before { content: ""; background:
+  linear-gradient(var(--grass) 0 0) left 0 bottom 40px / 100% 8px no-repeat,
+  linear-gradient(var(--ink) 0 0) left 0 bottom 48px / 100% 2px no-repeat,
+  linear-gradient(90deg, var(--dirt-dark) 0 2px, transparent 2px) left 0 bottom 0 / 32px 40px repeat-x,
+  linear-gradient(var(--dirt-dark) 0 2px, transparent 2px 20px, var(--dirt-dark) 20px 22px, transparent 22px) left 0 bottom 0 / 100% 40px no-repeat,
+  linear-gradient(var(--dirt) 0 0) left 0 bottom 0 / 100% 40px no-repeat,
+  linear-gradient(var(--cloud) 0 0) left 52px top 110px / 32px 8px no-repeat,
+  linear-gradient(var(--cloud) 0 0) left 44px top 118px / 56px 8px no-repeat,
+  linear-gradient(var(--cloud) 0 0) left 36px top 126px / 72px 8px no-repeat,
+  linear-gradient(var(--cloud-shade) 0 0) left 44px top 134px / 56px 8px no-repeat,
+  linear-gradient(var(--cloud) 0 0) left 136px top 330px / 32px 8px no-repeat,
+  linear-gradient(var(--cloud) 0 0) left 128px top 338px / 56px 8px no-repeat,
+  linear-gradient(var(--cloud) 0 0) left 120px top 346px / 72px 8px no-repeat,
+  linear-gradient(var(--cloud-shade) 0 0) left 128px top 354px / 56px 8px no-repeat,
+  linear-gradient(var(--cloud) 0 0) right 64px top 170px / 32px 8px no-repeat,
+  linear-gradient(var(--cloud) 0 0) right 56px top 178px / 56px 8px no-repeat,
+  linear-gradient(var(--cloud) 0 0) right 48px top 186px / 72px 8px no-repeat,
+  linear-gradient(var(--cloud-shade) 0 0) right 56px top 194px / 56px 8px no-repeat,
+  linear-gradient(var(--cloud) 0 0) right 166px top 470px / 32px 8px no-repeat,
+  linear-gradient(var(--cloud) 0 0) right 158px top 478px / 56px 8px no-repeat,
+  linear-gradient(var(--cloud) 0 0) right 150px top 486px / 72px 8px no-repeat,
+  linear-gradient(var(--cloud-shade) 0 0) right 158px top 494px / 56px 8px no-repeat,
+  linear-gradient(var(--hill) 0 0) left 10px bottom 48px / 192px 16px no-repeat,
+  linear-gradient(var(--hill-dark) 0 0) left 26px bottom 64px / 160px 16px no-repeat,
+  linear-gradient(var(--hill) 0 0) left 42px bottom 80px / 128px 16px no-repeat,
+  linear-gradient(var(--hill-dark) 0 0) left 58px bottom 96px / 96px 16px no-repeat,
+  linear-gradient(var(--hill) 0 0) left 74px bottom 112px / 64px 16px no-repeat,
+  linear-gradient(var(--hill) 0 0) right 30px bottom 48px / 160px 16px no-repeat,
+  linear-gradient(var(--hill-dark) 0 0) right 46px bottom 64px / 128px 16px no-repeat,
+  linear-gradient(var(--hill) 0 0) right 62px bottom 80px / 96px 16px no-repeat,
+  linear-gradient(var(--hill-dark) 0 0) right 78px bottom 96px / 64px 16px no-repeat,
+  linear-gradient(var(--hill) 0 0) left 170px bottom 48px / 128px 16px no-repeat,
+  linear-gradient(var(--hill-dark) 0 0) left 186px bottom 64px / 96px 16px no-repeat,
+  linear-gradient(var(--hill) 0 0) left 202px bottom 80px / 64px 16px no-repeat,
+  linear-gradient(var(--hill) 0 0) right 190px bottom 48px / 224px 16px no-repeat,
+  linear-gradient(var(--hill-dark) 0 0) right 206px bottom 64px / 192px 16px no-repeat,
+  linear-gradient(var(--hill) 0 0) right 222px bottom 80px / 160px 16px no-repeat,
+  linear-gradient(var(--hill-dark) 0 0) right 238px bottom 96px / 128px 16px no-repeat,
+  linear-gradient(var(--hill) 0 0) right 254px bottom 112px / 96px 16px no-repeat,
+  linear-gradient(var(--hill-dark) 0 0) right 270px bottom 128px / 64px 16px no-repeat,
+  var(--sky);
+  mask-image: linear-gradient(90deg, #000 calc(var(--edge) - 1px), transparent var(--edge), transparent calc(100% - var(--edge)), #000 calc(100% - var(--edge) + 1px)); }
+/* the column's edge: a black pixel line */
+body::after { content: ""; background:
+  linear-gradient(90deg, transparent calc(var(--edge) - 4px), var(--ink) calc(var(--edge) - 4px) var(--edge), transparent var(--edge),
+    transparent calc(100% - var(--edge)), var(--ink) calc(100% - var(--edge)) calc(100% - var(--edge) + 4px), transparent calc(100% - var(--edge) + 4px)); }
+
+.actions ul { gap: 1.4rem; }
+.actions a { border-radius: 0; background: var(--surface); color: var(--text-strong); box-shadow: var(--outline), var(--press); font-family: var(--font-mono); font-weight: 700; text-transform: uppercase; letter-spacing: 0.04em; }
+.actions li:first-child a { background: var(--accent); color: var(--on-accent); box-shadow: var(--outline), var(--press); }
+.actions a:hover { box-shadow: var(--outline), inset var(--px) var(--px) 0 0 rgba(0 0 0 / 0.28); }
+.actions a::after { content: "\25B6"; font-size: 0.7em; }
+
+/* panels: pixel outlines with notched corners */
+.pillars ul, .features ul, .steps ol, .links ul { gap: 1.6rem; padding: var(--px); }
+.pillars li, .features li, .steps li, .links li { background: var(--surface); box-shadow: var(--outline); border-radius: 0; }
+:is(.pillars, .features) li:nth-child(3n+1) { box-shadow: var(--outline), inset 0 6px 0 0 var(--coin); }
+:is(.pillars, .features) li:nth-child(3n+2) { box-shadow: var(--outline), inset 0 6px 0 0 var(--grass); }
+:is(.pillars, .features) li:nth-child(3n) { box-shadow: var(--outline), inset 0 6px 0 0 var(--sky); }
+.pillars li strong, .features li strong:first-of-type { text-transform: uppercase; font-weight: 800; color: var(--text-strong); }
+.steps li::before { font: 800 1.2rem/1 var(--font-mono); color: var(--accent); content: "LV " counter(step); }
+.links li a { color: var(--link); text-transform: uppercase; font-weight: 700; }
+
+/* the callout is a game's text box (a black box, a white pixel outline inside); its
+ * colours are the record's per-block values (§3.4) */
+.callout { box-shadow: var(--outline), inset 0 0 0 4px var(--surface), inset 0 0 0 8px var(--border); padding: 1.5rem 1.8rem; margin-left: var(--px); margin-right: var(--px); }
+.cta { box-shadow: var(--outline); margin-left: var(--px); margin-right: var(--px);
+  background: linear-gradient(var(--grass) 0 0) left 0 bottom 0 / 100% 10px no-repeat, linear-gradient(color-mix(in srgb, var(--sky) 22%, var(--surface)), var(--surface)); }
+:not(pre) > code { background: color-mix(in srgb, var(--sky) 18%, var(--surface)); border-radius: 0; }
+blockquote { border-left: 8px solid var(--coin); }
+
+} /* @layer theme */
+
+/* signature — the pixel outline, monospace capitals, the play mark. Calm pixel loses the
+ * world and the colour bars; panels and buttons keep their notched outline. */
+@layer signature {
+html[data-intensity="minimal"] :is(.features li, .steps li, .links li, .pillars li) { box-shadow: var(--outline); padding: 1.4rem; margin: var(--px); }
+html[data-intensity="minimal"] .actions a { box-shadow: var(--outline); border: 0; }
+html[data-intensity="minimal"] .kicker p::before { color: var(--accent); }
+} /* @layer signature */

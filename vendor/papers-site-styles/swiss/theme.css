@@ -1,0 +1,61 @@
+/* swiss — the International Typographic Style: white, black, one red, a hard grid,
+ * flush-left type and big numerals. Calm by nature. The sheet of the `swiss` record. */
+
+@layer base, theme, intensity, signature;
+@import "../base.css" layer(base);
+@import "../intensity.css" layer(intensity);
+
+@layer theme {
+
+h1, h2 { font-weight: 700; letter-spacing: -0.045em; line-height: 0.95; }
+h1 em, h2 em { font-style: normal; color: var(--accent); }
+
+/* the hero is flush left, under one heavy red rule */
+.hero { text-align: left; border-top: 14px solid var(--accent); margin-top: clamp(2rem, 5vw, 4rem); padding-top: clamp(2.5rem, 6vw, 4.5rem); }
+.hero h1 { margin-left: 0; max-width: 11ch; }
+.hero > p { margin-left: 0; }
+.hero .actions ul { justify-content: flex-start; }
+
+.kicker p { color: var(--text-strong); font-family: var(--font-body); font-weight: 700; letter-spacing: 0; text-transform: none; font-size: 0.95rem; border-top: 4px solid var(--accent); padding-top: 0.5rem; }
+.badge p { padding-left: 0; font-weight: 700; color: var(--accent); }
+
+.actions a { background: var(--background); color: var(--text-strong); border: 2px solid var(--text-strong); }
+.actions li:first-child a { background: var(--text-strong); color: var(--background); }
+.actions a:hover { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
+
+.pillars ul { margin-left: 0; gap: 0; border-top: 2px solid var(--text-strong); }
+.pillars li { padding-left: 0; }
+.pillars li strong { font-size: 1.6rem; letter-spacing: -0.03em; }
+
+.features ul { gap: 0; border-top: 2px solid var(--text-strong); }
+.features li { border-bottom: 1px solid var(--text-strong); padding: 1.6rem 1.6rem 1.6rem 0; }
+.features li + li { padding-left: 1.6rem; }
+.features li:nth-child(3) { padding-left: 0; }
+.features li:nth-child(6):last-child { padding-left: 0; }
+.features li strong:first-of-type { font-size: 1.4rem; letter-spacing: -0.03em; }
+.steps li { border-top: 2px solid var(--text-strong); padding-left: 0; }
+.steps li::before { font-family: var(--font-heading); font-size: 4.5rem; font-weight: 700; letter-spacing: -0.05em; color: var(--accent); }
+.callout { border-left: 8px solid var(--accent); }
+/* the cta's red band is the record's per-block values (§3.4) */
+.cta { text-align: left; }
+.cta .actions ul { justify-content: flex-start; }
+.cta .actions a { border-color: var(--border); background: transparent; color: var(--text-strong); }
+.cta .actions li:first-child a { background: var(--text-strong); color: var(--surface); }
+.cta > p { margin-left: 0; }
+.links li { border-top: 2px solid var(--text-strong); padding-left: 0; }
+.links li a { color: var(--text-strong); }
+.links li a:hover { color: var(--accent); }
+
+} /* @layer theme */
+
+/* signature — what makes this style itself; no intensity takes it away (intensity.css) */
+@layer signature {
+/* heavy black rules, one red, a big flush-left headline under the red rule. The
+ * headline's size is the record's: `type_scale` is in its intensity signature. */
+html[data-intensity="minimal"] :is(.features ul, .pillars ul) { border-top: 2px solid var(--text-strong); }
+html[data-intensity="minimal"] :is(.steps li, .links li) { border-top: 2px solid var(--text-strong); }
+html[data-intensity="minimal"] .features li { border-top: 0; border-bottom: 1px solid var(--text-strong); }
+html[data-intensity="minimal"] .pillars li { border-top: 0; }
+html[data-intensity="minimal"] .callout { border-left: 8px solid var(--accent); }
+html[data-intensity="minimal"] :is(h1, h2) { line-height: 0.98; }
+} /* @layer signature */

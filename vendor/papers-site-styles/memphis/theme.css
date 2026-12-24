@@ -1,0 +1,76 @@
+/* memphis — the Memphis Group, Milan 1981–87 ([12], [30] in docs/SITE-THEME-LANDSCAPE.md):
+ * clashing pastels and primaries, squiggles and confetti, geometric type, black outlines
+ * with an offset shadow in a second colour, every shape a different geometry. Where
+ * brutal's offset is black and its colour flat neon, Memphis's is pastel and patterned.
+ * The confetti stays in the margins, never under text. The sheet of the `memphis` record. */
+
+@layer base, theme, intensity, signature;
+@import "../base.css" layer(base);
+@import "../intensity.css" layer(intensity);
+
+@layer theme {
+
+:root {
+  --line: 2px solid var(--border);
+  --col: calc(50% - min(var(--page-width), 100vw - 2.5rem) / 2);
+}
+
+h1, h2, h3 { font-weight: 800; letter-spacing: -0.01em; line-height: 1.08; }
+/* the squiggle: the browser's own wavy underline, in pink under the title's turn */
+h1 em, h2 em { font-style: normal; color: var(--cobalt); text-decoration: underline wavy var(--tomato); text-decoration-thickness: 3px; text-underline-offset: 0.18em; text-decoration-skip-ink: none; }
+h2 em { text-decoration-color: var(--pink); }
+
+/* confetti: dots, rings, pill dashes and half-moons, each on its own tile so the pattern never
+ * repeats in step; held in the margins, gone 3rem before the page column */
+body::before { content: ""; background:
+  radial-gradient(circle, var(--cobalt) 0 5px, transparent 6px) 0 0 / 130px 170px,
+  radial-gradient(circle, transparent 0 7px, var(--border) 7px 9px, transparent 10px) 60px 90px / 190px 150px,
+  radial-gradient(ellipse 13px 4px, var(--mint) 0 98%, transparent) 30px 20px / 150px 120px,
+  radial-gradient(ellipse 4px 13px, var(--border) 0 98%, transparent) 95px 50px / 170px 140px,
+  radial-gradient(circle, var(--pink) 0 9px, transparent 10px) 40px 120px / 230px 210px,
+  radial-gradient(circle at 50% 100%, var(--lemon) 0 14px, transparent 15px) 120px 10px / 210px 180px,
+  radial-gradient(ellipse 12px 4px, var(--tomato) 0 98%, transparent) 10px 150px / 190px 230px;
+  mask-image: linear-gradient(90deg, #000 calc(var(--col) - 3rem), transparent var(--col), transparent calc(100% - var(--col)), #000 calc(100% - var(--col) + 3rem)); }
+
+.kicker p { background: var(--lemon); color: var(--text-strong); border: var(--line); padding: 0.4rem 0.7rem; border-radius: 999px; }
+.badge p { background: var(--mint); border: var(--line); border-radius: 999px; color: var(--text-strong); box-shadow: 4px 4px 0 var(--pink); }
+.badge p::before { content: ""; width: 0; height: 0; border-left: 0.4em solid transparent; border-right: 0.4em solid transparent; border-bottom: 0.7em solid var(--tomato); }
+
+.actions a { border: var(--line); border-radius: 999px; background: var(--surface); color: var(--text-strong); box-shadow: 5px 5px 0 var(--lilac); transition: transform 0.12s, box-shadow 0.12s; }
+.actions li:first-child a { background: var(--cobalt); color: var(--on-accent); box-shadow: 5px 5px 0 var(--tomato); }
+.actions a:hover { transform: translate(-2px, -2px); box-shadow: 8px 8px 0 var(--lemon); }
+
+/* cards: outlined, a different pastel and a different shadow colour each, and a
+ * different corner geometry each; a sticker shape at the top right */
+.pillars ul, .features ul { gap: 1.6rem; }
+.pillars li, .features li, .steps li, .links li { position: relative; border: var(--line); background: var(--surface); box-shadow: 7px 7px 0 var(--shade, var(--pink)); border-radius: 0; }
+:is(.pillars, .features, .links) li:nth-child(4n+1) { background: var(--pink); --shade: var(--cobalt); border-radius: var(--radius) 0 var(--radius) 0; }
+:is(.pillars, .features, .links) li:nth-child(4n+2) { background: var(--mint); --shade: var(--tomato); border-radius: 0; }
+:is(.pillars, .features, .links) li:nth-child(4n+3) { background: var(--lemon); --shade: var(--lilac); border-radius: 0 var(--radius) 0 var(--radius); }
+:is(.pillars, .features, .links) li:nth-child(4n+4) { background: var(--lilac); --shade: var(--mint); border-radius: var(--radius); }
+:is(.pillars, .features) li::after { content: ""; position: absolute; top: -14px; right: 18px; width: 26px; height: 26px; border: var(--line); background: var(--lemon); border-radius: 50%; }
+:is(.pillars, .features) li:nth-child(3n+2)::after { background: var(--tomato); border: 0; border-radius: 0; clip-path: polygon(50% 0, 100% 100%, 0 100%); }
+:is(.pillars, .features) li:nth-child(3n)::after { background: repeating-linear-gradient(45deg, var(--border) 0 2px, var(--surface) 2px 6px); border-radius: 0; }
+.pillars li strong, .features li strong:first-of-type { font-family: var(--font-heading); font-weight: 800; color: var(--text-strong); }
+.steps li::before { font-family: var(--font-heading); font-size: 2.4rem; color: var(--cobalt); }
+.links li a { color: var(--text-strong); font-family: var(--font-heading); text-decoration: underline wavy var(--tomato); text-decoration-thickness: 2px; text-underline-offset: 0.25em; }
+
+/* the callout's lemon and the cta's lilac are the record's per-block values (§3.4) */
+.callout { border: var(--line); box-shadow: 7px 7px 0 var(--cobalt); border-radius: 0 var(--radius) var(--radius) var(--radius); }
+.cta { border: var(--line); box-shadow: 10px 10px 0 var(--tomato); }
+
+} /* @layer theme */
+
+/* signature — the pastels, the outlines with a coloured offset, the squiggle. Calm Memphis
+ * loses the confetti and the stickers, and keeps outlined pastel cards and the wavy line. */
+@layer signature {
+html[data-intensity="minimal"] :is(.features li, .steps li, .links li, .pillars li) { border: var(--line); padding: 1.4rem; box-shadow: 4px 4px 0 var(--shade, var(--pink)); }
+html[data-intensity="minimal"] :is(.features ul, .steps ol, .links ul, .pillars ul) { gap: 1.4rem; }
+html[data-intensity="minimal"] :is(.pillars, .features) li::after { display: none; }
+html[data-intensity="minimal"] :is(.pillars, .features, .links) li:nth-child(4n+1) { background: var(--pink); }
+html[data-intensity="minimal"] :is(.pillars, .features, .links) li:nth-child(4n+2) { background: var(--mint); }
+html[data-intensity="minimal"] :is(.pillars, .features, .links) li:nth-child(4n+3) { background: var(--lemon); }
+html[data-intensity="minimal"] :is(.pillars, .features, .links) li:nth-child(4n+4) { background: var(--lilac); }
+html[data-intensity="minimal"] .kicker p { border: 0; }
+html[data-intensity="minimal"] :is(h1 em, h2 em) { text-decoration: underline wavy var(--tomato); text-decoration-thickness: 3px; }
+} /* @layer signature */

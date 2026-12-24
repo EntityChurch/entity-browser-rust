@@ -231,6 +231,8 @@ entity-sdk-feed = { path = "../entity-core-rust/bindings/sdk-conventions/feed" }
 entity-sdk-chat = { path = "../entity-core-rust/bindings/sdk-conventions/chat" }
 # A person's notifications as records, and the ops every face uses on them (toolset model §6b, `B-392`).
 entity-sdk-notices = { path = "../entity-core-rust/bindings/sdk-conventions/notices" }
+# The peer network: what each connected peer serves, read from it, and its class (Peer Network window).
+entity-sdk-peer-network = { path = "../entity-core-rust/bindings/sdk-conventions/peer-network" }
 # The content-site records and the compute-program convention's host half (`B-345` slice 3),
 # re-exported at their old paths (`base::site_format`, `content_site::{location,name_dispatch}`,
 # `apps::program_host::{bundle,controls,descriptor,input,sexpr,shapes}`).
@@ -506,6 +508,10 @@ web-sys = { version = "0.3", features = [
     # (`HtmlIFrameElement::content_window` to postMessage into the frame) and the
     # host listens for the app's replies via `MessageEvent` (src/shell/dom/games.rs).
     "HtmlIFrameElement",
+    # A themed site page is a document we generated (`content_site::render_themed_frame`): its figures
+    # are bound before it mounts, by parsing it.
+    "DomParser",
+    "SupportedType",
     "MessageEvent",
     "Navigator",
     # Content-site overlay "Share" control copies the live ?site= permalink

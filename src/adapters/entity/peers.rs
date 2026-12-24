@@ -3433,6 +3433,20 @@ pub(crate) mod memory_transport_tests {
         entity_crypto::IdentityKeypair::Ed25519(ed)
     }
 
+    /// ⭐ **Is `path` at `remote` refused to `me` on the grant `me` holds NOW?** A raw kernel `get`, never
+    /// through `DispatchHandle::execute`, which renews on a refusal (`B-421`): a gate whose subject is a
+    /// grant given after connecting shows with this that the grant it starts from is stale.
+    pub(crate) async fn refused_on_the_held_grant(peers: &Peers, me: &str, remote: &str, path: &str) -> bool {
+        let ctx = peers.direct_peer_context(me).expect("a Direct peer");
+        let asked = ctx.execute(
+            format!("entity://{remote}/system/tree"),
+            "get".to_string(),
+            entity_sdk_dispatch::remote_read::empty_params(),
+            entity_sdk_dispatch::remote_read::resource_opts(path),
+        );
+        matches!(asked.await, Ok(r) if r.status == entity_handler::STATUS_FORBIDDEN)
+    }
+
     pub(crate) fn spawn_peer_on_registry(
         registry: std::sync::Arc<MemoryTransportRegistry>,
     ) -> (Peers, String, tokio::task::JoinHandle<()>) {
@@ -5102,13 +5116,14 @@ pub(crate) mod memory_transport_tests {
         author_offer_policy(&peers_a, &pid_a).await;
 
         // Before a renew: the handshake's grant predates the offer list's share.
-        match file_offer::list_offers(&dispatch_b, &pid_a).await {
-            Err(e) => assert!(e.contains("has not shared"), "expected a not-shared refusal, got {e}"),
-            Ok(found) => panic!(
-                "B listed {found:?} on the handshake's grant — the share reached a connected \
-                 peer without a renew, so this test no longer measures the renew"
-            ),
-        }
+        let offers = crate::app_paths::offers_prefix(crate::app_paths::APP_ID, &pid_a);
+        assert!(
+            refused_on_the_held_grant(&peers_b, &pid_b, &pid_a, &offers).await,
+            "B's handshake grant already covers the offer list, so this test no longer measures the renew"
+        );
+        // ⭐ `B-421`: the plain listing renews on that refusal itself (the dispatch's own, every road).
+        let plain = file_offer::list_offers(&dispatch_b, &pid_a).await.expect("the plain listing renews and reads");
+        assert_eq!(plain, vec![offer.clone()]);
 
         // The product's road: refused, one renew, ask again — no re-dial.
         let listed = file_offer::list_offers_renewing(
@@ -5196,13 +5211,12 @@ pub(crate) mod memory_transport_tests {
         author_offer_policy(&peers_a, &pid_a).await;
 
         // Precondition: on the handshake's grant the read is refused (as above).
-        let dispatch_b = peers_b.dispatch_handle(&pid_b).expect("B dispatch handle");
-        match file_offer::list_offers(&dispatch_b, &pid_a).await {
-            Err(e) => assert!(e.contains("has not shared"), "expected a not-shared refusal, got {e}"),
-            Ok(found) => panic!("listed {found:?} on the handshake's grant: nothing here is stale"),
-        }
-
         let prefix = crate::app_paths::offers_prefix(crate::app_paths::APP_ID, &pid_a);
+        assert!(
+            refused_on_the_held_grant(&peers_b, &pid_b, &pid_a, &prefix).await,
+            "the handshake's grant already covers the offer list: nothing here is stale"
+        );
+
         let read = || ExecuteRequest {
             peer_id: pid_b.clone(),
             handler_uri: format!("entity://{pid_a}/system/tree"),

@@ -1,0 +1,79 @@
+/* japandi — Japanese and Scandinavian minimalism together, with wabi-sabi's taste for the
+ * hand-made (docs/SITE-THEME-GAP-SURVEY.md §2.4): oat, taupe and cream; natural oak;
+ * low, quiet, a great deal of empty space; limewash plaster rather than paint [G21]. The
+ * warm calm the set lacked: our other calm styles are cool or paper. Light headings, long
+ * leading, one clay accent. In the margins: limewash, an oak slat screen down the right,
+ * and an ensō (one brushed circle, left open) on the left. Nothing under the text.
+ * The sheet of the `japandi` record. */
+
+@layer base, theme, intensity, signature;
+@import "../base.css" layer(base);
+@import "../intensity.css" layer(intensity);
+
+@layer theme {
+
+:root {
+  --col: calc(50% - min(var(--page-width), 100vw - 2.5rem) / 2);
+  --edge: calc(var(--col) - 3rem);
+}
+
+h1, h2 { font-weight: 300; letter-spacing: 0.01em; line-height: 1.15; }
+h3 { font-weight: 500; letter-spacing: 0.03em; }
+h1 em, h2 em { font-style: normal; color: var(--accent); }
+
+.kicker p { font: 500 0.78rem/1 var(--font-body); letter-spacing: 0.24em; text-transform: uppercase; color: var(--text-muted); }
+.kicker p::before { content: ""; display: inline-block; width: 2.2rem; height: 1px; background: var(--oak-dark); vertical-align: middle; margin-right: 0.8rem; }
+.badge p { font-weight: 400; color: var(--text-muted); background: transparent; border: 1px solid var(--border); border-radius: 999px; }
+.badge p::before { content: ""; width: 0.5em; height: 0.5em; border-radius: 50%; background: var(--moss); }
+
+/* limewash: soft mottled tone in both margins, darker and lighter clouds, no edges */
+body::before { content: ""; background:
+  radial-gradient(22% 30% at 8% 20%, rgba(255 255 255 / 0.45), transparent 70%),
+  radial-gradient(18% 26% at 14% 70%, rgba(120 100 80 / 0.1), transparent 70%),
+  radial-gradient(20% 34% at 92% 40%, rgba(255 255 255 / 0.4), transparent 70%),
+  radial-gradient(16% 22% at 88% 86%, rgba(120 100 80 / 0.1), transparent 70%),
+  var(--plaster);
+  mask-image: linear-gradient(90deg, #000 calc(var(--edge) - 1px), transparent var(--edge), transparent calc(100% - var(--edge)), #000 calc(100% - var(--edge) + 1px)); }
+
+/* the slat screen and the ensō, only where the margins hold them */
+@media (min-width: 1300px) {
+  /* right: an oak slat screen at the window's edge, up to 200px wide, at half strength;
+   * slats 14px with 10px between, each lit on its left and shaded on its right */
+  main::after { content: ""; left: auto; width: min(200px, calc(var(--edge) - 1rem)); opacity: 0.55; background:
+    linear-gradient(transparent 0 calc(100% - 28px), rgba(60 40 20 / 0.18) calc(100% - 28px)),
+    repeating-linear-gradient(90deg, transparent 0 10px, var(--oak) 10px 12px, color-mix(in srgb, var(--oak) 85%, #fff) 12px 16px, var(--oak) 16px 21px, var(--oak-dark) 21px 24px); }
+  /* left: the ensō, one brushed ring, heavier at the start of the stroke, open at the
+   * top right where the brush lifted */
+  main::before { content: ""; inset: auto; top: 22vh; left: calc(var(--edge) / 2); translate: -50% 0;
+    width: min(180px, calc(var(--edge) - 2rem)); aspect-ratio: 1;
+    background: radial-gradient(closest-side, transparent 78%, var(--charcoal) 80% 92%, transparent 95%);
+    mask-image: conic-gradient(from 20deg, transparent 0 26deg, rgba(0 0 0 / 0.35) 40deg, #000 90deg, #000 300deg, rgba(0 0 0 / 0.7) 340deg, transparent 352deg);
+    opacity: 0.85; }
+}
+main:not(:has(> .hero))::before, main:not(:has(> .hero))::after { display: none; }
+
+.actions a { border-radius: var(--radius); border: 1px solid var(--charcoal); background: transparent; color: var(--text-strong); font-weight: 500; letter-spacing: 0.04em; }
+.actions li:first-child a { background: var(--charcoal); border-color: var(--charcoal); color: var(--on-accent); }
+.actions a:hover { background: var(--surface); }
+.actions li:first-child a:hover { background: var(--accent); border-color: var(--accent); }
+
+/* cards: tone, not line; a short oak rule over each, and room */
+.pillars ul, .features ul, .steps ol, .links ul { gap: 1.6rem; }
+.pillars li, .features li, .steps li, .links li { background: var(--surface); border: 0; border-radius: var(--radius); position: relative; }
+:is(.pillars, .features, .steps, .links) li::after { content: ""; position: absolute; top: 0; left: 1.6rem; width: 2.4rem; height: 2px; background: var(--oak-dark); }
+.pillars li strong, .features li strong:first-of-type { font-weight: 500; color: var(--text-strong); }
+.steps li::before { font: 300 1.8rem/1 var(--font-heading); color: var(--accent); letter-spacing: 0; }
+.links li a { color: var(--link); font-weight: 500; }
+
+/* the callout is a moss-grey panel; its colour is the record's per-block value (§3.4) */
+.callout { border-left: 2px solid var(--moss); }
+.cta { background: var(--surface); }
+blockquote { border-left: 1px solid var(--oak-dark); }
+
+} /* @layer theme */
+
+/* signature — the warm neutrals, light headings, long leading. Calm japandi is almost
+ * itself: it loses the plaster, the screen and the ensō. */
+@layer signature {
+html[data-intensity="minimal"] :is(h1, h2) { font-weight: 300; }
+} /* @layer signature */

@@ -142,6 +142,10 @@ pub struct HostSettingsRecord {
     /// The one program the grant names, by absolute path: this host's shell. What a terminal pane
     /// starts, since `host/process` starts only a program its grant names literally (§4.1).
     pub terminal_program: Option<String>,
+    /// **This host cannot serve a terminal at all** (Windows: no pseudo-terminal, PROCESS 15.6
+    /// `os_refused`). A screen offers no switch for it. Absent on the wire from an older B, which
+    /// reads as `false`: every B before this field could serve one.
+    pub terminal_unavailable: bool,
 }
 
 impl HostSettingsRecord {
@@ -177,6 +181,7 @@ impl HostSettingsRecord {
             (text("terminal"), Value::Bool(self.terminal)),
             (text("terminal_serving"), Value::Bool(self.terminal_serving)),
             (text("terminal_program"), opt(&self.terminal_program)),
+            (text("terminal_unavailable"), Value::Bool(self.terminal_unavailable)),
         ]));
         Entity::new(RECORD_TYPE, data).map_err(|e| format!("host-settings record: {e}"))
     }
@@ -206,6 +211,7 @@ impl HostSettingsRecord {
             terminal: flag("terminal"),
             terminal_serving: flag("terminal_serving"),
             terminal_program: opt("terminal_program"),
+            terminal_unavailable: flag("terminal_unavailable"),
         })
     }
 }
@@ -411,7 +417,17 @@ mod tests {
             terminal: true,
             terminal_serving: true,
             terminal_program: Some("/bin/bash".into()),
+            terminal_unavailable: true,
         };
         assert_eq!(HostSettingsRecord::from_entity(&r.to_entity().unwrap()).unwrap(), r);
+    }
+
+    /// A record from a B that predates `terminal_unavailable` reads as a host that CAN serve one:
+    /// every B before the field could, and hiding its switch would take a working terminal away.
+    #[test]
+    fn an_older_record_without_the_field_reads_as_available() {
+        let data = to_ecf(&Value::Map(vec![(text("terminal"), Value::Bool(false)), (text("log_level"), text("info"))]));
+        let old = Entity::new(RECORD_TYPE, data).unwrap();
+        assert!(!HostSettingsRecord::from_entity(&old).unwrap().terminal_unavailable);
     }
 }

@@ -19,6 +19,9 @@ downloading the artifact.
   cursor keys, paste and resizing. It is off until you turn it on, and the
   setting says plainly that a shell can do anything your account can. Closing
   the window ends the shell.
+- **Desktop on Windows:** the backend offers files, sharing, chat and signaling.
+  It offers no Terminal and no builds there, and the Native peer window shows no
+  Terminal switch.
 - **Desktop:** only one backend runs per data folder, and a second start is
   refused before it opens a port. When the backend stops answering, the window
   says since when and offers *Retry*. If the desktop app cannot start and there

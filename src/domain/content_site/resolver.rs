@@ -75,6 +75,26 @@ pub struct ResolvedPage {
     /// contract as `assets`: land them in MY store once, then the durable
     /// store answers.
     pub content: Vec<entity_entity::Entity>,
+    /// The site's look (`APP-CONVENTION-THEME` §6.2), read from the same source as the page.
+    pub look: SiteLook,
+}
+
+/// A site's `app/theme` record (the publisher's entity) and its first `text/css` sheet, compiled for
+/// the page document (`entity_sdk_site::web`). Both `None` for a site that names no theme.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SiteLook {
+    pub theme: Option<Entity>,
+    pub sheet: Option<String>,
+}
+
+impl SiteLook {
+    /// Read through `read` (an entity at a full tree path) under `pid`'s copy of the site.
+    fn via(manifest: &SiteManifest, pid: &str, site: &str, read: &dyn Fn(&str) -> Option<Entity>) -> Self {
+        let prefix = paths::site_prefix(pid, site);
+        let Some(look) = entity_sdk_site::web::site_look(manifest, &prefix, read) else { return Self::default() };
+        let theme = entity_sdk_site::web::theme_path(manifest, &prefix).and_then(|p| read(&p));
+        Self { theme, sheet: look.sheet }
+    }
 }
 
 /// Why a resolve failed.
@@ -243,6 +263,7 @@ fn resolve_local_via(peers: &Peers, loc: &Location, read_page: PageRead<'_>) -> 
             site_id: loc.site_id.clone(),
             page: page_slug,
         },
+        look: SiteLook::via(&manifest, pid, &loc.site_id, &|p| peers.get_entity(pid, p)),
         manifest,
         page,
         assets: Vec::new(), // local: assets already in the store (ingest)
@@ -541,6 +562,12 @@ impl MultiResolver {
             bindings.push((paths::asset_path(foreign, site, name), asset.entity()));
         }
 
+        // The site's look: its record beside the manifest, so a cached visit reads it back
+        // (`resolve_from_my_store`); its sheets are among the assets above.
+        if let Some(theme) = &rp.look.theme {
+            bindings.push((paths::theme_path(foreign, site), theme.clone()));
+        }
+
         // Page body: only when this site is "kept offline" (full caching, O3).
         // The pref is read once per page-Location then guarded; a later keep
         // toggle takes effect on the next session/reload or unvisited pages.
@@ -614,6 +641,7 @@ fn resolve_from_my_store(
             site_id: loc.site_id.clone(),
             page: page_slug,
         },
+        look: SiteLook::via(&manifest, foreign, &loc.site_id, &|p| peers.get_entity(my_peer_id, p)),
         manifest,
         page,
         assets: Vec::new(), // cached foreign: assets already written through to my store
@@ -1105,13 +1133,60 @@ pub async fn resolve_closure_via(
         }
     }
 
+    let look = fetch_look(src, origin, &pid, &loc.site_id, &manifest, &mut assets).await;
     Ok(ResolvedPage {
         location: Location { peer_id: Some(pid), site_id: loc.site_id.clone(), page: page_slug },
+        look,
         manifest,
         page,
         assets,
         content,
     })
+}
+
+/// The site's look over HTTP: the record the manifest names, then each sheet asset it asks for
+/// (its `@import`s and `url()`s inside the site), round by round. What is fetched joins `assets`,
+/// so the cache write-through lands the sheets with the figures.
+async fn fetch_look(
+    src: &dyn BinSource,
+    origin: &str,
+    pid: &str,
+    site: &str,
+    manifest: &SiteManifest,
+    assets: &mut Vec<(String, Obtained<crate::base::site_format::SiteAsset>)>,
+) -> SiteLook {
+    let prefix = paths::site_prefix(pid, site);
+    let Some(path) = entity_sdk_site::web::theme_path(manifest, &prefix) else { return SiteLook::default() };
+    let key = path.trim_start_matches(&format!("/{pid}/")).to_string();
+    let Ok(theme) = fetch_entity_two_hop(src, origin, &super::http_poll::tree_bin_url(origin, pid, &key)).await else {
+        return SiteLook::default();
+    };
+    let mut held: HashMap<String, Entity> = HashMap::from([(path, theme.clone())]);
+    held.extend(assets.iter().map(|(n, a)| (format!("{prefix}assets/{n}"), a.entity())));
+    let mut tried: HashSet<String> = HashSet::new();
+    let mut sheet = None;
+    for _ in 0..=entity_sdk_site::web::IMPORT_DEPTH {
+        let Some(look) = entity_sdk_site::web::site_look(manifest, &prefix, &|p| held.get(p).cloned()) else { break };
+        sheet = look.sheet;
+        let wanted: Vec<String> = look.report.wanted.iter()
+            .filter_map(|w| w.strip_prefix("assets/"))
+            .filter(|n| tried.insert(n.to_string()))
+            .map(str::to_string)
+            .collect();
+        if wanted.is_empty() {
+            break;
+        }
+        // Counted in `tools/foreign-cache-lint.sh`'s baseline for the figure fetch's reason above: a
+        // pure-network resolve, no store read. The record above it has its currency at the warm
+        // sweep (`ForeignArtifact::SiteTheme`); a sheet is a site asset by name, as a figure is.
+        for name in wanted {
+            if let Ok(ent) = fetch_asset(src, origin, pid, site, &name).await {
+                held.insert(format!("{prefix}assets/{name}"), ent.clone());
+                assets.push((name, Obtained::decoded_from(ent, crate::base::site_format::SiteAsset::from_entity)));
+            }
+        }
+    }
+    SiteLook { theme: Some(theme), sheet }
 }
 
 #[cfg(test)]
@@ -1307,6 +1382,7 @@ mod tests {
             page: Obtained::authored(SitePage::markdown("Home", "# hi")),
             assets: Vec::new(),
             content: Vec::new(),
+            look: Default::default(),
         };
         mr.http.seed(loc.clone(), Ok(resolved));
         match mr.resolve_page(&peers, &loc) {
@@ -1388,6 +1464,7 @@ mod tests {
                 page: Obtained::authored(SitePage::markdown("Home", "# hi from labs")),
                 assets: Vec::new(),
                 content: Vec::new(),
+                look: Default::default(),
             }),
         );
         assert!(matches!(mr.resolve_page(peers, &loc), ResolveOutcome::Ready(Ok(_))));
@@ -1490,6 +1567,7 @@ mod tests {
                 page: Obtained::authored(SitePage::markdown("Home", "# hi")),
                 assets: Vec::new(),
                 content: Vec::new(),
+                look: Default::default(),
             }),
         );
         assert!(matches!(mr.resolve_page(&peers, &loc), ResolveOutcome::Ready(Ok(_))));
@@ -1651,6 +1729,7 @@ mod tests {
                 page: Obtained::authored(SitePage::markdown("Home", "# hi")),
                 assets: Vec::new(),
                 content: Vec::new(),
+                look: Default::default(),
             }),
         );
         assert!(matches!(mr.resolve_page(&peers, &loc), ResolveOutcome::Ready(Ok(_))));
@@ -1734,6 +1813,7 @@ mod tests {
                     Obtained::authored(SiteAsset::inline("image/svg+xml", b"<svg/>".to_vec())),
                 )],
                 content: Vec::new(), // inline asset — no blob closure to carry
+                look: Default::default(),
             }),
         );
         // Drive the resolve that fires the write-through.
@@ -1774,6 +1854,7 @@ mod tests {
                 page: Obtained::authored(SitePage::markdown("Home", "# hi")),
                 assets: Vec::new(),
                 content: Vec::new(),
+                look: Default::default(),
             }),
         );
         // Drive several frames; the guard makes the persist a no-op after #1.
@@ -1806,6 +1887,7 @@ mod tests {
                 page: Obtained::authored(SitePage::markdown("Home", "# hi")),
                 assets: Vec::new(),
                 content: Vec::new(),
+                look: Default::default(),
             }),
         );
 

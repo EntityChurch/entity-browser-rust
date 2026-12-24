@@ -57,6 +57,9 @@ pub struct OwnedSite {
     /// to be handed a store to get them. It is not a second copy of anything;
     /// a pointer asset's bytes exist here and nowhere else in this struct.
     pub content: Vec<entity_entity::Entity>,
+    /// The `app/theme` record the manifest names (`APP-CONVENTION-THEME` §6.2), as the publisher's
+    /// entity — the site's look travels with the site.
+    pub theme: Option<entity_entity::Entity>,
 }
 
 /// Read one site (manifest + every page) off `peer_id`'s tree. Returns
@@ -158,6 +161,9 @@ pub fn read_site(port: &dyn HostPeer, site_id: &str) -> Option<OwnedSite> {
         }
     }
 
+    let theme = entity_sdk_site::web::theme_path(&manifest, &paths::site_prefix(peer_id, site_id))
+        .and_then(|p| port.read(&p).entity())
+        .filter(|e| e.entity_type == entity_sdk_site::theme::THEME_TYPE);
     Some(OwnedSite {
         peer_id: peer_id.to_string(),
         site_id: site_id.to_string(),
@@ -165,6 +171,7 @@ pub fn read_site(port: &dyn HostPeer, site_id: &str) -> Option<OwnedSite> {
         pages,
         assets,
         content,
+        theme,
     })
 }
 

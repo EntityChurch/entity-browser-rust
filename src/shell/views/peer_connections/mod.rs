@@ -27,6 +27,9 @@ pub struct PeerConnectionsWindow {
     peer_id: String,
     model: PeerConnectionsModel,
     watch: WindowWatch,
+    /// The peer rosters' counter at the last repaint (`peer_rosters::generation`): a roster that lands writes no
+    /// tree, so the tick repaints on this moving.
+    rosters_seen: u64,
 }
 
 impl PeerConnectionsWindow {
@@ -37,6 +40,7 @@ impl PeerConnectionsWindow {
             peer_id,
             model,
             watch: WindowWatch::new(),
+            rosters_seen: 0,
         }
     }
 
@@ -604,6 +608,11 @@ impl WindowView for PeerConnectionsWindow {
             self.watch.mark_dirty();
         }
         if self.model.pump_meet(peers) {
+            self.watch.mark_dirty();
+        }
+        let rosters = crate::adapters::connectivity::peer_rosters::global().generation();
+        if rosters != self.rosters_seen {
+            self.rosters_seen = rosters;
             self.watch.mark_dirty();
         }
     }

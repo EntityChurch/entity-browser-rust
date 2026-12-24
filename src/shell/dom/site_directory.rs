@@ -1,6 +1,7 @@
 //! DOM renderer for the site-aware Content Site **window**'s directory rail.
 //!
-//! A left rail listing every site this peer holds — owned and cached
+//! ⛔ The rail is the WINDOW's frame, not the site: every colour is a chrome token (`var(--border)`…), never
+//! `--site-*`, so it follows the app theme (operator 12-20). A left rail listing every site this peer holds — owned and cached
 //! ([`SiteDirectory`]) — alongside the existing single-site browse view. It is
 //! a **window-only** surface: the immersive Site Mode overlay deliberately has
 //! no directory rail (it shows one site), so this lives here, not in the shared
@@ -41,7 +42,7 @@ pub fn render(rail: &Element, dir: &SiteDirectory, ctx: &DomCtx, window_id: Wind
     util::set_attr(
         &header,
         "style",
-        "color:var(--site-text-muted-2, #7a8294);font-size:11px;font-weight:600;\
+        "color:var(--text-dim, #888);font-size:11px;font-weight:600;\
          text-transform:uppercase;letter-spacing:0.06em;padding:0 4px 8px;",
     );
     util::append(&list, &header);
@@ -49,6 +50,7 @@ pub fn render(rail: &Element, dir: &SiteDirectory, ctx: &DomCtx, window_id: Wind
     // My / All / External view filter. `All` is the default (owned + cached
     // together — the historical behaviour); the others narrow the same list.
     util::append(&list, &filter_toggle(dir.filter, ctx, window_id));
+    util::append(&list, &appearance_choice(dir, ctx));
 
     if dir.entries.is_empty() {
         let empty = util::create_element("div");
@@ -67,7 +69,7 @@ pub fn render(rail: &Element, dir: &SiteDirectory, ctx: &DomCtx, window_id: Wind
         util::set_attr(
             &empty,
             "style",
-            "color:var(--site-text-faint-2, #565d6e);font-size:12px;padding:4px;",
+            "color:var(--text-faint, #666);font-size:12px;padding:4px;",
         );
         util::append(&list, &empty);
     } else {
@@ -77,6 +79,18 @@ pub fn render(rail: &Element, dir: &SiteDirectory, ctx: &DomCtx, window_id: Wind
     }
 
     util::append(rail, &list);
+}
+
+/// ⭐ *Show sites in*: the site's own theme, the app's, one of the person's site themes, a style or an app theme — the
+/// Site appearance setting, chosen here as in Settings (operator 12-20: *a drop-down in the Site Browser that says
+/// override the theme to this*).
+fn appearance_choice(dir: &SiteDirectory, ctx: &DomCtx) -> Element {
+    let options: Vec<(&str, &str)> = dir.appearance.iter().map(|(v, l, _)| (v.as_str(), l.as_str())).collect();
+    let selected = dir.appearance.iter().find(|(_, _, on)| *on).map(|(v, _, _)| v.as_str()).unwrap_or("site");
+    let sel = crate::shell::dom::components::select(ctx, &options, selected, "site_appearance");
+    sel.set_attribute("data-field", "site-appearance").ok();
+    sel.set_attribute("style", crate::shell::dom::theme::RAIL_SELECT).ok();
+    crate::shell::dom::components::field(&crate::i18n::t("sitedir.show_in", &[]), "", &sel)
 }
 
 /// The My / All / External segmented control. The active segment is
@@ -102,13 +116,13 @@ fn filter_toggle(active: RailFilter, ctx: &DomCtx, window_id: WindowId) -> Eleme
             "style",
             &format!(
                 "flex:1;font-size:11px;padding:3px 4px;border-radius:4px;cursor:pointer;\
-                 border:1px solid var(--site-border, #20202e);\
+                 border:1px solid var(--border, #333);\
                  background:{};color:{};font-weight:{};",
-                if on { "var(--site-selected-bg, #1b1b2c)" } else { "transparent" },
+                if on { "var(--selected-bg, #2a4a6e)" } else { "transparent" },
                 if on {
-                    "var(--site-accent, #9fd0ff)"
+                    "var(--accent, #90d0ff)"
                 } else {
-                    "var(--site-text-muted-2, #7a8294)"
+                    "var(--text-dim, #888)"
                 },
                 if on { "600" } else { "400" },
             ),
@@ -130,7 +144,7 @@ fn site_row(entry: &SiteEntry, ctx: &DomCtx, window_id: WindowId) -> Element {
     // Keyed: a visit re-orders the rail, and a focused row must stay its site (`B-270`).
     util::set_attr(&row, "data-key", &format!("site-{}/{}", entry.peer, entry.site));
     let bg = if entry.is_current {
-        "background:var(--site-selected-bg, #1b1b2c);"
+        "background:var(--selected-bg, #2a4a6e);"
     } else {
         ""
     };
@@ -159,7 +173,7 @@ fn site_row(entry: &SiteEntry, ctx: &DomCtx, window_id: WindowId) -> Element {
         "style",
         &format!(
             "cursor:pointer;font-size:13px;line-height:1;flex-shrink:0;color:{};",
-            if entry.bookmarked { "#e8c34a" } else { "var(--site-text-faint-2, #565d6e)" }
+            if entry.bookmarked { "#e8c34a" } else { "var(--text-faint, #666)" }
         ),
     );
     ctx.on_action(
@@ -181,9 +195,9 @@ fn site_row(entry: &SiteEntry, ctx: &DomCtx, window_id: WindowId) -> Element {
     util::set_text(&name, &entry.site);
     util::set_attr(&name, "href", "#");
     let name_color = if entry.is_current {
-        "var(--site-accent, #9fd0ff)"
+        "var(--accent, #90d0ff)"
     } else {
-        "var(--site-text-strong, #c3c9d6)"
+        "var(--text-muted, #c0c0c0)"
     };
     let name_weight = if entry.is_current { "font-weight:600;" } else { "" };
     util::set_attr(
@@ -202,7 +216,7 @@ fn site_row(entry: &SiteEntry, ctx: &DomCtx, window_id: WindowId) -> Element {
     util::set_attr(
         &sub,
         "style",
-        "color:var(--site-text-faint-2, #565d6e);font-size:10px;white-space:nowrap;\
+        "color:var(--text-faint, #666);font-size:10px;white-space:nowrap;\
          overflow:hidden;text-overflow:ellipsis;",
     );
     util::append(&label_col, &sub);
@@ -230,7 +244,7 @@ fn site_row(entry: &SiteEntry, ctx: &DomCtx, window_id: WindowId) -> Element {
             "style",
             &format!(
                 "cursor:pointer;font-size:13px;line-height:1;flex-shrink:0;color:{};",
-                if entry.keep_offline { "#5fc27e" } else { "var(--site-text-faint-2, #565d6e)" }
+                if entry.keep_offline { "#5fc27e" } else { "var(--text-faint, #666)" }
             ),
         );
         ctx.on_action(

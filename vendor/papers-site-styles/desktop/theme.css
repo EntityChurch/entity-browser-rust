@@ -1,0 +1,89 @@
+/* desktop — the late-1990s desktop (docs/SITE-THEME-GAP-SURVEY.md §2.8): the one older
+ * look that exists today as maintained, no-script CSS (98.css, XP.css, system.css [G29]).
+ * Its whole vocabulary is borders: a raised bevel is four inset shadows, white and light
+ * grey on the lit edges, grey and black on the shaded ones; a sunken field is the same
+ * reversed. So: the page is a grey window on a teal desktop, with a navy title bar;
+ * lists are group boxes and buttons; the turn of a heading is selected text; the callout
+ * is a tooltip. Three desktop icons sit in the left margin. Values from 98.css's palette,
+ * read through [G29]; nothing copied from its sheet. The sheet of the `desktop` record. */
+
+@layer base, theme, intensity, signature;
+@import "../base.css" layer(base);
+@import "../intensity.css" layer(intensity);
+
+@layer theme {
+
+:root {
+  --raised: inset -1px -1px var(--dark), inset 1px 1px var(--light), inset -2px -2px var(--shade), inset 2px 2px var(--hilite);
+  --sunken: inset -1px -1px var(--hilite), inset 1px 1px var(--dark), inset -2px -2px var(--light), inset 2px 2px var(--shade);
+  --etched: inset 1px 1px var(--shade), inset -1px -1px var(--hilite), 1px 1px 0 var(--hilite);
+}
+
+/* the desktop, everywhere, as the body's own colour (so every page and every level has
+ * it); the window covers it where the page is */
+body { background: var(--desk); }
+
+/* the window: raised, with a navy title bar (its top border) and a close box */
+main { position: relative; background: var(--background); margin-top: 2.2rem; margin-bottom: 2.2rem; padding: 0 2rem calc(var(--space) * 4);
+  border-top: 22px solid var(--accent); border-image: linear-gradient(90deg, var(--accent), var(--title-end)) 1;
+  box-shadow: var(--raised), 0 0 0 1px var(--light); }
+main::after { content: "\2715" / ""; position: absolute; inset: auto; top: -19px; right: 4px; width: 16px; height: 14px; z-index: 1;
+  display: grid; place-items: center; font: 700 10px/1 var(--font-body); color: var(--dark); background: var(--background); box-shadow: var(--raised); }
+main:not(:has(> .hero)) { padding-left: 2rem; padding-right: 2rem; }
+
+/* desktop icons, left margin, wide windows only: a computer, a folder, a bin */
+@media (min-width: 1320px) {
+  body::after { content: ""; background:
+    /* computer: a grey case, a teal-blue screen in a dark bezel, a base */
+    linear-gradient(#2c5f9e 0 0) left 36px top 112px / 24px 16px no-repeat,
+    linear-gradient(var(--dark) 0 0) left 33px top 109px / 30px 22px no-repeat,
+    linear-gradient(var(--background) 0 0) left 30px top 106px / 36px 28px no-repeat,
+    linear-gradient(var(--background) 0 0) left 26px top 136px / 44px 6px no-repeat,
+    /* folder: a tab and a body */
+    linear-gradient(var(--folder) 0 0) left 28px top 196px / 40px 26px no-repeat,
+    linear-gradient(color-mix(in srgb, var(--folder) 80%, var(--dark)) 0 0) left 28px top 190px / 16px 8px no-repeat,
+    /* bin: a lid and a ribbed can */
+    repeating-linear-gradient(90deg, var(--light) 0 4px, var(--shade) 4px 5px) left 34px top 276px / 28px 30px no-repeat,
+    linear-gradient(var(--light) 0 0) left 30px top 270px / 36px 5px no-repeat; }
+}
+
+h1, h2, h3 { font-weight: 700; letter-spacing: -0.01em; }
+/* the turn is selected text */
+h1 em, h2 em { font-style: normal; background: var(--accent); color: var(--on-accent); padding: 0 0.12em; -webkit-box-decoration-break: clone; box-decoration-break: clone; }
+
+.kicker p { font: 700 0.85rem/1 var(--font-body); letter-spacing: 0; text-transform: none; color: var(--text); }
+.kicker p::first-letter { text-decoration: underline; }
+.badge p { font: 400 0.82rem/1 var(--font-body); background: var(--background); box-shadow: var(--sunken); padding: 0.4rem 0.7rem; color: var(--text); border-radius: 0; }
+.badge p::before { content: ""; width: 0.75em; height: 0.75em; background: #00a000; box-shadow: var(--sunken); }
+
+/* buttons: raised; the first is the default, ringed in black; pressed on hover */
+.actions a { border-radius: 0; background: var(--background); color: var(--text); box-shadow: var(--raised); font-weight: 400; padding: 0.6rem 1.4rem; min-width: 7rem; justify-content: center; }
+.actions li:first-child a { background: var(--background); color: var(--text); box-shadow: var(--raised), 0 0 0 1px var(--dark); }
+.actions a:hover, .actions li:first-child a:hover { box-shadow: var(--sunken); }
+.actions a::after { content: none; }
+
+/* lists are group boxes, etched; steps are sunken white fields */
+.pillars li, .features li, .links li { background: var(--background); box-shadow: var(--etched); border-radius: 0; }
+.steps li { background: var(--field); box-shadow: var(--sunken); border-radius: 0; }
+.pillars li strong, .features li strong:first-of-type { font-weight: 700; color: var(--text); }
+.steps li::before { font: 700 0.9rem/1 var(--font-body); color: var(--accent); }
+.links li a { color: var(--link); text-decoration: underline; }
+
+/* the callout is a tooltip; its colours are the record's per-block values (§3.4). The call
+ * to action is a dialog: a window of its own, with its own title bar. */
+.callout { border: 1px solid var(--border); border-radius: 0; }
+.cta { background: var(--background); box-shadow: var(--raised); border-top: 20px solid var(--accent); border-image: linear-gradient(90deg, var(--accent), var(--title-end)) 1; }
+:not(pre) > code { background: var(--field); box-shadow: var(--sunken); border-radius: 0; padding: 0.1em 0.35em; }
+pre { background: var(--field); box-shadow: var(--sunken); padding: 0.8rem; }
+blockquote { border-left: 0; box-shadow: var(--etched); padding: 0.6rem 1rem; color: var(--text); }
+table { box-shadow: var(--sunken); background: var(--field); }
+
+} /* @layer theme */
+
+/* signature — the grey, the bevels, the navy selection. Calm desktop loses the icons and keeps
+ * the desktop, the window, the bevelled buttons and the selected turn. */
+@layer signature {
+html[data-intensity="minimal"] main { box-shadow: var(--raised); }
+html[data-intensity="minimal"] .actions a { box-shadow: var(--raised); background: var(--background); color: var(--text); border: 0; }
+html[data-intensity="minimal"] :is(h1, h2) em { background: var(--accent); color: var(--on-accent); }
+} /* @layer signature */

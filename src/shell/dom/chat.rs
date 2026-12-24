@@ -28,6 +28,8 @@ pub fn render(container: &Element, output: &ChatOutput, ctx: &DomCtx) {
             render_taken_back(&wrapper, ctx);
         }
     } else {
+        render_rooms(&wrapper, output, ctx);
+        render_group_form(&wrapper, output, ctx);
         render_start_picker(&wrapper, output, ctx);
     }
     render_messages(&wrapper, output);
@@ -81,6 +83,92 @@ fn render_taken_back(parent: &Element, ctx: &DomCtx) {
     btn.set_attribute("data-field", "chat-share-again").ok();
     util::append(&line, &btn);
     util::append(parent, &line);
+}
+
+/// ⭐ The rooms this peer holds (`B-415`): one button each, back into it. Nothing when there are none —
+/// the *New group* button below says how to make one.
+fn render_rooms(parent: &Element, output: &ChatOutput, ctx: &DomCtx) {
+    if output.rooms.is_empty() {
+        return;
+    }
+    let bar = util::create_element("div");
+    bar.set_attribute("style", crate::shell::dom::theme::ROW_START).ok();
+    bar.set_attribute("data-field", "chat-rooms").ok();
+    util::append(parent, &crate::shell::dom::components::subheading(&crate::i18n::t("chat.groups", &[])));
+    for room in &output.rooms {
+        let btn = crate::shell::dom::components::button_value(
+            ctx,
+            &room.label,
+            crate::shell::dom::components::ButtonKind::Small,
+            crate::shell::views::chat::ROOM_OPEN_EVENT,
+            &room.conversation_id,
+        );
+        btn.set_attribute("data-room", &room.conversation_id).ok();
+        util::append(&bar, &btn);
+    }
+    util::append(parent, &bar);
+}
+
+/// ⭐ *New group* (`B-415`): a button that shows the form — a name, the connected people to put in it,
+/// *Create*. What *Create* or an invitation's *Open* is doing, or why it did not, is said under it.
+fn render_group_form(parent: &Element, output: &ChatOutput, ctx: &DomCtx) {
+    use crate::shell::dom::components::{self, ButtonKind};
+    use crate::shell::views::chat::{GROUP_CREATE_EVENT, GROUP_FORM_EVENT, GROUP_PICK_EVENT, GROUP_TITLE_FIELD};
+    let form = &output.group;
+    let box_ = util::create_element("div");
+    box_.set_attribute("data-field", "chat-group").ok();
+
+    let toggle = components::button(
+        ctx,
+        &crate::i18n::t(if form.open { "btn.cancel" } else { "chat.new_group" }, &[]),
+        ButtonKind::Small,
+        GROUP_FORM_EVENT,
+    );
+    toggle.set_attribute("data-field", "chat-new-group").ok();
+    util::append(&box_, &toggle);
+
+    if form.open {
+        let title = components::text_input(ctx, GROUP_TITLE_FIELD, "", &crate::i18n::t("chat.group_title_placeholder", &[]));
+        title.set_attribute("data-field", GROUP_TITLE_FIELD).ok();
+        util::append(&box_, &components::field(&crate::i18n::t("chat.group_title", &[]), "", &title));
+
+        let who = components::filter_bar();
+        if output.startable.is_empty() {
+            util::append(&who, &components::hint_line(&crate::i18n::t("chat.start_hint", &[])));
+        }
+        for peer in &output.startable {
+            let chip = components::toggle_chip(
+                ctx,
+                &peer.name,
+                form.picked.contains(&peer.peer_id),
+                GROUP_PICK_EVENT,
+                &peer.peer_id,
+            );
+            util::append(&who, &chip);
+        }
+        util::append(&box_, &components::field(&crate::i18n::t("chat.group_members", &[]), "", &who));
+
+        let create = components::button_el(&crate::i18n::t("chat.group_create", &[]), ButtonKind::Primary);
+        create.set_attribute("data-field", "chat-group-create").ok();
+        let actions = ctx.actions.clone();
+        let rp = ctx.repaint.clone();
+        let drafts = ctx.drafts.clone();
+        let window_id = ctx.window_id;
+        ctx.listen(&create, "click", move |_| {
+            let typed = drafts.borrow().get(GROUP_TITLE_FIELD).cloned().unwrap_or_default();
+            drafts.borrow_mut().remove(GROUP_TITLE_FIELD);
+            actions.push(Action::WindowEvent { window_id, event: GROUP_CREATE_EVENT.to_string(), value: typed });
+            rp();
+        });
+        util::append(&box_, &create);
+    }
+    if let Some(key) = form.note {
+        let note = components::notice(&crate::i18n::t(key, &[]));
+        note.set_attribute("data-field", "chat-group-note").ok();
+        note.set_attribute("data-note", key).ok();
+        util::append(&box_, &note);
+    }
+    util::append(parent, &box_);
 }
 
 /// The start-a-chat picker, shown on the default single-peer conversation: a
@@ -222,6 +310,12 @@ fn render_header(parent: &Element, output: &ChatOutput, ctx: &DomCtx) {
         &header,
         &crate::i18n::t("chat.conversation", &[("id", &output.conversation_id)]),
     );
+    // A room's name, above its id (`B-415`).
+    if let Some(title) = &output.title {
+        let name = crate::shell::dom::components::subheading(title);
+        name.set_attribute("data-field", "chat-title").ok();
+        util::append(parent, &name);
+    }
     util::append(parent, &header);
 
     render_reachability(parent, output, ctx);

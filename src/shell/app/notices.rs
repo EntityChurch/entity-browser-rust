@@ -5,7 +5,8 @@
 //! record lands at `/{system}/app/entity-browser/notices/{kind}/{key}` (`entity_sdk_notices::records`). The same key raised
 //! again is the same record, counted. A producer retracts one with [`delete`] when the thing stops being true. **A producer never
 //! touches the DOM**: the drop-down under the bell (`shell::dom::notice_bell`) and the Notifications window render
-//! from the records, and the person's acts on them ([`dismiss`], [`delete`], [`mark_all_seen`]) go through the SDK's
+//! from the records, and the person's acts on them ([`delete`] — *Clear* —, [`clear_all`], [`mark_all_seen`]) go
+//! through the SDK's
 //! ops (`entity_sdk_notices::ops`) here, by `act` — the same ops B, a CLI and a test call.
 //!
 //! ⭐⭐ **Adding something that notifies — the whole recipe** (§6b item 4, §6c):
@@ -179,14 +180,7 @@ fn producers() -> Vec<Box<dyn Producer>> {
     ]
 }
 
-/// Acknowledged (§6b item 3): stays in the history, leaves the drop-down, no longer marks the bell.
-pub fn dismiss(peers: &Peers, system: &str, addresses: Vec<ops::Address>) {
-    let Some(d) = writer(peers, system) else { return };
-    let system = system.to_string();
-    act(async move { ops::dismiss(&d, &system, &addresses).await }, said("dismiss"));
-}
-
-/// Gone from the history — the person's *Delete*, and a producer's **retract** when the thing it was about stopped
+/// ⭐ **Gone** — the person's *Clear* (and *Open*, which is done with it), and a producer's **retract** when the thing it was about stopped
 /// being true (an offer answered elsewhere, §6 item 6).
 pub fn delete(peers: &Peers, system: &str, addresses: Vec<ops::Address>) {
     let Some(d) = writer(peers, system) else { return };
@@ -211,10 +205,10 @@ pub fn mark_all_seen(peers: &Peers, system: &str) {
     }
 }
 
-/// *Delete dismissed* (§6b item 3): the dismissed records the window shows.
-pub fn delete_dismissed(peers: &Peers, system: &str) {
-    let gone: Vec<ops::Address> =
-        read_all(peers, system).into_iter().filter(|r| r.dismissed).map(|r| (r.kind, r.key)).collect();
+/// ⭐ ***Clear all*** (operator 12-19 (f)): every notification read here goes. One act, as on every phone and
+/// desktop — there is no *dismissed* state kept in between.
+pub fn clear_all(peers: &Peers, system: &str) {
+    let gone: Vec<ops::Address> = read_all(peers, system).into_iter().map(|r| (r.kind, r.key)).collect();
     if !gone.is_empty() {
         delete(peers, system, gone);
     }
@@ -260,6 +254,9 @@ pub struct Notices {
     /// When the drop-down was last opened: a record raised before then is drawn as seen while its `seen` write is in
     /// flight, so the bell's mark does not flicker back.
     seen_through_ms: u64,
+    /// Each record's `(count, at_ms)` at the last draw — what tells an **arrival** (a new record, or one raised
+    /// again) from a redraw, for the pop-up. `None` before the first draw: what is there at boot pops nothing up.
+    last_drawn: Option<std::collections::HashMap<(String, String), (u64, u64)>>,
 }
 
 impl Notices {
@@ -283,6 +280,7 @@ impl Notices {
             last_scan_ms: f64::NEG_INFINITY,
             drawn: None,
             seen_through_ms: 0,
+            last_drawn: None,
         }
     }
 
@@ -324,9 +322,14 @@ impl Notices {
         }
     }
 
-    /// D9: the history is bounded ([`rec::HISTORY_CAP`]); past it the oldest go, dismissed ones first.
+    /// D9: the history is bounded ([`rec::HISTORY_CAP`]); past it the oldest go. ⭐ A record an earlier build marked
+    /// *dismissed* is a cleared one now (12-19 (f): no state between *there* and *gone*), so it goes too.
     fn keep_history_bounded(&self, peers: &Peers) {
-        let gone = rec::over_cap(&read_all(peers, &self.system));
+        let all = read_all(peers, &self.system);
+        let mut gone = rec::over_cap(&all);
+        gone.extend(all.into_iter().filter(|r| r.dismissed).map(|r| (r.kind, r.key)));
+        gone.sort();
+        gone.dedup();
         if !gone.is_empty() {
             delete(peers, &self.system, gone);
         }
@@ -349,11 +352,34 @@ impl Notices {
         Some(records)
     }
 
-    /// Redraw the drop-down's records when they changed.
+    /// ⭐ **What arrived since the last draw** — a record that is new to the bell (not seen) and is either not drawn
+    /// before or raised again since (its count or time moved). Nothing on the first draw: boot is quiet (§6 item 2).
+    /// Kept pure so a native test holds it; the pop-up is [`Self::draw`]'s.
+    pub fn arrivals(&mut self, records: &[NoticeRecord]) -> Vec<NoticeRecord> {
+        let now: std::collections::HashMap<(String, String), (u64, u64)> =
+            records.iter().map(|r| ((r.kind.clone(), r.key.clone()), (r.count, r.at_ms))).collect();
+        let before = self.last_drawn.replace(now);
+        let Some(before) = before else { return Vec::new() };
+        records
+            .iter()
+            .filter(|r| r.is_new())
+            .filter(|r| before.get(&(r.kind.clone(), r.key.clone())).is_none_or(|was| *was != (r.count, r.at_ms)))
+            .cloned()
+            .collect()
+    }
+
+    /// Redraw the drop-down's records when they changed, and pop up what arrived when *Pop-ups* is on.
     #[cfg(target_arch = "wasm32")]
     pub fn draw(&mut self, peers: &Peers) {
         if let Some(records) = self.take_changed(peers) {
+            let records: Vec<NoticeRecord> = records.into_iter().filter(|r| !r.dismissed).collect();
             crate::shell::dom::notice_bell::draw(&records);
+            let arrived = self.arrivals(&records);
+            if crate::shell::dom::top_bar_prefs::popups_on() {
+                for r in &arrived {
+                    crate::shell::dom::notice_bell::pop_up(r);
+                }
+            }
         }
     }
 }
@@ -430,7 +456,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn dismiss_delete_and_seen_are_writes_over_the_record() {
+    async fn clear_clear_all_and_seen_are_writes_over_the_record() {
         let peers = Peers::new_direct();
         let me = peers.primary_peer_id().to_string();
         let r = |key: &str| Raise {
@@ -452,13 +478,14 @@ mod tests {
         mark_all_seen(&peers, &me);
         settle().await;
         assert!(read_all(&peers, &me).iter().all(|r| !r.is_new()));
-        dismiss(&peers, &me, vec![("test".into(), "a".into())]);
-        settle().await;
-        assert!(read_one(&peers, &me, "test", "a").unwrap().dismissed);
-        delete_dismissed(&peers, &me);
+        // *Clear* is one act: the record is gone.
+        delete(&peers, &me, vec![("test".into(), "a".into())]);
         settle().await;
         assert!(read_one(&peers, &me, "test", "a").is_none());
-        delete(&peers, &me, vec![("test".into(), "b".into())]);
+        // *Clear all* takes the rest.
+        raise(&peers, &me, r("c"));
+        settle().await;
+        clear_all(&peers, &me);
         settle().await;
         assert!(read_all(&peers, &me).is_empty());
     }
@@ -498,6 +525,46 @@ mod tests {
         assert!(read_one(&peers, &me, rec::KIND_PEER_DISCONNECTED, "p2").unwrap().is_new(), "the person opted in");
         // A choice is never a record: the history holds the two raised.
         assert_eq!(read_all(&peers, &me).len(), 2);
+    }
+
+    /// ⭐ **What pops up** (12-19 (f)): nothing at boot; then a new record, or one raised again (its count moved),
+    /// while it is new to the bell — never a redraw, never one already seen (listed only, or looked at).
+    #[tokio::test]
+    async fn an_arrival_is_a_new_or_re_raised_unseen_record_and_boot_is_quiet() {
+        let peers = Peers::new_direct();
+        let mut n = Notices::new(&peers);
+        let rec = |key: &str, count: u64, seen: bool| {
+            let mut r = NoticeRecord::raised(
+                None,
+                &Raise { kind: "chat".into(), key: key.into(), title: "T".into(), body: "B".into(), opens: Opens::Nothing, count: 1, seen },
+                10,
+            );
+            r.count = count;
+            r
+        };
+        assert!(n.arrivals(&[rec("a", 1, false)]).is_empty(), "boot pops up what was already there");
+        assert!(n.arrivals(&[rec("a", 1, false)]).is_empty(), "a redraw is not an arrival");
+        let got = n.arrivals(&[rec("a", 2, false), rec("b", 1, false), rec("c", 1, true)]);
+        let keys: Vec<&str> = got.iter().map(|r| r.key.as_str()).collect();
+        assert_eq!(keys, vec!["a", "b"], "re-raised and new arrive; a seen one does not");
+    }
+
+    /// A record an earlier build marked *dismissed* is a cleared one: the notifier deletes it.
+    #[tokio::test]
+    async fn a_dismissed_record_from_an_earlier_build_is_cleared() {
+        let peers = Peers::new_direct();
+        let me = peers.primary_peer_id().to_string();
+        let r = Raise { kind: "test".into(), key: "old".into(), title: "T".into(), body: "B".into(), opens: Opens::Nothing, count: 1, seen: false };
+        raise(&peers, &me, r);
+        settle().await;
+        let d = peers.dispatch_handle(&me).unwrap();
+        ops::dismiss(&d, &me, &[("test".into(), "old".into())]).await.unwrap();
+        settle().await;
+        assert!(read_one(&peers, &me, "test", "old").unwrap().dismissed);
+        let n = Notices::new(&peers);
+        n.keep_history_bounded(&peers);
+        settle().await;
+        assert!(read_one(&peers, &me, "test", "old").is_none(), "a dismissed record is still kept");
     }
 
     /// Every kind the SDK knows is offered in Settings with its words, and every word is in the catalogue.

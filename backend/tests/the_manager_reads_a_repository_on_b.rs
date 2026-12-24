@@ -105,6 +105,14 @@ async fn the_manager_reads_a_repository_on_b_live_and_only_under_the_root() {
         .expect("the first version's bytes, at the first version");
     assert_eq!(older, b"fn main() { println!(\"hi\"); }\n");
 
+    // ⭐ A signature is fetched by its exact path (the log above named the author by it), and B's
+    // signatures are never listed (arch `-20-g`). ⛔ Red without the exclude in `repos_entries`.
+    let listed = entity_sdk_dispatch::remote_read::list_keys_at(&d, &b, &format!("/{b}/system/signature/")).await;
+    assert!(
+        matches!(listed, Err(entity_sdk_dispatch::remote_read::RemoteReadError::NotShared { .. })),
+        "the manager listed B's signatures: {listed:?}"
+    );
+
     // Outside the root: listed, and its files are not the manager's to read.
     let elsewhere = live::fetch_version(&d, &b, &outside, &other.committed.version).await;
     assert!(elsewhere.is_err(), "a repository outside REPOS_ROOT was read: {elsewhere:?}");

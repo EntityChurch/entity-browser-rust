@@ -1,0 +1,141 @@
+/* techgrid — a technical grid: the layout's own lines left visible, crosshairs where they
+ * meet, mono labels in caps with index numbers, one signal orange. A drawing sheet, not
+ * a poster ([24] in docs/SITE-THEME-LANDSCAPE.md). The sheet of the `techgrid` record. */
+
+@layer base, theme, intensity, signature;
+@import "../base.css" layer(base);
+@import "../intensity.css" layer(intensity);
+
+@layer theme {
+
+:root { --line: 1px solid var(--border); }
+
+/* the sheet. Under the text: ruled paper, the faint horizontals only. In the margins:
+ * graph paper on a 20px grid with every third line heavy (two grids overlaid, 20px and
+ * 60px). The grid is centred, and page_width is 1140px, 19 heavy squares, so both column
+ * edges fall on heavy lines. (12-18: a 32px grid heavy every fifth, anchored at the
+ * window's edge, put heavy lines at arbitrary distances from the column; the operator
+ * read it as stray thick lines.) The right margin turns from square to isometric (2:1,
+ * the drafting table's) as it runs down the page, and carries three solids drawn on it;
+ * the left carries a construction: a square, its centre lines, its inscribed circle.
+ *
+ * Never place a layer with a percentage in background-position: there, a percentage is of
+ * the box less the tile, so `left var(--col)` (which holds a 50%) lands half a tile off.
+ * Inside a gradient, in mask-size, in clip-path and in `left` it means what it says. */
+:root { --col: calc(50% - min(var(--page-width), 100vw - 2.5rem) / 2);
+  --hair: color-mix(in srgb, var(--border) 55%, transparent); --major: var(--border);
+  --ruled: color-mix(in srgb, var(--border) 35%, transparent); }
+/* the square paper, at the bottom: the whole left margin; the right margin's top, fading
+ * out by 26rem. Anything drawn on the grid goes on a layer above it (body::after, painted
+ * last): an opaque grid line covers a drawn edge that sits exactly on it (12-18, the
+ * construction square vanished into the grid this way). */
+body::before { content: ""; background:
+  linear-gradient(90deg, var(--major) 1px, transparent 1px) 50% 0 / 60px 60px,
+  linear-gradient(var(--major) 1px, transparent 1px) 50% 0 / 60px 60px,
+  linear-gradient(90deg, var(--hair) 1px, transparent 1px) 50% 0 / 20px 20px,
+  linear-gradient(var(--hair) 1px, transparent 1px) 50% 0 / 20px 20px;
+  mask-image: linear-gradient(90deg, #000 var(--col), transparent var(--col)), linear-gradient(#000 12rem, transparent 26rem);
+  mask-size: 100% 100%, var(--col) 100%; mask-position: 0 0, right 0 top 0; mask-repeat: no-repeat; }
+/* on top: the column's two edges, the ruled lines (and, wide, the construction) */
+body::after { content: ""; background:
+  linear-gradient(90deg, transparent calc(var(--col) - 1px), var(--border) 0 var(--col), transparent 0 calc(100% - var(--col)), var(--border) 0 calc(100% - var(--col) + 1px), transparent 0),
+  linear-gradient(var(--ruled) 1px, transparent 1px) 0 0 / 100% 20px; }
+/* the isometric paper, in a box that is the right margin, fading in from 10rem: two
+ * diagonals and a vertical per 40×20 cell, heavy every third cell (120×60). Each diagonal
+ * is feathered by half a pixel either side, so it is drawn smooth at any slope. */
+main::before { content: ""; left: calc(100% - var(--col)); background:
+  linear-gradient(to top right, transparent calc(50% - 1px), var(--major) calc(50% - 0.4px) calc(50% + 0.4px), transparent calc(50% + 1px)) 0 0 / 120px 60px,
+  linear-gradient(to bottom right, transparent calc(50% - 1px), var(--major) calc(50% - 0.4px) calc(50% + 0.4px), transparent calc(50% + 1px)) 0 0 / 120px 60px,
+  linear-gradient(90deg, var(--major) 1px, transparent 1px) 0 0 / 60px 100%,
+  linear-gradient(to top right, transparent calc(50% - 1px), var(--hair) calc(50% - 0.4px) calc(50% + 0.4px), transparent calc(50% + 1px)) 0 0 / 40px 20px,
+  linear-gradient(to bottom right, transparent calc(50% - 1px), var(--hair) calc(50% - 0.4px) calc(50% + 0.4px), transparent calc(50% + 1px)) 0 0 / 40px 20px,
+  linear-gradient(90deg, var(--hair) 1px, transparent 1px) 0 0 / 20px 100%;
+  mask-image: linear-gradient(transparent 10rem, #000 24rem); }
+main:not(:has(> .hero))::before, main:not(:has(> .hero))::after { display: none; }
+
+/* the drawings, only where the margins are wide enough to hold them */
+@media (min-width: 1500px) {
+  /* three solids on the isometric lattice: a cube, an orange tall prism, a cube, in a box
+   * that is the right margin. Each is a 2:1 hexagon shaded by one conic (top, right face,
+   * left face) in its own box; the boxes never overlap, since a conic paints all of its
+   * box. One clip-path polygon cuts all three, joined by zero-width bridges. The conic's
+   * centre is the near top corner; every vertex is a lattice point (20k, 10m, k + m even). */
+  :root { --face-l: color-mix(in srgb, var(--border) 35%, var(--surface)); --face-r: color-mix(in srgb, var(--border) 75%, var(--surface)); }
+  main::after { content: ""; left: calc(100% - var(--col)); background:
+    conic-gradient(from -63.435deg at 50% 50%, var(--surface) 0 126.87deg, var(--face-r) 0 243.435deg, var(--face-l) 0) 40px 480px / 80px 80px no-repeat,
+    conic-gradient(from -63.435deg at 50% 33.333%, var(--accent) 0 126.87deg, color-mix(in srgb, var(--accent) 62%, #000) 0 243.435deg, color-mix(in srgb, var(--accent) 82%, #000) 0) 80px 620px / 80px 120px no-repeat,
+    conic-gradient(from -63.435deg at 50% 50%, var(--surface) 0 126.87deg, var(--face-r) 0 243.435deg, var(--face-l) 0) 40px 800px / 80px 80px no-repeat;
+    clip-path: polygon(
+      80px 480px, 120px 500px, 120px 540px, 80px 560px, 40px 540px, 40px 500px, 80px 480px,
+      120px 620px, 160px 640px, 160px 720px, 120px 740px, 80px 720px, 80px 640px, 120px 620px,
+      80px 480px, 80px 800px, 120px 820px, 120px 860px, 80px 880px, 40px 860px, 40px 820px, 80px 800px); }
+  /* the construction, in the left margin on the 20px grid: a 120px square from
+   * (col - 180, 420), its centre lines, its inscribed circle in the one orange, a filled
+   * quarter. Every layer is full-width, so the column is measured inside the gradient. */
+  body::after { background:
+    linear-gradient(90deg, transparent calc(var(--col) - 1px), var(--border) 0 var(--col), transparent 0 calc(100% - var(--col)), var(--border) 0 calc(100% - var(--col) + 1px), transparent 0),
+    radial-gradient(circle 62px at calc(var(--col) - 120px) 480px, transparent 58.8px, var(--accent) 59.6px 61px, transparent 61.8px),
+    linear-gradient(90deg, transparent calc(var(--col) - 180px), var(--text-strong) 0 calc(var(--col) - 59px), transparent 0) 0 420px / 100% 1px no-repeat,
+    linear-gradient(90deg, transparent calc(var(--col) - 180px), var(--text-strong) 0 calc(var(--col) - 59px), transparent 0) 0 540px / 100% 1px no-repeat,
+    linear-gradient(90deg, transparent calc(var(--col) - 180px), var(--text-strong) 0 calc(var(--col) - 179px), transparent 0 calc(var(--col) - 60px), var(--text-strong) 0 calc(var(--col) - 59px), transparent 0) 0 420px / 100% 121px no-repeat,
+    linear-gradient(90deg, transparent calc(var(--col) - 200px), var(--rule-strong) 0 calc(var(--col) - 40px), transparent 0) 0 480px / 100% 1px no-repeat,
+    linear-gradient(90deg, transparent calc(var(--col) - 120px), var(--rule-strong) 0 calc(var(--col) - 119px), transparent 0) 0 400px / 100% 161px no-repeat,
+    linear-gradient(90deg, transparent calc(var(--col) - 120px), color-mix(in srgb, var(--accent) 22%, transparent) 0 calc(var(--col) - 60px), transparent 0) 0 480px / 100% 60px no-repeat,
+    linear-gradient(var(--ruled) 1px, transparent 1px) 0 0 / 100% 20px; }
+}
+
+h1, h2 { font-weight: 600; letter-spacing: -0.035em; line-height: 1.05; }
+h1 em, h2 em { font-style: normal; color: var(--accent); }
+
+/* every band opens on a rule with a crosshair at its left end. The column's edges are
+ * drawn lines, so the band's content stands in from them (12-19: the operator saw the
+ * text run hard against the left line); the crosshair and the rule stay on the line. */
+main > div { padding-inline: clamp(1rem, 3vw, 2.5rem); }
+main > div:not(.hero) { border-top: var(--line); position: relative; }
+main > div:not(.hero)::before { content: "+"; position: absolute; top: -0.72em; left: -0.32em; font: 400 1rem/1 var(--font-mono); color: var(--rule-strong); }
+
+.kicker p { font: 500 0.75rem/1 var(--font-mono); letter-spacing: 0.08em; text-transform: uppercase; color: var(--text-muted); }
+main { counter-reset: band; }
+main > div:has(> .kicker) { counter-increment: band; }
+.kicker p::before { content: "[" counter(band, decimal-leading-zero) "] "; color: var(--accent); }
+
+.hero { text-align: left; }
+.hero h1 { margin-left: 0; max-width: 15ch; }
+.hero > p { margin-left: 0; }
+.hero .actions ul { justify-content: flex-start; }
+.badge p { padding: 0.3rem 0.6rem; border: var(--line); font: 500 0.75rem/1.3 var(--font-mono); text-transform: uppercase; letter-spacing: 0.06em; color: var(--text-muted); }
+.badge p::before { content: ""; width: 0.5rem; height: 0.5rem; background: var(--accent); }
+
+.actions a { border-radius: 0; background: var(--surface); color: var(--text-strong); border: var(--line); font: 500 0.82rem/1 var(--font-mono); text-transform: uppercase; letter-spacing: 0.06em; }
+.actions li:first-child a { background: var(--text-strong); color: var(--background); border-color: var(--text-strong); }
+.actions a:hover { border-color: var(--accent); }
+.actions li:first-child a:hover { background: var(--accent); color: var(--on-accent); border-color: var(--accent); }
+
+/* lists sit in a ruled table: cells share their lines, no gaps, no shadow */
+.pillars ul, .features ul, .steps ol, .links ul { gap: 0; border-top: var(--line); border-left: var(--line); counter-reset: cell; }
+.pillars ul { margin-left: 0; max-width: none; }
+.pillars li, .features li, .steps li, .links li { border-right: var(--line); border-bottom: var(--line); border-radius: 0; background: var(--surface); counter-increment: cell; position: relative; }
+.features li::after, .links li::after, .pillars li::after { content: counter(cell, decimal-leading-zero); position: absolute; top: 0.7rem; right: 0.8rem; font: 400 0.7rem/1 var(--font-mono); color: var(--rule-strong); }
+.features li::first-line { font-size: 1.3rem; }
+.features li strong:first-of-type, .pillars li strong { font-size: 1.05rem; letter-spacing: -0.01em; }
+.steps li::before { font: 500 0.8rem/1 var(--font-mono); color: var(--accent); }
+.links li a { color: var(--text-strong); }
+.links li a::before { content: "→ "; font-family: var(--font-mono); color: var(--accent); }
+
+.callout { border: var(--line); border-left: 3px solid var(--accent); border-radius: 0; background: var(--surface); }
+.cta { border: var(--line); border-radius: 0; text-align: left; background: var(--surface); }
+.cta > p { margin-left: 0; }
+.cta .actions ul { justify-content: flex-start; }
+:not(pre) > code { border: var(--line); background: var(--background); border-radius: 0; }
+.gallery img { border-radius: 0; }
+
+} /* @layer theme */
+
+/* signature — the visible lines, the mono index labels, one orange. Calm techgrid drops
+ * the background grid and keeps the ruled table. */
+@layer signature {
+html[data-intensity="minimal"] :is(.pillars ul, .features ul, .steps ol, .links ul) { gap: 0; border-top: var(--line); border-left: var(--line); }
+html[data-intensity="minimal"] :is(.pillars li, .features li, .steps li, .links li) { border-top: 0; border-right: var(--line); border-bottom: var(--line); padding: 1.4rem; background: var(--surface); }
+html[data-intensity="minimal"] main > div:not(.hero) { border-top: var(--line); }
+html[data-intensity="minimal"] .kicker p { color: var(--text-muted); }
+} /* @layer signature */

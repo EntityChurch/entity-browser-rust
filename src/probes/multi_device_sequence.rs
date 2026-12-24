@@ -108,6 +108,7 @@ fn site(peer_id: &str, body: &str) -> OwnedSite {
         ],
         assets: vec![],
         content: Vec::new(),
+        theme: None,
     }
 }
 

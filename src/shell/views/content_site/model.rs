@@ -22,7 +22,7 @@ use super::output::{
 };
 use crate::domain::content_site::resolver::ResolvedPage;
 use crate::domain::content_site::{
-    classify_link, humanize, render_page, resolve_target, ContentResolver, Location,
+    classify_link, humanize, render_page, resolve_target, ContentResolver, Location, PageRender,
     MultiResolver, NavItem, RepaintCell, ResolveError, ResolveOutcome, SitePage,
 };
 use crate::adapters::entity::peers::Peers;
@@ -74,6 +74,18 @@ pub fn output_from_resolved(
     can_go_back: bool,
     sidebar: Vec<SectionLink>,
 ) -> SiteRenderOutput {
+    output_for_reader(rp, nav_base, can_go_back, sidebar, None)
+}
+
+/// [`output_from_resolved`] with the peer that holds the reader's own site themes, so *Site appearance* naming one
+/// (`site:{name}`) draws the page in it.
+pub fn output_for_reader(
+    rp: &crate::domain::content_site::resolver::ResolvedPage,
+    nav_base: &Location,
+    can_go_back: bool,
+    sidebar: Vec<SectionLink>,
+    peers: Option<&Peers>,
+) -> SiteRenderOutput {
     let nav = rp
         .manifest
         .nav
@@ -86,6 +98,22 @@ pub fn output_from_resolved(
         &rp.location.page,
         rp.page.title(),
     );
+    // The site's look applies only in "Site's theme" mode: any other choice is the reader's, and it
+    // wins (`APP-CONVENTION-THEME` §5.3, TH-11). Same gate, same reason, as S-T2's container block.
+    let mode = crate::base::theme_tokens::site_appearance_current();
+    // ⭐ A site theme the READER chose (a style, or one of theirs) draws every page in its record and sheet, in place
+    // of the site's (operator 12-20: *a drop-down in the Site Browser that says override the theme to this*).
+    let reader = crate::shell::user_site_themes::reader_look(&mode, peers);
+    let (theme, sheet) = match reader {
+        Some((t, sheet)) => (Some(t), sheet),
+        None => (
+            rp.look.theme.as_ref().filter(|_| mode == "site").map(entity_sdk_site::theme::Theme::from_entity),
+            rp.look.sheet.clone(),
+        ),
+    };
+    let themed = theme.as_ref().and_then(|t| {
+        crate::domain::content_site::render::themed_page(&rp.page, &rp.manifest, t, sheet.as_deref(), false, &|b| b)
+    });
     SiteRenderOutput {
         site_title: rp.manifest.title.clone(),
         nav,
@@ -96,7 +124,10 @@ pub fn output_from_resolved(
         // F-CONTENT-1: format-aware. `markdown` escapes embedded HTML;
         // `html` becomes a typed `Document` whose only mount is the
         // sandboxed frame — never our origin. See `render::PageRender`.
-        body: render_page(&rp.page.format, &rp.page.body),
+        body: match themed {
+            Some(doc) => PageRender::Themed(doc),
+            None => render_page(&rp.page.format, &rp.page.body),
+        },
         peer: rp.location.peer_id.clone(),
         site_id: rp.location.site_id.clone(),
         current_page: rp.location.page.clone(),
@@ -105,10 +136,14 @@ pub fn output_from_resolved(
         // Populated by `render_output` (which knows the configured home); the
         // fast-paint boot path that calls this directly falls back to `/`.
         home_target: String::new(),
-        site_theme_css: site_theme_css(
-            &rp.manifest,
-            &crate::base::theme_tokens::site_appearance_current(),
-        ),
+        // A theme record colours the frame from its core values (§5.1); without one, S-T2's
+        // registered-name block.
+        site_theme_css: match &theme {
+            Some(t) => Some(crate::base::site_look::frame_tokens(
+                &crate::base::site_look::renderer_values().into_iter().chain(t.values_in_force(None)).collect(),
+            )),
+            None => site_theme_css(&rp.manifest, &mode),
+        },
     }
 }
 
@@ -179,14 +214,20 @@ fn breadcrumbs(site_title: &str, root_slug: &str, current_page: &str, page_title
 /// unavailable (remote HTTP — finding #4), so the renderer falls back to
 /// the simple single-pane layout. Works on both arms (Direct + Worker;
 /// the Worker cache mirror is fed by the overlay's site-prefix subscribe).
+///
+/// ⭐ **Empty, too, when the listing holds only the root page** (`root`, the
+/// manifest's): one entry that is the page the nav bar's home link already
+/// names is a column of chrome with nothing in it — the operator's 12-19 hand
+/// run on a one-page themed site, where it took a quarter of the window.
 fn build_sidebar(
     resolver: &dyn ContentResolver,
     peers: &Peers,
     loc: &Location,
     current_page: &str,
+    root: &str,
 ) -> Vec<SectionLink> {
     let top = resolver.list_children(peers, loc, "");
-    if top.is_empty() {
+    if top.iter().all(|e| !e.is_section && e.name == root) {
         return Vec::new();
     }
     let cur_section = current_page.split('/').next().unwrap_or("");
@@ -1014,7 +1055,21 @@ impl ContentSiteModel {
         // historical behaviour).
         let filter = self.inner.lock().unwrap().rail_filter;
         entries.retain(|e| filter.keeps(e.owned));
-        SiteDirectory { entries, filter }
+        // *Show sites in* shows the mode the page is drawn in NOW (`site_appearance_current`, the boot mirror the setter
+        // writes at once), never the tree's copy: this window does not hear the settings write land, so it showed
+        // *Site's theme* over a page already drawn in the chosen one.
+        #[cfg_attr(not(target_arch = "wasm32"), allow(unused_mut))] // the live mode is the page's, set only in a browser
+        let mut appearance = crate::shell::views::settings::model::site_appearance_options(peers, peers.system_peer_id());
+        #[cfg(target_arch = "wasm32")]
+        {
+            let live = crate::base::theme_tokens::site_appearance_current();
+            if appearance.iter().any(|(v, _, _)| *v == live) {
+                for (v, _, on) in appearance.iter_mut() {
+                    *on = *v == live;
+                }
+            }
+        }
+        SiteDirectory { entries, filter, appearance }
     }
 
     /// Set the directory rail's view filter (My / All / External). In-memory,
@@ -1113,8 +1168,8 @@ impl ContentSiteModel {
                 // purely from the resolved closure by `output_from_resolved`,
                 // which the pre-peer fast-paint boot path (cut 2c) reuses.
                 let sidebar =
-                    build_sidebar(&*self.resolver, peers, &rp.location, &rp.location.page);
-                output_from_resolved(&rp, &loc, can_go_back, sidebar)
+                    build_sidebar(&*self.resolver, peers, &rp.location, &rp.location.page, rp.manifest.root());
+                output_for_reader(&rp, &loc, can_go_back, sidebar, Some(peers))
             }
             ResolveOutcome::Ready(Err(e)) => {
                 // O3 manifest-pinned shell: a cached foreign site whose page is
@@ -1424,6 +1479,7 @@ impl ContentSiteModel {
             page: crate::base::obtained::Obtained::authored(SitePage::markdown(&title, notice)),
             assets: Vec::new(),
             content: Vec::new(),
+            look: Default::default(),
         };
         // No sidebar — offline, the `.list` isn't available.
         Some(output_from_resolved(&rp, loc, can_go_back, Vec::new()))
@@ -2003,6 +2059,7 @@ mod tests {
             page: Obtained::authored(SitePage::markdown("Home", "# Welcome\n\nHello from the labs.")),
             assets: Vec::new(),
             content: Vec::new(),
+            look: Default::default(),
         };
         let out = output_from_resolved(&rp, &rp.location, false, vec![]);
         assert_eq!(out.site_title, "Bill's Labs");
@@ -2038,6 +2095,7 @@ mod tests {
             page: Obtained::authored(SitePage::html("Paper", doc)),
             assets: Vec::new(),
             content: Vec::new(),
+            look: Default::default(),
         };
         let out = output_from_resolved(&rp, &rp.location, false, vec![]);
         assert!(
@@ -2125,6 +2183,7 @@ mod tests {
             page: Obtained::authored(SitePage::markdown("Home", "# Hi")),
             assets: Vec::new(),
             content: Vec::new(),
+            look: Default::default(),
         };
         let out = output_from_resolved(&rp, &rp.location, false, vec![]);
         assert!(out.site_theme_css.is_some(), "output carries the container block");
@@ -2380,6 +2439,33 @@ mod tests {
 
         // Reference is NOT the active section, so it is not expanded.
         assert!(!out.sidebar.iter().any(|s| s.label == "Api"));
+    }
+
+    /// A one-page site lists only its root: no sidebar, so the page keeps the window (operator 12-19,
+    /// a themed front page beside an "Index" column holding the page already on screen). A second
+    /// page brings it back — the rule is about the listing, not about themes.
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_site_that_lists_only_its_root_page_has_no_sidebar() {
+        use crate::domain::content_site::{paths, SiteManifest, SitePage};
+        let peers = pm();
+        let m = model(&peers);
+        let pid = peers.primary_peer_id().to_string();
+        let ctx = peers.test_seed_ctx(&pid);
+        let manifest = SiteManifest::new("one", "One Page", "index", Vec::new());
+        ctx.store().put_async(&paths::manifest_path(&pid, "one"), manifest.to_entity()).await.expect("seed");
+        ctx.store()
+            .put_async(&paths::page_path(&pid, "one", "index"), SitePage::markdown("Home", "# hi").to_entity())
+            .await
+            .expect("seed");
+        m.navigate("site:one", &peers);
+        assert!(m.render_output(&peers).sidebar.is_empty(), "only the root is listed → no column");
+
+        ctx.store()
+            .put_async(&paths::page_path(&pid, "one", "about"), SitePage::markdown("About", "# about").to_entity())
+            .await
+            .expect("seed");
+        let labels: Vec<String> = m.render_output(&peers).sidebar.into_iter().map(|s| s.label).collect();
+        assert!(labels.contains(&"About".to_string()), "a second page brings the sidebar back: {labels:?}");
     }
 
     // ===================================================================

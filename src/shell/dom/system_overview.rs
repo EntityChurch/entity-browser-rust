@@ -494,6 +494,10 @@ fn render_services_card(
 /// turns it on, and the row says what turning it on hands out — a shell is the whole account.
 /// The program is the one B's grant names: what the Terminal window starts.
 fn render_terminal_row(parent: &Element, b: &BackendStatusView, applying: Option<bool>, ctx: &DomCtx) {
+    // A peer offers what it serves: one whose host has no terminal shows no row for it.
+    if b.terminal_unavailable {
+        return;
+    }
     let label = crate::i18n::t("sysoverview.terminal", &[]);
     if let Some(on) = applying {
         util::append(parent, &applying_row(&label, on, true));

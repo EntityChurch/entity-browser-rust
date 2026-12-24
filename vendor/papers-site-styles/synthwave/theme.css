@@ -1,0 +1,71 @@
+/* synthwave — a neon sunset over a perspective grid; chrome headlines, pink and cyan
+ * glow. The sheet of the `synthwave` theme record (theme.json). */
+
+@layer base, theme, intensity, signature;
+@import "../base.css" layer(base);
+@import "../intensity.css" layer(intensity);
+
+@layer theme {
+
+:root { --chrome: linear-gradient(180deg, #ffffff 0%, #ffe3fb 45%, #ff6fd8 52%, #6b2fd6 100%); }
+
+h1, h2 { text-transform: uppercase; letter-spacing: 0.01em; font-weight: 900; font-style: italic; }
+h1 { background: var(--chrome); -webkit-background-clip: text; background-clip: text; color: transparent; filter: drop-shadow(0 0 18px #ff2bd68c); }
+h1 em, h2 em { color: var(--cyan); text-shadow: 0 0 12px var(--cyan), 0 0 32px #2de2ff99; -webkit-text-fill-color: var(--cyan); }
+h2 { text-shadow: 0 0 24px #ff2bd673; }
+
+/* ornament: the sky, the sun (it scrolls away with the hero) and the floor (it stays) */
+body { background-image: radial-gradient(ellipse 120% 70% at 50% 0%, #2b0a5c 0%, var(--background) 70%); background-repeat: no-repeat; background-size: 100% 1200px; }
+body::before {
+  content: ""; position: absolute; inset: auto; left: 50%; top: 330px; width: 420px; height: 420px; transform: translateX(-50%); border-radius: 50%;
+  background: linear-gradient(180deg, #ffe66d 0%, #ff8a3d 40%, #ff2bd6 75%, #7b2cbf 100%); opacity: 0.22;
+  mask-image: repeating-linear-gradient(180deg, #000 0 14px, transparent 14px 20px);
+  filter: drop-shadow(0 0 60px #ff2bd699);
+}
+body::after {
+  content: ""; inset: auto; left: -50%; right: -50%; bottom: -80px; height: 420px;
+  background-image:
+    linear-gradient(#ff2bd68c 2px, transparent 2px),
+    linear-gradient(90deg, #2de2ff73 2px, transparent 2px);
+  background-size: 64px 64px;
+  transform: perspective(380px) rotateX(62deg);
+  transform-origin: center top;
+  mask-image: linear-gradient(180deg, transparent 0%, #000 45%);
+  animation: drive 3s linear infinite;
+  opacity: 0.6;
+}
+@keyframes drive { to { background-position: 0 64px; } }
+
+.kicker p { color: var(--pink); text-shadow: 0 0 10px var(--pink); }
+.badge p { border: 1px solid var(--cyan); color: var(--cyan); background: #2de2ff14; box-shadow: 0 0 18px #2de2ff66, inset 0 0 12px #2de2ff33; text-transform: uppercase; letter-spacing: 0.08em; font-size: 0.74rem; }
+
+.actions a { border: 2px solid var(--cyan); color: var(--cyan); text-transform: uppercase; letter-spacing: 0.1em; font-size: 0.9rem; background: #0d022199; box-shadow: 0 0 16px #2de2ff73, inset 0 0 16px #2de2ff33; transition: box-shadow 0.2s, transform 0.2s; }
+.actions li:first-child a { border-color: var(--pink); color: #fff; background: linear-gradient(90deg, #ff2bd6, #7b2cbf); box-shadow: 0 0 26px #ff2bd6cc; }
+.actions a:hover { transform: skewX(-6deg); box-shadow: 0 0 34px #2de2ffe6; }
+
+.pillars ul { gap: 1rem; }
+.pillars li { border: 1px solid var(--border); background: #1a0b3ab3; }
+.pillars li strong { color: var(--cyan); text-shadow: 0 0 12px #2de2ffb3; text-transform: uppercase; font-style: italic; }
+
+.features li, .steps li, .links li { background: #1a0b3ab8; border: 1px solid var(--border); backdrop-filter: blur(6px); transition: transform 0.2s, box-shadow 0.2s; }
+.features li:hover, .links li:hover { transform: translateY(-4px); box-shadow: 0 0 0 1px var(--pink), 0 0 30px #ff2bd680; }
+.features li strong:first-of-type { text-transform: uppercase; font-style: italic; color: #fff; text-shadow: 0 0 10px #ff2bd6cc; }
+.steps li::before { color: var(--cyan); font-size: 1.6rem; text-shadow: 0 0 14px var(--cyan); }
+.links li a { color: var(--cyan); }
+
+.callout { border: 1px dashed #ffe66d; background: #ffe66d0f; color: #fff2b3; }
+.cta { border: 2px solid var(--pink); background: linear-gradient(180deg, #7b2cbf73, #0d0221d9); box-shadow: 0 0 60px #ff2bd659, inset 0 0 60px #2de2ff1f; }
+
+.hero > p { color: #fff; text-shadow: 0 0 2px #0d0221, 0 1px 14px #0d0221, 0 0 28px #0d0221; }
+
+} /* @layer theme */
+
+/* signature — what makes this style itself; no intensity takes it away (intensity.css) */
+@layer signature {
+/* the chrome headline and the cyan run in it. The glow and the grid go. */
+html[data-intensity="minimal"] h1 {
+  background: var(--chrome); -webkit-background-clip: text; background-clip: text;
+  color: transparent; -webkit-text-fill-color: transparent;
+}
+html[data-intensity="minimal"] :is(h1 em, h2 em) { color: var(--cyan); -webkit-text-fill-color: var(--cyan); }
+} /* @layer signature */

@@ -55,6 +55,8 @@ pub const EV_TOGGLE_SITES: &str = "site_editor_toggle_sites";
 pub const EV_TOGGLE_CREATE: &str = "site_editor_toggle_create";
 /// Toggle the tree-navigator region. Value unused.
 pub const EV_TOGGLE_PAGES: &str = "site_editor_toggle_pages";
+/// The open site's *Site theme* (value: `""`, `style-…` or `site:{name}`).
+pub const EV_SET_THEME: &str = "site_editor_set_theme";
 
 pub struct SiteEditorWindow {
     peer_id: String,
@@ -155,6 +157,7 @@ impl WindowView for SiteEditorWindow {
             EV_TOGGLE_SITES => self.model.toggle_sites(),
             EV_TOGGLE_CREATE => self.model.toggle_create(),
             EV_TOGGLE_PAGES => self.model.toggle_pages(),
+            EV_SET_THEME => self.model.set_theme(peers, &self.peer_id, value),
             _ => return,
         }
         // The bug this fixes: selection / navigation / toggle actions change

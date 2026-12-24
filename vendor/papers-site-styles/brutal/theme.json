@@ -1,0 +1,18 @@
+{
+  "title": "Brutal",
+  "values": {
+    "background": "#fff8e1", "surface": "#ffffff",
+    "text": "#1f1f1f", "text_strong": "#0a0a0a", "text_muted": "#4a4a4a",
+    "border": "#0a0a0a", "accent": "#d6246e", "on_accent": "#ffffff", "link": "#0a0a0a",
+    "font_body": ["Segoe UI", "Roboto", "Helvetica Neue", "Arial", "sans-serif"], "font_heading": ["Arial Black", "Helvetica Neue", "Arial", "sans-serif"], "font_mono": ["SF Mono", "Menlo", "Consolas", "Liberation Mono", "monospace"],
+    "type_scale": 1.37, "line_height": 1.65, "measure": "42em", "radius": "0px", "space": "16px",
+    "text_size": "17px", "page_width": "1120px",
+    "yellow": "#ffd60a", "pink": "#ff5fa2", "blue": "#4cc9f0", "lime": "#b8f35a", "orange": "#ff8c42", "violet": "#b69cff"
+  },
+  "blocks": {
+    "callout": { "surface": "#ffd60a" },
+    "cta": { "surface": "#4cc9f0" }
+  },
+  "intensity": { "signature": [] },
+  "sheets": [{ "media_type": "text/css", "ref": "theme.css" }]
+}

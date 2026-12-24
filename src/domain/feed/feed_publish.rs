@@ -1964,6 +1964,7 @@ pub(crate) mod tests {
             pages: vec![("index".to_string(), SitePage::markdown("Index", "hello"))],
             assets: vec![],
             content: Default::default(),
+            theme: None,
         };
         let mut site_root = RootProjector::new(identity()).unwrap();
         crate::domain::content_site::publish_writer::emit_owned_sites(

@@ -1,0 +1,94 @@
+/* loft — industrial interior design, "industrial chic" (docs/SITE-THEME-GAP-SURVEY.md §1 B):
+ * the converted factory, legalised as housing by New York's 1971 Loft Law; exposed brick,
+ * black steel, reclaimed wood, Edison-filament light; charcoal, rust and brick, grounded by
+ * wood [G10][G11]. The reading of "industrial" a stranger would most likely expect, kept
+ * apart from `industrial` (the operator's concrete and spray paint) and `xerox` (the
+ * music). So: brick in both margins, laid in running bond; a black steel column at each
+ * edge of the page; bulbs hanging on cords in the left margin; slab headings; the page
+ * itself the charcoal of the room at night. The sheet of the `loft` record. */
+
+@layer base, theme, intensity, signature;
+@import "../base.css" layer(base);
+@import "../intensity.css" layer(intensity);
+
+@layer theme {
+
+:root {
+  --col: calc(50% - min(var(--page-width), 100vw - 2.5rem) / 2);
+  --edge: calc(var(--col) - 2rem);
+  /* a head joint: the quarter of a tile up and left of (3px, 20px), so 3px wide and one
+   * course high; placed twice, the second half a brick along and a course down */
+  --joint: conic-gradient(at 3px 20px, transparent 0 270deg, var(--mortar) 270deg);
+}
+
+h1, h2, h3 { font-weight: 700; letter-spacing: 0; }
+h1 em, h2 em { font-style: normal; color: var(--accent); }
+
+.kicker p { font: 700 0.8rem/1 var(--font-heading); letter-spacing: 0.16em; text-transform: uppercase; color: var(--accent); }
+.kicker p::before { content: ""; display: inline-block; width: 0.55em; height: 0.55em; border-radius: 50%; background: var(--bulb); box-shadow: 0 0 8px var(--bulb); margin-right: 0.6rem; vertical-align: 0.05em; }
+.badge p { background: var(--surface); border: 1px solid var(--border); color: var(--text); border-radius: var(--radius); }
+.badge p::before { content: ""; width: 0.6em; height: 0.6em; border-radius: 50%; background: var(--bulb); box-shadow: 0 0 8px var(--bulb); }
+
+/* brick, in both margins: 61 × 17 bricks in running bond (64px along, 20px a course), 3px
+ * mortar; some bricks darker and some lighter on longer tiles, so the wall is not a grid;
+ * the room's shadow pooling low and toward the page. */
+body::before { content: ""; background:
+  linear-gradient(transparent 50%, rgba(0 0 0 / 0.4)),
+  linear-gradient(var(--mortar) 0 3px, transparent 3px) 0 0 / 100% 20px,
+  var(--joint) 0 0 / 64px 40px,
+  var(--joint) 32px 20px / 64px 40px,
+  conic-gradient(at 64px 20px, transparent 0 270deg, var(--brick-dark) 270deg) 0 0 / 192px 80px,
+  conic-gradient(at 64px 20px, transparent 0 270deg, var(--brick-dark) 270deg) 160px 60px / 320px 120px,
+  conic-gradient(at 64px 20px, transparent 0 270deg, var(--brick-light) 270deg) 32px 20px / 256px 120px,
+  conic-gradient(at 64px 20px, transparent 0 270deg, var(--brick-light) 270deg) 96px 100px / 448px 160px,
+  var(--brick);
+  mask-image: linear-gradient(90deg, #000 calc(var(--edge) - 1px), transparent var(--edge), transparent calc(100% - var(--edge)), #000 calc(100% - var(--edge) + 1px)); }
+/* the steel columns: a black flange 16px wide at each edge of the page, lit along one rim */
+body::after { content: ""; background:
+  linear-gradient(90deg,
+    transparent calc(var(--edge) - 16px), var(--steel) calc(var(--edge) - 16px) calc(var(--edge) - 3px), var(--steel-hi) calc(var(--edge) - 3px) calc(var(--edge) - 1px), var(--steel) calc(var(--edge) - 1px) var(--edge), transparent var(--edge),
+    transparent calc(100% - var(--edge)), var(--steel) calc(100% - var(--edge)) calc(100% - var(--edge) + 1px), var(--steel-hi) calc(100% - var(--edge) + 1px) calc(100% - var(--edge) + 3px), var(--steel) calc(100% - var(--edge) + 3px) calc(100% - var(--edge) + 16px), transparent calc(100% - var(--edge) + 16px)); }
+
+/* the bulbs: three on cords in the left margin, each a filament and its glow */
+@media (min-width: 1300px) {
+  main::before { content: ""; right: auto; width: calc(var(--edge) - 16px); background:
+    radial-gradient(5px 9px at 24% 188px, #fff3d6 0 40%, var(--bulb) 70%, transparent),
+    radial-gradient(circle at 24% 190px, color-mix(in srgb, var(--bulb) 55%, transparent) 0 10px, color-mix(in srgb, var(--bulb) 18%, transparent) 30px, transparent 110px),
+    linear-gradient(#0b0b0b 0 0) left 24% top 0 / 2px 178px no-repeat,
+    radial-gradient(5px 9px at 56% 278px, #fff3d6 0 40%, var(--bulb) 70%, transparent),
+    radial-gradient(circle at 56% 280px, color-mix(in srgb, var(--bulb) 55%, transparent) 0 10px, color-mix(in srgb, var(--bulb) 18%, transparent) 30px, transparent 110px),
+    linear-gradient(#0b0b0b 0 0) left 56% top 0 / 2px 268px no-repeat,
+    radial-gradient(5px 9px at 82% 138px, #fff3d6 0 40%, var(--bulb) 70%, transparent),
+    radial-gradient(circle at 82% 140px, color-mix(in srgb, var(--bulb) 55%, transparent) 0 10px, color-mix(in srgb, var(--bulb) 18%, transparent) 30px, transparent 110px),
+    linear-gradient(#0b0b0b 0 0) left 82% top 0 / 2px 128px no-repeat; }
+}
+main:not(:has(> .hero))::before { display: none; }
+
+.actions a { border-radius: var(--radius); border: 1px solid var(--text-muted); background: transparent; color: var(--text-strong); font-family: var(--font-heading); font-weight: 700; letter-spacing: 0.04em; }
+.actions li:first-child a { background: var(--accent); border-color: var(--accent); color: var(--on-accent); box-shadow: 0 0 18px -4px var(--bulb); }
+.actions a:hover { border-color: var(--accent); color: var(--accent); }
+.actions li:first-child a:hover { background: var(--link); color: var(--on-accent); }
+
+/* cards: reclaimed-wood tops in black steel frames; the grain runs faint under the text */
+.pillars li, .features li, .steps li, .links li { border: 1px solid var(--steel); border-top: 4px solid var(--steel); border-radius: var(--radius);
+  background:
+    repeating-linear-gradient(178deg, transparent 0 7px, rgba(255 230 200 / 0.03) 7px 9px, transparent 9px 17px),
+    linear-gradient(color-mix(in srgb, var(--wood) 22%, var(--surface)), var(--surface)); }
+.pillars li strong, .features li strong:first-of-type { font-family: var(--font-heading); color: var(--text-strong); }
+.steps li::before { font: 700 1.8rem/1 var(--font-heading); color: var(--accent); }
+.links li a { color: var(--link); }
+
+/* the callout is lit by a bulb; its colours are the record's per-block values (§3.4) */
+.callout { border-left: 4px solid var(--border); box-shadow: -10px 0 24px -14px var(--bulb); }
+.cta { background: radial-gradient(70% 120% at 50% 0, color-mix(in srgb, var(--bulb) 16%, transparent), transparent 70%), var(--surface); border: 1px solid var(--steel); border-top: 4px solid var(--steel); }
+:not(pre) > code { background: var(--steel); color: var(--link); }
+blockquote { border-left: 4px solid var(--brick-light); }
+
+} /* @layer theme */
+
+/* signature — charcoal, slab headings, amber. Calm loft loses the brick, the steel and the
+ * bulbs; the kicker keeps its glowing filament. */
+@layer signature {
+html[data-intensity="minimal"] .kicker p::before { box-shadow: 0 0 8px var(--bulb); }
+html[data-intensity="minimal"] :is(h1, h2) em { color: var(--accent); }
+} /* @layer signature */

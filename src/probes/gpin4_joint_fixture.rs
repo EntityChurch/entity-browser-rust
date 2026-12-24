@@ -116,6 +116,7 @@ fn author_fixture() -> (BTreeMap<String, Hash>, usize) {
         title: doc["title"].as_str().expect("title").to_string(),
         nav: doc["nav"].as_array().expect("nav").iter().map(nav_from_json).collect(),
         params: string_map(doc.get("params")),
+        ..SiteManifest::default()
     };
 
     let mut bindings = BTreeMap::new();
@@ -293,6 +294,7 @@ fn an_absent_optional_is_not_an_empty_one() {
             title: "x".into(),
             nav: vec![header],
             params: BTreeMap::new(),
+            ..SiteManifest::default()
         }
         .to_entity()
         .data

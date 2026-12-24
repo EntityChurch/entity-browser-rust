@@ -1,0 +1,18 @@
+{
+  "title": "Academia",
+  "values": {
+    "background": "#eee3cc", "surface": "#e4d6b8",
+    "text": "#2a2119", "text_strong": "#1c150f", "text_muted": "#5d4d3b",
+    "border": "#b9a47f", "accent": "#6e1f22", "on_accent": "#f3eadb", "link": "#6e1f22",
+    "font_body": ["Baskerville", "Baskerville Old Face", "Hoefler Text", "Garamond", "C059", "Georgia", "serif"], "font_heading": ["Baskerville", "Baskerville Old Face", "Hoefler Text", "Garamond", "C059", "Georgia", "serif"], "font_mono": ["Courier New", "Nimbus Mono PS", "Courier", "monospace"],
+    "type_scale": 1.27, "line_height": 1.62, "measure": "35em", "radius": "0px", "space": "16px",
+    "text_size": "18px", "page_width": "1000px",
+    "walnut": "#24180f", "shelf": "#3b2819", "oxblood": "#6e1f22", "forest": "#2f4a35", "navy": "#24304a", "tan": "#86663f", "gilt": "#b08d4a", "lamp": "#f2c66d"
+  },
+  "blocks": {
+    "callout": { "surface": "#2a1d15", "text": "#eee3cc", "text_strong": "#f6efe0", "border": "#b08d4a", "link": "#e3c27c" },
+    "cta": { "surface": "#2f4a35", "text": "#eee3cc", "text_strong": "#f6efe0", "border": "#b08d4a", "accent": "#b08d4a", "on_accent": "#1c150f", "link": "#e3c27c" }
+  },
+  "intensity": { "signature": [] },
+  "sheets": [{ "media_type": "text/css", "ref": "theme.css" }]
+}

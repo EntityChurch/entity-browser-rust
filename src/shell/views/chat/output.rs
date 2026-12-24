@@ -3,6 +3,12 @@
 
 /// Everything the DOM layer needs to paint one frame of the Chat window.
 pub struct ChatOutput {
+    /// A room's name (its title, else who else is in it); `None` on a 1:1 or the picker.
+    pub title: Option<String>,
+    /// The rooms this peer holds, each a way back into it — populated only while unbound (`B-415`).
+    pub rooms: Vec<RoomRow>,
+    /// The *New group* form, as the window holds it.
+    pub group: GroupForm,
     /// The active conversation id (the immutable genesis content-hash; the
     /// slice-2 default is the local `self` conversation).
     pub conversation_id: String,
@@ -98,4 +104,23 @@ pub struct ChatMessageView {
     pub author_label: String,
     pub body: String,
     pub mine: bool,
+}
+
+/// A room offered in the picker.
+pub struct RoomRow {
+    pub conversation_id: String,
+    pub label: String,
+}
+
+/// The *New group* form: the window's working copy until *Create* (D29: nothing in it is a person's
+/// until the room is held).
+#[derive(Default)]
+pub struct GroupForm {
+    /// Shown.
+    pub open: bool,
+    /// The connected peers picked so far.
+    pub picked: Vec<String>,
+    /// What the last *Create* or *Open* is doing or did, as a catalog key: in flight, or why it did not
+    /// happen. `None` says nothing.
+    pub note: Option<&'static str>,
 }

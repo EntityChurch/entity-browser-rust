@@ -1,0 +1,17 @@
+{
+  "title": "Halftone",
+  "values": {
+    "background": "#fffbef", "surface": "#ffffff",
+    "text": "#111111", "text_strong": "#000000", "text_muted": "#3b3b3b",
+    "border": "#111111", "accent": "#e4252b", "on_accent": "#ffffff", "link": "#005d9e",
+    "font_body": ["Helvetica Neue", "Arial", "Nimbus Sans", "Liberation Sans", "sans-serif"], "font_heading": ["Arial Black", "Helvetica Neue", "Montserrat Black", "Noto Sans Black", "Arial", "sans-serif"], "font_mono": ["SF Mono", "Consolas", "Liberation Mono", "monospace"],
+    "type_scale": 1.36, "line_height": 1.55, "measure": "38em", "radius": "0px", "space": "16px",
+    "text_size": "17px", "page_width": "1080px",
+    "red": "#e4252b", "yellow": "#ffe21a", "cyan": "#00a6d6", "pink": "#ff8fb1", "ink": "#111111"
+  },
+  "blocks": {
+    "cta": { "surface": "#ffe21a" }
+  },
+  "intensity": { "signature": [] },
+  "sheets": [{ "media_type": "text/css", "ref": "theme.css" }]
+}

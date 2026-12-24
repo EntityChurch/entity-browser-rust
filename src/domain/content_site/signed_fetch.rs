@@ -139,6 +139,7 @@ mod tests {
             ],
             assets: vec![],
             content: Vec::new(),
+            theme: None,
         };
         emit_owned_sites(dir, std::slice::from_ref(&site), "", Some(&mut root)).unwrap();
         root.finish(dir).unwrap();
@@ -556,6 +557,7 @@ mod tests {
             ],
             assets: vec![],
             content: Vec::new(),
+            theme: None,
         }
     }
 
@@ -766,6 +768,7 @@ mod tests {
                 .collect(),
             assets: Vec::new(),
             content: Vec::new(),
+            theme: None,
         };
         emit_owned_sites(dir.path(), std::slice::from_ref(&site), "", Some(&mut root)).unwrap();
         let nodes = root.finish(dir.path()).unwrap().trie_nodes;

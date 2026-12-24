@@ -275,6 +275,11 @@ impl WindowView for ContentSiteWindow {
             Action::SiteKeepToggle { window_id, peer, site } if *window_id == self.window_id => {
                 self.model.toggle_keep_offline(peer, site, peers);
             }
+            // *Show sites in*: the Site appearance setting, chosen from the Site Browser.
+            Action::WindowEvent { window_id, event, value } if *window_id == self.window_id && event == "site_appearance" => {
+                crate::shell::views::settings::model::set_site_appearance(peers, peers.system_peer_id(), value);
+                self.watch.mark_dirty();
+            }
             Action::SiteRailFilter { window_id, filter } if *window_id == self.window_id => {
                 // In-memory view change (no tree write) → no subscription would
                 // fire; mark dirty so the rail rebuilds with the new filter.

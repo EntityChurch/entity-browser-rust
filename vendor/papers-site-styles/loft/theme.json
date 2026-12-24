@@ -1,0 +1,18 @@
+{
+  "title": "Loft",
+  "values": {
+    "background": "#1f1c1a", "surface": "#2b2724",
+    "text": "#e8e0d4", "text_strong": "#f6efe4", "text_muted": "#b3a899",
+    "border": "#4a423b", "accent": "#d98a3a", "on_accent": "#1a1410", "link": "#eaa660",
+    "font_body": ["Avenir Next", "Avenir", "Montserrat", "Segoe UI", "Noto Sans", "sans-serif"], "font_heading": ["Rockwell", "Rockwell Nova", "Roboto Slab", "Zilla Slab", "DejaVu Serif", "Noto Serif", "serif"], "font_mono": ["SF Mono", "Consolas", "Liberation Mono", "monospace"],
+    "type_scale": 1.3, "line_height": 1.65, "measure": "38em", "radius": "2px", "space": "16px",
+    "text_size": "17px", "page_width": "1060px",
+    "brick": "#8a4630", "brick_dark": "#6c3423", "brick_light": "#a0573b", "mortar": "#4b413b",
+    "steel": "#121212", "steel_hi": "#3a3a3a", "wood": "#6e4e33", "bulb": "#ffb347"
+  },
+  "blocks": {
+    "callout": { "surface": "#3a2c20", "border": "#d98a3a" }
+  },
+  "intensity": { "signature": [] },
+  "sheets": [{ "media_type": "text/css", "ref": "theme.css" }]
+}

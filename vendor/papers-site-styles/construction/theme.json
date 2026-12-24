@@ -1,0 +1,17 @@
+{
+  "title": "Construction",
+  "values": {
+    "background": "#25282b", "surface": "#33373b",
+    "text": "#e4e2dc", "text_strong": "#f6f4ee", "text_muted": "#a9aca9",
+    "border": "#4d5257", "accent": "#f2c12e", "on_accent": "#1b1d1f", "link": "#f2c12e",
+    "font_body": ["Bahnschrift", "DIN Alternate", "D-DIN", "Roboto Condensed", "Arial Narrow", "Arial", "sans-serif"], "font_heading": ["Stencil", "Stencil Std", "Bahnschrift Condensed", "Impact", "Arial Narrow Bold", "sans-serif"], "font_mono": ["IBM Plex Mono", "SF Mono", "Consolas", "Liberation Mono", "monospace"],
+    "type_scale": 1.3, "line_height": 1.6, "measure": "40em", "radius": "2px", "space": "16px",
+    "text_size": "17px", "page_width": "1120px",
+    "hazard": "#f2c12e", "safety": "#ff6a13", "steel": "#5b6167", "plate": "#3d4246", "deep": "#1b1d1f"
+  },
+  "blocks": {
+    "callout": { "surface": "#3a3424", "border": "#f2c12e" }
+  },
+  "intensity": { "signature": [] },
+  "sheets": [{ "media_type": "text/css", "ref": "theme.css" }]
+}

@@ -1,0 +1,95 @@
+/* academia — dark academia (docs/SITE-THEME-GAP-SURVEY.md §2.3): deep brown, parchment,
+ * oxblood, forest green, dusty gold; classic serifs and small capitals; a dark shell around
+ * a parchment reading surface [G20]. So: the page is parchment, and the margins are a
+ * walnut library: shelves of book spines in oxblood, forest, navy and tan, books of two
+ * heights, a reading lamp's pool of light at the top. Headings in small capitals, the turn in
+ * oxblood italic, a fleuron before each label. Near rubric (both serif and red on paper);
+ * rubric is the manuscript, this is the library. The sheet of the `academia` record. */
+
+@layer base, theme, intensity, signature;
+@import "../base.css" layer(base);
+@import "../intensity.css" layer(intensity);
+
+@layer theme {
+
+:root {
+  --col: calc(50% - min(var(--page-width), 100vw - 2.5rem) / 2);
+  --edge: calc(var(--col) - 2rem);
+}
+
+h1, h2, h3 { font-weight: 600; font-variant: small-caps; letter-spacing: 0.02em; }
+h1 { line-height: 1.05; }
+h1 em, h2 em { font-variant: normal; font-style: italic; font-weight: 500; color: var(--accent); }
+
+.kicker p { font: italic 400 1rem/1.2 var(--font-body); letter-spacing: 0.02em; text-transform: none; color: var(--text-muted); }
+.kicker p::before { content: "\2767  "; font-style: normal; color: var(--accent); }
+.badge p { font-variant: all-small-caps; letter-spacing: 0.08em; font-size: 1rem; background: transparent; color: var(--text-strong); border: 3px double var(--border); border-radius: 0; }
+.badge p::before { content: "\2726"; color: var(--gilt); }
+
+/* the library, in both margins. Shelves every 168px: a plank 11px deep with its shadow, a
+ * dark gap above the books; spines from a 197px run of nine books, each lit on its left;
+ * the lamp's pool over the top left; the wood darker toward the floor. */
+body::before { content: ""; background:
+  radial-gradient(26% 38% at 6% 0, color-mix(in srgb, var(--lamp) 30%, transparent), transparent 70%),
+  linear-gradient(transparent 60%, rgba(0 0 0 / 0.35)),
+  linear-gradient(var(--walnut) 0 22px, transparent 22px 154px, rgba(0 0 0 / 0.5) 154px 155px, var(--shelf) 155px 166px, rgba(0 0 0 / 0.6) 166px) 0 0 / 100% 168px,
+  repeating-linear-gradient(90deg,
+    rgba(255 240 210 / 0.16) 0 3px, transparent 3px 18px,
+    rgba(255 240 210 / 0.16) 18px 21px, transparent 21px 34px,
+    rgba(255 240 210 / 0.16) 34px 36px, transparent 36px 44px,
+    rgba(255 240 210 / 0.16) 44px 48px, transparent 48px 72px,
+    rgba(255 240 210 / 0.16) 72px 75px, transparent 75px 86px,
+    rgba(255 240 210 / 0.16) 86px 90px, transparent 90px 108px,
+    rgba(255 240 210 / 0.16) 108px 111px, transparent 111px 121px,
+    rgba(255 240 210 / 0.16) 121px 124px, transparent 124px 140px,
+    rgba(255 240 210 / 0.16) 140px 144px, transparent 144px 197px),
+  repeating-linear-gradient(90deg,
+    var(--oxblood) 0 17px, rgba(0 0 0 / 0.6) 17px 18px,
+    var(--forest) 18px 33px, rgba(0 0 0 / 0.6) 33px 34px,
+    var(--tan) 34px 43px, rgba(0 0 0 / 0.6) 43px 44px,
+    var(--navy) 44px 66px, rgba(0 0 0 / 0.6) 66px 67px,
+    var(--walnut) 67px 72px,
+    var(--oxblood) 72px 85px, rgba(0 0 0 / 0.6) 85px 86px,
+    var(--tan) 86px 107px, rgba(0 0 0 / 0.6) 107px 108px,
+    var(--forest) 108px 120px, rgba(0 0 0 / 0.6) 120px 121px,
+    var(--navy) 121px 139px, rgba(0 0 0 / 0.6) 139px 140px,
+    var(--oxblood) 140px 162px, rgba(0 0 0 / 0.6) 162px 163px,
+    var(--walnut) 163px 197px),
+  var(--walnut);
+  mask-image: linear-gradient(90deg, #000 calc(var(--edge) - 1px), transparent var(--edge), transparent calc(100% - var(--edge)), #000 calc(100% - var(--edge) + 1px)); }
+/* the shorter books: the same 197px run, walnut over the top 30px of every other spine,
+ * masked to that band of each shelf (and to the margins), so the row's heights vary */
+body::after { content: ""; background:
+  repeating-linear-gradient(90deg,
+    transparent 0 18px, var(--walnut) 18px 34px, transparent 34px 44px, var(--walnut) 44px 67px,
+    transparent 67px 86px, var(--walnut) 86px 108px, transparent 108px 121px, var(--walnut) 121px 140px, transparent 140px 197px);
+  mask-image: linear-gradient(90deg, #000 calc(var(--edge) - 1px), transparent var(--edge), transparent calc(100% - var(--edge)), #000 calc(100% - var(--edge) + 1px)),
+    repeating-linear-gradient(transparent 0 22px, #000 22px 52px, transparent 52px 168px);
+  mask-composite: intersect; }
+
+.actions a { border-radius: 0; border: 1px solid var(--accent); background: transparent; color: var(--accent); font-variant: all-small-caps; letter-spacing: 0.08em; font-size: 1.1rem; }
+.actions li:first-child a { background: var(--accent); color: var(--on-accent); box-shadow: inset 0 0 0 3px var(--accent), inset 0 0 0 4px var(--gilt); }
+.actions a:hover { background: color-mix(in srgb, var(--accent) 10%, transparent); }
+.actions li:first-child a:hover { background: color-mix(in srgb, var(--accent) 85%, #000); }
+
+/* cards: a double rule, like a bookplate; heads in small capitals */
+.pillars li, .features li, .steps li, .links li { background: var(--surface); border: 3px double var(--border); border-radius: 0; }
+.pillars li strong, .features li strong:first-of-type { font-variant: small-caps; letter-spacing: 0.03em; font-weight: 600; color: var(--text-strong); }
+.steps li::before { content: counter(step, upper-roman); font: 600 1.5rem/1 var(--font-heading); color: var(--accent); }
+.links li a { color: var(--accent); font-variant: small-caps; }
+
+/* the callout is a leather panel, the call to action green cloth; both colours are the
+ * record's per-block values (§3.4), each framed in a gilt rule */
+.callout { box-shadow: inset 0 0 0 4px var(--surface), inset 0 0 0 5px var(--border); font-style: italic; padding: 1.6rem 1.9rem; }
+.cta { box-shadow: inset 0 0 0 6px var(--surface), inset 0 0 0 7px var(--border); }
+.cta .actions li:first-child a { box-shadow: none; }
+blockquote { border-left: 2px solid var(--accent); font-style: italic; }
+
+} /* @layer theme */
+
+/* signature — parchment, small capitals, oxblood italic. Calm academia loses the library
+ * and keeps the type and the colours. */
+@layer signature {
+html[data-intensity="minimal"] :is(h1, h2, h3) { font-variant: small-caps; }
+html[data-intensity="minimal"] :is(h1, h2) em { font-variant: normal; font-style: italic; color: var(--accent); }
+} /* @layer signature */

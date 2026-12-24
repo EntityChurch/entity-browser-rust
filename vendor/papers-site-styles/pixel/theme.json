@@ -1,0 +1,17 @@
+{
+  "title": "Pixel",
+  "values": {
+    "background": "#fcfcfc", "surface": "#ffffff",
+    "text": "#1d1d1d", "text_strong": "#000000", "text_muted": "#4a4a4a",
+    "border": "#1d1d1d", "accent": "#d8004e", "on_accent": "#ffffff", "link": "#0046c8",
+    "font_body": ["Noto Sans Mono", "DejaVu Sans Mono", "Menlo", "Consolas", "Courier New", "monospace"], "font_heading": ["Noto Sans Mono", "DejaVu Sans Mono", "Menlo", "Consolas", "Courier New", "monospace"], "font_mono": ["Noto Sans Mono", "DejaVu Sans Mono", "Menlo", "Consolas", "monospace"],
+    "type_scale": 1.3, "line_height": 1.7, "measure": "40em", "radius": "0px", "space": "16px",
+    "text_size": "15px", "page_width": "1040px",
+    "sky": "#6b9cfc", "cloud": "#ffffff", "cloud_shade": "#bcd4fc", "hill": "#28a828", "hill_dark": "#1c8c1c", "grass": "#58d854", "dirt": "#b8642c", "dirt_dark": "#8c4418", "coin": "#fcb800", "ink": "#1d1d1d"
+  },
+  "blocks": {
+    "callout": { "surface": "#1d1d1d", "text": "#fcfcfc", "text_strong": "#ffffff", "border": "#fcfcfc", "link": "#fcb800" }
+  },
+  "intensity": { "signature": [] },
+  "sheets": [{ "media_type": "text/css", "ref": "theme.css" }]
+}

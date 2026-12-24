@@ -194,7 +194,7 @@ resolve() {
 # The bare mirror WE own (`$pin_root/mirror.git`). Fetched from our own landing clone first (a commit we
 # are about to push exists only there), then from the sibling's `origin` URL. Never writes the sibling.
 mirror="$pin_root/mirror.git"
-landing_clone="${CORE_PIN_CLONE:-${XDG_CACHE_HOME:-$HOME/.cache}/scratch/browser-rust-core-clone}"
+landing_clone="${CORE_PIN_CLONE:-${XDG_CACHE_HOME:-$HOME/.cache}/scratch/browser-rust-core}"
 mirror_resolve() {
     local ref="$1" sha url
     if [ ! -d "$mirror" ]; then

@@ -44,6 +44,11 @@ pub enum PageRender {
     /// right. F-CONTENT-1's rule — raw HTML never reaches *our* origin — is
     /// preserved, not relaxed.
     Document(String),
+    /// A themed page (`APP-CONVENTION-THEME` §4.3) — a document **we** generated: our markup from
+    /// the page's markdown, the site's values, its sheet confined to its own assets
+    /// (`entity_sdk_site::web`). Mounted in the document frame like [`Self::Document`]; unlike it,
+    /// the host routes its links and resolves its figures, because every element in it is ours.
+    Themed(String),
 }
 
 /// An empty render is the **inert** one. Hand-written rather than derived so
@@ -62,13 +67,13 @@ impl PageRender {
     #[cfg(test)]
     pub fn as_str(&self) -> &str {
         match self {
-            PageRender::Markup(s) | PageRender::Document(s) => s,
+            PageRender::Markup(s) | PageRender::Document(s) | PageRender::Themed(s) => s,
         }
     }
 
     /// True when this is an untrusted document needing the sandboxed host.
     pub fn is_document(&self) -> bool {
-        matches!(self, PageRender::Document(_))
+        matches!(self, PageRender::Document(_) | PageRender::Themed(_))
     }
 }
 
@@ -90,8 +95,51 @@ pub fn render_page(format: &str, body: &str) -> PageRender {
     if format == crate::base::site_format::HTML_PAGE_FORMAT {
         PageRender::Document(body.to_string())
     } else {
-        PageRender::Markup(markdown_to_html(body))
+        PageRender::Markup(floor(body))
     }
+}
+
+/// A markdown body at the floor (`APP-CONVENTION-THEME` §2.3): every fence line dropped, each run
+/// between fences rendered on its own. A body with no fences renders exactly as it always did.
+pub fn floor(body: &str) -> String {
+    let parsed = entity_sdk_site::blocks::parse(body);
+    entity_sdk_site::blocks::project(&parsed, &mut |md| markdown_to_html(md), &Default::default(), false)
+}
+
+/// A markdown page in its site's theme, as its own document (§4.3): blocks laid out, the values
+/// layer over the renderer's own, and the site's compiled sheet — or the renderer's page look where
+/// there is none (§4.1). `None` for an `html` page, which is its own document already (draft item 6).
+pub fn themed_page(
+    page: &entity_sdk_site::site_format::SitePage,
+    manifest: &entity_sdk_site::site_format::SiteManifest,
+    theme: &entity_sdk_site::theme::Theme,
+    sheet: Option<&str>,
+    export: bool,
+    rewrite: &dyn Fn(String) -> String,
+) -> Option<String> {
+    use entity_sdk_site::{blocks, web};
+    if page.format == crate::base::site_format::HTML_PAGE_FORMAT {
+        return None;
+    }
+    let parsed = blocks::parse(&page.body);
+    let body = rewrite(blocks::project(&parsed, &mut |md| markdown_to_html(md), &manifest.blocks, true));
+    let values = web::value_layer(theme, &crate::base::site_look::renderer_values(), &parsed, &manifest.blocks);
+    let title = match page.title() {
+        "" => manifest.title.clone(),
+        t => format!("{t} · {}", manifest.title),
+    };
+    Some(
+        web::PageDocument {
+            lang: "en",
+            title: &title,
+            values_css: &values,
+            sheet_css: sheet.unwrap_or(crate::base::site_look::RENDERER_PAGE_CSS),
+            body_html: &body,
+            csp: if export { web::EXPORT_PAGE_CSP } else { web::PAGE_CSP },
+            links_to_top: export,
+        }
+        .render(),
+    )
 }
 
 /// Render a markdown body to an HTML string, neutralizing raw HTML.

@@ -92,7 +92,7 @@ pub type ThemeWrite = Option<crate::adapters::entity::dispatch_handle::DispatchF
 pub type ThemeWrite = ();
 
 /// Write `path` through the typed dispatch where there is one.
-fn theme_write(peers: &Peers, pid: &str, path: String, entity: Option<Entity>) -> ThemeWrite {
+pub(crate) fn theme_write(peers: &Peers, pid: &str, path: String, entity: Option<Entity>) -> ThemeWrite {
     #[cfg(target_arch = "wasm32")]
     if let Some(handle) = peers.dispatch_handle(pid) {
         return Some(match entity {

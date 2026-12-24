@@ -1,0 +1,61 @@
+/* riso — a two-ink risograph print: fluorescent pink and blue on cream stock, the
+ * overlap of the two making the third colour, a slight misregistration, grain and
+ * halftone dots ([31] in docs/SITE-THEME-LANDSCAPE.md). The sheet of the `riso` record. */
+
+@layer base, theme, intensity, signature;
+@import "../base.css" layer(base);
+@import "../intensity.css" layer(intensity);
+
+@layer theme {
+
+/* the stock: a fine grain of two dot screens at odd pitches, so they never line up */
+body::before { content: ""; background:
+  radial-gradient(#2a283214 0.6px, transparent 0.9px) 0 0 / 5px 5px,
+  radial-gradient(#2a28320d 0.6px, transparent 0.9px) 2px 3px / 7px 7px; }
+/* a halftone field of pink, fading out from one corner */
+body::after { content: ""; background: radial-gradient(var(--pink) 1.6px, transparent 2px) 0 0 / 9px 9px;
+  -webkit-mask: radial-gradient(circle at 100% 0%, #000 0, transparent 42%); mask: radial-gradient(circle at 100% 0%, #000 0, transparent 42%); opacity: 0.55; }
+
+/* type: heavy, the blue ink printed a hair off the pink */
+h1, h2 { font-weight: 900; letter-spacing: -0.02em; text-transform: uppercase; line-height: 0.95; color: var(--text-strong); }
+h1 { text-shadow: 3px 2px 0 var(--pink-wash); }
+h1 em, h2 em { font-style: normal; color: var(--blue); text-shadow: -3px 2px 0 var(--pink); }
+
+.kicker p { background: var(--pink); color: var(--on-accent); padding: 0.4rem 0.6rem; font-family: var(--font-heading); letter-spacing: 0.06em; }
+.badge p { background: var(--blue-wash); color: var(--text-strong); font-weight: 700; padding: 0.4rem 0.8rem; }
+
+/* two inks overprint on the buttons: a pink block under a blue outline, off by a hair */
+.actions a { border-radius: 0; background: transparent; color: var(--text-strong); border: 2px solid var(--blue); box-shadow: 4px 4px 0 var(--pink-wash); font-family: var(--font-heading); text-transform: uppercase; font-size: 0.9rem; letter-spacing: 0.04em; }
+.actions li:first-child a { background: var(--pink); color: var(--on-accent); border-color: var(--blue); box-shadow: 4px 4px 0 var(--blue-wash); }
+.actions a:hover { box-shadow: 2px 2px 0 var(--blue); }
+
+/* cards: a pink or blue wash printed under each, with the overlap visible at the corner */
+.pillars ul { gap: 1.2rem; }
+.pillars li, .features li, .steps li, .links li { background: var(--surface); position: relative; border-radius: 0; }
+.pillars li::after, .features li::after, .steps li::after, .links li::after { content: ""; position: absolute; inset: 0; transform: translate(6px, 6px); z-index: -1; background: var(--pink-wash); mix-blend-mode: multiply; }
+.features li:nth-child(even)::after, .pillars li:nth-child(even)::after, .links li:nth-child(even)::after { background: var(--blue-wash); }
+.features ul, .pillars ul, .steps ol, .links ul { isolation: isolate; }
+.features li strong:first-of-type, .pillars li strong { font-family: var(--font-heading); text-transform: uppercase; letter-spacing: 0.01em; color: var(--text-strong); }
+.features li:nth-child(3n+1) strong:first-of-type { color: var(--blue); }
+.steps li::before { font: 900 2.6rem/1 var(--font-heading); color: var(--pink); text-shadow: 2px 2px 0 var(--blue-wash); }
+.links li a { color: var(--link); font-family: var(--font-heading); text-transform: uppercase; font-size: 0.95rem; }
+
+.callout { background: var(--blue-wash); border-radius: 0; }
+/* the cta's blue ground is the record's per-block values (§3.4); pink dots overprint it */
+.cta { border-radius: 0; }
+.cta::before { content: ""; position: absolute; inset: 0; pointer-events: none; background: radial-gradient(#ff4f8b 1.6px, transparent 2px) 0 0 / 10px 10px; mix-blend-mode: multiply;
+  -webkit-mask: linear-gradient(135deg, transparent 50%, #000); mask: linear-gradient(135deg, transparent 50%, #000); opacity: 0.7; }
+.cta > * { position: relative; }
+.cta h1 em, .cta h2 em { color: var(--pink); text-shadow: none; }
+
+} /* @layer theme */
+
+/* signature — two inks and their overprint. Calm riso drops the dots and the grain and
+ * keeps the misregistered washes under the cards. */
+@layer signature {
+html[data-intensity="minimal"] :is(.pillars li, .features li, .steps li, .links li)::after { content: ""; display: block; transform: translate(5px, 5px); }
+html[data-intensity="minimal"] :is(.pillars li, .features li, .steps li, .links li) { border-top: 0; padding: 1.4rem; background: var(--surface); }
+html[data-intensity="minimal"] :is(.features ul, .steps ol, .links ul, .pillars ul) { gap: 1.4rem; }
+html[data-intensity="minimal"] .actions li:first-child a { background: var(--pink); color: var(--on-accent); border: 2px solid var(--blue); }
+html[data-intensity="minimal"] .cta::before { display: none; }
+} /* @layer signature */

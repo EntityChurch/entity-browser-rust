@@ -1,0 +1,19 @@
+{
+  "title": "Deco",
+  "values": {
+    "background": "#0e0d0b", "surface": "#171511",
+    "text": "#e4dccb", "text_strong": "#f5eedc", "text_muted": "#a89f8a",
+    "border": "#c9a55a80", "accent": "#d4af5a", "on_accent": "#0e0d0b", "link": "#e3c47a",
+    "font_body": ["Iowan Old Style", "Palatino Linotype", "Palatino", "Book Antiqua", "Georgia", "serif"],
+    "font_heading": ["Futura", "Century Gothic", "Avenir Next", "URW Gothic", "Questrial", "sans-serif"],
+    "font_mono": ["SF Mono", "Menlo", "Consolas", "Liberation Mono", "monospace"],
+    "type_scale": 1.4, "line_height": 1.7, "measure": "38em", "radius": "0px", "space": "18px",
+    "text_size": "17px", "page_width": "1080px",
+    "gold": "#d4af5a", "gold_deep": "#8c6d2c", "jade": "#2f5d50"
+  },
+  "blocks": {
+    "cta": { "surface": "#1c2a25", "border": "#d4af5a" }
+  },
+  "intensity": { "signature": ["page_width"] },
+  "sheets": [{ "media_type": "text/css", "ref": "theme.css" }]
+}

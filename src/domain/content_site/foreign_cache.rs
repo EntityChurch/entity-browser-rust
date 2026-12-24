@@ -115,6 +115,14 @@ pub enum ForeignArtifact {
     /// the convention's, per publisher, and the two coexist for exactly as long
     /// as `apps::catalog::DUAL_READ_UNTIL`.
     ApplicationCatalog { peer: String },
+    /// A content site's look — its `app/theme` record at `/{peer}/sites/{site}/theme`
+    /// (`APP-CONVENTION-THEME` §6.2; `DESIGN-2026-12-19-b` §3). A mutable pointer the manifest
+    /// names by path, so the manifest's own pin does not move when a publisher re-themes.
+    ///
+    /// ⚠ **Only the record.** Its sheets are site assets by name and share the figures' answer: a
+    /// site that is not kept offline re-reads them on its first visit each session (the HTTP arm
+    /// is pure-network); a kept site's assets have no trigger of their own yet.
+    SiteTheme { peer: String, site: String },
 }
 
 impl ForeignArtifact {
@@ -134,6 +142,11 @@ impl ForeignArtifact {
             Self::ApplicationCatalog { peer } => {
                 http_poll::tree_bin_url(origin, peer, crate::domain::apps::foreign::CATALOG_KEY)
             }
+            // The tree key is the store path less its `/{peer}/`, so the two cannot disagree.
+            Self::SiteTheme { peer, site } => {
+                let path = super::paths::theme_path(peer, site);
+                http_poll::tree_bin_url(origin, peer, path.trim_start_matches(&format!("/{peer}/")))
+            }
         }
     }
 
@@ -148,6 +161,7 @@ impl ForeignArtifact {
                 crate::domain::apps::paths::asset_index_path(peer, set, id, bundle)
             }
             Self::ApplicationCatalog { peer } => crate::domain::apps::catalog::catalog_path(peer),
+            Self::SiteTheme { peer, site } => super::paths::theme_path(peer, site),
         }
     }
 
@@ -162,6 +176,7 @@ impl ForeignArtifact {
             | Self::AppCatalog { peer, .. }
             | Self::AppBundle { peer, .. }
             | Self::AppAssetIndex { peer, .. }
+            | Self::SiteTheme { peer, .. }
             | Self::ApplicationCatalog { peer } => peer,
         }
     }
@@ -178,7 +193,7 @@ impl ForeignArtifact {
         match self {
             Self::ApplicationCatalog { .. } => Some(crate::domain::apps::foreign::CATALOG_KEY.to_string()),
             Self::AppCatalog { set, .. } => Some(format!("{}/{set}/catalog", crate::domain::apps::paths::APPS_SUBPATH)),
-            Self::Manifest { .. } | Self::AppBundle { .. } | Self::AppAssetIndex { .. } => None,
+            Self::Manifest { .. } | Self::SiteTheme { .. } | Self::AppBundle { .. } | Self::AppAssetIndex { .. } => None,
         }
     }
 
@@ -203,6 +218,7 @@ impl ForeignArtifact {
             // No set segment: §2.4's catalog is per PUBLISHER, and the peer is
             // already the ledger's join key.
             Self::ApplicationCatalog { .. } => "app-catalog:".to_string(),
+            Self::SiteTheme { site, .. } => format!("theme:{site}"),
         }
     }
 }
@@ -210,7 +226,7 @@ impl ForeignArtifact {
 /// Every `{kind}` [`ForeignArtifact::ledger_name`] writes, for the describer
 /// in `doctor.rs` to cover (gated there).
 #[cfg(test)]
-pub const LEDGER_KINDS: &[&str] = &["site", "set", "app", "app-files", "app-catalog"];
+pub const LEDGER_KINDS: &[&str] = &["site", "theme", "set", "app", "app-files", "app-catalog"];
 
 /// The content hash of the copy we currently hold, if any.
 ///
@@ -1486,6 +1502,45 @@ mod tests {
         assert_eq!(before.content_hash, after.content_hash);
     }
 
+    /// **P for the site's look (D24).** A publisher re-themes a site and the manifest does not move
+    /// (it names the record by path), so the record's own pointer is what a returning profile
+    /// asks about. Held old, served new: fetched, and the new bytes sit at the path
+    /// `resolve_from_my_store` reads the look from.
+    #[test]
+    fn a_rethemed_site_replaces_the_theme_we_hold() {
+        let (peers, me, writer) = me_with_writer();
+        let foreign = foreign_peer();
+        let what = ForeignArtifact::SiteTheme { peer: foreign.clone(), site: "labs".into() };
+        let theme = |v: &str| Entity::new("app/theme", entity_ecf::to_ecf(&entity_ecf::text(v))).unwrap();
+        let mut fx = PublishedFixture::new(ORIGIN);
+        fx.publish(&format!("{foreign}/sites/labs/theme.bin"), &theme("rubric"));
+        let seen = Rc::new(RefCell::new(Vec::new()));
+        let mut src = RecordingSource { fx, seen: seen.clone(), dead: false };
+        let first = block_on(ensure_current(&src, &writer, held_hash_at(&peers.folder_peer(&me), &what), ORIGIN, &what, Trigger::Need));
+        assert!(matches!(first, Currency::Fetched(_)), "nothing held → fetched. Got {first:?}");
+
+        src.fx.publish(&format!("{foreign}/sites/labs/theme.bin"), &theme("industrial"));
+        let held = held_set(&peers.folder_peer(&me), &crate::domain::content_site::discovery::with_theme(foreign.clone(), "labs".into()));
+        assert!(held.get(&what).hex().is_some(), "the warm sweep's snapshot carries the theme pin");
+        let out = block_on(ensure_current(&src, &writer, held.get(&what), ORIGIN, &what, Trigger::Need));
+        assert!(matches!(out, Currency::Fetched(_)), "the record moved → fetch. Got {out:?}");
+        assert_eq!(
+            peers.get_entity(&me, &crate::domain::content_site::paths::theme_path(&foreign, "labs")),
+            Some(theme("industrial")),
+            "the look a cached visit reads is the one the publisher serves NOW"
+        );
+    }
+
+    /// The sweep snapshots a theme pin only for a record it holds — a site never themed (or never
+    /// visited) adds no request to the boot sweep.
+    #[test]
+    fn a_theme_we_never_held_adds_nothing_to_the_sweep() {
+        let (peers, me, _writer) = me_with_writer();
+        let what = ForeignArtifact::SiteTheme { peer: foreign_peer(), site: "labs".into() };
+        let held = held_set(&peers.folder_peer(&me), &crate::domain::content_site::discovery::with_theme(foreign_peer(), "labs".into()));
+        assert!(held.get(&what).hex().is_none());
+    }
+
     #[test]
     fn artifact_urls_and_paths_agree_with_the_publishers_layout() {
         let m = ForeignArtifact::Manifest { peer: "P".into(), site: "labs".into() };
@@ -1499,6 +1554,10 @@ mod tests {
         let b = bundle_artifact("P");
         assert_eq!(b.bin_url("http://o"), "http://o/P/apps/apps/bundles/marker-app.bin");
         assert_eq!(b.store_path(), "/P/apps/apps/bundles/marker-app");
+
+        let t = ForeignArtifact::SiteTheme { peer: "P".into(), site: "labs".into() };
+        assert_eq!(t.bin_url("http://o"), "http://o/P/sites/labs/theme.bin");
+        assert_eq!(t.store_path(), "/P/sites/labs/theme");
     }
 }
 

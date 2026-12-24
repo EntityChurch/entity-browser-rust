@@ -1,0 +1,18 @@
+{
+  "title": "Zine",
+  "values": {
+    "background": "#f1eee6", "surface": "#ffffff",
+    "text": "#141414", "text_strong": "#000000", "text_muted": "#4a4741",
+    "border": "#111111", "accent": "#ff2d87", "on_accent": "#000000", "link": "#000000",
+    "font_body": ["Helvetica Neue", "Arial", "Liberation Sans", "sans-serif"], "font_heading": ["Impact", "Haettenschweiler", "Arial Narrow Bold", "Oswald", "sans-serif-condensed", "sans-serif"], "font_mono": ["American Typewriter", "Courier Prime", "Courier New", "Courier", "monospace"],
+    "type_scale": 1.4, "line_height": 1.6, "measure": "40em", "radius": "0px", "space": "16px",
+    "text_size": "17px", "page_width": "1080px",
+    "pink": "#ff2d87", "yellow": "#ffe600", "tape": "#f5e27a"
+  },
+  "blocks": {
+    "callout": { "surface": "#ffe600" },
+    "cta": { "surface": "#ff2d87" }
+  },
+  "intensity": { "signature": [] },
+  "sheets": [{ "media_type": "text/css", "ref": "theme.css" }]
+}

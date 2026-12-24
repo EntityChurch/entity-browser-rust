@@ -70,6 +70,13 @@ pub struct ChatModel {
     /// default self-conversation this is just `[peer_id]`; a delivered 1:1
     /// genesis has both peers.
     participants: Vec<String>,
+    /// A room's title (its genesis's, CHAT §2); `None` for a 1:1, the scratch, or an untitled room.
+    title: Option<String>,
+    /// Bound to a room (`B-415`) rather than a 1:1.
+    room: bool,
+    /// The room is the lobby room (CHAT §6a): its roster is the fold of the ops this peer holds, so it
+    /// grows while the window is open ([`Self::with_lobby`]).
+    lobby: bool,
 }
 
 impl ChatModel {
@@ -80,6 +87,9 @@ impl ChatModel {
             conversation_id: DEFAULT_CONVERSATION.to_string(),
             participants: vec![peer_id.clone()],
             peer_id,
+            title: None,
+            room: false,
+            lobby: false,
         }
     }
 
@@ -110,7 +120,40 @@ impl ChatModel {
             peer_id,
             conversation_id,
             participants: deduped,
+            title: None,
+            room: false,
+            lobby: false,
         }
+    }
+
+    /// Bind a room this peer holds (`B-415`): its genesis roster, and its title.
+    pub fn with_room(peer_id: String, conversation_id: String, room: &Conversation) -> Self {
+        Self {
+            title: room.title.clone(),
+            room: true,
+            ..Self::with_conversation(peer_id, conversation_id, room.initial_participants.clone())
+        }
+    }
+
+    /// Bind the lobby room (`B-415`, CHAT §6a): its computed id, and the roster this peer holds now
+    /// (`entity_sdk_chat::lobby::roster`). The window rebinds when the roster grows.
+    pub fn with_lobby(peer_id: String, roster: Vec<String>) -> Self {
+        Self {
+            title: Some(crate::i18n::t("chat.lobby_room", &[])),
+            room: true,
+            lobby: true,
+            ..Self::with_conversation(peer_id, entity_sdk_chat::lobby::lobby_room_id(), roster)
+        }
+    }
+
+    /// Is the window on the lobby room?
+    pub fn is_lobby(&self) -> bool {
+        self.lobby
+    }
+
+    /// Is the window on a room (not a 1:1, not the scratch)?
+    pub fn is_room(&self) -> bool {
+        self.room
     }
 
     /// The active conversation id.
@@ -194,12 +237,20 @@ impl ChatModel {
     /// when it lands, so the caller need not force a repaint. (Compose-draft
     /// clearing is the DOM atom's job via `ctx.drafts`, not the model's.)
     pub fn send(&self, peers: &Peers, body: &str) -> bool {
-        // The message is the SDK's (`entity_sdk_chat::records::compose`: trimmed, clamped, keyed by
-        // its own hash); the write is the window's dispatched road, as before.
-        let Some((path, entity)) = compose(&self.peer_id, &self.conversation_id, body, now_ms()) else {
+        // The message is the SDK's (`entity_sdk_chat::records::compose_signed`: trimmed, clamped, keyed
+        // by its own hash, and signed at its author's pointer, CHAT §3 — a reader at a holder takes no
+        // message its author did not sign); the writes are the window's dispatched road, message first.
+        // A peer this profile holds no key for still writes, unsigned (a 1:1 reads its author directly).
+        let writes = match crate::domain::feed::feed_compose::authoring_keypair(&self.peer_id) {
+            Some(signer) => entity_sdk_chat::records::compose_signed(&signer, &self.conversation_id, body, now_ms()),
+            None => compose(&self.peer_id, &self.conversation_id, body, now_ms()).map(|w| vec![w]),
+        };
+        let Some(writes) = writes else {
             return false;
         };
-        peers.dispatch_write(&self.peer_id, path, entity);
+        for (path, entity) in writes {
+            peers.dispatch_write(&self.peer_id, path, entity);
+        }
         true
     }
 
@@ -308,7 +359,37 @@ impl ChatModel {
                 crate::domain::share::conversation::taken_back(&peers.folder_peer(me), &self.conversation_id, other)
             });
 
+        // The rooms this peer holds, for the picker (`B-415`); nothing to list once bound. The lobby room
+        // first, once joined (the app joins it by default, `shell::app::lobby_room`).
+        let rooms = if bound {
+            Vec::new()
+        } else {
+            let port = peers.folder_peer(me);
+            let lobby_id = entity_sdk_chat::lobby::lobby_room_id();
+            entity_sdk_chat::lobby::joined(&port, me, &lobby_id)
+                .then(|| super::output::RoomRow {
+                    label: crate::i18n::t("chat.lobby_room", &[]),
+                    conversation_id: lobby_id,
+                })
+                .into_iter()
+                .chain(entity_sdk_chat::room::held_rooms(&port, me).into_iter().map(|(conversation_id, room)| {
+                    super::output::RoomRow {
+                        label: room_label(peers, me, &room),
+                        conversation_id,
+                    }
+                }))
+                .collect()
+        };
+        let title = self.room.then(|| {
+            self.title.clone().unwrap_or_else(|| {
+                crate::i18n::t("chat.group_with", &[("names", &others_named(peers, me, &self.participants))])
+            })
+        });
+
         ChatOutput {
+            title,
+            rooms,
+            group: Default::default(),
             local_peer: me.to_string(),
             conversation_id: self.conversation_id.clone(),
             messages,
@@ -321,6 +402,23 @@ impl ChatModel {
             taken_back,
         }
     }
+}
+
+/// What a room is called in a list: its title, else who else is in it.
+fn room_label(peers: &Peers, me: &str, room: &Conversation) -> String {
+    room.title.clone().unwrap_or_else(|| {
+        crate::i18n::t("chat.group_with", &[("names", &others_named(peers, me, &room.initial_participants))])
+    })
+}
+
+/// The other members' display names, in roster order.
+fn others_named(peers: &Peers, me: &str, members: &[String]) -> String {
+    members
+        .iter()
+        .filter(|p| p.as_str() != me)
+        .map(|p| crate::shell::views::display_name(peers, p))
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 #[cfg(test)]
