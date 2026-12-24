@@ -1577,12 +1577,14 @@ pub const EN: &[(&str, Message)] = &[
     ("keyboard.col.does", Message::Simple("What it does")),
     ("keyboard.col.where", Message::Simple("Where")),
     ("keyboard.open_apps", Message::Simple("Open Apps, with the cursor in its search")),
+    ("keyboard.command_palette", Message::Simple("Find and run any command, or open any window")),
     ("keyboard.next_window", Message::Simple("Go to the next window")),
     ("keyboard.previous_window", Message::Simple("Go to the previous window")),
     ("keyboard.app_focus", Message::Simple("These do nothing while you are inside a running app. Click outside the app first.")),
     ("keyboard.option_types", Message::Simple("In a text box, Option types a character instead. Click outside the box first.")),
     ("keyboard.app_keys", Message::Simple("Inside a running app, the app's own keys apply.")),
     ("keyboard.field.run", Message::Simple("Run the command")),
+    ("keyboard.field.palette", Message::Simple("Move through the list, run the chosen command, or close")),
     ("keyboard.field.history", Message::Simple("Step through earlier commands")),
     ("keyboard.field.complete", Message::Simple("Complete the command")),
     ("keyboard.field.clear", Message::Simple("Clear the shell")),
@@ -1876,6 +1878,13 @@ pub const EN: &[(&str, Message)] = &[
     ("window.entity_tree", Message::Simple("Entity Tree")),
     ("window.apps", Message::Simple("Apps")),
     ("palette.running_title", Message::Simple("{window} · {app}")),
+    ("palette.title", Message::Simple("Command palette")),
+    ("palette.placeholder", Message::Simple("Type a command or a window name")),
+    ("palette.ask_act", Message::Simple("This changes something: {line}. Press Enter again to run it, or Esc to cancel.")),
+    ("palette.ask_destroy", Message::Simple("This removes something for good: {line}. Press Enter again to run it, or Esc to cancel.")),
+    ("palette.unavailable", Message::Simple("{line} runs only in a Shell window. Run “open Shell” and type it there.")),
+    ("palette.no_match", Message::Simple("No command matches.")),
+    ("palette.elsewhere", Message::Simple("not on this peer · needs {handler}")),
     ("window.knowledge_base", Message::Simple("Knowledge Base")),
     ("window.key_manager", Message::Simple("Key Manager")),
     ("window.peer_connections", Message::Simple("Connections")),
@@ -2131,6 +2140,7 @@ pub const EN: &[(&str, Message)] = &[
     ("builds.log_live_missed", Message::Simple("Earlier output is not shown here. All of it can be read once the run ends.")),
     ("builds.not_text", Message::Simple("{bytes} bytes, not text. Save it to keep it.")),
     ("builds.save_failed", Message::Simple("Not saved: {why}")),
+    ("builds.saving", Message::Simple("Reading {path} from {host} to save it. A large file takes a while; the download starts once all of it is here.")),
     ("builds.step", Message::Simple("{repo} · step {step}")),
     ("builds.state_starting", Message::Simple("Starting")),
     ("builds.state_running", Message::Simple("Running")),
@@ -2142,6 +2152,41 @@ pub const EN: &[(&str, Message)] = &[
     ("window.system_monitor", Message::Simple("System Monitor")),
     ("window.access_log", Message::Simple("Access Log")),
     ("window.theme_editor", Message::Simple("Theme Editor")),
+    // One line per window type (`B-389` item 4, toolset model §8 Stage 0): what it is FOR,
+    // for a person and an agent alike. Every registered type has one (`window_registry` test).
+    ("window_about.entity_tree", Message::Simple("Browse every entity in a peer's tree, read it and inspect it")),
+    ("window_about.apps", Message::Simple("Install and run apps and games in this browser")),
+    ("window_about.knowledge_base", Message::Simple("Read and write articles kept in a peer's tree")),
+    ("window_about.programs", Message::Simple("Run the native programs that come with the app")),
+    ("window_about.key_manager", Message::Simple("See your peers' public identities and roles")),
+    ("window_about.peer_connections", Message::Simple("The peers you have met: connect, meet and answer requests")),
+    ("window_about.files", Message::Simple("Your own files: what you kept, saved and shared")),
+    ("window_about.file_transfer", Message::Simple("Get files from another device you are connected to")),
+    ("window_about.sharing", Message::Simple("Who can see what you share, and how to take it back")),
+    ("window_about.execute_console", Message::Simple("Call one operation on a peer by hand")),
+    ("window_about.query_console", Message::Simple("Find and count entities by type, path or link")),
+    ("window_about.registry_browser", Message::Simple("The registries this app uses, what they carry, and what was checked")),
+    ("window_about.settings", Message::Simple("Your preferences: language, theme, what opens at start, and more")),
+    ("window_about.keybinds", Message::Simple("Every keyboard shortcut the app uses")),
+    ("window_about.event_log", Message::Simple("What happened in this app, newest first")),
+    ("window_about.feed", Message::Simple("Follow people and read what they post")),
+    ("window_about.peers", Message::Simple("Create, list and delete the peers this browser hosts")),
+    ("window_about.shell", Message::Simple("Type commands to work with peers and their trees")),
+    ("window_about.chat", Message::Simple("Talk with other people, one conversation at a time")),
+    ("window_about.chain_trace", Message::Simple("Follow one chain of operations, step by step")),
+    ("window_about.path_tap", Message::Simple("Watch operations as they are dispatched, live")),
+    ("window_about.wire_recorder", Message::Simple("Watch the messages a peer sends and receives, live")),
+    ("window_about.content_stream", Message::Simple("Watch handler bindings as they fire, live")),
+    ("window_about.site_browser", Message::Simple("Read content sites, your own and other people's")),
+    ("window_about.storage", Message::Simple("How much each peer stores, and where the space goes")),
+    ("window_about.site_creator", Message::Simple("Write and edit your own sites")),
+    ("window_about.system_overview", Message::Simple("Whether the native peer is running, and what it offers")),
+    ("window_about.system_monitor", Message::Simple("This tab's own load, live")),
+    ("window_about.access_log", Message::Simple("Which peer asked for what, and whether it was allowed")),
+    ("window_about.theme_editor", Message::Simple("Make and edit your own themes")),
+    ("window_about.terminal", Message::Simple("A command line on a computer that runs a native peer")),
+    ("window_about.repositories", Message::Simple("Browse a peer's repositories, their versions and files")),
+    ("window_about.builds", Message::Simple("What a native peer built and ran, failed runs included")),
     // -- backend authorization profiles (GrantProfile::label / scope_summary
     //    return these keys; callers resolve them) --
     ("backend_auth.profile_file_transfer", Message::Simple("File transfer (pull only)")),
@@ -4445,6 +4490,27 @@ fn window_slug(name: &str) -> String {
 /// the identity key — matching, grouping, and persistence use it verbatim; only
 /// the *rendered* title is translated. A name with no `window.<slug>` key
 /// renders verbatim (never a raw `window.` key leaks to the user — D13).
+/// The one-line description of a window type, by its canonical name: what the
+/// window is FOR. One text for the person (a tooltip, the Guide's reference) and
+/// the agent (a command's description). `None` for a name with no line —
+/// `window_registry`'s test refuses that for every registered type.
+pub fn window_description(name: &str) -> Option<String> {
+    let key = format!("window_about.{}", window_slug(name));
+    catalog_entry(active_id(), &key).map(|_| t(&key, &[]))
+}
+
+/// Test seam: the slug a window's `window.*` / `window_about.*` keys are made from.
+#[cfg(test)]
+pub fn window_slug_for_test(name: &str) -> String {
+    window_slug(name)
+}
+
+/// Test seam: every key of the compiled-in `en` base that starts with `prefix`.
+#[cfg(test)]
+pub fn en_keys_with_prefix(prefix: &str) -> Vec<&'static str> {
+    EN.iter().map(|(k, _)| *k).filter(|k| k.starts_with(prefix)).collect()
+}
+
 pub fn window_title(name: &str) -> String {
     let key = format!("window.{}", window_slug(name));
     match catalog_entry(active_id(), &key) {

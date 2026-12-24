@@ -79,6 +79,127 @@ const REFRESH_MS_IDLE: f64 = 8_000.0;
 /// at a minute, every paired browser wrote 60 *denied* rows an hour into the
 /// desktop's log for asking a question whose answer had not changed.
 const REFRESH_MS_REFUSED: f64 = 600_000.0;
+/// ⭐ **How often a managed peer whose ledger is FOLLOWED is read anyway** ([`LedgerBells`]): only
+/// the net under a subscription gone silent with nothing said (T21). Measured 12-17 on an idle
+/// desktop before this: four signed reads of B every 7.5 s — 165 KB a minute to say *nothing changed*
+/// (operator: *"it should generally be quiet if it's not changing"*).
+const REFRESH_MS_FOLLOWED: f64 = 300_000.0;
+/// A ledger subscription that failed is asked again after this long, not every frame.
+#[cfg(target_arch = "wasm32")]
+const LEDGER_RETRY_MS: f64 = 30_000.0;
+
+/// ⭐ **What a managed peer's ledger read covers, as subscribe patterns**: who is connected (its
+/// liveness records), who ever connected (sessions), what it gives (policy), its settings record and
+/// who it says holds full access. A change under any of them is what the read would find, so a
+/// notification on one makes the read due at once; nothing changing means nothing sent.
+pub fn ledger_patterns(pid: &str) -> Vec<String> {
+    use crate::adapters::desktop::peer_auth::{SESSION_PREFIX, STATUS_PREFIX};
+    vec![
+        format!("/{pid}/{STATUS_PREFIX}*"),
+        format!("/{pid}/{SESSION_PREFIX}*"),
+        format!("/{pid}/system/capability/policy/*"),
+        entity_browser_host_settings::record_path(pid),
+        format!("{}*", entity_browser_host_settings::access::full_access_prefix(pid)),
+    ]
+}
+
+/// One managed peer's ledger subscriptions: being asked, all held, or failed at a time.
+#[cfg(target_arch = "wasm32")] // followed from the page's frame loop
+enum Bell {
+    Asking,
+    /// Held for the subscriptions, never read: dropping them unsubscribes.
+    Held { _subscriptions: Vec<entity_sdk_port::port::Held> },
+    Failed(f64),
+}
+
+/// ⭐ **B's ledger, followed rather than sampled** (operator 12-17: *"put it in the tree, subscribe,
+/// when it changes it updates"*). Per managed peer, one subscription per [`ledger_patterns`]; a
+/// notification marks the peer rung, and [`reads_due`] reads a rung peer at once. A peer whose
+/// subscriptions are all held drops to [`REFRESH_MS_FOLLOWED`]; one that cannot be followed (the
+/// Worker arm has no remote subscribe; a peer that refuses it) stays on the timers, said rather
+/// than hidden.
+#[cfg(target_arch = "wasm32")]
+#[derive(Default)]
+struct LedgerBells {
+    /// Peers whose ledger changed: written by the ring, which is `Send + Sync`, drained by `due`.
+    rung: std::sync::Arc<std::sync::Mutex<std::collections::BTreeSet<String>>>,
+    bells: std::rc::Rc<std::cell::RefCell<std::collections::BTreeMap<String, Bell>>>,
+}
+
+#[cfg(target_arch = "wasm32")]
+impl LedgerBells {
+    /// Follow every peer in `managed` (and drop the ones no longer there); returns `(followed,
+    /// rung)`: the peers whose subscriptions are all held, and the ones that rang since last asked.
+    fn tick(&self, peers: &Peers, system_pid: &str, managed: &[String], now_ms: f64) -> (Vec<String>, Vec<String>) {
+        self.bells.borrow_mut().retain(|pid, _| managed.contains(pid));
+        for pid in managed {
+            let ask = match self.bells.borrow().get(pid) {
+                None => true,
+                Some(Bell::Failed(at)) => now_ms - at >= LEDGER_RETRY_MS,
+                Some(_) => false,
+            };
+            if ask {
+                self.subscribe(peers, system_pid, pid, now_ms);
+            }
+        }
+        let followed = self
+            .bells
+            .borrow()
+            .iter()
+            .filter(|(_, b)| matches!(b, Bell::Held { .. }))
+            .map(|(p, _)| p.clone())
+            .collect();
+        let rung = std::mem::take(&mut *self.rung.lock().unwrap_or_else(|p| p.into_inner())).into_iter().collect();
+        (followed, rung)
+    }
+
+    fn subscribe(&self, peers: &Peers, system_pid: &str, pid: &str, now_ms: f64) {
+        let me = peers.folder_peer(system_pid);
+        let mut asking = Vec::new();
+        for pattern in ledger_patterns(pid) {
+            let (rung, who) = (self.rung.clone(), pid.to_string());
+            let ring = Box::new(move |_path: Option<String>| {
+                rung.lock().unwrap_or_else(|p| p.into_inner()).insert(who.clone());
+            });
+            // `open_only`: following never dials; a peer not connected is read on its timer.
+            match entity_sdk_port::port::HostPeer::subscribe_remote(&me, pid, pattern, ring, true) {
+                Some(f) => asking.push(f),
+                None => {
+                    // The Worker arm: no remote subscribe. Not asked again; the timers hold.
+                    self.bells.borrow_mut().insert(pid.to_string(), Bell::Failed(f64::INFINITY));
+                    return;
+                }
+            }
+        }
+        self.bells.borrow_mut().insert(pid.to_string(), Bell::Asking);
+        let (bells, rung, pid) = (self.bells.clone(), self.rung.clone(), pid.to_string());
+        crate::adapters::entity::dispatch_ext::run_local(async move {
+            let mut held = Vec::new();
+            let mut failed = None;
+            for f in asking {
+                match f.await {
+                    Ok(h) => held.push(h),
+                    Err(e) => failed = Some(e),
+                }
+            }
+            let mut bells = bells.borrow_mut();
+            if !bells.contains_key(&pid) {
+                return; // no longer managed: what was held drops, unsubscribing
+            }
+            match failed {
+                None => {
+                    bells.insert(pid.clone(), Bell::Held { _subscriptions: held });
+                    // What changed before the subscriptions took is read now.
+                    rung.lock().unwrap_or_else(|p| p.into_inner()).insert(pid);
+                }
+                Some(e) => {
+                    tracing::debug!(peer = %pid, error = %e, "ledger: not followed on this peer; read on its timer");
+                    bells.insert(pid, Bell::Failed(now_ms));
+                }
+            }
+        });
+    }
+}
 
 /// The banner's element id — one banner, replaced in place.
 pub const BANNER_ID: &str = "device-auth-banner";
@@ -217,11 +338,16 @@ impl Refusals {
 ///   `grant_follower` recorded is not the one last seen): asked NOW, whatever
 ///   its cadence, and its refusal forgotten — a grant is followed, never sampled
 ///   (AUDIT-2026-12-17-a). The timers above are the net under a silent doorbell.
+/// - ⭐ **a managed peer whose ledger is followed** ([`LedgerBells`]): read when
+///   it rings (`rung`), at once, and otherwise only every [`REFRESH_MS_FOLLOWED`].
+#[allow(clippy::too_many_arguments)]
 fn reads_due(
     now: f64,
     managed: &[(String, bool)],
     connected: &[String],
     regranted: &[String],
+    followed: &[String],
+    rung: &[String],
     refusals: &Refusals,
     last: &mut std::collections::HashMap<String, f64>,
 ) -> Vec<String> {
@@ -229,9 +355,21 @@ fn reads_due(
         refusals.admitted(pid);
         last.remove(pid);
     }
+    for pid in rung {
+        last.remove(pid);
+    }
     let mut targets: Vec<(&str, f64)> = managed
         .iter()
-        .map(|(pid, waiting)| (pid.as_str(), if *waiting { REFRESH_MS_ACTIVE } else { REFRESH_MS_IDLE }))
+        .map(|(pid, waiting)| {
+            let interval = if followed.contains(pid) {
+                REFRESH_MS_FOLLOWED
+            } else if *waiting {
+                REFRESH_MS_ACTIVE
+            } else {
+                REFRESH_MS_IDLE
+            };
+            (pid.as_str(), interval)
+        })
         .collect();
     for pid in connected {
         if targets.iter().any(|(p, _)| p == pid) {
@@ -273,6 +411,9 @@ pub struct PendingDevices {
     shown: Option<usize>,
     /// The held token last seen per remote (`grant_follower`), so a changed one makes its read due now.
     held_seen: std::collections::HashMap<String, String>,
+    /// Each managed peer's ledger, followed ([`LedgerBells`]).
+    #[cfg(target_arch = "wasm32")]
+    ledger: LedgerBells,
     /// ⛔ **The review button's closure, OWNED.** `Closure::forget()` leaks
     /// permanently (D12 / AP1) and the banner lives outside the shadow root, so
     /// there is no `DomCtx.closures` to put it in — this field is that. Replaced
@@ -312,6 +453,8 @@ impl PendingDevices {
             shown: None,
             held_seen: std::collections::HashMap::new(),
             #[cfg(target_arch = "wasm32")]
+            ledger: LedgerBells::default(),
+            #[cfg(target_arch = "wasm32")]
             review_closure: None,
         }
     }
@@ -340,7 +483,10 @@ impl PendingDevices {
                 regranted.push(pid.clone());
             }
         }
-        reads_due(js_sys::Date::now(), &managed, &connected, &regranted, &self.refusals, &mut self.last_read)
+        let now = js_sys::Date::now();
+        let names: Vec<String> = managed.iter().map(|(p, _)| p.clone()).collect();
+        let (followed, rung) = self.ledger.tick(peers, &self.system_pid, &names, now);
+        reads_due(now, &managed, &connected, &regranted, &followed, &rung, &self.refusals, &mut self.last_read)
             .into_iter()
             .map(|b| (self.system_pid.clone(), b))
             .collect()
@@ -559,18 +705,18 @@ mod tests {
         let managed = vec![("2KDesk".to_string(), false)];
         let connected = vec!["2KAna".to_string()];
 
-        let mut due = reads_due(0.0, &managed, &connected, &[], &refusals, &mut last);
+        let mut due = reads_due(0.0, &managed, &connected, &[], &[], &[], &refusals, &mut last);
         due.sort();
         assert_eq!(due, ["2KAna", "2KDesk"], "the managed peer (not connected) or the new connection was not asked");
-        assert!(reads_due(1_000.0, &managed, &connected, &[], &refusals, &mut last).is_empty(), "asked every frame");
+        assert!(reads_due(1_000.0, &managed, &connected, &[], &[], &[], &refusals, &mut last).is_empty(), "asked every frame");
 
         // Ana refuses; the desktop has somebody waiting.
         refusals.refused("2KAna");
         let busy = vec![("2KDesk".to_string(), true)];
-        assert_eq!(reads_due(REFRESH_MS_ACTIVE + 1.0, &busy, &connected, &[], &refusals, &mut last), ["2KDesk"]);
+        assert_eq!(reads_due(REFRESH_MS_ACTIVE + 1.0, &busy, &connected, &[], &[], &[], &refusals, &mut last), ["2KDesk"]);
         let t = REFRESH_MS_IDLE + 1.0;
-        assert_eq!(reads_due(t, &busy, &connected, &[], &refusals, &mut last), ["2KDesk"], "a refused peer was asked on the idle cadence");
-        let mut again = reads_due(REFRESH_MS_REFUSED + 1.0, &busy, &connected, &[], &refusals, &mut last);
+        assert_eq!(reads_due(t, &busy, &connected, &[], &[], &[], &refusals, &mut last), ["2KDesk"], "a refused peer was asked on the idle cadence");
+        let mut again = reads_due(REFRESH_MS_REFUSED + 1.0, &busy, &connected, &[], &[], &[], &refusals, &mut last);
         again.sort();
         assert_eq!(
             again,
@@ -579,9 +725,9 @@ mod tests {
         );
 
         // Ana leaves; when she is back she is asked at once.
-        reads_due(REFRESH_MS_REFUSED + 2.0, &busy, &[], &[], &refusals, &mut last);
+        reads_due(REFRESH_MS_REFUSED + 2.0, &busy, &[], &[], &[], &[], &refusals, &mut last);
         assert!(!last.contains_key("2KAna"), "a peer that left kept its timer");
-        let back = reads_due(REFRESH_MS_REFUSED + 3.0, &busy, &connected, &[], &refusals, &mut last);
+        let back = reads_due(REFRESH_MS_REFUSED + 3.0, &busy, &connected, &[], &[], &[], &refusals, &mut last);
         assert_eq!(back, ["2KAna"], "a peer that came back waited out its old timer");
     }
 
@@ -594,12 +740,12 @@ mod tests {
         let mut last = std::collections::HashMap::new();
         let refusals = Refusals::default();
         let connected = vec!["2KDesk".to_string()];
-        assert_eq!(reads_due(0.0, &[], &connected, &[], &refusals, &mut last), ["2KDesk"]);
+        assert_eq!(reads_due(0.0, &[], &connected, &[], &[], &[], &refusals, &mut last), ["2KDesk"]);
         refusals.refused("2KDesk");
-        assert!(reads_due(REFRESH_MS_IDLE + 1.0, &[], &connected, &[], &refusals, &mut last).is_empty(), "refused, and asked anyway");
+        assert!(reads_due(REFRESH_MS_IDLE + 1.0, &[], &connected, &[], &[], &[], &refusals, &mut last).is_empty(), "refused, and asked anyway");
         let regranted = vec!["2KDesk".to_string()];
         assert_eq!(
-            reads_due(REFRESH_MS_IDLE + 2.0, &[], &connected, &regranted, &refusals, &mut last),
+            reads_due(REFRESH_MS_IDLE + 2.0, &[], &connected, &regranted, &[], &[], &refusals, &mut last),
             ["2KDesk"],
             "⛔ a grant changed and the page waited out its refusal back-off"
         );
@@ -625,5 +771,37 @@ mod tests {
         status("2KGone", PEER_STATUS_DISCONNECTED, "02");
         status(&sys, PEER_STATUS_CONNECTED, "03");
         assert_eq!(connected_remotes(&peers, &sys), ["2KDesk"]);
+    }
+
+    /// ⭐ **A followed ledger is quiet until it changes** (12-17: an idle desktop read B every 7.5 s).
+    /// Followed, the peer is read when it rings and otherwise only on the backstop; unfollowed, the
+    /// timers hold as before.
+    #[test]
+    fn a_followed_ledger_is_read_when_it_rings_and_not_on_the_timer() {
+        let refusals = Refusals::default();
+        let mut last = std::collections::HashMap::new();
+        let busy = vec![("2KDesk".to_string(), true)];
+        let followed = vec!["2KDesk".to_string()];
+        assert_eq!(reads_due(0.0, &busy, &[], &[], &followed, &[], &refusals, &mut last), ["2KDesk"]);
+        for t in [REFRESH_MS_ACTIVE + 1.0, REFRESH_MS_IDLE + 1.0, REFRESH_MS_FOLLOWED - 1.0] {
+            assert!(reads_due(t, &busy, &[], &[], &followed, &[], &refusals, &mut last).is_empty(), "sampled at {t} ms though followed");
+        }
+        let rung = vec!["2KDesk".to_string()];
+        assert_eq!(reads_due(REFRESH_MS_FOLLOWED - 0.5, &busy, &[], &[], &followed, &rung, &refusals, &mut last), ["2KDesk"], "rang and was not read");
+        assert_eq!(reads_due(2.0 * REFRESH_MS_FOLLOWED, &busy, &[], &[], &followed, &[], &refusals, &mut last), ["2KDesk"], "the backstop");
+        // Not followed (the Worker arm, a refused subscribe): the fast timer, as before.
+        let mut last = std::collections::HashMap::new();
+        reads_due(0.0, &busy, &[], &[], &[], &[], &refusals, &mut last);
+        assert_eq!(reads_due(REFRESH_MS_ACTIVE + 1.0, &busy, &[], &[], &[], &[], &refusals, &mut last), ["2KDesk"]);
+    }
+
+    /// The patterns cover each prefix's subtree, on the managed peer, and the settings record exactly.
+    #[test]
+    fn the_ledger_patterns_are_the_managed_peers() {
+        let p = ledger_patterns("2KB");
+        assert!(p.iter().all(|x| x.starts_with("/2KB/")), "{p:?}");
+        assert!(p.contains(&"/2KB/system/peer/status/*".to_string()), "{p:?}");
+        assert!(p.contains(&"/2KB/system/capability/policy/*".to_string()), "{p:?}");
+        assert!(p.contains(&entity_browser_host_settings::record_path("2KB")), "{p:?}");
     }
 }

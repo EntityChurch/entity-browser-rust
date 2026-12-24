@@ -79,6 +79,14 @@ downloading the artifact.
 
 ### Fixed
 
+- **Desktop (Linux AppImage): the window was blank on some systems**, Fedora 43
+  among them. The AppImage carried its own Wayland client libraries, which did
+  not match the system's graphics driver; it now uses the system's. *Open in
+  browser* in the tray did nothing from an AppImage, and now opens your browser.
+- **Builds:** saving a file from a build says it is reading the file until the
+  download starts, and the download's link stays valid while the browser reads
+  it (it was withdrawn at once). A program has no *Show* button (it is not text).
+
 - **Feed: a followed feed opens at once when nothing new was posted.** Opening
   it asked the publisher's site for every post again, one after another, which
   took 20 to 30 seconds on a real site. Now it checks one signed record and

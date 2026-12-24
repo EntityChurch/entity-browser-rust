@@ -26,6 +26,7 @@ src/adapters/storage/asset_store.rs dead=4 unused=0
 src/adapters/storage/peer_supersession.rs dead=1 unused=0
 src/base/deployment.rs dead=1 unused=0
 src/base/i18n.rs dead=1 unused=0
+src/base/notices.rs dead=1 unused=0
 src/base/watchdog_policy.rs dead=1 unused=0
 src/domain/apps/app_reach.rs dead=1 unused=0
 src/domain/apps/assets.rs dead=1 unused=0

@@ -112,7 +112,13 @@ pub fn render(
             let spacer = util::create_element_with_class("span", "fm-spacer");
             util::append(&bar, &spacer);
             // A build is asked of the repository's peer, live: never from a publication (`B-381`).
-            if state.origin.is_none() && o.may_build() && !matches!(o.build, Some(Building::Starting)) {
+            // Not while one is starting or its host walks it: a second would run the same step twice.
+            let busy = match &o.build {
+                Some(Building::Starting) => true,
+                Some(Building::OnHost(s)) => s.state == entity_sdk_builds_handler::State::Walking,
+                _ => false,
+            };
+            if state.origin.is_none() && o.may_build() && !busy {
                 let b = components::button(ctx, &t("repos.build", &[]), ButtonKind::Primary, BUILD_EVENT);
                 util::set_attr(&b, "data-field", "repos-build");
                 util::append(&bar, &b);
@@ -153,17 +159,27 @@ fn whose_pick(ctx: &DomCtx, state: &State, whose: &[(String, Whose)], name: &dyn
 /// it: **Open Builds**, which follows the build's runs as they start.
 fn building(ctx: &DomCtx, b: &Building, host: &str) -> Element {
     let line = match b {
-        // ⛔ This window walks the steps (`views::repos::build`), and a person is told so.
-        Building::Starting => components::loading(&t("repos.build_walking", &[("host", host)])),
-        Building::Started(s) if s.applied.repeated => {
-            components::notice(&t("repos.build_repeated", &[("host", host), ("run", &s.applied.run)]))
+        Building::Starting => components::loading(&t("repos.build_starting", &[("host", host)])),
+        // ⭐ The host walks it, and says so in its record (`app/builds/started/`).
+        Building::OnHost(s) => {
+            use entity_sdk_builds_handler::{State, StepState};
+            let n = s.steps.len().to_string();
+            let count = |f: &dyn Fn(StepState) -> bool| s.steps.iter().filter(|x| f(x.state)).count().to_string();
+            match s.state {
+                State::Walking => {
+                    let done = count(&|x| matches!(x, StepState::Ran | StepState::Reused));
+                    components::loading(&t("repos.build_on_host", &[("host", host), ("done", &done), ("n", &n)]))
+                }
+                State::Ended => {
+                    let reused = count(&|x| x == StepState::Reused);
+                    components::success(&t("repos.build_ended", &[("host", host), ("n", &n), ("reused", &reused)]))
+                }
+                State::Failed => {
+                    let why = s.why.clone().unwrap_or_default();
+                    components::error(&t("repos.build_failed", &[("host", host), ("why", &why)]))
+                }
+            }
         }
-        Building::Started(s) if s.steps.len() > 1 => {
-            let done = s.steps.iter().filter(|r| r.reused).count();
-            let (n, done) = (s.steps.len().to_string(), done.to_string());
-            components::success(&t("repos.build_steps", &[("host", host), ("n", &n), ("done", &done), ("run", &s.applied.run)]))
-        }
-        Building::Started(s) => components::success(&t("repos.build_started", &[("host", host), ("run", &s.applied.run)])),
         Building::NoBuildFile => components::notice(&t("repos.build_no_file", &[])),
         Building::Refused => components::error(&t("repos.build_refused", &[("host", host)])),
         Building::Failed(why) => components::error(&t("repos.build_failed", &[("host", host), ("why", why)])),

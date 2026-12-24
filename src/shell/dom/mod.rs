@@ -51,6 +51,7 @@ pub mod system_overview;
 pub mod terminal;
 pub mod xterm;
 pub mod codemirror;
+pub mod command_palette;
 pub mod builds;
 pub mod repos;
 pub mod theme;
@@ -374,6 +375,10 @@ pub struct DomRenderer {
     /// the document in [`Self::try_new`] and taken off when the renderer drops
     /// — held for that drop, never read.
     _keyboard_closures: ClosureVec,
+    /// The command palette (Alt+K, toolset model §4b): built once, its listeners in their own vector for the
+    /// renderer's life.
+    command_palette: command_palette::PaletteFace,
+    _command_palette_closures: ClosureVec,
     /// The current mode, readable from a long-lived event closure. A window
     /// header's surface button is built once and never rebuilt on a mode
     /// change, so it reads the mode at CLICK time from here rather than
@@ -507,9 +512,19 @@ impl DomRenderer {
         // body and never enters the shadow tree, while one pressed in a window
         // is composed and bubbles out to here. After every field's own
         // listener, so a field that handled its key (`defaultPrevented`) keeps it.
+        let command_palette_closures = crate::shell::windowing::window::new_closure_vec();
+        let command_palette = command_palette::PaletteFace::build(
+            &root,
+            pending_actions.clone(),
+            repaint.clone(),
+            &command_palette_closures,
+        );
         let keyboard_closures = crate::shell::windowing::window::new_closure_vec();
+        // The same palette from the top bar's button: a phone has no Alt (model §4b).
+        command_palette::wire_top_bar_button(&command_palette, &keyboard_closures);
         if let Some(html) = util::document().document_element() {
             let (inbox, rp) = (pending_actions.clone(), repaint.clone());
+            let palette = command_palette.clone();
             let option_types = util::option_key_types();
             util::listen(
                 &html,
@@ -535,6 +550,8 @@ impl DomRenderer {
                     tracing::info!(command = ?cmd, "keyboard: binding");
                     use crate::shell::keyboard::Command;
                     inbox.push(match cmd {
+                        // The palette is this renderer's own: it opens with no frame in between.
+                        Command::OpenPalette => return palette.toggle(),
                         Command::OpenApps => Action::OpenWindow { type_name: crate::shell::views::games::TYPE_NAME },
                         Command::NextWindow => Action::StepWindow { forward: true },
                         Command::PreviousWindow => Action::StepWindow { forward: false },
@@ -586,6 +603,8 @@ impl DomRenderer {
             pending_show: std::cell::Cell::new(None),
             shown_order: Vec::new(),
             _keyboard_closures: keyboard_closures,
+            command_palette,
+            _command_palette_closures: command_palette_closures,
             mode_cell: Rc::new(std::cell::Cell::new(Default::default())),
             rebuild_rate_threshold: rebuild_rate_threshold(),
             // Seed from the current generation (boot already applied a locale),
@@ -606,6 +625,17 @@ impl DomRenderer {
     }
 
     /// A clone of the repaint signal, for the same light-DOM controls.
+    /// What the palette's last line produced (`crate::shell::app::palette`); `close` when it only queued a
+    /// follow-up and raised no error.
+    pub fn palette_show(&self, rows: &[std::sync::Arc<crate::shell::views::shell::output::ScrollbackEntry>], close: bool) {
+        self.command_palette.show(rows, close);
+    }
+
+    /// The palette's face, for a result that lands after the frame that asked (its composition read).
+    pub fn palette_face(&self) -> command_palette::PaletteFace {
+        self.command_palette.clone()
+    }
+
     pub fn repaint_handle(&self) -> RepaintFn {
         self.repaint.clone()
     }
@@ -1923,6 +1953,11 @@ impl DomRenderer {
         // (11-30 (h): *Peer Connections* → *Connections* reddened two gates
         // that matched the caption).
         btn.set_attribute("data-window-type", wtype.name).ok();
+        // What the window is FOR, one line (`B-389` item 4) — the same text the
+        // Guide's reference and a command's description read.
+        if let Some(about) = crate::i18n::window_description(wtype.name) {
+            util::set_attr(&btn, "title", &about);
+        }
         let actions_rc = self.pending_actions.clone();
         let rp = self.repaint.clone();
         let name: &'static str = wtype.name;

@@ -18,6 +18,8 @@ src/shell/app/actions.rs seed 2
 src/shell/app/actions.rs spawn 5
 src/shell/app/actions.rs spawn-via 1
 src/shell/app/authorization.rs spawn 1
+# RAISED BY HAND 12-17 (m), `B-390`: one `.dispatch_handle(` (`palette_read_composition`) feeding `act(DispatchHandle::discover_handler_bindings)`, the SDK's composition read, so the palette marks a handler its peer lacks (the same road as Repositories and Builds).
+src/shell/app/palette.rs dispatch 1
 src/shell/app/boot.rs dispatch 1
 src/shell/app/boot.rs handle 2
 src/shell/app/boot.rs spawn-via 2

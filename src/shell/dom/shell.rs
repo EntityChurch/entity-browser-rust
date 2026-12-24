@@ -86,6 +86,16 @@ fn render_scrollback(parent: &Element, output: &ShellOutput) {
     util::schedule_scroll_to_bottom(&pre);
 }
 
+/// The HTML for a run of scrollback rows, as the Shell window draws them: the command palette shows its last
+/// line's output with it (`crate::shell::dom::command_palette`).
+pub(crate) fn scrollback_html(entries: &[std::sync::Arc<ScrollbackEntry>]) -> String {
+    let mut html = String::new();
+    for entry in entries {
+        append_entry_html(&mut html, entry.as_ref());
+    }
+    html
+}
+
 /// Append the HTML for one scrollback entry. Each variant picks its
 /// own color; multi-row variants (verb listings, tree dumps, entity
 /// bodies) emit one `<span>` per row.

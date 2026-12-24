@@ -110,13 +110,26 @@ fn trigger_browser_download(filename: &str, array: &js_sys::Array) -> Result<(),
         .map_err(|e| format!("create anchor failed: {e:?}"))?;
     anchor.set_attribute("href", &url).ok();
     anchor.set_attribute("download", filename).ok();
-    // Click via HtmlElement — starts the download without appending to DOM.
+    anchor.set_attribute("hidden", "").ok();
     let el: web_sys::HtmlElement = anchor
         .dyn_into()
         .map_err(|_| "anchor is not an HtmlElement".to_string())?;
+    // In the document while clicked, which every browser starts a download from.
+    let body = document.body().ok_or("no document body")?;
+    body.append_child(&el).ok();
     el.click();
+    el.remove();
 
-    // The download has been kicked off synchronously; free the URL.
-    web_sys::Url::revoke_object_url(&url).ok();
+    // ⛔ Not revoked at once: the click only ASKS for the download, and the browser reads the blob
+    // after this returns — Firefox from its download manager, on its own schedule — so a URL
+    // revoked here can be gone before a large file is read (12-17: a 123 MB build output saved
+    // oddly). Freed a minute later, by a one-shot callback that frees itself (no `forget`).
+    let revoke = wasm_bindgen::closure::Closure::once_into_js(move || {
+        web_sys::Url::revoke_object_url(&url).ok();
+    });
+    let _ = window.set_timeout_with_callback_and_timeout_and_arguments_0(revoke.unchecked_ref(), REVOKE_AFTER_MS);
     Ok(())
 }
+
+/// How long a download's object URL outlives the click that asked for it.
+const REVOKE_AFTER_MS: i32 = 60_000;

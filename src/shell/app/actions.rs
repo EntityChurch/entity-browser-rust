@@ -200,6 +200,8 @@ impl EntityApp {
                         dom.show_window(*id, false);
                     }
                 }
+                Action::PaletteRun { line } => self.palette_run(line),
+                Action::PaletteOpened => self.palette_read_composition(),
                 Action::StepWindow { forward } => {
                     let Some(dom) = self.dom.as_ref() else { continue };
                     let from = dom.current_window();

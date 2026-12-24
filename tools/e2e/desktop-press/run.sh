@@ -38,6 +38,26 @@ SOCK=wayland-desktop-press-$$
 [ -d "$CORE" ] || { echo "desktop-press: no core-rust export at $CORE (run any make verb once)"; exit 2; }
 mkdir -p "$OUT/repos" "$OUT/entity" "$OUT/xdg-data" "$OUT/xdg-cache" "$OUT/shim" "$OUT/logs"
 ln -sfn "$REPO" "$OUT/repos/entity-browser-rust"
+# `save` (12-17 (e)): a repository whose build takes seconds on the runner image B already holds, making one
+# text file and one program, so the Builds window's Show and Save can be pressed on each.
+if [ "$PHASE" = save ]; then
+  mkdir -p "$OUT/repos/press-save/.entity"
+  printf 'what the save press builds\n' > "$OUT/repos/press-save/README"
+  cat > "$OUT/repos/press-save/.entity/build.toml" <<EOF
+command = ["sh", "-c", "echo hello from the save press > /out/hello.txt && cp /bin/busybox /out/prog && chmod 0755 /out/prog"]
+
+[environment.container]
+oci = "${RUNNER#*@}"
+
+[mounts.src]
+dir = "in"
+at = "/in/src"
+
+[mounts.out]
+dir = "out"
+at = "/out"
+EOF
+fi
 ln -sfn "$CORE" "$OUT/repos/entity-core-rust"
 cat > "$OUT/storage.conf" <<EOF
 [storage]

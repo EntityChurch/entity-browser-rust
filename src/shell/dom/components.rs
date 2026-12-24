@@ -112,6 +112,24 @@ pub fn text_input(ctx: &util::DomCtx, field_id: &str, initial: &str, placeholder
     input
 }
 
+/// The command palette's search field (`crate::shell::dom::command_palette`): THE input's look, without draft
+/// tracking — the palette lives outside every window (no `DomCtx`) and its own state holds what was typed.
+/// `type=text`, not `search`: a search field clears itself on Esc, and Esc is the palette's.
+pub fn search_input(placeholder: &str, label: &str) -> web_sys::HtmlInputElement {
+    let input = util::create_element("input");
+    for (name, value) in [
+        ("type", "text"),
+        ("style", theme::INPUT),
+        ("placeholder", placeholder),
+        ("aria-label", label),
+        ("autocomplete", "off"),
+        ("spellcheck", "false"),
+    ] {
+        input.set_attribute(name, value).ok();
+    }
+    wasm_bindgen::JsCast::unchecked_into(input)
+}
+
 /// An unwired `<input type=file>`, **visually hidden rather than
 /// `display:none`**, tagged `data-field="{field}"`. Open it from a real
 /// button through [`util::show_file_picker`], which reports a refused chooser.

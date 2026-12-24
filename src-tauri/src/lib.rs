@@ -321,13 +321,21 @@ fn open_in_browser(app: &tauri::AppHandle) {
     };
     let url = format!("http://localhost:{port}/");
     #[cfg(target_os = "linux")]
-    let opened = std::process::Command::new("xdg-open").arg(&url).spawn();
+    let opened = entity_browser_backend::host_env::host_command("xdg-open").arg(&url).spawn();
     #[cfg(target_os = "macos")]
     let opened = std::process::Command::new("open").arg(&url).spawn();
     #[cfg(target_os = "windows")]
     let opened = std::process::Command::new("cmd").args(["/C", "start", "", &url]).spawn();
+    // The opener exiting non-zero is the failure: started is not opened (12-17: `kde-open` died on
+    // the AppImage's libraries and this said *opened*).
     match opened {
-        Ok(_) => log::info!("tray: opened {url} in the browser"),
+        Ok(mut child) => {
+            std::thread::spawn(move || match child.wait() {
+                Ok(s) if s.success() => log::info!("tray: opened {url} in the browser"),
+                Ok(s) => log::warn!("tray: the browser opener failed ({s}) for {url}"),
+                Err(e) => log::warn!("tray: the browser opener for {url} could not be waited on: {e}"),
+            });
+        }
         Err(e) => log::warn!("tray: could not open {url} in a browser: {e}"),
     }
 }

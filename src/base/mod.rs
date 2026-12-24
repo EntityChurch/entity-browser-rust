@@ -48,6 +48,7 @@ pub use entity_sdk_site::site_format;
 #[cfg(feature = "measurement")]
 pub mod frame_counters;
 pub mod i18n;
+pub mod notices;
 pub mod peer_mode;
 // Which window a `DOM: HIGH REBUILD RATE` warning is about. Native, because
 // `src/shell/dom/` is wasm-only and a decision reachable solely through Selenium is

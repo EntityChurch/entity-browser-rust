@@ -334,6 +334,14 @@ pub enum Action {
     /// longer re-grants it.
     ChatShareAgain { window_id: WindowId },
 
+    // -- The command palette (`MODEL-THE-TOOLSET-COMMANDS-FACES-AND-NOTICES` §4b) --
+    /// Run a line the person chose in the palette, through the palette's own `ShellModel`: the same registry
+    /// and dispatcher as a Shell window's line. Consent was asked in the palette, by the effect class.
+    PaletteRun { line: String },
+    /// The palette opened: read its peer's composition (`composition::Bindings`) and hand the binding paths back,
+    /// so an entry whose handler that peer lacks is marked (§4b). Never a refusal: the need is the addressed peer's.
+    PaletteOpened,
+
     // -- Shell actions (entity-shell window) --
     /// User pressed Enter in the shell prompt. `line` is the raw input.
     ShellSubmit { window_id: WindowId, line: String },

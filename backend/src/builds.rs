@@ -22,9 +22,11 @@
 //!   the manager holds no tree write on B (`manager_grant` §7b), so *the caller's own write* of
 //!   arch's ladder is not a road here.
 //!
-//! ⛔ **What is not here: starting a build from a window.** An `apply` names a description, a stack
-//! and a request that must already be held on B, and nothing puts them there for a caller yet. That
-//! is the ask in our packet to arch, not a gap to fill with a handler of ours.
+//! - ⭐ **A build is started with one `build` on `app/builds`, and B walks it** (`AUDIT-2026-12-17-h`
+//!   §3): B checks the caller's own grant at the door — these `apply` entries for each step's kind
+//!   and reach, and the repository reads — answers `202` with a record at `app/builds/started/`, and
+//!   applies the steps as its own act. The manager's entries for it are
+//!   `entity_sdk_builds_handler::build_grants`.
 //!
 //! ⚠ **Which machine it acts on** (`memory/containers-and-the-host`): under `make tauri-run` B runs
 //! inside the build image, which has no podman, so the probe fails and B serves and refuses;
@@ -113,8 +115,8 @@ pub async fn probe(served: &Served) -> Result<(), String> {
 /// single advertised entry covers): `apply` and `stop` naming `container-stack`, with
 /// `allowances.reach` so a step that asks for the network is given it; `get` over what a
 /// build leaves and the bundles held as inputs; `subscribe` over the run records, so a window
-/// watches a run rather than polling it; and `get-request` on `app/builds` over the kept runs, for
-/// their logs and output files.
+/// watches a run rather than polling it; `get-request` on `app/builds` over the kept runs, for
+/// their logs and output files; and `build`, with the reads of the records it writes.
 pub fn grant_entries(backend_pid: &str) -> Vec<GrantEntry> {
     let at = |p: &str| format!("/{backend_pid}/{p}");
     let instances = at(&format!("{}/*", entity_sdk_workload::PATTERN));
@@ -154,6 +156,9 @@ pub fn grant_entries(backend_pid: &str) -> Vec<GrantEntry> {
         entry("system/subscription", vec![instances], &["subscribe", "unsubscribe"], None),
         entity_sdk_builds_handler::read_grant(backend_pid),
     ]
+    .into_iter()
+    .chain(entity_sdk_builds_handler::build_grants(backend_pid))
+    .collect()
 }
 
 /// ⭐ **Hold `version`'s files as a bundle on this peer** (FILE-BUNDLE §2.3), so a build may name it

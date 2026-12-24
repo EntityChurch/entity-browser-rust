@@ -73,6 +73,8 @@ pub enum Tool {
     Up,
     NewFolder,
     Search,
+    /// The command palette's button: a prompt and a line.
+    Commands,
 }
 
 pub fn tool_icon(tool: Tool) -> Element {
@@ -82,6 +84,7 @@ pub fn tool_icon(tool: Tool) -> Element {
             r#"<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2zM12 10v6M9 13h6"/>"#
         }
         Tool::Search => r#"<circle cx="11" cy="11" r="7"/><path d="M20 20l-4-4"/>"#,
+        Tool::Commands => r#"<path d="M5 7l5 5-5 5M12 18h7"/>"#,
     };
     let span = util::create_element_with_class("span", "fm-tool-icon");
     span.set_attribute("aria-hidden", "true").ok();

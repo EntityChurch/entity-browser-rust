@@ -155,8 +155,8 @@ pub struct Opened {
     /// would be useful"*): the paths that differ (`entity_sdk_repos::diff::between`), and a changed
     /// file opened as its line diff.
     pub compare: Option<Compare>,
-    /// ⭐ **A build of the version shown, asked from here** (`B-381`, arch `-16-b`): its build file
-    /// read, described and supplied in an apply on the repository's peer (`entity_sdk_repos::build`).
+    /// ⭐ **A build of the version shown, asked from here** (`B-381`): one `build` on the repository's
+    /// peer, which walks it (`entity_sdk_builds_handler::build`).
     pub build: Option<Building>,
 }
 
@@ -164,7 +164,9 @@ pub struct Opened {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Building {
     Starting,
-    Started(Box<entity_sdk_repos::build::Started>),
+    /// ⭐ **The host accepted it and walks it**: its record as last read, followed while it walks
+    /// ([`follow_build`]). Closing this window stops nothing.
+    OnHost(Box<entity_sdk_builds_handler::Started>),
     /// The version holds no `.entity/build.toml`.
     NoBuildFile,
     /// The host answered `403`: it serves no builds, or does not let this device build. Said as
@@ -474,14 +476,11 @@ impl ReposWindow {
         }
     }
 
-    /// ⭐ **Build the version shown on the repository's peer** (`B-381`): its build file read here and
-    /// supplied (`entity_sdk_repos::build::start`, the op `repo build` calls). Each press is its own
-    /// build: a fresh key.
-    ///
-    /// ⛔ **The walk runs HERE, not on B** (found 12-16 (j)): `start` waits on each step whose output a
-    /// later one takes, then applies the next, so closing this window or reloading during `deps`
-    /// leaves `app` never started. Said to the person while it walks (`repos.build_walking`); where the
-    /// walk belongs is with the operator and arch.
+    /// ⭐ **Build the version shown on the repository's peer** (`B-381`): one `build`
+    /// (`entity_sdk_builds_handler::build`), which the host checks against this device's own grant,
+    /// answers at once and walks itself (browser-rust `AUDIT-2026-12-17-h` §3). Each press is its own
+    /// build: a fresh key. The window follows the record the host writes ([`follow_build`]); closing
+    /// it or reloading stops nothing (it did when the walk ran here, 12-16 (j)).
     fn build(&mut self, peers: &Peers) {
         let Some((id, repo)) = self.opened_repo() else { return };
         let Some(version) = self.state.borrow().opened.as_ref().and_then(|o| o.version) else { return };
@@ -495,21 +494,28 @@ impl ReposWindow {
         // An open Builds window on this host watches for the new runs and follows them.
         crate::shell::views::builds::pressed(&author);
         let key = entity_sdk_process::client::fresh_key("window");
+        let repository = repo.id.as_str().to_string();
         act(
-            async move { entity_sdk_repos::build::start(&d, &author, &repo, &version, &key).await },
+            async move { entity_sdk_builds_handler::build(&d, &author, &repository, &version, &key).await },
             move |done| {
                 let building = match done {
-                    Ok(s) => Building::Started(Box::new(s)),
-                    Err(entity_sdk_repos::build::BuildError::NoBuildFile) => Building::NoBuildFile,
-                    Err(entity_sdk_repos::build::BuildError::Apply(e)) if e.status() == Some(403) => Building::Refused,
+                    Ok(s) => Building::OnHost(Box::new(s)),
+                    Err(e) if no_build_file(&e) => Building::NoBuildFile,
+                    // 403: the host checked this device's grant and it lacks what the build needs; 404:
+                    // the host serves no builds (no runner named, so no `app/builds`).
+                    Err(e) if matches!(e.status(), Some(403 | 404)) => Building::Refused,
                     Err(e) => Building::Failed(e.to_string()),
                 };
+                let walking = walking_at(&building, &r.whose);
                 // Only while the same version is still shown.
                 r.set(&id, |o| {
                     if o.version == Some(version) {
                         o.build = Some(building);
                     }
                 });
+                if let Some(at) = walking {
+                    follow_build(r, id, version, at);
+                }
             },
         );
     }
@@ -624,6 +630,55 @@ impl ReposWindow {
             None => r.entry(&id, repo, rel),
         }
     }
+}
+
+/// How often the record of a build the host is walking is read again.
+const BUILD_EVERY_MS: u32 = 2000;
+
+/// The record's path while `b` is a build its host is still walking.
+fn walking_at(b: &Building, host: &str) -> Option<String> {
+    match b {
+        Building::OnHost(s) if s.state == entity_sdk_builds_handler::State::Walking => Some(s.path(host)),
+        _ => None,
+    }
+}
+
+/// The host refused because the version holds no build file (`404`, naming it).
+fn no_build_file(e: &entity_sdk_dispatch::op_error::OpError) -> bool {
+    matches!(e, entity_sdk_dispatch::op_error::OpError::Answered { status: 404, message: Some(m), .. }
+        if m.contains(entity_sdk_repos::build::BUILD_FILE))
+}
+
+/// ⭐ **Follow a build its host walks**: read its record again every [`BUILD_EVERY_MS`] while the same
+/// version shows the same build and the record says `walking`. A read that fails keeps what was shown
+/// and stops; Refresh or Build again asks anew.
+fn follow_build(r: Road, id: RepoId, version: Hash, at: String) {
+    act(entity_sdk_dispatch::dispatch_handle::delay_ms(BUILD_EVERY_MS), move |()| {
+        let shown = {
+            let s = r.state.borrow();
+            s.whose == r.whose
+                && s.opened.as_ref().is_some_and(|o| {
+                    o.version == Some(version) && o.build.as_ref().and_then(|b| walking_at(b, &r.whose)).as_deref() == Some(at.as_str())
+                })
+        };
+        if !shown {
+            return;
+        }
+        let (d, host, asked) = (r.d.clone(), r.whose.clone(), at.clone());
+        act(async move { entity_sdk_builds_handler::read_started(&d, &host, &asked).await }, move |read| {
+            let Ok(Some(record)) = read else { return };
+            let building = Building::OnHost(Box::new(record));
+            let again = walking_at(&building, &r.whose).is_some();
+            r.set(&id, |o| {
+                if o.version == Some(version) {
+                    o.build = Some(building);
+                }
+            });
+            if again {
+                follow_build(r, id, version, at);
+            }
+        });
+    });
 }
 
 /// One publisher's repositories, as every read reaches them: the handle, the records over it, and

@@ -278,6 +278,9 @@ pub struct OpenRun {
     pub shown: Option<Shown>,
     /// A save the host did not answer, said under the output it was asked from.
     pub save_failed: Option<(String, String)>,
+    /// The file being read to be saved, `(output, rel)`: said while it reads, since a large one takes
+    /// a while and nothing else shows it (operator, 12-17: a 123 MB save, *"super slow, super clunky"*).
+    pub saving: Option<(String, String)>,
 }
 
 thread_local! {
@@ -303,6 +306,7 @@ impl OpenRun {
             opening: next_opening(),
             shown: None,
             save_failed: None,
+            saving: None,
         }
     }
 
@@ -618,19 +622,29 @@ impl BuildsWindow {
         let (Some(d), Some((host, at, row, blob))) = (self.road(peers), self.file_of(&output, &rel)) else {
             return;
         };
-        if let Some(open) = self.state.borrow_mut().open.as_mut() {
+        {
+            let mut s = self.state.borrow_mut();
+            let Some(open) = s.open.as_mut() else { return };
+            if open.saving.is_some() {
+                return; // one save at a time: a second press would read the same bytes again
+            }
             open.save_failed = None;
+            open.saving = Some((output.clone(), rel.clone()));
         }
+        self.watch.mark_dirty();
         let name = saved_name(&output, &rel);
         let (state, dirty, asked) = (self.state.clone(), self.watch.flag(), host.clone());
         act(
             async move { entity_sdk_builds_handler::run_bytes(&d, &asked, &row.run, &blob).await },
             move |read| {
                 let saved = read.map_err(|e| e.to_string()).and_then(|bytes| save(&name, &bytes));
-                if let Err(why) = saved {
-                    land(&state, &host, &at, &|o| o.save_failed = Some((output.clone(), why.clone())));
-                    dirty.mark();
-                }
+                land(&state, &host, &at, &|o| {
+                    o.saving = None;
+                    if let Err(why) = &saved {
+                        o.save_failed = Some((output.clone(), why.clone()));
+                    }
+                });
+                dirty.mark();
             },
         );
     }

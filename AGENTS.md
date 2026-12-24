@@ -41,7 +41,7 @@ D12–D16 here are ours, earned on our own bugs.
   (D27's: an uncovered read is **not** automatically a defect). The per-diff review questions
   (**nine + 5b**; candidate 10 *NAME THE OPERATION this verb is*; candidate 11 — **WHICH
   COMPOSITION is this, and which coupling direction does it add?**), anti-pattern catalog
-  **AP1–AP101**. **Look `D<n>`/`AP<n>` up in the charter's §5 index** (entries:
+  **AP1–AP103**. **Look `D<n>`/`AP<n>` up in the charter's §5 index** (entries:
   `memory/anti-patterns/`). The four that bite at design time: **AP77** derive the population ·
   **AP82** take the FACT · **AP83** COUNTS and SHOWS must agree · **AP94** *end to end* from a GATE
   is about the module.
@@ -66,6 +66,9 @@ D12–D16 here are ours, earned on our own bugs.
 - ⭐⭐ **Permissions between peers** (ground truth — read before any screen, copy or design that gives, shows or
   takes a permission, or says *desktop*, *mine* or *manage*): `specs/MODEL-PERMISSIONS-BETWEEN-PEERS.md`. A grant
   is held by a peer on a peer; whose device or person decides nothing.
+- ⭐⭐ **The toolset** (read before adding a verb, a window action, a key, a palette entry, a Guide page, a banner
+  or a notice): `specs/MODEL-THE-TOOLSET-COMMANDS-FACES-AND-NOTICES.md` — one command registry, every face a view
+  over it. **A new idea amends that model first, never a parallel one.**
 - ⭐⭐ **The composition model** (ground truth — read before designing ANY mechanism, answering *do
   we have X*, or touching the window↔B boundary): `specs/REFERENCE-SUBSTRATE-COMPOSITIONS.md`.
   The layers · the parts · take-vs-leave · the host-duty/UI line · the decision ledger. **Four
@@ -80,7 +83,6 @@ D12–D16 here are ours, earned on our own bugs.
   Stage B): `docs/architecture/reviews/BUILDOUT-SIGNALING-AND-NETWORK-EXTENSIONS.md`. Read before
   touching signaling, `§10.3`, transport profiles or liveness — and **add to it** when a
   connectivity change produces a spec finding, so it does not end up as folklore in a handoff.
-  Spec sections are cited, not restated; arch wins on all of them.
 
 Session start: `../meta-tools/inbox` (§Routing) → `make core-bump` → the charter → the model. Task start: open the matching doctrine. Every
 feature/audit ends by feeding its lessons back into the disciplines — the ratchet (*a feature
@@ -148,8 +150,7 @@ unaskable of a running peer ⇒ list, precedence (`D25`) and ⛔ **what `make e2
 **Earned lessons live in `docs/agents/memory/`, opened by trigger and never read end to end.**
 
 **Enter through [`docs/agents/memory/INDEX.md`](docs/agents/memory/INDEX.md)**, which carries the
-counts. Every entry was earned by a shipped bug, a measurement, or a falsified gate; the move was
-verbatim and the dates are unchanged.
+counts.
 
 | open this (`docs/agents/memory/<name>.md`) | when you are about to… |
 |---|---|
@@ -179,7 +180,6 @@ verbatim and the dates are unchanged.
 fits, say so in the handoff — and if a second session says the same, that is the evidence for a
 new area file, not for an appendix here. **The ratchet applies to these files:** a lesson lands in the
 same session, and when you land something that spends a stated concession, grep for the sentence it retires.
-**`GOTCHAS.md` and the AP catalog were folded in here on 2026-11-25** (look an `AP<n>` up in the charter's §5).
 
 ## Code style & conventions
 

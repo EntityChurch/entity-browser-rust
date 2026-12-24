@@ -2431,9 +2431,26 @@
         #status-bar .seg-warn { color: var(--warn, #d8b24a); }
         #status-bar .seg-bad  { color: var(--error, #d96a6a); }
 
-        /* Site Mode overlay toggle — pushed to the right edge of the bar. */
-        #site-toggle {
+        /* The command palette's button: first of the right-hand group, so it holds
+           the group to the right edge whether or not the site toggle shows. Hidden
+           until WASM gives it an icon and a name, so a failed boot shows no dead button. */
+        #palette-toggle {
             margin-left: auto;
+            display: inline-flex;
+            align-items: center;
+            background: transparent;
+            color: var(--accent-2, #c0c0e0);
+            border: 1px solid transparent;
+            border-radius: 4px;
+            padding: 2px 6px;
+            cursor: pointer;
+        }
+        #palette-toggle:empty { display: none; }
+        #palette-toggle:hover { border-color: var(--border-bold, #555); }
+        #palette-toggle svg { width: 16px; height: 16px; }
+        /* Site Mode overlay toggle — at the right edge, after the palette button. */
+        #site-toggle {
+            margin-left: 0; /* the bar's own gap spaces it */
             background: var(--surface, #2a2a4e);
             color: var(--accent-2, #c0c0e0);
             border: 1px solid var(--border-bold, #555);
@@ -2586,6 +2603,9 @@
         <div id="status-bar">
             <span class="product-name">Entity Browser</span>
             <span class="mode-label" id="mode-display">DOM</span>
+            <!-- The command palette (Alt+K), for a person with no Alt key. Its icon and
+                 its translated name are set from WASM (`wire_top_bar_button`); empty until then. -->
+            <button id="palette-toggle" type="button"></button>
             <button id="site-toggle" type="button" title="View site">⛶</button>
         </div>
         <div id="app-container" class="mode-dom">

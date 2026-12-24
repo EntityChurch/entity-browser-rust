@@ -90,6 +90,22 @@ def rect(sel):
                return {top:Math.round(r.top),h:Math.round(r.height),w:Math.round(r.width),sh:e.scrollHeight};""", sel)
 
 
+def both(browser, desktop, t0, when, timeout=120, every=0.1):
+    """Seconds from `t0` until each of `browser` and `desktop` answers truthy, polled together."""
+    seen = [None, None]
+    end = time.time() + timeout
+    while time.time() < end and None in seen:
+        for i, probe in enumerate((browser, desktop)):
+            if seen[i] is None and probe():
+                seen[i] = round(time.time() - t0, 2)
+        time.sleep(every)
+    if None in seen:
+        log("TIMEOUT", waiting_for=when, browser_s=seen[0], desktop_s=seen[1])
+        shot("timeout-" + when.replace(" ", "_"))
+        raise SystemExit(f"timeout: {when}")
+    return seen
+
+
 def grants():
     """AUDIT-2026-12-17-a, the operator's road: a BROWSER connects to B first, holding nothing; the
     desktop gives it full access; its Builds window must reach B with no reload. Then the desktop takes
@@ -159,11 +175,16 @@ def grants():
         log("desktop pressed Give full access", button=give)
 
         # What the window says, never a name: the browser has not named B, so it shows a short id.
-        got = bwait("""const h=R.querySelector('select[data-field="builds-host"]'); const r=R.querySelector('[data-field="builds-runner"]');
-                       const host=h?h.options[h.selectedIndex].text:''; const t=r?r.innerText:'';
-                       return (host && host!=='This device' && /Offers a container runner/.test(t)) ? t : null;""",
-                    "browser Builds reaches B", 120, 0.25)
-        log("BROWSER BUILDS REACHED B", after_s=round(time.time() - t_give, 2), seen=got, **bjs(builds))
+        # ⭐ BOTH sides are watched from the press, together (12-17 (e)): the desktop's card was read only
+        # after the browser's steps and their sleeps, so it could not read below ~5 s, and *the card took
+        # 5 s* was the script's number, not the window's.
+        reached = """const h=R.querySelector('select[data-field="builds-host"]'); const r=R.querySelector('[data-field="builds-runner"]');
+                     const host=h?h.options[h.selectedIndex].text:''; const t=r?r.innerText:'';
+                     return (host && host!=='This device' && /Offers a container runner/.test(t)) ? t : null;"""
+        card = """const x=R.querySelector('button[data-field="full-access-take"]'); return x?1:null;"""
+        seen = both(lambda: bjs(reached), lambda: js(card), t_give, "after the give")
+        log("BROWSER BUILDS REACHED B", after_s=seen[0], **bjs(builds))
+        log("DESKTOP CARD SHOWS FULL ACCESS", after_s=seen[1])
         bshot("builds-after-give")
 
         bspawn("Terminal")
@@ -171,17 +192,15 @@ def grants():
         log("browser terminal", text=bjs("""const w=[...R.querySelectorAll('[data-field]')].find(e=>/terminal/i.test(e.dataset.field)); return w?w.innerText.slice(0,300):document.title;"""))
         bshot("terminal")
 
-        take = wait("""const x=R.querySelector('button[data-field="full-access-take"]'); return x?1:null;""",
-                    "the desktop's Full access card lists the browser, with Take back", 60, 0.5)
-        t_marker = round(time.time() - t_give, 2)
-        log("desktop shows Full access + Take back", after_give_s=t_marker)
         shot("connections-held")
         js("R.querySelector('button[data-field=\"full-access-take\"]').click(); return 1;")
         t_take = time.time()
         log("desktop pressed Take back")
-        lost = bwait("""const r=R.querySelector('[data-field="builds-runner"]'); const t=r?r.innerText:''; return /does not let this device/.test(t) ? t : null;""",
-                     "browser Builds refused after the take-back", 120, 0.25)
-        log("BROWSER BUILDS REFUSED", after_s=round(time.time() - t_take, 2), runner=lost)
+        refused = """const r=R.querySelector('[data-field="builds-runner"]'); const t=r?r.innerText:''; return /does not let this device/.test(t) ? t : null;"""
+        gone = """return R.querySelector('button[data-field="full-access-take"]') ? null : 1;"""
+        seen = both(lambda: bjs(refused), lambda: js(gone), t_take, "after the take-back")
+        log("BROWSER BUILDS REFUSED", after_s=seen[0])
+        log("DESKTOP CARD NO LONGER LISTS IT", after_s=seen[1])
         bshot("builds-after-take")
         shot("connections-after-take")
     finally:
@@ -189,6 +208,71 @@ def grants():
             b.quit()
         except Exception:
             pass
+
+
+def save():
+    """12-17 (e), `B-384`: a run's output in the Builds window — Show on a text file, none on a program, and
+    Save saying it is reading while it reads. `run.sh` made `press-save`, a build of seconds on B's runner."""
+    spawn("Repositories")
+    wait("""const s=R.querySelector('select[data-field="repos-whose"]'); return s && [...s.options].some(o=>o.text.includes('system-backend')) ? 1 : null;""",
+         "B in the whose picker", 120, 1)
+    pick("repos-whose", "system-backend")
+    wait("return R.querySelector('[data-key=\"r|press-save\"]')?1:null", "the press-save repository", 180, 1)
+    js("""const r=R.querySelector('[data-key="r|press-save"]'); (r.querySelector('button')||r).click(); return 1;""")
+    wait("return R.querySelector('[data-field=\"repos-build\"]')?1:null", "the Build button", 120, 1)
+    js("R.querySelector('[data-field=\"repos-build\"]').click(); return 1;")
+    log("pressed Build")
+    time.sleep(2)
+    js("const b=R.querySelector('[data-field=\"repos-open-builds\"]'); if(b){b.click(); return 1;} return null;")
+    files = """const t=R.querySelector('[data-field="builds-files"]'); if(!t) return null;
+               return [...t.querySelectorAll('tr[data-key^="file|"]')].map(r=>({key:r.dataset.key,
+                       buttons:[...r.querySelectorAll('button')].map(b=>b.textContent.trim())}));"""
+    seen = None
+    rows = None
+    end = time.time() + 300
+    while time.time() < end and not rows:
+        st = js("""const o=R.querySelector('[data-field="builds-open"]');
+                   return {open: o ? o.innerText.replace(/\\s+/g,' ').slice(0,400) : null,
+                           runs: [...R.querySelectorAll('[data-field="builds-run-row"]')].map(r=>r.innerText.replace(/\\s+/g,' ').trim()),
+                           buttons: o ? [...o.querySelectorAll('button')].map(b=>b.textContent.trim()) : []};""")
+        if st != seen:
+            log("builds window", **st)
+            shot("builds")
+            seen = st
+        rows = js("const f=(()=>{" + files + "})(); return f && f.length ? f : null;")
+        if not rows and not st["open"]:
+            # An ended run is opened by its row's own button, as a person opens it.
+            js("""for (const r of R.querySelectorAll('[data-field="builds-run-row"]')) { if (/^press-save/.test(r.innerText.trim()) && /Succeeded/.test(r.innerText)) {
+                    const b=r.querySelector('button'); if (b) { b.click(); return 1; } } } return null;""")
+        time.sleep(2)
+    if not rows:
+        raise SystemExit("timeout: the run's output files")
+    log("OUTPUT FILES", rows=rows)
+    shot("files")
+    by = {r["key"]: r["buttons"] for r in rows}
+    text_btns, prog_btns = by.get("file|hello.txt", []), by.get("file|prog", [])
+    log("SHOW ON TEXT", present="Show" in text_btns, buttons=text_btns)
+    log("SHOW ON PROGRAM", present="Show" in prog_btns, buttons=prog_btns)
+    js("""const r=R.querySelector('tr[data-key="file|hello.txt"]'); for (const b of r.querySelectorAll('button')) if (b.textContent.trim()==='Show') { b.click(); return 1; } return null;""")
+    shown = wait("const t=R.querySelector('[data-field=\"builds-file-text\"]'); return t ? t.innerText : null;", "the text shown", 60, 0.25)
+    log("SHOWN", text=shown)
+    js("""const r=R.querySelector('tr[data-key="file|prog"]'); for (const b of r.querySelectorAll('button')) if (b.textContent.trim()==='Save') { b.click(); return 1; } return null;""")
+    t0 = time.time()
+    saying = None
+    gone = None
+    end = time.time() + 120
+    while time.time() < end and gone is None:
+        line = js("const l=R.querySelector('[data-field=\"builds-saving\"]'); return l ? l.innerText : null;")
+        if line and saying is None:
+            saying = line
+            log("SAVING LINE", after_s=round(time.time() - t0, 2), text=line)
+            shot("saving")
+        if saying is not None and not line:
+            gone = round(time.time() - t0, 2)
+        time.sleep(0.05)
+    failed = js("const e=[...R.querySelectorAll('.error, [class*=error]')].map(x=>x.innerText).filter(t=>/Not saved/.test(t)); return e.length ? e : null;")
+    log("SAVE ENDED", after_s=gone, saw_line=saying is not None, failed=failed)
+    shot("saved")
 
 
 try:
@@ -202,6 +286,10 @@ try:
     shot("boot")
     if PHASE == "grants":
         grants()
+        raise SystemExit(0)
+
+    if PHASE == "save":
+        save()
         raise SystemExit(0)
 
     spawn("Repositories")

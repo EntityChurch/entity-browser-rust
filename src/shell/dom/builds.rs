@@ -43,7 +43,7 @@ pub fn render(container: &Element, ctx: &DomCtx, state: &State, hosts: &[(String
     util::append(&body, &bar);
     let host = name(&state.host);
     if let Some(open) = &state.open {
-        util::append(&body, &opened(ctx, state, open));
+        util::append(&body, &opened(ctx, state, open, &host));
     }
     util::append(&body, &runs(ctx, state, &host));
     util::append(&body, &runner(&state.runner, &host));
@@ -225,7 +225,8 @@ fn runner_chain(runner: &std::collections::BTreeMap<String, Hash>) -> String {
 
 /// The run open: how it ended and when, what each input was and the files each output holds; then,
 /// under *Details*, every hash and setting it ran under and the records about each output.
-fn opened(ctx: &DomCtx, state: &State, open: &OpenRun) -> Element {
+/// `host` is the host as this window names it, never its id (12-17 (e): a save line said a 46-character id).
+fn opened(ctx: &DomCtx, state: &State, open: &OpenRun, host: &str) -> Element {
     let Some((_, row)) = state.open_row() else {
         let card = components::card(&t("builds.run", &[]));
         util::set_attr(&card, "data-field", "builds-open");
@@ -240,7 +241,6 @@ fn opened(ctx: &DomCtx, state: &State, open: &OpenRun) -> Element {
     util::set_attr(&card, "data-field", "builds-open");
     util::set_attr(&card, "data-key", &format!("open|{}", open.at));
     let r = &row.run;
-    let host = &state.host;
     if state.follow && going(r) {
         util::append(&card, &components::hint_line(&t("builds.following", &[])));
     }
@@ -468,11 +468,15 @@ fn files(ctx: &DomCtx, card: &Element, open: &OpenRun, read: &Load<Files>, outpu
             BundleEntry::Directory => t("builds.kind_folder", &[]),
         };
         let acts = util::create_element("span");
-        if matches!(entry, BundleEntry::File { .. }) {
+        if let BundleEntry::File { executable, .. } = entry {
             let value = file_value(output, rel);
-            let is_shown = shown.is_some_and(|f| &f.rel == rel);
-            let label = if is_shown { t("btn.close", &[]) } else { t("builds.show", &[]) };
-            util::append(&acts, &components::button_value(ctx, &label, ButtonKind::Small, SHOW_FILE_EVENT, &value));
+            // *Show* reads a file to print it here: a program is not text, and reading one whole
+            // (123 MB, 12-17) to say *N bytes, not text* cost as much as saving it.
+            if !executable {
+                let is_shown = shown.is_some_and(|f| &f.rel == rel);
+                let label = if is_shown { t("btn.close", &[]) } else { t("builds.show", &[]) };
+                util::append(&acts, &components::button_value(ctx, &label, ButtonKind::Small, SHOW_FILE_EVENT, &value));
+            }
             util::append(&acts, &components::button_value(ctx, &t("btn.save", &[]), ButtonKind::Small, SAVE_FILE_EVENT, &value));
         }
         let row = components::tr(vec![components::td_mono(path), components::td_text(&kind), components::td(&acts)]);
@@ -480,6 +484,12 @@ fn files(ctx: &DomCtx, card: &Element, open: &OpenRun, read: &Load<Files>, outpu
         util::append(&tbody, &row);
     }
     util::append(card, &table);
+    if let Some((_, rel)) = open.saving.as_ref().filter(|(o, _)| o == output) {
+        let path = if rel.is_empty() { output } else { rel.as_str() };
+        let line = components::loading(&t("builds.saving", &[("path", path), ("host", host)]));
+        util::set_attr(&line, "data-field", "builds-saving");
+        util::append(card, &line);
+    }
     if let Some((_, why)) = open.save_failed.as_ref().filter(|(o, _)| o == output) {
         util::append(card, &components::error(&t("builds.save_failed", &[("why", why)])));
     }

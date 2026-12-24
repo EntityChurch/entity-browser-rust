@@ -306,4 +306,29 @@ mod tests {
             "menu groups + retired must cover exactly the registered roster (missing or stale name)"
         );
     }
+
+    /// `B-389` item 4 (toolset model §8, Stage 0): every registered window type has
+    /// a one-line description — the text a tooltip, the Guide's reference and an
+    /// agent's command description share. A new window with no line is red here,
+    /// and so is a line left behind for a window that is gone (it would be the
+    /// description of nothing).
+    #[test]
+    fn every_window_type_has_a_description_and_no_line_is_orphaned() {
+        let missing: Vec<&str> = standard_window_types()
+            .iter()
+            .map(|t| t.name)
+            .filter(|n| crate::i18n::window_description(n).is_none())
+            .collect();
+        assert!(missing.is_empty(), "window types with no `window_about.*` line: {missing:?}");
+
+        let slugs: HashSet<String> = standard_window_types()
+            .iter()
+            .map(|t| crate::i18n::window_slug_for_test(t.name))
+            .collect();
+        let orphans: Vec<&str> = crate::i18n::en_keys_with_prefix("window_about.")
+            .into_iter()
+            .filter(|k| !slugs.contains(&k["window_about.".len()..]))
+            .collect();
+        assert!(orphans.is_empty(), "`window_about.*` lines for no registered window: {orphans:?}");
+    }
 }

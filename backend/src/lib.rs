@@ -84,6 +84,8 @@ pub mod terminal;
 pub mod builds;
 /// Directories this host versions as repositories on B at start (`B-374`, `ENTITY_BROWSER_REPOS`).
 mod repos_at_start;
+/// A program this host starts gets the host's environment, not the AppImage's.
+pub mod host_env;
 
 pub use host::{Backend, Fatal};
 

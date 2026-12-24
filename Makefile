@@ -2200,7 +2200,9 @@ desktop-probe: wasm
 # Tauri binary and its B, on a display of their own (`kwin_wayland --virtual`) and a private session
 # bus, through WebKit's own WebDriver. `PRESS=build` (the default) opens Repositories on B, presses
 # **Build** on this repository and follows the build in the Builds window to its end; `PRESS=layout`
-# measures the Repositories window with a long file open at three widths. Screenshots and a timeline
+# measures the Repositories window with a long file open at three widths; `PRESS=grants` gives a real
+# browser full access and takes it back, timing both sides (`GRID=`); `PRESS=save` builds a two-file
+# repository on B's runner and presses Show and Save on its output (`B-384`). Screenshots and a timeline
 # land in PRESS_OUT. Needs a Wayland session's runtime dir, `kwin_wayland`, `WebKitWebDriver` and
 # Python selenium on the host; B runs this repository's build on the host's podman, as it does for you.
 # Every process it starts is bounded by PRESS_BOUND seconds, the display and the driver included.
@@ -3107,6 +3109,7 @@ host-run: tauri-port-preflight tauri
 # (this immutable box included) launch it with `--appimage-extract-and-run`.
 appimage: wasm-release
 	$(call RUN,touch src-tauri/src/lib.rs && cd src-tauri && APPIMAGE_EXTRACT_AND_RUN=1 NO_STRIP=1 cargo tauri build --bundles appimage)
+	$(call RUN,./tools/appimage-repack.sh src-tauri/target/release/bundle $(DIST_VERSION))
 	@echo ""
 	@echo "=== portable AppImage(s) built ==="
 	@find src-tauri/target -name '*.AppImage' -exec ls -lh {} \; 2>/dev/null | awk '{print "  " $$NF "  (" $$5 ")"}'
@@ -3994,6 +3997,7 @@ ifeq ($(DIST_OS),windows)
   endif
 endif
 DIST_BUNDLES ?=
+comma := ,
 
 # --- Cross-building ---------------------------------------------------------
 # Empty when building for the host, which is the normal case.
@@ -4130,6 +4134,7 @@ dist: dist-preflight $(DIST_IMAGE_DEP)
 	@echo "==> dist $(DIST_NAME) $(DIST_VERSION) — $(DIST_OS)/$(DIST_ARCH) [$(DIST_BUNDLES)]$(if $(DIST_TARGET), cross → $(DIST_TARGET),)$(if $(NATIVE), (native runner),)"
 	$(call DIST_RUN,$(WASM_RELEASE_CMD))
 	$(call DIST_RUN,touch src-tauri/src/lib.rs && cd src-tauri && APPIMAGE_EXTRACT_AND_RUN=1 NO_STRIP=1 XWIN_ACCEPT_LICENSE=$(XWIN_ACCEPT_LICENSE) cargo tauri build $(DIST_CROSS) --bundles $(DIST_BUNDLES))
+	$(if $(filter appimage,$(subst $(comma), ,$(DIST_BUNDLES))),$(call DIST_RUN,./tools/appimage-repack.sh $(DIST_BUNDLE_ROOT) $(DIST_VERSION)))
 	@./tools/dist-stage.sh "$(DIST_NAME)" "$(DIST_VERSION)" "$(DIST_OS)" "$(DIST_ARCH)" "$(DIST_BUNDLE_ROOT)" "$(ARTIFACTS)"
 
 # The browser SPA as a release artifact — the static bundle you drop on a CDN

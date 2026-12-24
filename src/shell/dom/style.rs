@@ -317,6 +317,105 @@ select optgroup {
     --taskbar-h: 34px;
 }
 
+/* The command palette (toolset model §4b): Alt+K, a search over every command, over everything — above a
+   maximized window too. NOT `.command-palette` below, which is the sidebar menu's older name. */
+.cmd-palette {
+    position: fixed;
+    inset: 0;
+    z-index: 10000;
+    display: none;
+    align-items: flex-start;
+    justify-content: center;
+    padding-top: 12vh;
+    background: rgba(0, 0, 0, 0.35);
+}
+.cmd-palette[data-open] {
+    display: flex;
+}
+.cmd-palette-box {
+    width: min(640px, 92vw);
+    max-height: 72vh;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding: 10px;
+    background: var(--surface-header, #1e1e3e);
+    border: 1px solid var(--border-strong, #444);
+    border-radius: 8px;
+    box-shadow: 0 8px 32px rgba(0, 0, 0, 0.5);
+}
+.cmd-palette-ask {
+    font-size: 13px;
+    color: var(--status-warn, #fc9);
+}
+.cmd-palette-ask[data-class="destroy"] {
+    color: var(--status-err, #f66);
+}
+.cmd-palette-ask:empty,
+.cmd-palette-output:empty {
+    display: none;
+}
+.cmd-palette-list {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    overflow-y: auto;
+    flex: 1 1 auto;
+    min-height: 0;
+}
+.cmd-palette-row {
+    display: flex;
+    gap: 12px;
+    align-items: baseline;
+    padding: 4px 8px;
+    border-radius: 4px;
+    cursor: pointer;
+}
+.cmd-palette-row:hover {
+    background: var(--surface-hover, #3a3a5e);
+}
+.cmd-palette-row[aria-selected="true"] {
+    background: var(--selected-bg, #2a4a6e);
+}
+.cmd-palette-line {
+    font-family: var(--font-mono, monospace);
+    font-size: 13px;
+    white-space: nowrap;
+}
+.cmd-palette-about {
+    flex: 1 1 auto;
+    min-width: 0;
+    font-size: 12px;
+    color: var(--text-dim, #888);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+/* A handler the palette's own peer lacks: dimmed and said, never hidden — the line may address a peer that has
+   it (§4b). Dimmed by colour AND said in words, so it never rests on colour alone. */
+.cmd-palette-row[data-elsewhere] .cmd-palette-line { color: var(--text-dim, #888); }
+.cmd-palette-elsewhere {
+    flex: 0 0 auto;
+    font-size: 11px;
+    color: var(--text-faint, #7e8696);
+    white-space: nowrap;
+}
+.cmd-palette-empty {
+    padding: 4px 8px;
+    font-size: 12px;
+    color: var(--text-dim, #888);
+}
+.cmd-palette-output {
+    margin: 0;
+    max-height: 30vh;
+    overflow: auto;
+    padding: 8px;
+    border-radius: 4px;
+    font-size: 11px;
+    white-space: pre-wrap;
+    background: var(--surface-sunken, #0a0a1a);
+}
+
 /* Command palette — left sidebar */
 .command-palette {
     width: 180px;

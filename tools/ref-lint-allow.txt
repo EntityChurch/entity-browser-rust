@@ -1,7 +1,6 @@
 # ref-lint allow-list — a reference that resolves nowhere ON PURPOSE. `ref  # why`. Ratchet DOWN only.
 # Other seats' catalog numbers, cited in packets and memory. Ours reached AP101 on 2026-12-12 (d): the two
 # older `AP101` citations (09-14-c packet, 11-25-a audit) are workbench-go's, by their context.
-AP102  # entity-workbench-go's catalog
 AP106  # entity-workbench-go's catalog
 B-473  # entity-system-architecture's backlog: the GUIDE-RESOLUTION section written from B-331's spike (-08-m A-08g-9)
 # Candidate disciplines: named by AGENTS.md and the charter, not ratified, so no `**D<n> —` entry.
@@ -24,3 +23,6 @@ B-558  # arch's row (entity-system-architecture BACKLOG), cited from their PLAN-
 B-569  # arch's row (entity-system-architecture BACKLOG), cited from their -15-j §3: the person-facing account of a versioned prefix (where "keep 30 days of undo" lives)
 B-578  # arch's row (entity-system-architecture BACKLOG), cited from their -16-b: the one member that names a path, for a description, its stack and inputs alike
 B-579  # arch's row (entity-system-architecture BACKLOG), cited from their -16-b: where a repository keeps its build file, the convention our -16-c feeds
+B-586  # arch's row (entity-system-architecture BACKLOG), cited from their -17-c §5: the permission system as a whole, mapped down the ladder
+B-588  # arch's row (entity-system-architecture BACKLOG), cited from their -17-c §3: how B stores its signing key
+B-587  # arch's row (entity-system-architecture BACKLOG), cited from their -17-c §4: an installed program is a standing authority; the proposal comes when our B-393 prototype runs one pipe both ways

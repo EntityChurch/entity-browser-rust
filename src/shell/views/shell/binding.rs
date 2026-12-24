@@ -144,7 +144,7 @@ impl<'a> SelectionSink for PanelSelectionSink<'a> {
 
 /// `AppActionSink` impl that pushes `ShellRequest` variants onto the
 /// shell window's `pending_out` queue as the embedding-side `Action`
-/// variants. Also exposes the WINDOW_TYPES catalog for `open` and
+/// variants. Also exposes the window catalog (`model::window_types`) for `open` and
 /// reads `ShellModel::tails` for `tails`.
 pub struct ShellActionSink<'a> {
     pending: &'a Mutex<Vec<crate::shell::action::Action>>,
@@ -227,16 +227,22 @@ impl<'a> AppActionSink for ShellActionSink<'a> {
     }
 
     fn available_windows(&self) -> Vec<String> {
-        super::model::WINDOW_TYPES.iter().map(|s| s.to_string()).collect()
+        super::model::window_types().iter().map(|s| s.to_string()).collect()
     }
 
     fn resolve_window_name(&self, input: &str) -> Option<String> {
         super::model::resolve_window_name(input).map(|s| s.to_string())
     }
+
+    /// The same line the menu shows as the window's tooltip (`window_about.<slug>`, `B-389` item 4), in
+    /// the person's language: what bare `open` shows beside each name.
+    fn window_description(&self, name: &str) -> Option<String> {
+        crate::base::i18n::window_description(name)
+    }
 }
 
 fn resolve_static_window_name(name: &str) -> Option<&'static str> {
-    super::model::WINDOW_TYPES.iter().copied().find(|s| *s == name)
+    super::model::window_types().iter().copied().find(|s| *s == name)
 }
 
 #[cfg(test)]

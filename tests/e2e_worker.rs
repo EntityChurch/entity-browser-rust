@@ -20480,8 +20480,10 @@ async fn the_keyboard_opens_apps_and_steps_through_windows() -> Result<(), Box<d
             .await?;
         println!("  [{label}] panel: {panel}");
         let rows = panel.as_array().ok_or("no Keybinds window")?;
-        assert_eq!(rows.len(), 3, "[{label}] the panel should list the three bindings: {panel}");
-        for chord in ["Alt+A", "Alt+]", "Alt+["] {
+        // Derived from `keyboard::GLOBAL`'s count would be better; the suite cannot see the crate, so the
+        // number is held here and moved with the table (Alt+K, the palette, 12-17 (l)).
+        assert_eq!(rows.len(), 4, "[{label}] the panel should list the four bindings: {panel}");
+        for chord in ["Alt+K", "Alt+A", "Alt+]", "Alt+["] {
             assert!(
                 rows.iter().any(|r| r.as_str().is_some_and(|t| t.starts_with(chord))),
                 "[{label}] the panel does not list {chord}: {panel}"
@@ -20589,6 +20591,198 @@ async fn the_keyboard_opens_apps_and_steps_through_windows() -> Result<(), Box<d
         let log = capture_log(&client).await?;
         assert!(log.iter().any(|l| l.contains("keyboard: binding")), "[{label}] no binding was logged");
         assert!(log.iter().any(|l| l.contains("StepWindow")), "[{label}] no step was logged");
+        Ok::<(), Box<dyn std::error::Error>>(())
+    }
+    .await;
+
+    client.close().await.ok();
+    r
+}
+
+/// Type `text` into whatever holds focus, key by key, as a person does. Key actions reach into the shadow root.
+async fn type_keys(client: &Client, text: &str) -> Result<(), Box<dyn std::error::Error>> {
+    use fantoccini::actions::{InputSource, KeyAction, KeyActions};
+    let mut keys = KeyActions::new("keyboard".to_string());
+    for ch in text.chars() {
+        keys = keys.then(KeyAction::Down { value: ch }).then(KeyAction::Up { value: ch });
+    }
+    client.perform_actions(keys).await?;
+    client.release_actions().await?;
+    sleep(Duration::from_millis(400)).await;
+    Ok(())
+}
+
+/// What the command palette shows: open or not, whether its input holds focus, the rows, the ask line, the output.
+async fn palette_probe(client: &Client) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
+    Ok(client
+        .execute(
+            r#"const layer = document.getElementById('dom-layer');
+               const root = layer.shadowRoot || layer;
+               const p = root.querySelector('.cmd-palette');
+               if (!p) return null;
+               const a = root.activeElement;
+               return {
+                   open: p.hasAttribute('data-open'),
+                   focused: !!(a && a.getAttribute('data-field') === 'palette-input'),
+                   rows: [...p.querySelectorAll('.cmd-palette-row')].map(r => ({
+                       line: r.querySelector('.cmd-palette-line').textContent,
+                       selected: r.getAttribute('aria-selected') === 'true',
+                       elsewhere: r.getAttribute('data-elsewhere'),
+                   })),
+                   ask: p.querySelector('.cmd-palette-ask').textContent,
+                   ask_class: p.querySelector('.cmd-palette-ask').getAttribute('data-class'),
+                   output: p.querySelector('.cmd-palette-output').textContent,
+                   windows: [...root.querySelectorAll('section.window')].map(s => s.getAttribute('data-window-type')),
+               };"#,
+            vec![],
+        )
+        .await?)
+}
+
+/// ⭐ **The command palette (`MODEL-THE-TOOLSET-COMMANDS-FACES-AND-NOTICES` §4b, `B-390`), with real keys.**
+///
+/// What native tests cannot see: the key reaches the renderer, the input takes focus, a chosen line crosses to
+/// the app's runner and back, and a follow-up (an opened window) reaches the window manager.
+///
+/// 1. **Alt+K opens it with the cursor in its input**, offering commands from the registry.
+/// 2. **A navigate line runs on Enter**: `open Files` opens Files and the palette closes (its run queued a
+///    follow-up and raised no error).
+/// 3. **A line with output keeps it open and shows the output** (`pwd`).
+/// 4. **A destroy line asks and runs nothing**: the ask line is marked destroy; Esc drops the ask, a second Esc
+///    closes the palette.
+/// 5. **The top bar's button opens it too** (a phone has no Alt), and a second press closes it.
+/// 6. **A handler the palette's peer lacks is marked, never hidden.** Premise: a browser peer serves no
+///    `host/process` (B does; this crate links only its client), so once the composition read lands every
+///    `process …` row is marked `host/process`, and is still offered.
+///
+/// Arm-independent (the palette writes nothing of its own), so Direct only.
+#[tokio::test(flavor = "current_thread")]
+async fn the_command_palette_finds_runs_and_asks() -> Result<(), Box<dyn std::error::Error>> {
+    const ENTER: &str = "\u{E007}";
+    const ESC: &str = "\u{E00C}";
+    let label = "palette";
+    let (client, _server) = setup().await?;
+    let url = format!("http://localhost:{}/?log=trace", http_server_port());
+
+    let r = async {
+        client.goto(&url).await?;
+        wipe_all_storage(&client).await?;
+        client.goto(&url).await?;
+        wait_for_boot(&client, 30_000).await?;
+        close_all_windows(&client).await?;
+        client.execute("document.activeElement && document.activeElement.blur()", vec![]).await?;
+
+        // -- 1. Alt+K --------------------------------------------------------
+        press_alt(&client, 'k').await?;
+        let p = palette_probe(&client).await?;
+        println!("  [{label}] opened: open={} focused={} rows={}", p["open"], p["focused"], p["rows"].as_array().map_or(0, Vec::len));
+        assert_eq!(p["open"], true, "[{label}] Alt+K did not open the palette: {p}");
+        assert_eq!(p["focused"], true, "[{label}] the palette's input does not hold focus: {p}");
+        assert!(p["rows"].as_array().is_some_and(|r| r.len() > 10), "[{label}] the palette offers almost nothing: {p}");
+
+        // -- 2. A navigate line runs at once, and its follow-up closes the palette --
+        type_keys(&client, "open files").await?;
+        let p = palette_probe(&client).await?;
+        assert_eq!(p["rows"][0]["line"], "open Files", "[{label}] `open files` should offer `open Files` first: {p}");
+        type_keys(&client, ENTER).await?;
+        let mut p = palette_probe(&client).await?;
+        let mut tries = 0;
+        while (p["open"] == true || !p["windows"].as_array().is_some_and(|w| w.iter().any(|t| t == "Files"))) && tries < 30 {
+            sleep(Duration::from_millis(200)).await;
+            p = palette_probe(&client).await?;
+            tries += 1;
+        }
+        println!("  [{label}] after `open Files`: open={} windows={}", p["open"], p["windows"]);
+        assert!(p["windows"].as_array().is_some_and(|w| w.iter().any(|t| t == "Files")), "[{label}] `open Files` opened no Files window: {p}");
+        assert_eq!(p["open"], false, "[{label}] a run that only opened a window should close the palette: {p}");
+
+        // -- 3. A line with output keeps it open and shows it ----------------
+        client.execute("document.activeElement && document.activeElement.blur()", vec![]).await?;
+        press_alt(&client, 'k').await?;
+        type_keys(&client, "pwd").await?;
+        type_keys(&client, ENTER).await?;
+        let mut p = palette_probe(&client).await?;
+        let mut tries = 0;
+        while p["output"].as_str().is_none_or(str::is_empty) && tries < 30 {
+            sleep(Duration::from_millis(200)).await;
+            p = palette_probe(&client).await?;
+            tries += 1;
+        }
+        println!("  [{label}] `pwd` output: {}", p["output"]);
+        assert_eq!(p["open"], true, "[{label}] `pwd` produced output; the palette should stay open: {p}");
+        assert!(p["output"].as_str().is_some_and(|o| o.contains("pwd") && o.contains('/')), "[{label}] no `pwd` output shown: {p}");
+
+        // -- 4. A destroy line asks, and Esc backs out in two steps ----------
+        let windows_before = p["windows"].clone();
+        // Clear the input: select all, then type over it.
+        client
+            .execute(
+                r#"const root = document.getElementById('dom-layer').shadowRoot;
+                   root.querySelector('[data-field=palette-input]').select();"#,
+                vec![],
+            )
+            .await?;
+        type_keys(&client, "peer delete zzzz").await?;
+        type_keys(&client, ENTER).await?;
+        let p = palette_probe(&client).await?;
+        println!("  [{label}] destroy ask: {} ({})", p["ask"], p["ask_class"]);
+        assert_eq!(p["ask_class"], "destroy", "[{label}] a destroy line should ask, marked destroy: {p}");
+        assert!(p["ask"].as_str().is_some_and(|a| a.contains("peer delete zzzz")), "[{label}] the ask does not show the line: {p}");
+        type_keys(&client, ESC).await?;
+        let p = palette_probe(&client).await?;
+        assert_eq!(p["open"], true, "[{label}] the first Esc should only drop the ask: {p}");
+        assert_eq!(p["ask"], "", "[{label}] the first Esc did not drop the ask: {p}");
+        assert_eq!(p["windows"], windows_before, "[{label}] the asked line ran: {p}");
+        type_keys(&client, ESC).await?;
+        let p = palette_probe(&client).await?;
+        assert_eq!(p["open"], false, "[{label}] the second Esc should close the palette: {p}");
+
+        // -- 5. The top bar's button ----------------------------------------
+        let named: serde_json::Value = client
+            .execute(
+                r#"const b = document.getElementById('palette-toggle');
+                   if (!b) return null;
+                   b.click();
+                   return { label: b.getAttribute('aria-label'), icon: !!b.querySelector('svg'),
+                            shown: getComputedStyle(b).display !== 'none' };"#,
+                vec![],
+            )
+            .await?;
+        println!("  [{label}] top-bar button: {named}");
+        assert!(named["label"].as_str().is_some_and(|l| l.contains("Alt+K")), "[{label}] the button has no name: {named}");
+        assert_eq!(named["icon"], true, "[{label}] the button has no icon: {named}");
+        assert_eq!(named["shown"], true, "[{label}] the button is hidden: {named}");
+        let p = palette_probe(&client).await?;
+        assert_eq!(p["open"], true, "[{label}] the top-bar button did not open the palette: {p}");
+        assert_eq!(p["focused"], true, "[{label}] the button opened it without focus in its input: {p}");
+
+        // -- 6. A handler this peer lacks: marked, still offered -------------
+        type_keys(&client, "process").await?;
+        let process_rows = |p: &serde_json::Value| -> Vec<serde_json::Value> {
+            p["rows"].as_array().into_iter().flatten().filter(|r| r["line"].as_str().is_some_and(|l| l.starts_with("process "))).cloned().collect()
+        };
+        let mut p = palette_probe(&client).await?;
+        let mut tries = 0;
+        while !process_rows(&p).iter().any(|r| !r["elsewhere"].is_null()) && tries < 30 {
+            sleep(Duration::from_millis(200)).await;
+            p = palette_probe(&client).await?;
+            tries += 1;
+        }
+        let rows = process_rows(&p);
+        println!("  [{label}] process rows: {}", serde_json::Value::Array(rows.clone()));
+        assert!(!rows.is_empty(), "[{label}] `process` sub-ops should still be offered: {p}");
+        assert!(rows.iter().all(|r| r["elsewhere"] == "host/process"), "[{label}] every `process` row should be marked host/process: {p}");
+        assert!(
+            p["rows"].as_array().into_iter().flatten().filter(|r| r["line"].as_str().is_some_and(|l| !l.starts_with("process") && !l.starts_with("workload") && !l.starts_with("compute"))).all(|r| r["elsewhere"].is_null()),
+            "[{label}] only handler-needing rows may be marked: {p}"
+        );
+        client.execute("document.getElementById('palette-toggle').click(); return true;", vec![]).await?;
+        let p = palette_probe(&client).await?;
+        assert_eq!(p["open"], false, "[{label}] a second press of the button should close the palette: {p}");
+
+        // D13: each run said what it did.
+        let log = capture_log(&client).await?;
+        assert!(log.iter().any(|l| l.contains("palette: ran")), "[{label}] no palette run was logged");
         Ok::<(), Box<dyn std::error::Error>>(())
     }
     .await;

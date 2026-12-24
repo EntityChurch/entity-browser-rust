@@ -5,11 +5,13 @@
 //! A first slice, on the operator's scope (12-03): *"review the key bindings,
 //! get the panel, and then maybe do one binding for menu / new app … and maybe
 //! another one that flips through your windows. We don't need to do the whole
-//! thing."* Three bindings, all on **Alt**:
+//! thing."* Three bindings then, four since the palette (12-17 (l)), all on **Alt**:
 //!
 //! - **Alt+A** — open Apps with the cursor in its search (`Action::OpenWindow`).
 //! - **Alt+]** / **Alt+[** — the next / previous window, in the taskbar's order
 //!   (`Action::StepWindow`).
+//! - **Alt+K** — the command palette, a search over every command (12-17 (l), toolset model §4b). The
+//!   renderer opens it itself; no frame in between.
 //!
 //! ⛔ **Why Alt, and why these keys.** The browser keeps Ctrl+W/T/N/Tab, F5 and
 //! F11, and no page can take them; Alt+←/→ are Back and Forward; on Linux
@@ -42,6 +44,8 @@ use crate::shell::windowing::window::WindowId;
 /// What a binding does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Command {
+    /// The command palette (`MODEL-THE-TOOLSET-COMMANDS-FACES-AND-NOTICES` §4b).
+    OpenPalette,
     OpenApps,
     NextWindow,
     PreviousWindow,
@@ -62,6 +66,7 @@ pub struct Binding {
 /// ⭐ **Every app-wide binding.** The listener matches against this and the
 /// panel lists it; add a row and both have it.
 pub const GLOBAL: &[Binding] = &[
+    Binding { command: Command::OpenPalette, code: "KeyK", cap: "K", what: "keyboard.command_palette" },
     Binding { command: Command::OpenApps, code: "KeyA", cap: "A", what: "keyboard.open_apps" },
     Binding { command: Command::NextWindow, code: "BracketRight", cap: "]", what: "keyboard.next_window" },
     Binding { command: Command::PreviousWindow, code: "BracketLeft", cap: "[", what: "keyboard.previous_window" },
@@ -145,6 +150,7 @@ pub struct FieldBinding {
 /// The keys individual fields handle today (inventoried 12-03 (e) from
 /// `grep -rn '"keydown"' src`).
 pub const FIELDS: &[FieldBinding] = &[
+    FieldBinding { place: "palette.title", keys: "↑ ↓ · Enter · Esc", what: "keyboard.field.palette", source: "src/shell/dom/command_palette.rs", literals: &["ArrowUp", "ArrowDown", "Enter", "Escape"] }, // i18n-ignore — key names
     FieldBinding { place: "window.shell", keys: "Enter", what: "keyboard.field.run", source: "src/shell/dom/shell.rs", literals: &["Enter"] }, // i18n-ignore — key names
     FieldBinding { place: "window.shell", keys: "↑ ↓", what: "keyboard.field.history", source: "src/shell/dom/shell.rs", literals: &["ArrowUp", "ArrowDown"] }, // i18n-ignore — key names
     FieldBinding { place: "window.shell", keys: "Tab", what: "keyboard.field.complete", source: "src/shell/dom/shell.rs", literals: &["Tab"] }, // i18n-ignore — key names

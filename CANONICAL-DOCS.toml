@@ -435,6 +435,12 @@ internal = true
 path     = "docs/architecture/specs/MODEL-DATA-EXCHANGE-AND-REACH.md"
 internal = true
 
+# The toolset model (12-17 (f), the operator ruled one registry): commands, faces, the Guide, notices.
+# Internal for the reason its siblings are: it cites B- rows, internal SHAs and sibling paths on every section.
+[[living]]
+path     = "docs/architecture/specs/MODEL-THE-TOOLSET-COMMANDS-FACES-AND-NOTICES.md"
+internal = true
+
 # The DERIVED substrate census the reference cites — written by
 # tools/derive-substrate-ops.py and checked by it in `make lint`, never edited by hand.
 # Internal: it is a measurement of another repo's source at a pinned internal ref.

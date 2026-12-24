@@ -203,7 +203,7 @@ id.
 
 | Verb | Form | Notes |
 |---|---|---|
-| `open` | `open [<window>] [@peer]` | Bare `open` lists registered window types. Accepts canonical names (`"Entity Tree"`), aliases (`entity-tree`, `EntityTree`, `entity_tree`), case-insensitive. Defaults to the **bound peer**; pass a trailing `@<peer-alias>` to spawn on a different peer (e.g. `open Shell @primary`). System-scope windows redirect via the spawn handler. |
+| `open` | `open [<window>] [@peer]` | Bare `open` lists registered window types, each with the one line its menu button shows. Accepts canonical names (`"Entity Tree"`), aliases (`entity-tree`, `EntityTree`, `entity_tree`), case-insensitive. Defaults to the **bound peer**; pass a trailing `@<peer-alias>` to spawn on a different peer (e.g. `open Shell @primary`). System-scope windows redirect via the spawn handler. |
 
 ### Live subscriptions
 
@@ -249,7 +249,7 @@ windows (for the other two fact kinds) are not yet built.
 
 | Verb | Form | Notes |
 |---|---|---|
-| `help` | `help` | Inline cheatsheet of all verbs. |
+| `help` | `help [<verb> [<sub-op>]]` | Every verb, grouped; or one: its arguments, sub-ops and what it changes. |
 | `clear` | `clear` | Wipe scrollback (also `Ctrl-L`). |
 
 ## Output kinds
@@ -282,7 +282,16 @@ in this repo. Steps:
    producer task on the `spawn` callback and return
    `VerbOutput::Lines(rx)` / `VerbOutput::Dispatch(rx)`).
 2. Register in `bindings/shell/src/verbs/mod.rs` + add the verb
-   token to `dispatcher::VERBS` + route in `dispatcher::dispatch`.
+   token to `dispatcher::VERBS` + route in `dispatcher::dispatch`,
+   **and give it a record in `registry::SHELL_COMMANDS`**: its
+   one-line summary, its parameters, each sub-op, and its effect
+   class (`Navigate` changes nothing, `Act` changes something,
+   `Destroy` needs a confirm). `help`, completion and `help <verb>`
+   are derived from the record — and so is the command palette
+   (Alt+K), which offers it and asks before an `Act` or `Destroy`
+   runs. The crate's tests fail until the
+   record, `VERBS`, the dispatcher's `match` and the verb's own sub-op
+   `match` agree.
 3. If the verb needs a new `PeerBinding` method, add it to
    `binding.rs` (and implement on this app's side in
    `src/shell/views/shell/binding.rs::PeersBinding`).
@@ -295,9 +304,15 @@ in this repo. Steps:
    Hardcoded verb-exercise phases live there; a new verb that
    doesn't get a phase risks silently regressing.
 
-This app's tab-completion list is built from
-`entity_shell::dispatcher::VERBS` automatically — no additional
-registration here.
+This app's `help`, tab completion and routing read one command
+registry: the crate's records plus this app's own, registered at
+`src/shell/views/shell/model.rs::APP_VERBS`. A crate verb needs no
+registration here. A verb of this app's own is a record in that
+table plus an arm in `handle_submit`'s match (a test holds the two
+equal) — and only for something about this app's own screen or this
+browser's own facts: a verb that reads or writes a tree, or reaches
+a peer or the network, belongs in the crate, where a command line
+without a browser can run it too.
 
 ## Testing verbs from e2e
 

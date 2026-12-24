@@ -1478,8 +1478,10 @@ dependencies = [
 name = "entity-sdk-builds-handler"
 version = "0.11.0"
 dependencies = [
+ "ciborium",
  "entity-capability",
  "entity-content",
+ "entity-ecf",
  "entity-entity",
  "entity-handler",
  "entity-hash",
@@ -1487,9 +1489,12 @@ dependencies = [
  "entity-sdk",
  "entity-sdk-content-handler",
  "entity-sdk-dispatch",
+ "entity-sdk-repos",
  "entity-sdk-workload",
  "entity-store",
  "entity-tree",
+ "tokio",
+ "tracing",
 ]
 
 [[package]]

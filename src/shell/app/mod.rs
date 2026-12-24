@@ -28,6 +28,7 @@ mod files;
 mod authorization;
 mod actions;
 mod writers;
+mod palette;
 // `start()`, the browser's boot entry, out of main.rs (plan §3b Q4).
 #[cfg(target_arch = "wasm32")]
 pub(crate) mod start;
@@ -193,6 +194,8 @@ pub struct EntityApp {
     device_auth: crate::adapters::desktop::device_authorizations::PendingDevices,
     /// ⭐ Follows every connected peer's grants doorbell and renews on a ring (AUDIT-2026-12-17-a).
     grant_follower: crate::adapters::connectivity::grant_follower::GrantFollower,
+    /// The command palette's runner (§4b of the toolset model): made on the first line the palette runs.
+    palette: Option<palette::PaletteRunner>,
     /// `B-223`: has B stopped answering? Asked app-wide, shown as a live
     /// banner with a Retry. Holds its own watch on the system peer's liveness
     /// prefix (`D27`).
@@ -1727,6 +1730,7 @@ impl EntityApp {
             _feed_handler: feed_handler,
             device_auth,
             grant_follower,
+            palette: None,
             backend_silence,
             save_watch: Default::default(),
             connectors,
@@ -1837,6 +1841,8 @@ impl EntityApp {
                 win.view.tick(&self.peer_manager);
             }
         }
+        // The command palette's runner, which is no window: an async result lands, a `meet` moves.
+        self.palette_tick();
 
         // Reconcile the user-theme registry from the tree — BEFORE the render
         // that reads it. One atomic check when the themes prefix hasn't

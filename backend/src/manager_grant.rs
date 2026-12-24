@@ -548,7 +548,7 @@ mod tests {
         let workload = entity_sdk_workload::PATTERN.to_string();
         assert!(!off.iter().any(|g| g.handlers.include.contains(&workload)), "a B serving no builds grants none");
         let on = decode_grants(&build_manager_grant_entity("BPID", "SPID", Bridges { terminal: None, builds: true }).unwrap());
-        assert_eq!(on.len(), off.len() + 4, "apply and stop, the reads, the subscription, the bytes");
+        assert_eq!(on.len(), off.len() + 7, "apply and stop, the reads, the subscription, the bytes, and `build` with its record's two reads");
         let apply: Vec<_> = on.iter().filter(|g| g.handlers.include.contains(&workload)).collect();
         assert_eq!(apply.len(), 1);
         assert_eq!(apply[0].resources.include, vec!["/BPID/host/workload/*".to_string()]);
@@ -571,6 +571,15 @@ mod tests {
             .expect("the bytes, through the run");
         assert_eq!(bytes.resources.include, vec!["/BPID/app/builds/runs/*".to_string()]);
         assert_eq!(bytes.operations.include, vec![entity_sdk_builds_handler::GET_REQUEST.to_string()]);
+        // AUDIT-2026-12-17-h §3: `build` over the records it writes, and nothing else. What the steps
+        // need is the apply entry above, read by B at the door.
+        let build = on
+            .iter()
+            .find(|g| g.operations.include.contains(&entity_sdk_builds_handler::OP_BUILD.to_string()))
+            .expect("build");
+        assert_eq!(build.handlers.include, vec![entity_sdk_builds_handler::PATTERN.to_string()]);
+        assert_eq!(build.resources.include, vec![format!("/BPID/{}*", entity_sdk_builds_handler::STARTED)]);
+        assert!(build.allowances.is_none(), "the grant that admits `build` carries no allowances");
     }
 
     /// `B-375`: no terminal is granted unless B serves one; when it does, ONE `host/process` entry
