@@ -57,15 +57,20 @@ use entity_types::TYPE_CAP_POLICY_ENTRY;
 ///   member records (B's own body writes them), plus `system/tree` `get` over the
 ///   same records and over its folder-sync status (`DESIGN-2026-11-27-s` §4): the
 ///   window asks, B joins and reports back.
-fn build_manager_grant_entity(backend_pid: &str, manager_pid: &str) -> Result<Entity, String> {
+/// - **a terminal**, only when B serves one (`terminal`, `B-375`): the program it names, and the
+///   reads of its processes ([`crate::terminal::grant_entries`]). Not delegable on purpose — no
+///   profile `backend_auth` offers confers it.
+fn build_manager_grant_entity(backend_pid: &str, manager_pid: &str, terminal: Option<&str>) -> Result<Entity, String> {
     let scoped = |p: &str| format!("/{}/{}", backend_pid, p);
     let observe = vec![
         scoped("system/peer/session/*"),
         scoped("system/peer/status/*"),
         scoped("system/capability/*"),
+        // B's settings and what runs because of them (`host_settings`, `B-376`).
+        crate::host_settings::record_path(backend_pid),
     ];
 
-    let grants = [
+    let mut grants = vec![
         GrantEntry {
             readable: true,
             handlers: PathScope::new(vec!["system/tree".into()]),
@@ -93,7 +98,20 @@ fn build_manager_grant_entity(backend_pid: &str, manager_pid: &str) -> Result<En
             constraints: None,
             allowances: None,
         },
-        // ⭐ **DELEGABLE — the scope S hands to devices, which S must therefore
+        // ⭐ **Change B's settings** (`host_settings`, `B-376`): `set` on the record's path and
+        // nothing else. Held so the WebView peer can change them over the connection, as any
+        // peer it gives this grant to can (arch `-13-e` §3: administering B is a caller with
+        // grants), and so it holds what it would give (S-15).
+        GrantEntry {
+            readable: true,
+            handlers: PathScope::new(vec![crate::host_settings::PATTERN.into()]),
+            resources: PathScope::new(vec![crate::host_settings::record_path(backend_pid)]),
+            operations: IdScope::new(vec![crate::host_settings::SET.into()]),
+            peers: None,
+            constraints: None,
+            allowances: None,
+        },
+                // ⭐ **DELEGABLE — the scope S hands to devices, which S must therefore
         // HOLD.** Added 2026-10-15 for `B-33`; without it the manager's whole
         // reason to exist fails closed under enforcement.
         //
@@ -198,6 +216,9 @@ fn build_manager_grant_entity(backend_pid: &str, manager_pid: &str) -> Result<En
         },
     ];
 
+    if let Some(program) = terminal {
+        grants.extend(crate::terminal::grant_entries(backend_pid, program));
+    }
     // Refuses an unreadable grant instead of re-emitting one nobody signed
     // (§5.2 `grant_readable`, 0.8.3.24). Unreachable from these literals;
     // propagated because `seed_manager_grant` is fire-and-forget and logs the
@@ -232,12 +253,13 @@ fn build_manager_grant_entity(backend_pid: &str, manager_pid: &str) -> Result<En
 /// that decides who may read it is the one write that may not depend on a
 /// capability check passing first. Visible-boundary rule: the `store()` here is
 /// a deliberate security opt-out, and this is the place for one.
-pub async fn seed_manager_grant(ctx: &PeerContext, backend_pid: &str, manager_pid: &str) {
+/// `terminal`: the shell B serves the manager, when it serves one (`crate::terminal`).
+pub async fn seed_manager_grant(ctx: &PeerContext, backend_pid: &str, manager_pid: &str, terminal: Option<&str>) {
     if manager_pid.is_empty() {
         log::warn!("no manager peer designated for backend {}; skipping manager-grant seed", short(backend_pid));
         return;
     }
-    let entity = match build_manager_grant_entity(backend_pid, manager_pid) {
+    let entity = match build_manager_grant_entity(backend_pid, manager_pid, terminal) {
         Ok(e) => e,
         Err(e) => {
             log::warn!("{e}");
@@ -325,13 +347,13 @@ mod tests {
 
     #[test]
     fn entity_has_policy_type() {
-        let e = build_manager_grant_entity("BPID", "SPID").unwrap();
+        let e = build_manager_grant_entity("BPID", "SPID", None).unwrap();
         assert_eq!(e.entity_type, TYPE_CAP_POLICY_ENTRY);
     }
 
     #[test]
     fn peer_pattern_is_the_manager_id() {
-        let e = build_manager_grant_entity("BPID", "SPID").unwrap();
+        let e = build_manager_grant_entity("BPID", "SPID", None).unwrap();
         let val: ciborium::Value = ciborium::de::from_reader(e.data.as_slice()).unwrap();
         let map = val.as_map().unwrap();
         let pat = map
@@ -344,9 +366,58 @@ mod tests {
 
     #[test]
     fn grants_round_trip_through_kernel_decoder() {
-        let e = build_manager_grant_entity("BPID", "SPID").unwrap();
+        let e = build_manager_grant_entity("BPID", "SPID", None).unwrap();
         let grants = decode_grants(&e);
-        assert_eq!(grants.len(), 7, "read, subscribe, author, delegable, ask-to-join, members read-back, join status");
+        assert_eq!(grants.len(), 8, "read, subscribe, author, B's settings, delegable, ask-to-join, members read-back, join status");
+    }
+
+    /// `B-375`: no terminal is granted unless B serves one; when it does, ONE `host/process` entry
+    /// names the shell literally and allows a terminal (§4.1, 13.3: allowances on another entry do
+    /// not combine), and the manager reads its processes' records and output.
+    #[test]
+    fn a_terminal_is_granted_only_when_served_and_names_its_one_program() {
+        let off = decode_grants(&build_manager_grant_entity("BPID", "SPID", None).unwrap());
+        assert!(
+            !off.iter().any(|g| g.handlers.include.contains(&entity_sdk_process::PATTERN.to_string())),
+            "a B serving no terminal grants none"
+        );
+        let on = decode_grants(&build_manager_grant_entity("BPID", "SPID", Some("/bin/bash")).unwrap());
+        assert_eq!(on.len(), off.len() + 3, "spawn and the rest, the reads, the subscription");
+        let proc: Vec<_> =
+            on.iter().filter(|g| g.handlers.include.contains(&entity_sdk_process::PATTERN.to_string())).collect();
+        assert_eq!(proc.len(), 1, "one entry carries the program and the terminal together");
+        assert_eq!(proc[0].resources.include, vec!["/BPID/host/process/*".to_string()]);
+        assert!(!proc[0].operations.include.contains(&"run".to_string()), "a pane runs nothing to completion");
+        let allowances = proc[0].allowances.as_ref().expect("allowances survive the policy encoding");
+        assert_eq!(
+            allowances.get("programs"),
+            Some(&ciborium::Value::Array(vec![ciborium::Value::Text("/bin/bash".into())]))
+        );
+        assert_eq!(allowances.get("terminal"), Some(&ciborium::Value::Bool(true)));
+        assert!(on.iter().any(|g| g.handlers.include.contains(&"system/subscription".to_string())
+            && g.resources.include.contains(&"/BPID/host/process/*".to_string())));
+    }
+
+    /// `B-376`: the manager changes B's settings by a call, `set` on exactly B's settings record,
+    /// and reads that record with the rest of what it observes.
+    #[test]
+    fn the_manager_changes_b_s_settings_by_a_call_on_the_record_alone() {
+        let e = build_manager_grant_entity("BPID", "SPID", None).unwrap();
+        let grants = decode_grants(&e);
+        let record = crate::host_settings::record_path("BPID");
+        let sets: Vec<_> = grants
+            .iter()
+            .filter(|g| g.handlers.include.contains(&crate::host_settings::PATTERN.to_string()))
+            .collect();
+        assert_eq!(sets.len(), 1, "one entry carries the settings call");
+        assert_eq!(sets[0].operations.include, vec![crate::host_settings::SET.to_string()]);
+        assert_eq!(sets[0].resources.include, vec![record.clone()]);
+        assert!(
+            grants.iter().any(|g| g.handlers.include.contains(&"system/tree".to_string())
+                && g.operations.include.contains(&"get".to_string())
+                && g.resources.include.contains(&record)),
+            "the manager cannot read the record it changes"
+        );
     }
 
     /// §7b: the manager holds NO `system/tree` write anywhere in B's tree. It
@@ -354,7 +425,7 @@ mod tests {
     /// member records, and B's own body writes them.
     #[test]
     fn the_manager_writes_nothing_in_b_s_tree_and_asks_by_a_call() {
-        let e = build_manager_grant_entity("BPID", "SPID").unwrap();
+        let e = build_manager_grant_entity("BPID", "SPID", None).unwrap();
         let grants = decode_grants(&e);
         let tree_puts = grants
             .iter()
@@ -386,7 +457,7 @@ mod tests {
     /// **Change a profile and both sides must move**; each test names the other.
     #[test]
     fn the_manager_holds_every_scope_the_authorize_profiles_confer() {
-        let e = build_manager_grant_entity("BPID", "SPID").unwrap();
+        let e = build_manager_grant_entity("BPID", "SPID", None).unwrap();
         let held = decode_grants(&e);
 
         // The union of `GrantProfile::FileTransfer` and `FileTransferRw` — the
@@ -411,7 +482,7 @@ mod tests {
 
     #[test]
     fn read_grant_covers_session_and_capability_subtrees() {
-        let e = build_manager_grant_entity("BPID", "SPID").unwrap();
+        let e = build_manager_grant_entity("BPID", "SPID", None).unwrap();
         let grants = decode_grants(&e);
         let read = grants
             .iter()
@@ -430,7 +501,7 @@ mod tests {
 
     #[test]
     fn author_grant_targets_policy_prefix_via_configure() {
-        let e = build_manager_grant_entity("BPID", "SPID").unwrap();
+        let e = build_manager_grant_entity("BPID", "SPID", None).unwrap();
         let grants = decode_grants(&e);
         let author = grants
             .iter()

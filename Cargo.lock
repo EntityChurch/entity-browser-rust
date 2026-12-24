@@ -714,6 +714,7 @@ dependencies = [
  "ciborium",
  "dirs",
  "entity-browser-backend",
+ "entity-browser-host-settings",
  "entity-capability",
  "entity-crypto",
  "entity-ecf",
@@ -722,6 +723,7 @@ dependencies = [
  "entity-hash",
  "entity-peer",
  "entity-sdk",
+ "entity-sdk-append-log",
  "entity-sdk-chat",
  "entity-sdk-convention",
  "entity-sdk-dispatch",
@@ -732,7 +734,10 @@ dependencies = [
  "entity-sdk-files",
  "entity-sdk-files-handler",
  "entity-sdk-port",
+ "entity-sdk-process",
  "entity-sdk-published",
+ "entity-shell",
+ "entity-shell-port",
  "entity-signaling",
  "entity-store",
  "entity-types",
@@ -746,12 +751,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "entity-browser-host-settings"
+version = "0.11.0"
+dependencies = [
+ "ciborium",
+ "entity-capability",
+ "entity-ecf",
+ "entity-entity",
+ "entity-handler",
+ "entity-sdk-convention",
+ "entity-sdk-dispatch",
+]
+
+[[package]]
 name = "entity-browser-rust"
 version = "0.11.0"
 dependencies = [
  "async-trait",
  "ciborium",
  "console_error_panic_hook",
+ "entity-browser-host-settings",
  "entity-capability",
  "entity-content",
  "entity-crypto",
@@ -766,6 +785,7 @@ dependencies = [
  "entity-registry",
  "entity-revision",
  "entity-sdk",
+ "entity-sdk-append-log",
  "entity-sdk-chat",
  "entity-sdk-content-handler",
  "entity-sdk-convention",
@@ -777,6 +797,7 @@ dependencies = [
  "entity-sdk-files",
  "entity-sdk-files-handler",
  "entity-sdk-port",
+ "entity-sdk-process",
  "entity-sdk-program",
  "entity-sdk-published",
  "entity-sdk-records",
@@ -1431,6 +1452,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "entity-sdk-append-log"
+version = "0.11.0"
+dependencies = [
+ "ciborium",
+ "entity-ecf",
+ "entity-entity",
+ "entity-sdk",
+]
+
+[[package]]
 name = "entity-sdk-chat"
 version = "0.11.0"
 dependencies = [
@@ -1621,6 +1652,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "entity-sdk-process"
+version = "0.11.0"
+dependencies = [
+ "ciborium",
+ "entity-capability",
+ "entity-crypto",
+ "entity-ecf",
+ "entity-entity",
+ "entity-handler",
+ "entity-hash",
+ "entity-sdk",
+ "entity-sdk-append-log",
+ "entity-sdk-dispatch",
+ "entity-types",
+ "libc",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
 name = "entity-sdk-program"
 version = "0.11.0"
 dependencies = [
@@ -1711,6 +1762,7 @@ dependencies = [
  "entity-sdk",
  "entity-sdk-dispatch",
  "entity-sdk-port",
+ "entity-sdk-process",
  "entity-shell",
  "serde_json",
 ]
@@ -4158,9 +4210,9 @@ checksum = "1f3ccbac311fea05f86f61904b462b55fb3df8837a366dfc601a0161d0532f20"
 
 [[package]]
 name = "tokio"
-version = "1.52.3"
+version = "1.54.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8fc7f01b389ac15039e4dc9531aa973a135d7a4135281b12d7c1bc79fd57fffe"
+checksum = "f7702d3d4e86c25d85d951165f46c3ca888d603a63ed730268bec62f60d67312"
 dependencies = [
  "bytes",
  "libc",

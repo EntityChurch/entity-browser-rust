@@ -1,13 +1,10 @@
-//! System Overview window — the one System governance window (title + type key
-//! "System Overview"; see TERMINOLOGY-AND-WINDOWS.md). Renders the system-peer
-//! cards + posture up top (via `system_peers`), then the **System backend**
-//! peer's live detail: status (id, listen address, S↔B connection, share),
-//! device authorizations, and a tail of its native `tracing` output streamed in
-//! from `src-tauri` over IPC (`DESIGN-SYSTEM-BACKEND-PEER.md` §4).
+//! The **Native peer** window (type key *System Overview*, kept for saved layouts; title
+//! `window.system_overview`). One peer, one question: *is the native peer running, and what does it
+//! offer other devices?* (`DESIGN-2026-12-13-k` §3.1). Problems, its status and on/off, its settings
+//! (B's own record, `B-376`), its shared folder, and its log, folded.
 //!
-//! The backend detail is desktop-only in substance (the System backend and its
-//! logs live in the Tauri native process). In a plain browser the window shows
-//! the system-peer cards + a short "desktop app" note.
+//! In a plain browser holding the settings grant it shows the settings; running B, quitting, the
+//! log and the folder are the desktop process's (Tauri IPC) and stay there.
 
 pub mod model;
 pub mod output;
@@ -38,6 +35,8 @@ pub const HEALTH_RECHECK_EVENT: &str = "health_recheck";
 /// ([`crate::shell::doctor::Remedy::key`]) — resolved through `Remedy::from_key`,
 /// which returns `None` for anything unrecognised rather than guessing.
 pub const HEALTH_REMEDY_EVENT: &str = "health_remedy";
+/// Open or fold the native peer's log. Display state only.
+pub const LOG_TOGGLE_EVENT: &str = "sb_toggle_log";
 /// Open or close the *what was checked* roster. Display state only — it runs
 /// nothing and reads nothing, which is why it does not set `needs_health`.
 pub const HEALTH_TOGGLE_CHECKS_EVENT: &str = "health_toggle_checks";
@@ -165,20 +164,19 @@ impl SystemOverviewWindow {
                     &sys_pid,
                     crate::app_paths::authz_prefix(crate::app_paths::APP_ID, &sys_pid),
                 );
-                // Merged-in overview projection: watch the peer registry (roster
-                // → the native peer appears/leaves, counts move) and the system
-                // config (posture) so the peer cards + posture line up top react.
-                // In Worker mode these also seed the sync cache the projection
-                // reads (subscribe-don't-poll: read only what you watch).
+                // The managed peers' settings records (`B-376`), mirrored by the same refresh.
+                pm.watch_prefix(
+                    &mut window.watch,
+                    &sys_pid,
+                    crate::app_paths::backend_settings_prefix(crate::app_paths::APP_ID, &sys_pid),
+                );
+                // The peer registry: which peer is this desktop's native peer
+                // (`render_output`'s `native`), and its listen address. On the
+                // Worker arm the watch also seeds the sync read.
                 pm.watch_prefix(
                     &mut window.watch,
                     &sys_pid,
                     crate::app_paths::peers_registry_prefix(crate::app_paths::APP_ID, &sys_pid),
-                );
-                pm.watch_prefix(
-                    &mut window.watch,
-                    &sys_pid,
-                    crate::shell::session_config::state_path(&sys_pid),
                 );
                 // Kick the background poll loop (status + log tail). No-op in a
                 // browser (guards on `is_tauri`); ends when the window closes.
@@ -187,6 +185,49 @@ impl SystemOverviewWindow {
                 Box::new(window)
             },
         }
+    }
+}
+
+impl SystemOverviewWindow {
+    /// Ask `host` for one setting change, and show it being applied until B's record shows it in
+    /// effect. The record, not the answer, is what the rows show: the verb reads it until it agrees
+    /// and mirrors what it read, so the row moves when B has done it — seconds, not the next
+    /// refresh (operator's desktop, 12-13: B applied a *Turn off* the row never showed).
+    fn change_setting(&self, peers: &Peers, host: String, setting: entity_browser_host_settings::Setting) {
+        let Some(dispatch) = peers.dispatch_handle(&self.peer_id) else { return };
+        let writer = crate::adapters::desktop::backend_auth::BackendAuthWriter::new(peers);
+        let (model, dirty) = (self.model.clone(), self.watch.flag());
+        self.model.set_settings_notice(None);
+        self.model.set_applying(Some(setting.clone()));
+        self.watch.mark_dirty();
+        #[cfg(target_arch = "wasm32")]
+        let pause = || crate::shell::dom::programs::sleep_ms(1_000);
+        #[cfg(not(target_arch = "wasm32"))]
+        let pause = || std::future::ready(());
+        let mirrored = host.clone();
+        // ~30 reads: a restart is a few seconds, and the reconnect after it up to ~10.
+        crate::shell::windowing::act::act(
+            async move { entity_browser_host_settings::set_and_confirm(&dispatch, &host, &setting, 30, pause).await },
+            move |done: Result<entity_browser_host_settings::Confirmation, String>| {
+                let host = mirrored;
+                // Applied: the row keeps *turning on/off* until the mirror written here repaints it
+                // in effect (`render_output` lets go then); anything else lets go now and says why.
+                let applied = matches!(&done, Ok(c) if c.applied);
+                if !applied {
+                    model.set_applying(None);
+                }
+                model.set_settings_notice(match done {
+                    Ok(confirmation) => {
+                        if let Some(entity) = confirmation.record.as_ref().and_then(|r| r.to_entity().ok()) {
+                            writer.record_settings(&host, Some(entity));
+                        }
+                        (!confirmation.applied).then(|| crate::i18n::t("sysoverview.settings_unconfirmed", &[]))
+                    }
+                    Err(why) => Some(crate::i18n::t("sysoverview.settings_refused", &[("why", &why)])),
+                });
+                dirty.mark();
+            },
+        );
     }
 }
 
@@ -208,7 +249,7 @@ impl WindowView for SystemOverviewWindow {
         &self.watch
     }
 
-    fn handle_action(&mut self, action: &Action, _peers: &Peers) {
+    fn handle_action(&mut self, action: &Action, peers: &Peers) {
         let Action::WindowEvent { window_id, event, value } = action else {
             return;
         };
@@ -216,36 +257,39 @@ impl WindowView for SystemOverviewWindow {
             return;
         }
         match event.as_str() {
+            LOG_TOGGLE_EVENT => {
+                self.model.toggle_log();
+                self.watch.mark_dirty();
+            }
             "sb_clear_logs" => {
                 self.model.clear_logs();
                 // Synchronous mutation — nothing else would repaint, so force the
                 // rebuild that shows the cleared pane.
                 self.watch.mark_dirty();
             }
+            // ⭐ **B's settings are asked of B, by grant** (`B-376`): the level, the rendezvous,
+            // the app server and port mapping are one call, `app/host-settings` `set`, on the peer
+            // whose settings the window shows, from the WebView peer or a browser peer alike.
             "sb_set_level" => {
-                #[cfg(target_arch = "wasm32")]
-                {
-                    self.model.set_level(value);
-                    // Reflect the new selection immediately.
-                    self.watch.mark_dirty();
+                if let Some(host) = self.model.settings_host() {
+                    self.change_setting(peers, host, entity_browser_host_settings::Setting::LogLevel(value.clone()));
                 }
-                #[cfg(not(target_arch = "wasm32"))]
-                let _ = value;
             }
             // Serve (or stop serving) §6.5 rendezvous for browsers that can
             // reach this desktop. `value` carries the backend peer-id and the
             // desired state, because the row that raises this is the only place
             // that knows which backend it is describing.
-            "sb_set_signaling_node" => {
-                #[cfg(target_arch = "wasm32")]
-                {
-                    if let Some((pid, want)) = value.split_once('\u{1f}') {
-                        self.model
-                            .set_signaling_node(pid, want == "1", self.watch.flag());
-                    }
+            "sb_set_signaling_node" | "sb_set_app_server" | "sb_set_port_mapping" | "sb_set_terminal" => {
+                if let Some((pid, want)) = value.split_once('\u{1f}') {
+                    let on = want == "1";
+                    let setting = match event.as_str() {
+                        "sb_set_signaling_node" => entity_browser_host_settings::Setting::SignalingNode(on),
+                        "sb_set_app_server" => entity_browser_host_settings::Setting::AppServer(on),
+                        "sb_set_terminal" => entity_browser_host_settings::Setting::Terminal(on),
+                        _ => entity_browser_host_settings::Setting::PortMapping(on),
+                    };
+                    self.change_setting(peers, pid.to_string(), setting);
                 }
-                #[cfg(not(target_arch = "wasm32"))]
-                let _ = value;
             }
             // Serve (or stop serving) the SPA over HTTP, so another device on
             // this network can load it. Same `\x1f`-packed shape as its two
@@ -266,16 +310,6 @@ impl WindowView for SystemOverviewWindow {
             "sb_quit" => {
                 #[cfg(target_arch = "wasm32")]
                 self.model.quit();
-            }
-            "sb_set_app_server" => {
-                #[cfg(target_arch = "wasm32")]
-                {
-                    if let Some((pid, want)) = value.split_once('\u{1f}') {
-                        self.model.set_app_server(pid, want == "1", self.watch.flag());
-                    }
-                }
-                #[cfg(not(target_arch = "wasm32"))]
-                let _ = value;
             }
             HEALTH_RECHECK_EVENT => {
                 #[cfg(target_arch = "wasm32")]
@@ -339,17 +373,6 @@ impl WindowView for SystemOverviewWindow {
                 #[cfg(not(target_arch = "wasm32"))]
                 let _ = value;
             }
-            "sb_set_port_mapping" => {
-                #[cfg(target_arch = "wasm32")]
-                {
-                    if let Some((pid, want)) = value.split_once('\u{1f}') {
-                        self.model
-                            .set_port_mapping(pid, want == "1", self.watch.flag());
-                    }
-                }
-                #[cfg(not(target_arch = "wasm32"))]
-                let _ = value;
-            }
             _ => {}
         }
     }
@@ -368,10 +391,6 @@ impl WindowView for SystemOverviewWindow {
         ctx: &crate::shell::dom::DomCtx,
     ) {
         let output = self.model.render_output(peers, &ctx.dial_markers);
-        // Merged overview projection (stateless): re-derived from Peers + the
-        // watched registry/config prefixes each render.
-        let overview =
-            crate::shell::views::system_peers::model::SystemPeersModel::new().render_output(peers);
 
         // ⛔⛔ **THE DEVICE-AUTHORIZATION RE-READ IS NO LONGER FIRED FROM HERE —
         // `B-107` step 3, 2026-11-10.** It was: a throttled
@@ -472,6 +491,6 @@ impl WindowView for SystemOverviewWindow {
             }
         };
 
-        crate::shell::dom::system_overview::render(container, &output, &overview, &health, ctx);
+        crate::shell::dom::system_overview::render(container, &output, &health, ctx);
     }
 }

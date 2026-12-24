@@ -28,7 +28,7 @@ pub mod site_editor;
 pub mod storage;
 pub mod system_monitor;
 pub mod system_overview;
-pub mod system_peers;
+pub mod terminal;
 pub mod theme_editor;
 pub mod wire_recorder;
 

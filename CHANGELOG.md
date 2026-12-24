@@ -14,6 +14,11 @@ downloading the artifact.
 
 ### Added
 
+- **Desktop: a Terminal window.** Turn on *Terminal* in the Native peer window
+  and the Terminal window opens your shell on that computer, with colours,
+  cursor keys, paste and resizing. It is off until you turn it on, and the
+  setting says plainly that a shell can do anything your account can. Closing
+  the window ends the shell.
 - **Desktop:** only one backend runs per data folder, and a second start is
   refused before it opens a port. When the backend stops answering, the window
   says since when and offers *Retry*. If the desktop app cannot start and there

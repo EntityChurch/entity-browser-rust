@@ -166,9 +166,10 @@ const REGISTRIES: &[Registry] = &[
         symptom: "the native System backend cannot be resolved, so inbound rows bucket under the \
                   SYSTEM_BACKEND_KEY sentinel permanently — a fallback meant for the boot window \
                   where the backend registers asynchronously",
-        // Not a window since the S2 merge: a read-only projection rendered by
-        // the System Overview window, which holds the subscription.
-        hosted: &[("system_peers", "system_overview")],
+        // (`system_peers`, hosted by System Overview, was deleted 12-13 (k): its cards
+        // repeated the Peers table. System Overview reads the registry itself and
+        // holds the subscription.)
+        hosted: &[],
     },
     Registry {
         name: "site origins (peer id -> http origin)",

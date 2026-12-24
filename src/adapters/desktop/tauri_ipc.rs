@@ -24,21 +24,8 @@ pub struct BackendPeerInfo {
     /// flipped is configured to serve and is not serving. Reporting the setting
     /// here would put a "Rendezvous: on" row above a node that answers 404.
     pub signaling_node: bool,
-    /// The internet-reachable `ws://` address the router is forwarding to this
-    /// backend, when a door is actually open.
-    ///
-    /// **`None` is four different situations, not one** — nobody asked, still
-    /// probing, the router refused, or it granted an address behind CGNAT that
-    /// nobody can reach. Which one lives in [`Self::port_mapping_note`]; this
-    /// is only ever an address that works right now, and it is dropped the
-    /// moment a renewal fails.
-    pub external_addr: Option<String>,
-    /// Whether a lease is being maintained at all. Distinct from
-    /// `external_addr` being `Some`: on most routers asking and getting nothing
-    /// is the ordinary outcome, and that is not the same as not asking.
-    pub port_mapping: bool,
-    /// Why there is no external address, already written for a person.
-    pub port_mapping_note: Option<String>,
+    // (The port-mapping fields went with `B-376`: B states them in its own settings record,
+    // `entity_browser_host_settings`, which a browser peer holding the grant reads as well.)
     /// The persisted *run this peer* setting — for the system backend, whether
     /// the desktop runs its native peer. Distinct from `status`.
     pub enabled: bool,
@@ -66,16 +53,6 @@ impl BackendPeerInfo {
                 .ok()
                 .and_then(|v| v.as_bool())
                 .unwrap_or(false),
-            external_addr: get_string(result, "external_addr"),
-            // Absent reads as false for the same reason: a backend that does
-            // not send the field is not asking any router for anything.
-            port_mapping: js_sys::Reflect::get(result, &JsValue::from_str("port_mapping"))
-                .ok()
-                .and_then(|v| v.as_bool())
-                .unwrap_or(false),
-            port_mapping_note: get_string(result, "port_mapping_note"),
-            // Absent reads as TRUE: an older backend that does not send the
-            // field had no off switch, so whatever it reports was running.
             enabled: js_sys::Reflect::get(result, &JsValue::from_str("enabled"))
                 .ok()
                 .and_then(|v| v.as_bool())
@@ -159,116 +136,6 @@ pub async fn stop_backend_peer(peer_id: &str) -> Result<BackendPeerInfo, String>
         .map_err(|_| "failed to set peerId arg")?;
     let result = invoke("stop_backend_peer", &args.into()).await?;
     BackendPeerInfo::from_js(&result).ok_or("invalid stop response".into())
-}
-
-/// Turn this backend's §6.5 rendezvous on or off, persistently.
-///
-/// **Restarts the peer when it is running** — `system/signaling` mounts on
-/// `PeerBuilder`, so there is no way to add a handler to a live peer. The
-/// returned info reports what is actually being served afterwards, so a caller
-/// never has to assume the flip took.
-pub async fn set_backend_signaling_node(
-    peer_id: &str,
-    enabled: bool,
-) -> Result<BackendPeerInfo, String> {
-    let args = js_sys::Object::new();
-    js_sys::Reflect::set(&args, &JsValue::from_str("peerId"), &JsValue::from_str(peer_id))
-        .map_err(|_| "failed to set peerId arg")?;
-    js_sys::Reflect::set(
-        &args,
-        &JsValue::from_str("enabled"),
-        &JsValue::from_bool(enabled),
-    )
-    .map_err(|_| "failed to set enabled arg")?;
-    let result = invoke("set_backend_signaling_node", &args.into()).await?;
-    BackendPeerInfo::from_js(&result).ok_or("invalid set_backend_signaling_node response".into())
-}
-
-/// Ask the router to forward this backend's port, or stop asking. Persistent.
-///
-/// **Restarts the peer**, like the rendezvous toggle and for one more reason:
-/// the lease is bound to the port this run actually bound, so a toggle taking
-/// effect live would have to reason about a listener that may since have moved.
-/// Turning it off releases the mapping on the way through.
-///
-/// The returned info reports the state afterwards — but **not the answer**: the
-/// probe has only just started, so `external_addr` is `None` and the real
-/// answer arrives on the next status poll.
-pub async fn set_backend_port_mapping(
-    peer_id: &str,
-    enabled: bool,
-) -> Result<BackendPeerInfo, String> {
-    let args = js_sys::Object::new();
-    js_sys::Reflect::set(&args, &JsValue::from_str("peerId"), &JsValue::from_str(peer_id))
-        .map_err(|_| "failed to set peerId arg")?;
-    js_sys::Reflect::set(
-        &args,
-        &JsValue::from_str("enabled"),
-        &JsValue::from_bool(enabled),
-    )
-    .map_err(|_| "failed to set enabled arg")?;
-    let result = invoke("set_backend_port_mapping", &args.into()).await?;
-    BackendPeerInfo::from_js(&result).ok_or("invalid set_backend_port_mapping response".into())
-}
-
-/// What the desktop's SPA server is doing.
-///
-/// `serving` and `node_peer_id` are reported separately and the surface must
-/// keep them apart: serving *with* a rendezvous means the other device types a
-/// URL and is finished; serving *without* one means it still has to add a
-/// connector by hand. Collapsing them into "on" would promise the first while
-/// delivering the second.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct AppServerInfo {
-    pub serving: bool,
-    /// The URL to type on the other device — already LAN-resolved, never
-    /// `0.0.0.0`. `None` when not serving.
-    pub url: Option<String>,
-    /// The rendezvous a fresh visitor is provisioned with, if any.
-    pub node_peer_id: Option<String>,
-    /// Why it is not serving, when it was asked to and could not. `None` when
-    /// serving, and when it is off because that is what was asked for — those
-    /// two are not the same fact as this one.
-    pub error: Option<String>,
-}
-
-impl AppServerInfo {
-    fn from_js(result: &JsValue) -> Option<Self> {
-        Some(Self {
-            serving: js_sys::Reflect::get(result, &JsValue::from_str("serving"))
-                .ok()
-                .and_then(|v| v.as_bool())
-                .unwrap_or(false),
-            url: get_string(result, "url"),
-            node_peer_id: get_string(result, "node_peer_id"),
-            error: get_string(result, "error"),
-        })
-    }
-}
-
-/// Serve the SPA from this desktop, or stop.
-///
-/// **Takes effect immediately and does NOT restart the peer** — unlike the
-/// rendezvous and port-mapping toggles beside it. This is an independent TCP
-/// listener, not a handler mounted on `PeerBuilder` nor a lease bound to the
-/// port this run got, so there is nothing to rebuild and no connection to drop.
-pub async fn set_backend_app_server(
-    peer_id: &str,
-    enabled: bool,
-) -> Result<AppServerInfo, String> {
-    let args = js_sys::Object::new();
-    js_sys::Reflect::set(&args, &JsValue::from_str("peerId"), &JsValue::from_str(peer_id))
-        .map_err(|_| "failed to set peerId arg")?;
-    js_sys::Reflect::set(&args, &JsValue::from_str("enabled"), &JsValue::from_bool(enabled))
-        .map_err(|_| "failed to set enabled arg")?;
-    let result = invoke("set_backend_app_server", &args.into()).await?;
-    AppServerInfo::from_js(&result).ok_or("invalid set_backend_app_server response".into())
-}
-
-/// Poll what the SPA server is doing.
-pub async fn app_server_status() -> Result<AppServerInfo, String> {
-    let result = invoke("app_server_status", &JsValue::UNDEFINED).await?;
-    AppServerInfo::from_js(&result).ok_or("invalid app_server_status response".into())
 }
 
 /// Delete a backend peer entirely — stops + removes from disk.
@@ -361,22 +228,6 @@ pub async fn system_backend_store_stats() -> Result<Option<BackendStoreStats>, S
     }))
 }
 
-/// Set the backend's `tracing` level at runtime (`off`/`error`/…/`trace`) from
-/// the System Backend window's level control.
-pub async fn set_backend_log_level(level: &str) -> Result<(), String> {
-    let args = js_sys::Object::new();
-    js_sys::Reflect::set(
-        &args,
-        &JsValue::from_str("level"),
-        &JsValue::from_str(level),
-    )
-    .map_err(|_| "failed to set level arg")?;
-    invoke("set_backend_log_level", &args.into()).await?;
-    Ok(())
-}
-
-/// The backend's current `tracing` level, so the window can pre-select its level
-/// control on open.
 /// Is the desktop's tray up? With it, closing the window hides it and the
 /// native peer keeps running; without it, closing the window quits.
 pub async fn tray_status() -> Result<bool, String> {
@@ -387,11 +238,6 @@ pub async fn tray_status() -> Result<bool, String> {
 /// Quit the desktop — the native peer with it.
 pub async fn quit_app() -> Result<(), String> {
     invoke("quit_app", &JsValue::undefined()).await.map(|_| ())
-}
-
-pub async fn get_backend_log_level() -> Result<String, String> {
-    let result = invoke("get_backend_log_level", &JsValue::undefined()).await?;
-    Ok(result.as_string().unwrap_or_default())
 }
 
 /// Result of a `backend_log_tail` poll: the new log lines (text only — the

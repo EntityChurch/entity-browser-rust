@@ -62,14 +62,18 @@ impl EntityApp {
                 (hex, fut)
             })
             .collect();
+        // B's settings record (`B-376`), read by the same grant and mirrored beside the rows.
+        let settings_fut = tree_get(entity_browser_host_settings::record_path(&backend_pid));
         wasm_bindgen_futures::spawn_local(derive_and_record_backend_auth(
             session_fut,
             policy_fut,
             who_futs,
             status_fut,
             status_reads,
+            settings_fut,
             self.writers.backend_auth.clone(),
             self.writers.event_log.clone(),
+            self.device_auth.refusals(),
             self.peer_manager.system_peer_id().to_string(),
             backend_pid,
             prev,
@@ -163,8 +167,14 @@ async fn derive_and_record_backend_auth(
         String,
         std::pin::Pin<Box<dyn std::future::Future<Output = Result<crate::adapters::entity::ops::ExecuteResponse, String>>>>,
     )>,
+    // B's settings record (`B-376`): mirrored when read, removed when B keeps none or refuses.
+    settings_fut: std::pin::Pin<
+        Box<dyn std::future::Future<Output = Result<crate::adapters::entity::ops::ExecuteResponse, String>>>,
+    >,
     writer: crate::adapters::desktop::backend_auth::BackendAuthWriter,
     log: EventLogWriter,
+    // Who refused: a 401/403 is *not a peer we manage*, never a failure (`B-376`).
+    refusals: crate::adapters::desktop::device_authorizations::Refusals,
     system_pid: String,
     backend_pid: String,
     // The mirror's current observation, captured at trigger time. Used to
@@ -187,6 +197,9 @@ async fn derive_and_record_backend_auth(
                     )
                 }
             }
+        }
+        Ok(resp) if crate::adapters::desktop::backend_auth::is_refusal(resp.result.status) => {
+            return record_refusal(&writer, &log, &refusals, &backend_pid, resp.result.status, &prev)
         }
         Ok(resp) => {
             return record_auth_failure(
@@ -221,6 +234,9 @@ async fn derive_and_record_backend_auth(
                     )
                 }
             }
+        }
+        Ok(resp) if crate::adapters::desktop::backend_auth::is_refusal(resp.result.status) => {
+            return record_refusal(&writer, &log, &refusals, &backend_pid, resp.result.status, &prev)
         }
         Ok(resp) => {
             return record_auth_failure(
@@ -313,6 +329,22 @@ async fn derive_and_record_backend_auth(
     // the dispatch that just succeeded keeps `system/peer/status = connected`,
     // and a failed one would have demoted it to `suspect` — no app write here.
     let obs = crate::adapters::desktop::backend_auth::BackendAuthObservation::ok(&backend_pid, rows);
+    refusals.admitted(&backend_pid);
+    // B's settings: written every read (an unchanged record is an unchanged write), before the
+    // rows' dedupe below, which would skip it. A failed read leaves the last copy: the link is
+    // down, and the rows say so.
+    match settings_fut.await {
+        Ok(resp) if resp.result.status == entity_handler::STATUS_OK => {
+            writer.record_settings(&backend_pid, Some(resp.result.result));
+        }
+        Ok(resp) if resp.result.status == entity_handler::STATUS_NOT_FOUND
+            || crate::adapters::desktop::backend_auth::is_refusal(resp.result.status) =>
+        {
+            writer.record_settings(&backend_pid, None);
+        }
+        Ok(resp) => tracing::debug!(status = resp.result.status, "auth-refresh: settings record unreadable"),
+        Err(e) => tracing::debug!(error = %e, "auth-refresh: settings record unreadable"),
+    }
     // Dedupe: unchanged since the last read → stay silent (no event-log line, no
     // mirror rewrite → no needless repaint). Keeps the reactive periodic refresh
     // quiet when nothing's new.
@@ -328,6 +360,28 @@ async fn derive_and_record_backend_auth(
         pending
     ));
     writer.record(&obs);
+}
+
+/// **The peer refused the read: it is not one we manage** (`B-376`). Asked
+/// again later, slowly (`device_authorizations::Refusals`). A peer we managed
+/// until now loses its observation, and that is said once in the log; a peer
+/// we never managed (any connected peer is asked) is said nothing about.
+#[cfg(target_arch = "wasm32")]
+fn record_refusal(
+    writer: &crate::adapters::desktop::backend_auth::BackendAuthWriter,
+    log: &EventLogWriter,
+    refusals: &crate::adapters::desktop::device_authorizations::Refusals,
+    backend_pid: &str,
+    status: u32,
+    prev: &Option<crate::adapters::desktop::backend_auth::BackendAuthObservation>,
+) {
+    refusals.refused(backend_pid);
+    if prev.is_some() {
+        log.log(format!("✗ auth-refresh {backend_pid} → refused ({status}): no longer a peer this app manages")); // i18n-ignore — dev log surface
+        writer.forget(backend_pid);
+    } else {
+        tracing::debug!(peer = %backend_pid, status, "auth-refresh: not a peer this app manages");
+    }
 }
 
 /// Record a loud backend-auth read failure (§5): the observation mirror gets a

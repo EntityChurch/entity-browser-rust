@@ -480,6 +480,35 @@ impl BackendAuthWriter {
         );
         handle.put_detached(path, obs.to_entity());
     }
+
+    /// **This peer no longer admits our read of its ledger: it is not one we
+    /// manage.** Removes its observation, which is what takes it off
+    /// `device_authorizations::managed_peers` (`B-376`).
+    pub fn forget(&self, backend_pid: &str) {
+        let Some(handle) = &self.handle else { return };
+        let path = crate::app_paths::backend_auth_entry_path(crate::app_paths::APP_ID, &self.system_peer_id, backend_pid);
+        handle.remove_detached(path);
+        self.record_settings(backend_pid, None);
+    }
+
+    /// Mirror a managed peer's settings record as read (`B-376`), or remove the mirror when the
+    /// peer keeps none or refused the read: a stale copy would show settings nobody can change.
+    pub fn record_settings(&self, backend_pid: &str, record: Option<Entity>) {
+        let Some(handle) = &self.handle else { return };
+        let path =
+            crate::app_paths::backend_settings_entry_path(crate::app_paths::APP_ID, &self.system_peer_id, backend_pid);
+        match record {
+            Some(entity) => handle.put_detached(path, entity),
+            None => handle.remove_detached(path),
+        }
+    }
+}
+
+/// **Is this reply the peer saying *you may not read this*** (401, 403)? Not a
+/// failure to report: the answer to *is this a peer I manage* (`B-376`). Every
+/// other non-200 is still a failure, shown as one.
+pub fn is_refusal(status: u32) -> bool {
+    status == entity_handler::STATUS_AUTH_FAILED || status == entity_handler::STATUS_FORBIDDEN
 }
 
 #[cfg(test)]

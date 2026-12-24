@@ -505,6 +505,19 @@ pub fn backend_auth_entry_path(app_id: &str, peer_id: &str, backend_pid: &str) -
     format!("/{}/app/{}/backend-auth/{}", peer_id, app_id, backend_pid)
 }
 
+/// Prefix for the **native peers' settings mirror** (`B-376`): each managed peer's own settings
+/// record (`entity_browser_host_settings`), copied here as read, so a window renders it
+/// synchronously and a watch on this prefix repaints it. Written beside the backend-auth
+/// observation, by the same read, and removed with it when the peer refuses.
+pub fn backend_settings_prefix(app_id: &str, peer_id: &str) -> String {
+    format!("/{}/app/{}/backend-settings/", peer_id, app_id)
+}
+
+/// One managed peer's settings record, as last read.
+pub fn backend_settings_entry_path(app_id: &str, peer_id: &str, backend_pid: &str) -> String {
+    format!("/{}/app/{}/backend-settings/{}", peer_id, app_id, backend_pid)
+}
+
 /// Prefix for the hosted-peer registry. Every peer the app hosts
 /// (primary + frontend + backend) is recorded as one entity under this
 /// prefix in the system (primary) peer's tree. Peer-aware windows

@@ -79,6 +79,7 @@ pub fn standard_window_types() -> Vec<WindowType> {
         crate::shell::views::system_monitor::SystemMonitorWindow::window_type(),
         AccessLogWindow::window_type(),
         ThemeEditorWindow::window_type(),
+        crate::shell::views::terminal::TerminalWindow::window_type(),
     ]
 }
 
@@ -130,41 +131,46 @@ pub fn window_groups() -> Vec<(WindowCategory, Vec<&'static str>)> {
         ),
         (
             System,
+            // ⭐ **One window per question a person asks** (`DESIGN-2026-12-13-k`
+            // §4): is the native peer running and what does it offer (System
+            // Overview, titled *Native peer*) · which peers do I know (Connections)
+            // · who holds what (Sharing) · my files and theirs · my settings.
+            // Fifteen windows sat here until 12-13 and the operator called the
+            // result *"out of control"*; the rest are under Advanced.
             vec![
                 "System Overview",
-                "System Monitor",
-                "Settings",
-                "Keybinds",
-                "Theme Editor",
-                "Peers",
+                // ⭐ A shell on the native peer (`B-375`), beside the window that turns it on.
+                "Terminal",
                 "Peer Connections",
+                // ⭐ **Sharing beside Connections**: *who holds what* is asked
+                // about the peers the list above shows. It is
+                // `WindowScope::Peer` — a share is published by the peer whose
+                // tree holds it.
+                "Sharing",
                 // Files beside File Transfer: my files, then peers' files
                 // (DESIGN-2026-09-14-b — one home per file operation).
                 "Files",
                 "File Transfer",
-                // ⭐ **Sharing beside File Transfer**: offering a file is the
-                // act, and *who can see this* is the question about every act
-                // at once. It is `WindowScope::Peer` — a share is published by
-                // the peer whose tree holds it.
-                "Sharing",
-                // **Moved out of Apps & Content, 2026-08-21, operator's call.**
-                // It sat beside Site Browser on the argument that "how do I find
-                // a site that isn't listed" is answered by the registry — which
-                // is true and is not what the menu is for. "Registry Browser" is
-                // protocol vocabulary, and a top-level row in the group a person
-                // browses for *things to use* makes them stop and ask what it is.
-                // Under System it reads as plumbing, which is what it is until
-                // naming has a surface a non-implementer would go looking for.
-                //
-                // It was already `WindowScope::System` throughout — only the menu
-                // group moved, so this is not a scope change and nothing about
-                // the pin's lifetime moved with it. (The old comment used the
-                // split as the live proof that scope and category are orthogonal;
-                // that is still demonstrated, just no longer by this row.)
-                "Registry Browser",
-                "Key Manager",
+                "Settings",
+            ],
+        ),
+        (
+            Advanced,
+            vec![
+                "System Monitor",
                 "Storage",
                 "Access Log",
+                "Key Manager",
+                // **Moved out of Apps & Content, 2026-08-21, operator's call**,
+                // then out of System with the rest of this group (12-13 (k)):
+                // "Registry Browser" is protocol vocabulary, plumbing until
+                // naming has a surface a non-implementer would go looking for.
+                "Registry Browser",
+                // The peer list (create, start, stop, delete local peers), and
+                // since 12-13 (k) the only home of the system peers' identities.
+                "Peers",
+                "Keybinds",
+                "Theme Editor",
             ],
         ),
         (
@@ -231,7 +237,8 @@ mod tests {
         // person who authorized it (`B-9`'s rule, met from the other side).
         // 29 → 30: Keybinds — the keyboard panel out of Settings into a
         // window of its own (the operator, 12-03 (f)).
-        assert_eq!(meta.len(), 30, "the standard roster is 30 windows");
+        // 30 → 31: Terminal — a shell on a native peer over `host/process` (`B-375`).
+        assert_eq!(meta.len(), 31, "the standard roster is 31 windows");
         // **System-scoped, and it was already so while it sat in the Apps &
         // Content menu.** A registry pin is deployment infrastructure read from
         // the durable `SessionConfig`, not a property of whichever peer a window

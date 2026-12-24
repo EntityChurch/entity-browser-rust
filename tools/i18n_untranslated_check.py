@@ -96,8 +96,6 @@ ALLOWLIST: dict[str, str] = {
     "peerconn.meet_found_col": "English-only until release (operator ruling 2026-11-11; B-234 hand notes)",
     "peerconn.meet_found_hint": "English-only until release (operator ruling 2026-11-11; B-234 hand notes)",
     "peerconn.by_address_only": "English-only until release (operator ruling 2026-11-11; B-234 hand notes)",
-    "sysoverview.see_connections": "English-only until release (operator ruling 2026-11-11; B-234 Connections window)",
-    "sysoverview.open_connections": "English-only until release (operator ruling 2026-11-11; B-234 Connections window)",
     "peerconn.requests": "English-only until release (operator ruling 2026-11-11; B-234 Connections window)",
     "peerconn.requests_hint": "English-only until release (operator ruling 2026-11-11; B-234 Connections window)",
     "peerconn.request_checking": "English-only until release (operator ruling 2026-11-11; B-234 Connections window)",

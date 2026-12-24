@@ -74,6 +74,10 @@ mod folder_loop;
 /// ⭐ **B's lifecycle and the host services around it** — [`host::Backend`] is
 /// the value a front end holds. Read its module doc before adding a verb.
 pub mod host;
+/// `app/host-settings`: B's settings as a record in its tree, changed by a caller with a grant (`B-376`).
+pub mod host_settings;
+/// `host/process` for the manager's terminal pane, served only when the person asks (`B-375`).
+pub mod terminal;
 
 pub use host::{Backend, Fatal};
 

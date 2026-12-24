@@ -122,7 +122,7 @@ async fn enforced_backend_seeded_for(
     // ⭐ THE PRODUCT'S OWN SEED. Not a fixture, not a copy — the function
     // `start_backend_peer` calls, at the same point in the sequence (after
     // `start_engines`, before the listener accepts).
-    entity_browser_backend::manager_grant::seed_manager_grant(&backend, &pid, manager_pid).await;
+    entity_browser_backend::manager_grant::seed_manager_grant(&backend, &pid, manager_pid, None).await;
 
     let listener = WebSocketListener::bind("127.0.0.1:0").await.expect("ws bind");
     // `local_addr()` already carries the scheme (`backend_composition.rs` has
@@ -369,7 +369,7 @@ async fn a_re_seed_replaces_the_grant_a_first_connection_canonicalized() {
         .await
         .expect("the stale entry lands");
 
-    entity_browser_backend::manager_grant::seed_manager_grant(&backend, &backend_pid, &manager_pid).await;
+    entity_browser_backend::manager_grant::seed_manager_grant(&backend, &backend_pid, &manager_pid, None).await;
 
     let listener = WebSocketListener::bind("127.0.0.1:0").await.expect("ws bind");
     let addr = listener.local_addr();

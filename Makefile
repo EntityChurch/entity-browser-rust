@@ -787,8 +787,9 @@ test: image
 #   make test-one BIN=published_root_walk
 #   make test-one BIN=published_root_walk T=unwalkable
 #   make test-one PKG=entity-browser-backend BIN=b_keeps_a_folder   # a member's
+#   make test-one ... RELEASE=1                                     # --release (a measurement)
 test-one: image
-	$(call RUN,cargo test $(if $(PKG),-p $(PKG),) $(if $(BIN),--test $(BIN),) -- --nocapture --test-threads=1 $(T))
+	$(call RUN,cargo test $(if $(RELEASE),--release,) $(if $(PKG),-p $(PKG),) $(if $(BIN),--test $(BIN),) -- --nocapture --test-threads=1 $(T))
 
 # B-146 §2 — the dataset census DERIVED from entity-apps' own dist/index.json:
 # every x-assets value of every declaring app must have a §2.3 dataset spelling
@@ -1214,7 +1215,7 @@ LINT_CHECKS := ./tools/ui-lint.sh ./tools/net-lint.sh ./tools/foreign-cache-lint
   "python3 tools/memory-index-check.py" "python3 tools/ref-lint.py" "python3 tools/rustlex.py" "python3 tools/new-window.py --check" \
   "python3 tools/lint-canaries.py" "python3 tools/package-export-lint.py" "python3 tools/substrate-claim-lint.py" \
   "python3 tools/derive-substrate-ops.py --check" "python3 tools/backlog-status.py --check" \
-  "python3 tools/build-knob-lint.py --check" "python3 tools/state-ledger-lint.py" "python3 tools/focus-read-lint.py" "python3 tools/window-logic-lint.py" "python3 tools/convention-ns-lint.py" "python3 tools/peer-folders-lint.py" "python3 tools/peers-port-ratchet.py"
+  "python3 tools/build-knob-lint.py --check" "python3 tools/state-ledger-lint.py" "python3 tools/focus-read-lint.py" "python3 tools/window-logic-lint.py" "python3 tools/convention-ns-lint.py" "python3 tools/peer-folders-lint.py" "python3 tools/peers-port-ratchet.py" "python3 tools/domain-shrink-ratchet.py"
 lint: image
 	$(call RUN,cargo clippy -- -D warnings && cargo clippy --tests -- -D warnings && cargo clippy --features e2e --tests -- -D warnings && $(foreach p,$(MEMBER_PKGS),cargo clippy -p $(p) --all-targets -- -D warnings &&) ./tools/run-parallel.sh $(LINT_CHECKS))
 

@@ -155,6 +155,9 @@ pub const FIELDS: &[FieldBinding] = &[
     FieldBinding { place: "window.site_browser", keys: "Esc", what: "keyboard.field.close_image", source: "src/shell/dom/content_site.rs", literals: &["Escape"] }, // i18n-ignore — key names
     FieldBinding { place: "window.apps", keys: "Enter · Esc", what: "keyboard.field.file_picker", source: "src/shell/dom/app_fs.rs", literals: &["Escape", "Enter"] }, // i18n-ignore — key names
     FieldBinding { place: "window.apps", keys: "Esc", what: "keyboard.field.hand_chooser", source: "src/shell/dom/app_hand.rs", literals: &["Escape"] }, // i18n-ignore — key names
+    // The Terminal's screen takes every key for the shell (xterm.js encodes them, `shell::dom::xterm`);
+    // the page keeps ⌘ and Ctrl+Shift+C / V.
+    FieldBinding { place: "window.terminal", keys: "Ctrl+Shift+V", what: "keyboard.field.terminal", source: "src/shell/dom/terminal.rs", literals: &[] }, // i18n-ignore — key names
 ];
 
 #[cfg(test)]

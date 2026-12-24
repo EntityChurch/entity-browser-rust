@@ -187,39 +187,6 @@ fn list_unmanaged_identities() -> Vec<host::UnmanagedIdentityResponse> {
 }
 
 #[tauri::command]
-async fn set_backend_signaling_node(
-    backend: tauri::State<'_, Arc<Backend>>,
-    peer_id: String,
-    enabled: bool,
-) -> Result<host::BackendPeerResponse, String> {
-    backend.set_backend_signaling_node(peer_id, enabled).await
-}
-
-#[tauri::command]
-async fn set_backend_port_mapping(
-    backend: tauri::State<'_, Arc<Backend>>,
-    peer_id: String,
-    enabled: bool,
-) -> Result<host::BackendPeerResponse, String> {
-    backend.set_backend_port_mapping(peer_id, enabled).await
-}
-
-#[tauri::command]
-fn set_backend_app_server(
-    backend: tauri::State<'_, Arc<Backend>>,
-    app: tauri::AppHandle,
-    peer_id: String,
-    enabled: bool,
-) -> Result<host::AppServerStatus, String> {
-    backend.inner().set_backend_app_server(assets(&app), peer_id, enabled)
-}
-
-#[tauri::command]
-fn app_server_status(backend: tauri::State<'_, Arc<Backend>>) -> host::AppServerStatus {
-    backend.app_server_status()
-}
-
-#[tauri::command]
 fn system_backend_store_stats(
     backend: tauri::State<'_, Arc<Backend>>,
 ) -> Option<host::BackendStoreStats> {
@@ -253,16 +220,6 @@ async fn set_system_backend_enabled(
         ensure_spa_or_refuse(&app, backend.inner());
     }
     Ok(resp)
-}
-
-#[tauri::command]
-fn set_backend_log_level(level: String) -> Result<(), String> {
-    backend_log::set_level(&level)
-}
-
-#[tauri::command]
-fn get_backend_log_level() -> String {
-    backend_log::current_level()
 }
 
 #[tauri::command]
@@ -578,7 +535,7 @@ pub fn run() {
         // logger, so every `log::` call in it is DROPPED — which is how the one
         // line explaining why a box with 1500 identities shows three became
         // invisible. The diagnostics are in `setup`.
-        .manage(Arc::new(Backend::load()))
+        .manage(Backend::load())
         .manage(TrayUp(std::sync::atomic::AtomicBool::new(false)))
         .on_window_event(|window, event| {
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
@@ -598,10 +555,6 @@ pub fn run() {
             delete_backend_peer,
             list_backend_peers,
             list_unmanaged_identities,
-            set_backend_app_server,
-            app_server_status,
-            set_backend_signaling_node,
-            set_backend_port_mapping,
             ensure_system_backend,
             set_system_backend_enabled,
             quit_app,
@@ -610,8 +563,6 @@ pub fn run() {
             backend_access_log_tail,
             system_backend_share_path,
             system_backend_store_stats,
-            set_backend_log_level,
-            get_backend_log_level,
         ])
         .setup(|app| {
             log::info!("Tauri backend starting");

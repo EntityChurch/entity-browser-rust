@@ -151,6 +151,9 @@ src/shell/views/storage/mod.rs spawn 2
 src/shell/views/system_monitor/mod.rs spawn 1
 src/shell/views/system_monitor/mod.rs spawn-via 1
 src/shell/views/system_monitor/mod.rs write 1
+# RAISED BY HAND 12-13 (f), `B-376`: one `.dispatch_handle(` feeding `act(entity_browser_host_settings::set(…))`,
+# which replaced four IPC `spawn_local`s in model.rs (7 → 3 below). The handle is how `act` reaches the verb.
+src/shell/views/system_overview/mod.rs dispatch 1
 src/shell/views/system_overview/mod.rs spawn 1
-src/shell/views/system_overview/model.rs spawn 7
+src/shell/views/system_overview/model.rs spawn 3
 src/shell/views/theme_editor/model.rs spawn 1

@@ -38,6 +38,9 @@ src/shell/dom/app_fs.rs write_to_device false-match-device-handles-map-remove
 # G10's `read_held` (core-rust `c67c86c7`, landed in our lane): it reads the held bundle and writes
 # nothing; the "write" is `entries.remove(…)` on its own map (a redundant `directory`, §2.2).
 ../entity-core-rust/bindings/sdk-conventions/workload/src/bundle.rs read_held false-match-entries-map-remove
+# core-rust's `host/process` `spawn` (`b8c24cf6`): the "write" is `live.remove(…)` on the bridge's own
+# table of running processes, the "read" an awaited `list_entities_async` in `watched`. Neither is the tree.
+../entity-core-rust/bindings/sdk-conventions/process/src/bridge.rs spawn false-match-live-map-remove-and-awaited-list
 # not-deciding: the read picks an in-memory choice, or a mirror the next refresh fixes.
 src/shell/app/actions.rs process_actions not-deciding-settings-window-spawn
 # bound: the write is a rewrite, or idempotent over constant bytes.

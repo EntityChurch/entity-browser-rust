@@ -376,6 +376,13 @@ CANARIES = {
             "fn lint_canary(_p: &crate::adapters::entity::peers::Peers) {}\n\n#[cfg(test)]\nmod tests")],
             "src/domain/open_target.rs: 0 → 1"),
     ],
+    # `src/domain` only shrinks (`B-345`, operator 12-14): a new file there, and a file that grew.
+    "python3 tools/domain-shrink-ratchet.py": [
+        ("a new file in src/domain", [("new", "src/domain/content_site/" + C, "// new logic belongs in an entity-sdk-* crate\n")],
+            "NEW  src/domain/content_site/lint_canary.rs"),
+        ("a domain file that grew", [("append", "src/domain/open_target.rs", "\n// grown\n")],
+            "UP   src/domain/open_target.rs"),
+    ],
     # One row per PACKAGE the lint scans — its population is `PACKAGES` there, and a package added
     # without a row here is a package the gate never proves it can see (AP77).
     "python3 tools/package-export-lint.py": [

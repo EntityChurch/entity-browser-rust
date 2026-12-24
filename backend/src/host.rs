@@ -105,6 +105,11 @@ struct BackendPeerRuntime {
     /// `app/folder-sync`, the join call (`entity_sdk_files::join_handler`). Held as
     /// `app/files` is, for the same reason.
     _join_handler: entity_sdk::register_handler::RegisteredHandler,
+    /// `app/host-settings`: a caller with a grant changes one of B's settings (`host_settings`).
+    _settings_handler: entity_sdk::register_handler::RegisteredHandler,
+    /// `host/process`, when the person turned the terminal on and this host has a shell
+    /// (`crate::terminal`, `B-375`). Its processes are ended by [`BackendPeer::stop`].
+    terminal: Option<crate::terminal::Served>,
     /// ⭐ **The data folder's lock** (`B-203`): one B per folder. Held, never
     /// read; released by [`BackendPeer::stop`] dropping the runtime, and by the
     /// OS on any death. `None` for an in-memory peer, which has no folder.
@@ -144,6 +149,10 @@ struct BackendPeer {
     /// backend: started by Tauri at launch, and not started by the window's
     /// boot when the person switched it off.
     enabled: bool,
+    /// Persisted *let the manager open a shell here* (`config.toml` `terminal`, off by default).
+    /// Read at start, like `signaling_node`: the bridge is installed and the grant seeded when the
+    /// peer is built, so flipping it restarts the peer.
+    terminal: bool,
     runtime: Option<BackendPeerRuntime>,
 }
 
@@ -202,6 +211,11 @@ impl BackendPeer {
             release
         });
         rt.listener_handle.abort();
+        // Every process a terminal started ends with the peer, recorded `bridge` (§5.4), not left
+        // to be found `lost` at the next start.
+        if let Some(served) = rt.terminal.take() {
+            tokio::spawn(served.shutdown(rt.ctx.clone()));
+        }
         log::info!("Stopped backend peer {}", &self.peer_id[..12.min(self.peer_id.len())]);
         release
     }
@@ -215,6 +229,9 @@ struct BackendPeers {
     /// that both find it stopped both build it and the second loses the port.
     /// Held across the start, so the second caller finds it running.
     ensuring: tokio::sync::Mutex<()>,
+    /// ⭐ **The host, for a running peer's `app/host-settings` body** (`B-376`): a setting a caller
+    /// asks B for is applied by the host that started B. Weak because the host owns the peers.
+    host: std::sync::Weak<Backend>,
 }
 
 /// The SPA server, if the user turned it on.
@@ -235,6 +252,10 @@ struct SpaServer {
     /// reason given. Cleared on a successful start, so a recovered retry cannot
     /// leave the row stuck reporting a fault that is over.
     error: Mutex<Option<String>>,
+    /// The bytes the server serves, as the shell last handed them over, so a setting asked for
+    /// over the connection (`app/host-settings`) can start the server without the shell. `None`
+    /// until the shell has, which a windowless host never does: such a host has no app to serve.
+    assets: Mutex<Option<Arc<dyn app_server::Assets>>>,
 }
 
 /// ⭐⭐ **The host's own state — everything B needs, owned by nobody's window.**
@@ -269,7 +290,10 @@ impl Backend {
     /// was invisible for exactly that reason; it lives in `setup` now. The note
     /// stays here because this function is the thing people will call from
     /// there.
-    pub fn load() -> Self {
+    ///
+    /// ⭐ **An `Arc`, built cyclic**, so each running peer can hold a weak handle back to the host
+    /// that applies its settings (`host_settings`).
+    pub fn load() -> Arc<Self> {
         // First-run after the layout migration: legacy
         // `~/.entity/backend-peers/` is migrated into `~/.entity/peers/{name}/`.
         let persisted = persistence::load_all_peers();
@@ -287,17 +311,19 @@ impl Backend {
                     port_mapping: entry.port_mapping,
                     app_server: entry.app_server,
                     enabled: entry.enabled,
+                    terminal: entry.terminal,
                     runtime: None,
                 },
             );
         }
-        Backend {
+        Arc::new_cyclic(|host| Backend {
             peers: BackendPeers {
                 peers: Mutex::new(peers),
                 ensuring: tokio::sync::Mutex::new(()),
+                host: host.clone(),
             },
-            spa: SpaServer { running: Mutex::new(None), error: Mutex::new(None) },
-        }
+            spa: SpaServer { running: Mutex::new(None), error: Mutex::new(None), assets: Mutex::new(None) },
+        })
     }
 }
 
@@ -386,12 +412,17 @@ fn create_backend_peer(
         port_mapping: persistence::DEFAULT_PORT_MAPPING,
         app_server: persistence::DEFAULT_APP_SERVER,
         enabled: persistence::DEFAULT_ENABLED,
+        terminal: persistence::DEFAULT_TERMINAL,
         runtime: None,
     });
 
     Ok(response)
 }
 
+
+/// An already-running peer told of a new manager: its context, and the shell it serves, if any,
+/// so the re-seeded grant keeps the terminal (`crate::terminal`).
+type Reseed = Option<(Arc<PeerContext>, Option<String>)>;
 
 /// Start a stopped backend peer — build Peer, start WS listener.
 async fn start_backend_peer(
@@ -405,7 +436,7 @@ async fn start_backend_peer(
     // Extract what we need under the lock, then release it for async work.
     // `Err(response)` is the already-running arm, carrying a manager to seed
     // when the caller named one this peer was not started with.
-    let extracted: Result<_, (BackendPeerResponse, Option<Arc<PeerContext>>)> = {
+    let extracted: Result<_, (BackendPeerResponse, Reseed)> = {
         let mut peers = state.peers.lock().unwrap();
         let bp = peers.get_mut(&peer_id)
             .ok_or_else(|| format!("Backend peer {} not found", peer_id))?;
@@ -433,7 +464,8 @@ async fn start_backend_peer(
                 Err((response, None))
             } else {
                 runtime.manager_peer_id = manager_peer_id.clone();
-                Err((response, Some(runtime.ctx.clone())))
+                let shell = runtime.terminal.as_ref().map(|t| t.program.clone());
+                Err((response, Some((runtime.ctx.clone(), shell))))
             }
         } else {
             Ok((
@@ -443,14 +475,15 @@ async fn start_backend_peer(
                 bp.signaling_node,
                 bp.port_mapping,
                 bp.enabled,
+                bp.terminal,
             ))
         }
     };
-    let (seed, label, sqlite_path, wants_signaling, wants_port_mapping, enabled) = match extracted {
+    let (seed, label, sqlite_path, wants_signaling, wants_port_mapping, enabled, wants_terminal) = match extracted {
         Ok(fields) => fields,
         Err((response, reseed)) => {
-            if let Some(ctx) = reseed {
-                manager_grant::seed_manager_grant(&ctx, &peer_id, &manager_peer_id).await;
+            if let Some((ctx, shell)) = reseed {
+                manager_grant::seed_manager_grant(&ctx, &peer_id, &manager_peer_id, shell.as_deref()).await;
             }
             return Ok(response);
         }
@@ -528,8 +561,8 @@ async fn start_backend_peer(
         );
     } else {
         log::info!(
-            "backend {} ENFORCES capabilities (default) — an unauthorized peer is refused; \
-             authorize devices in System Overview",
+            "backend {} ENFORCES capabilities (default) — a connected peer holds nothing here \
+             until it is shared with (Connections → Requests)",
             &peer_id[..12.min(peer_id.len())]
         );
     }
@@ -682,6 +715,21 @@ async fn start_backend_peer(
     let join_handler = entity_sdk_files::join_handler::install_on(&ctx)
         .await
         .map_err(|e| format!("Failed to install app/folder-sync on the backend peer: {e}"))?;
+    // `app/host-settings`, for the same reason and in the same place (`B-376`).
+    let settings_handler = crate::host_settings::install_on(&ctx, state.host.clone())
+        .await
+        .map_err(|e| format!("Failed to install app/host-settings on the backend peer: {e}"))?;
+
+    // `host/process` for the manager's terminal, only when the person turned it on (`B-375`).
+    // Refused, not logged, as the other handlers are: a B asked for a terminal that silently has
+    // none would tell its record one thing and do another.
+    let terminal = if wants_terminal {
+        crate::terminal::install(&ctx)
+            .await
+            .map_err(|e| format!("Failed to install host/process on the backend peer: {e}"))?
+    } else {
+        None
+    };
 
     // Seed the manager grant for S on B's own tree, before the listener opens.
     // The only pre-authored grant in the locked-down posture, and since `B-107`
@@ -690,7 +738,7 @@ async fn start_backend_peer(
     // own backend. That it confers exactly the reads `app.rs` issues is proven
     // over the wire by `tests/manager_grant_under_enforcement.rs`, which calls
     // this same function rather than describing it.
-    manager_grant::seed_manager_grant(&ctx, &peer_id, &manager_peer_id).await;
+    manager_grant::seed_manager_grant(&ctx, &peer_id, &manager_peer_id, terminal.as_ref().map(|t| t.program.as_str())).await;
 
     // ⭐ The folder loop (S4.2), on the duty thread. Before the listener, like
     // `app/files`: the loop's first look is a boot pass over what the tree
@@ -828,7 +876,8 @@ async fn start_backend_peer(
         port_mapping_note: None,
     };
 
-    // Update the peer with runtime state.
+    // Update the peer with runtime state. Scoped: the guard may not live across the await below.
+    {
     let mut peers = state.peers.lock().unwrap();
     if let Some(bp) = peers.get_mut(&peer_id) {
         bp.runtime = Some(BackendPeerRuntime {
@@ -842,11 +891,52 @@ async fn start_backend_peer(
             _files_handler: files_handler,
             _feed_handler: feed_handler,
             _join_handler: join_handler,
+            _settings_handler: settings_handler,
+            terminal,
             _data_folder_lock: data_folder_lock,
         });
     }
+    }
+
+    // B's record of its settings, now that what runs because of them is known (`host_settings`).
+    // Logged, never refused: a peer that cannot write it still runs, and says less.
+    if let Some(host) = state.host.upgrade() {
+        host.refresh_host_settings_record(&peer_id).await;
+        keep_host_settings_record(&host, &peer_id);
+    }
 
     Ok(response)
+}
+
+/// How often a running B restates its settings record. What changes without anyone asking — a
+/// router's answer to a lease, the app server failing or binding — reaches the record within this.
+/// An unchanged record is an unchanged write, which the store treats as nothing (`B-153`).
+const HOST_SETTINGS_RESTATE: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// Keep this run's settings record current for as long as THIS run lasts: the task ends when the
+/// host is gone, the peer stops, or a restart replaced the run it was started for.
+fn keep_host_settings_record(host: &Arc<Backend>, peer_id: &str) {
+    let this_run = {
+        let peers = host.peers.peers.lock().unwrap();
+        peers.get(peer_id).and_then(|bp| bp.runtime.as_ref().map(|rt| Arc::downgrade(&rt.ctx)))
+    };
+    let Some(this_run) = this_run else { return };
+    let (host, pid) = (Arc::downgrade(host), peer_id.to_string());
+    tokio::spawn(async move {
+        loop {
+            tokio::time::sleep(HOST_SETTINGS_RESTATE).await;
+            let (Some(host), Some(run)) = (host.upgrade(), this_run.upgrade()) else { return };
+            let current = {
+                let peers = host.peers.peers.lock().unwrap();
+                peers.get(&pid).and_then(|bp| bp.runtime.as_ref().map(|rt| Arc::ptr_eq(&rt.ctx, &run)))
+            };
+            if current != Some(true) {
+                return;
+            }
+            drop(run);
+            host.refresh_host_settings_record(&pid).await;
+        }
+    });
 }
 
 /// The lock file in a peer's data folder, beside `store.db`.
@@ -942,29 +1032,12 @@ async fn set_backend_signaling_node(
     set_backend_flag(state, peer_id, enabled, Flag::SignalingNode).await
 }
 
-/// Ask the router to forward this backend's port, or stop asking. Persistent.
-///
-/// **Restarts the peer for the same reason the rendezvous toggle does**, and
-/// one more: the lease is bound to the port this run actually bound, so a
-/// toggle that took effect live would have to reason about a listener that may
-/// since have moved. Restarting means the lease is always for the port that is
-/// serving right now.
-///
-/// Turning it **off** releases the mapping — `stop()` does that on the way
-/// through, so the door is closed before the peer comes back up without one.
-async fn set_backend_port_mapping(
-    state: &BackendPeers,
-    peer_id: String,
-    enabled: bool,
-) -> Result<BackendPeerResponse, String> {
-    set_backend_flag(state, peer_id, enabled, Flag::PortMapping).await
-}
-
 /// Which persisted per-peer capability a toggle is flipping.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Flag {
     SignalingNode,
     PortMapping,
+    Terminal,
 }
 
 /// The body both toggles share: persist, land it in memory, restart if running.
@@ -982,6 +1055,7 @@ async fn set_backend_flag(
     let persisted = match flag {
         Flag::SignalingNode => persistence::set_signaling_node(&peer_id, enabled),
         Flag::PortMapping => persistence::set_port_mapping(&peer_id, enabled),
+        Flag::Terminal => persistence::set_terminal(&peer_id, enabled),
     };
     if !persisted {
         return Err(format!(
@@ -1000,6 +1074,7 @@ async fn set_backend_flag(
         match flag {
             Flag::SignalingNode => bp.signaling_node = enabled,
             Flag::PortMapping => bp.port_mapping = enabled,
+            Flag::Terminal => bp.terminal = enabled,
         }
         // Read the manager BEFORE stopping — `stop()` takes the runtime that
         // holds it, and restarting with an empty manager loses the designation
@@ -1127,7 +1202,7 @@ fn list_backend_peers(state: &BackendPeers) -> Vec<BackendPeerResponse> {
 
 /// What the SPA server is doing, for the System Overview row.
 #[derive(serde::Serialize, Clone)]
-pub struct AppServerStatus {
+pub(crate) struct AppServerStatus {
     /// Is a server bound right now.
     serving: bool,
     /// The URL to type on the other device. `None` when not serving.
@@ -1166,14 +1241,20 @@ fn current_node_hint(state: &BackendPeers) -> Option<app_server::NodeHint> {
 /// Turn the SPA server on or off. Takes effect **immediately** — no peer
 /// restart, no dropped connections, because this is an independent listener.
 impl Backend {
-pub fn set_backend_app_server(
+pub(crate) fn set_backend_app_server(
     self: &Arc<Self>,
     assets: Arc<dyn app_server::Assets>,
     peer_id: String,
     enabled: bool,
 ) -> Result<AppServerStatus, String> {
     let (peers, spa) = (&self.peers, &self.spa);
+    *spa.assets.lock().unwrap() = Some(assets.clone());
     persistence::set_app_server(&peer_id, enabled);
+    // The in-memory flag too: `ensure_spa_server` and B's settings record read it, and a toggle
+    // that only reached the file left both saying the old value until the next launch.
+    if let Some(bp) = peers.peers.lock().unwrap().get_mut(&peer_id) {
+        bp.app_server = enabled;
+    }
     let mut running = spa.running.lock().unwrap();
     let mut error = spa.error.lock().unwrap();
     if enabled {
@@ -1252,6 +1333,7 @@ impl Backend {
         self: &Arc<Self>,
         assets: Arc<dyn app_server::Assets>,
     ) -> Result<(), Fatal> {
+        *self.spa.assets.lock().unwrap() = Some(assets.clone());
         if !self.peers.peers.lock().unwrap().values().any(|bp| bp.app_server) {
             return Ok(());
         }
@@ -1421,6 +1503,7 @@ async fn ensure_backend_peer(
                     port_mapping: persistence::DEFAULT_PORT_MAPPING,
                     app_server: persistence::DEFAULT_APP_SERVER,
                     enabled: persistence::DEFAULT_ENABLED,
+                    terminal: persistence::DEFAULT_TERMINAL,
                     runtime: None,
                 },
             );
@@ -1473,7 +1556,7 @@ async fn ensure_system_backend(
 /// Names where to turn it back on, because *"didn't start"* alone sends the
 /// reader looking for a fault that is not there.
 const SYSTEM_BACKEND_OFF: &str =
-    "the native peer is switched off (System Overview → Native peer)";
+    "the native peer is switched off (System → Native peer → Turn on)";
 
 /// Has the person switched the system backend off? **Absent is not off**: a
 /// first launch has no `system-backend` record yet, and the default is on.
@@ -1628,15 +1711,7 @@ impl Backend {
         set_backend_signaling_node(&self.peers, peer_id, enabled).await
     }
 
-    pub async fn set_backend_port_mapping(
-        &self,
-        peer_id: String,
-        enabled: bool,
-    ) -> Result<BackendPeerResponse, String> {
-        set_backend_port_mapping(&self.peers, peer_id, enabled).await
-    }
-
-    pub fn app_server_status(&self) -> AppServerStatus {
+    pub(crate) fn app_server_status(&self) -> AppServerStatus {
         app_server_status(&self.peers, &self.spa)
     }
 
@@ -1707,6 +1782,122 @@ impl Backend {
     }
 }
 
+// ---------------------------------------------------------------------------
+// `app/host-settings` — a caller with a grant changes B's settings (`B-376`)
+// ---------------------------------------------------------------------------
+
+impl Backend {
+    /// B's settings as configured, and what is running because of them. `None` for a peer this
+    /// host does not know.
+    pub(crate) fn host_settings_record(&self, peer_id: &str) -> Option<crate::host_settings::HostSettingsRecord> {
+        let status = self.app_server_status();
+        let peers = self.peers.peers.lock().unwrap();
+        let bp = peers.get(peer_id)?;
+        let (external_addr, port_mapping_asked, port_mapping_note) = map_fields(&bp.port_map_state());
+        let terminal_program = bp.runtime.as_ref().and_then(|r| r.terminal.as_ref()).map(|t| t.program.clone());
+        Some(crate::host_settings::HostSettingsRecord {
+            signaling_node: bp.signaling_node,
+            signaling_serving: bp.serves_signaling(),
+            // Made connectable: a remote front end cannot dial the wildcard.
+            ws_addr: bp.ws_addr().map(connectable_addr),
+            port_mapping: bp.port_mapping,
+            port_mapping_asked,
+            external_addr,
+            port_mapping_note,
+            app_server: bp.app_server,
+            app_server_url: status.url,
+            app_server_error: status.error,
+            app_server_node: status.node_peer_id,
+            log_level: crate::backend_log::current_level(),
+            terminal: bp.terminal,
+            terminal_serving: terminal_program.is_some(),
+            terminal_program,
+        })
+    }
+
+    /// Rewrite a running peer's record in its own tree. Logged, never returned: the record follows
+    /// the state, and a failed write leaves the last one, which the next change rewrites.
+    pub(crate) async fn refresh_host_settings_record(&self, peer_id: &str) {
+        let ctx = {
+            let peers = self.peers.peers.lock().unwrap();
+            peers.get(peer_id).and_then(|bp| bp.runtime.as_ref().map(|rt| rt.ctx.clone()))
+        };
+        let (Some(ctx), Some(record)) = (ctx, self.host_settings_record(peer_id)) else {
+            return;
+        };
+        if let Err(e) = crate::host_settings::write_record(&ctx, peer_id, &record).await {
+            log::warn!("{e}");
+        }
+    }
+
+    /// Every running peer's record: for a change that is the whole host's (the app server, the log
+    /// level), which every running peer reports.
+    pub(crate) async fn refresh_host_settings_records(&self) {
+        let running: Vec<String> = {
+            let peers = self.peers.peers.lock().unwrap();
+            peers.values().filter(|bp| bp.is_running()).map(|bp| bp.peer_id.clone()).collect()
+        };
+        for pid in running {
+            self.refresh_host_settings_record(&pid).await;
+        }
+    }
+
+    /// Apply one setting a caller asked `peer_id` for (`host_settings`). Live ones are applied and
+    /// recorded before this returns; one that restarts the peer is persisted now and the restart
+    /// begins [`crate::host_settings::RESTART_AFTER`] later, so the caller's answer leaves first.
+    pub(crate) async fn apply_host_setting(
+        self: &Arc<Self>,
+        peer_id: &str,
+        setting: crate::host_settings::Setting,
+    ) -> Result<crate::host_settings::Outcome, String> {
+        use crate::host_settings::{Outcome, Setting};
+        match setting {
+            Setting::LogLevel(level) => {
+                crate::backend_log::set_level(&level)?;
+                self.refresh_host_settings_records().await;
+                Ok(Outcome::Applied)
+            }
+            Setting::AppServer(enabled) => {
+                let assets = self.spa.assets.lock().unwrap().clone().ok_or(
+                    "this native peer's host has no app to serve (it was started without one)",
+                )?;
+                self.set_backend_app_server(assets, peer_id.to_string(), enabled)?;
+                self.refresh_host_settings_records().await;
+                Ok(Outcome::Applied)
+            }
+            Setting::SignalingNode(enabled) | Setting::PortMapping(enabled) | Setting::Terminal(enabled) => {
+                let flag = match setting {
+                    Setting::SignalingNode(_) => Flag::SignalingNode,
+                    Setting::PortMapping(_) => Flag::PortMapping,
+                    _ => Flag::Terminal,
+                };
+                // ⛔ **Asking for what is already set restarts nothing.** A row that had not caught up
+                // offered *Turn off* again, and the second press dropped every connection for a change
+                // that was already made (operator's desktop, 12-13: two restarts eight seconds apart).
+                let current = self.peers.peers.lock().unwrap().get(peer_id).map(|bp| match flag {
+                    Flag::SignalingNode => bp.signaling_node,
+                    Flag::PortMapping => bp.port_mapping,
+                    Flag::Terminal => bp.terminal,
+                });
+                if current == Some(enabled) {
+                    self.refresh_host_settings_records().await;
+                    return Ok(Outcome::Applied);
+                }
+                let host = Arc::downgrade(self);
+                let pid = peer_id.to_string();
+                tokio::spawn(async move {
+                    tokio::time::sleep(crate::host_settings::RESTART_AFTER).await;
+                    let Some(host) = host.upgrade() else { return };
+                    if let Err(e) = set_backend_flag(&host.peers, pid, enabled, flag).await {
+                        log::warn!("host-settings: the restart for a changed setting failed: {e}");
+                    }
+                });
+                Ok(Outcome::Restarting)
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1741,6 +1932,7 @@ mod tests {
                 port_mapping: false,
                 app_server: true,
                 enabled: true,
+                terminal: false,
                 runtime: None,
             },
         );

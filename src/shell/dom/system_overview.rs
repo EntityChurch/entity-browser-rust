@@ -1,25 +1,25 @@
 //! System Overview DOM renderer — pure consumer of
 //! [`SystemOverviewOutput`](crate::shell::views::system_overview::output::SystemOverviewOutput).
 
-use crate::shell::action::Action;
 use crate::shell::dom::components::{self, ConnState};
 use crate::shell::dom::theme;
 use crate::shell::dom::util::{self, DomCtx};
 use crate::shell::views::system_overview::output::{
     AppServerView, BackendStatusView, NativePeerSwitch, PairScope, SystemOverviewOutput,
 };
-use crate::shell::views::system_peers::output::SystemPeersOutput;
 
 use web_sys::Element;
 
-/// Render the merged System Overview window: the system peer(s) + posture
-/// (`overview`) up top, then the native peer's live detail (`output` — status,
-/// device authorizations, logs, share). One window, one job (S2): the old
-/// standalone "System Peer (Native)" window and its drill-in are retired.
+/// Render the **Native peer** window (type key *System Overview*): one peer, one question — *is it
+/// running, and what does it offer other devices?* (`DESIGN-2026-12-13-k` §3.1).
+///
+/// ⛔ **Nothing about another peer goes here.** Who is connected and who is asking is Connections';
+/// who holds what is Sharing's; the system peers' identities are the Peers window's. This window
+/// opened on two cards of those (*System peer*, *System backend*, a posture line) above the only thing
+/// a person came for, and the operator called the result a mess (12-13).
 pub fn render(
     container: &Element,
     output: &SystemOverviewOutput,
-    overview: &SystemPeersOutput,
     health: &crate::shell::views::system_overview::output::HealthView,
     ctx: &DomCtx,
 ) {
@@ -28,71 +28,27 @@ pub fn render(
     let wrapper = util::create_element_with_class("div", "system-backend");
     wrapper.set_attribute("style", theme::SECTION).ok();
 
-    // --- Header (title + log controls) ---
-    let header = util::create_element("div");
-    header.set_attribute("style", theme::HEADER_ROW).ok();
     let h2 = util::create_element("h2");
     h2.set_attribute("style", theme::TITLE_INLINE).ok();
     util::set_text(&h2, &crate::i18n::t("window.system_overview", &[]));
-    util::append(&header, &h2);
-    if output.tauri {
-        // Right-aligned controls group: level selector + Clear.
-        let controls = util::create_element("div");
-        controls
-            .set_attribute("style", "display:flex;gap:8px;align-items:center")
-            .ok();
-
-        let lvl_label = util::create_element("span");
-        lvl_label
-            .set_attribute("style", "color:var(--text-dim, #888);font-size:12px")
-            .ok();
-        util::set_text(&lvl_label, &crate::i18n::t("label.level", &[]));
-        util::append(&controls, &lvl_label);
-
-        let levels: Vec<(&str, &str)> = crate::shell::views::system_overview::model::LEVELS
-            .iter()
-            .map(|l| (*l, *l))
-            .collect();
-        let select = components::select(ctx, &levels, &output.log_level, "sb_set_level");
-        util::append(&controls, &select);
-
-        let clear_btn =
-            components::button(
-                ctx,
-                &crate::i18n::t("sysoverview.clear_logs", &[]),
-                components::ButtonKind::Small,
-                "sb_clear_logs",
-            );
-        util::append(&controls, &clear_btn);
-
-        util::append(&header, &controls);
-    }
-    util::append(&wrapper, &header);
-
-    // System peers + posture (always — this is the browser view too). The
-    // native peer's identity card here is terse; its live detail follows below.
-    crate::shell::dom::system_peers::render_system_peers(&wrapper, overview);
+    util::append(&wrapper, &h2);
 
     // --- Problems (the health checks) ---
     //
     // **Above the `!output.tauri` early return, and that placement is the whole
-    // point.** This function returns here in a plain browser, so a section
-    // added anywhere below it would exist only in the desktop app — and both
-    // incidents this answers happened in a browser, one of them on a phone. It
-    // was written below the return first, and looking at the running app is
-    // what caught it: the window rendered perfectly and the section simply was
-    // not there.
-    //
-    // Above the topology cards too: if something is wrong with this profile's
-    // beliefs, that is why a person opened this window. Under the log tail it
-    // would be the "diagnostic you have to remember" trap one scroll down
-    // instead of one window over.
+    // point.** This function returns there in a plain browser, so a section
+    // added below it would exist only in the desktop app — and both incidents
+    // this answers happened in a browser, one of them on a phone. Quiet when
+    // there is nothing wrong: one line.
     render_health(&wrapper, health, ctx);
 
     if !output.tauri {
-        // Not a dead end — the backend simply isn't reachable from a plain
-        // browser session today (its logs come over a desktop-local IPC).
-        // Exposing them to an authorized remote peer is a planned direction.
+        // ⭐ **A browser peer holding the grant gets the settings** (`B-376`): they are B's own
+        // record, read and changed over the connection. What stays desktop-only is what only the
+        // desktop process has: running B at all, quitting, B's log tail and its share folder.
+        if let Some(b) = &output.backend {
+            render_services_card(&wrapper, output, b, ctx);
+        }
         let note = util::create_element("p");
         note.set_attribute("style", "color:var(--text-dim, #888);margin:4px 0")
             .ok();
@@ -104,34 +60,21 @@ pub fn render(
 
     // --- Two cards, each answering ONE question ---
     //
-    //   A. This device    — what am I, and where do my files go
-    //   B. Other devices  — the switches, each with the string it produces
+    //   Status                          — is it running, where is it
+    //   What it offers other devices    — the switches, each with the string it produces
     //
-    // This was one "Status" card carrying identity facts, three service
-    // switches and the pairing lines as identical `label: value` rows. Every
-    // row was individually correct and nothing told you which KIND of row you
-    // were reading, so finding "the address to type on the laptop" meant
-    // scanning eleven rows and knowing which two to combine.
-    //
-    // The first fix split it three ways and gave the carry-strings their own
-    // card. That was better and still wrong in a way the operator named
-    // immediately: turning a switch on and finding out what it produced were
-    // two separate reading tasks, in two boxes, with nothing connecting them.
-    // The strings live **under the switch that produces them** now, so flipping
-    // one visibly yields the thing you carry. Do not re-separate them, and do
-    // not add a row here that answers card A's question — that is how this
-    // became a pile the first time.
+    // The strings live **under the switch that produces them**: turning a switch
+    // on and finding out what it produced were two reading tasks in two boxes
+    // once, and the operator named it at once. Do not re-separate them.
     match &output.backend {
         Some(b) => {
-            render_device_card(&wrapper, output, b, ctx);
+            render_status_card(&wrapper, output, b, ctx);
             render_services_card(&wrapper, output, b, ctx);
         }
         None => {
             // Non-content states (S5): still loading vs genuinely absent. One
-            // card, because with no backend there are no services and nothing
-            // to connect to — three empty cards would be three copies of the
-            // same absence.
-            let status = components::card(&crate::i18n::t("sysoverview.card_device", &[]));
+            // card, because with no native peer there is nothing it offers.
+            let status = components::card(&crate::i18n::t("label.status", &[]));
             // A native peer the person switched off is polled but not
             // registered (nothing connects to it): its switch must still show.
             if let Some(n) = &output.native_peer {
@@ -145,29 +88,42 @@ pub fn render(
         }
     }
 
-    // Who is connected, and what each sees, is in Connections (§3): one line
-    // and the way there, never a second list.
-    if output.has_connections {
-        let row = util::create_element("div");
-        row.set_attribute("style", theme::BTN_ROW).ok();
-        util::append(&row, &components::hint_line(&crate::i18n::t("sysoverview.see_connections", &[])));
-        let open = components::button_action(
-            ctx,
-            &crate::i18n::t("sysoverview.open_connections", &[]),
-            components::ButtonKind::Secondary,
-            Action::OpenWindow { type_name: crate::shell::views::peer_connections::TYPE_NAME },
-        );
-        open.set_attribute("data-field", "open-connections").ok();
-        util::append(&row, &open);
-        util::append(&wrapper, &row);
+    render_log(&wrapper, output, ctx);
+
+    util::append(container, &wrapper);
+}
+
+/// The native peer's log, **folded**: it is what a person opens when something is wrong, not what
+/// they read every time. The level selector and *Clear* live inside it, beside what they change.
+fn render_log(parent: &Element, output: &SystemOverviewOutput, ctx: &DomCtx) {
+    let header = components::collapsible_header(
+        ctx,
+        &crate::i18n::t("sysoverview.logs", &[]),
+        output.log_open,
+        crate::shell::views::system_overview::LOG_TOGGLE_EVENT,
+    );
+    header.set_attribute("data-field", "log-toggle").ok();
+    util::append(parent, &header);
+    if !output.log_open {
+        return;
     }
-
-    // Inbound access ("who reached into B's share") lives in the unified Access
-    // Log window now (fed by the same backend poll, tagged ← Inbound) — one place
-    // to review access, not a second copy here.
-
-    // --- Live log card ---
-    let logs = components::card(&crate::i18n::t("sysoverview.logs", &[]));
+    let logs = util::create_element("div");
+    let controls = util::create_element("div");
+    controls.set_attribute("style", theme::BTN_ROW).ok();
+    if !output.log_level.is_empty() {
+        let lvl_label = util::create_element("span");
+        lvl_label.set_attribute("style", "color:var(--text-dim, #888);font-size:12px").ok();
+        util::set_text(&lvl_label, &crate::i18n::t("label.level", &[]));
+        util::append(&controls, &lvl_label);
+        let levels: Vec<(&str, &str)> =
+            crate::shell::views::system_overview::model::LEVELS.iter().map(|l| (*l, *l)).collect();
+        util::append(&controls, &components::select(ctx, &levels, &output.log_level, "sb_set_level"));
+    }
+    util::append(
+        &controls,
+        &components::button(ctx, &crate::i18n::t("sysoverview.clear_logs", &[]), components::ButtonKind::Small, "sb_clear_logs"),
+    );
+    util::append(&logs, &controls);
     let pre = util::create_element("pre");
     pre.set_attribute("style", theme::PRE_OUTPUT).ok();
     if output.log_lines.is_empty() {
@@ -177,8 +133,8 @@ pub fn render(
         ));
     } else {
         // The backend keeps ANSI color on its `tracing` output; convert the
-        // escapes to colored HTML so the logs render with their level/field
-        // coloring (crate::base::ansi HTML-escapes the text, so this is injection-safe).
+        // escapes to colored HTML (crate::base::ansi HTML-escapes the text, so
+        // this is injection-safe).
         let mut html = String::new();
         for line in &output.log_lines {
             html.push_str(&crate::base::ansi::ansi_to_html(line));
@@ -187,20 +143,11 @@ pub fn render(
         pre.set_inner_html(&html);
     }
     util::append(&logs, &pre);
-    util::append(&wrapper, &logs);
+    util::append(parent, &logs);
     // Keep the newest lines in view (a live tail scrolls to the bottom).
     util::schedule_scroll_to_bottom(&pre);
-
-    util::append(container, &wrapper);
 }
 
-/// **Card A — This device.** Identity and local facts only: what this machine
-/// is, whether it is up, what it is listening on, where its shared files live,
-/// and whether the browser session is linked to it.
-///
-/// Nothing here is a control and nothing here is a string to carry to another
-/// machine. If a row you are adding is either of those, it belongs in card B or
-/// card C.
 /// The *Problems* card.
 ///
 /// **Quiet when there is nothing wrong** — the operator's framing, and the
@@ -428,73 +375,36 @@ fn health_finding(f: &crate::shell::doctor::Finding, ctx: &DomCtx) -> Element {
     block
 }
 
-fn render_device_card(
+/// **Status — is the native peer running, and where is it.** The on/off switch and *Quit*, its id
+/// (copyable: it is what another device compares), the address it listens on, whether this window
+/// is connected to it, and the folder it shares on disk. Nothing here is a string to carry to
+/// another device: those sit under the switch that produces them, in the next card.
+fn render_status_card(
     parent: &Element,
     output: &SystemOverviewOutput,
     b: &BackendStatusView,
     ctx: &DomCtx,
 ) {
-    let card = components::card(&crate::i18n::t("sysoverview.card_device", &[]));
+    let card = components::card(&crate::i18n::t("label.status", &[]));
     if let Some(n) = &output.native_peer {
         render_native_peer_row(&card, n, ctx);
     }
+    add_chip_row(&card, &crate::i18n::t("label.peer_id", &[]), components::copy_code(ctx, &b.peer_id, None));
     add_row(
         &card,
-        &crate::i18n::t("sysoverview.native_peer", &[]),
-        &b.short_id,
-        Some(&b.peer_id),
-        None,
-    );
-    add_row(
-        &card,
-        &crate::i18n::t("label.status", &[]),
-        &b.status,
-        None,
-        Some(status_color_for(&b.status)),
-    );
-    add_row(
-        &card,
-        &crate::i18n::t("sysoverview.listen", &[]),
+        &crate::i18n::t("label.address", &[]),
         &b.ws_addr.clone().unwrap_or_else(|| crate::i18n::t("sysoverview.not_listening", &[])),
         None,
         None,
     );
-    // **Every address this process holds, in the card whose question is "what
-    // am I".** The switches say what they DO and the connect card says what to
-    // CARRY; neither answers *which port is this thing on*, and that question
-    // is asked constantly — a desktop that has run Tori before does not get
-    // 4041, it gets an ephemeral port, and with two of them up "which one am I
-    // even talking to" is unanswerable from the UI. It is answerable from here.
-    add_row(
-        &card,
-        &crate::i18n::t("sysoverview.app_addr", &[]),
-        output
-            .app_server
-            .url()
-            .unwrap_or(&crate::i18n::t("sysoverview.app_not_serving", &[])),
-        None,
-        None,
-    );
-    // Link status via the shared connection vocabulary (S4). Honest liveness:
-    // "Connected" only when the auth read actually succeeded over the transport
-    // (the real probe) — a remembered-but-stale link (read failing) shows
-    // Connecting, not a false Connected.
+    // Whether THIS window reaches it — the kernel's liveness, in the shared vocabulary (S4).
     add_chip_row(
         &card,
-        &crate::i18n::t("sysoverview.link", &[]),
+        &crate::i18n::t("sysoverview.this_window_link", &[]),
         components::conn_chip(link_state(output)),
     );
-    // Share: the tree prefix a paired device browses, plus the real on-disk
-    // directory (answers "where do shared files actually live").
-    add_row(
-        &card,
-        &crate::i18n::t("sysoverview.share_tree", &[]),
-        &output.share_prefix,
-        Some(&crate::i18n::t("sysoverview.share_tree_hint", &[])),
-        None,
-    );
     if let Some(path) = &output.share_path {
-        add_row(&card, &crate::i18n::t("sysoverview.share_disk", &[]), path, Some(path), None);
+        add_row(&card, &crate::i18n::t("sysoverview.shared_folder", &[]), path, Some(path), None);
     }
     util::append(parent, &card);
 }
@@ -532,7 +442,7 @@ fn render_services_card(
 ) {
     use crate::shell::views::system_overview::output::{connect_steps, ConnectStep};
 
-    let card = components::card(&crate::i18n::t("sysoverview.card_services", &[]));
+    let card = components::card(&crate::i18n::t("sysoverview.card_offers", &[]));
     let steps = connect_steps(b, &output.app_server);
     let pair_line = |want: PairScope| {
         steps.iter().find_map(|s| match s {
@@ -545,14 +455,61 @@ fn render_services_card(
         _ => None,
     });
 
-    render_app_server_row(&card, b, &output.app_server, url_step, ctx);
+    use entity_browser_host_settings::Setting;
+    let applying = |f: fn(&Setting) -> Option<bool>| output.applying.as_ref().and_then(f);
+    render_app_server_row(
+        &card,
+        b,
+        &output.app_server,
+        url_step,
+        applying(|s| if let Setting::AppServer(v) = s { Some(*v) } else { None }),
+        ctx,
+    );
     // Rendezvous: whether browsers on this LAN can meet through this desktop.
     // Two browsers need no STUN and no TURN on one LAN (`e2e-webrtc-lan`) — but
     // they do need somewhere to exchange the offer, and this is the only thing
     // that can be it without anyone running server infrastructure.
-    render_rendezvous_row(&card, b, pair_line(PairScope::Lan), ctx);
-    render_port_mapping_row(&card, b, pair_line(PairScope::Internet), ctx);
+    render_rendezvous_row(
+        &card,
+        b,
+        pair_line(PairScope::Lan),
+        applying(|s| if let Setting::SignalingNode(v) = s { Some(*v) } else { None }),
+        ctx,
+    );
+    render_port_mapping_row(
+        &card,
+        b,
+        pair_line(PairScope::Internet),
+        applying(|s| if let Setting::PortMapping(v) = s { Some(*v) } else { None }),
+        ctx,
+    );
+    render_terminal_row(&card, b, applying(|s| if let Setting::Terminal(v) = s { Some(*v) } else { None }), ctx);
+    if let Some(notice) = &output.settings_notice {
+        util::append(&card, &components::hint_line(notice));
+    }
     util::append(parent, &card);
+}
+
+/// ⭐ **Terminal** (`B-375`): may this window open a shell on this computer. Off unless the person
+/// turns it on, and the row says what turning it on hands out — a shell is the whole account.
+/// The program is the one B's grant names: what the Terminal window starts.
+fn render_terminal_row(parent: &Element, b: &BackendStatusView, applying: Option<bool>, ctx: &DomCtx) {
+    let label = crate::i18n::t("sysoverview.terminal", &[]);
+    if let Some(on) = applying {
+        util::append(parent, &applying_row(&label, on, true));
+        return;
+    }
+    let (state, text) = match (&b.terminal_program, b.terminal) {
+        (Some(program), true) => (
+            components::ServiceState::On,
+            crate::i18n::t("sysoverview.terminal_on", &[("program", program.as_str())]),
+        ),
+        _ => (components::ServiceState::Off, crate::i18n::t("sysoverview.terminal_off", &[])),
+    };
+    let row = components::service_row(&label, state, &text, switch(b, b.terminal, "sb_set_terminal", ctx));
+    row.set_attribute("title", &crate::i18n::t("sysoverview.terminal_hint", &[])).ok();
+    util::append(&row, &components::hint_line(&crate::i18n::t("sysoverview.terminal_hint", &[])));
+    util::append(parent, &row);
 }
 
 /// Build a compact `label: value` row. `title` sets a hover tooltip (e.g. the
@@ -613,8 +570,14 @@ fn render_rendezvous_row(
     parent: &Element,
     b: &BackendStatusView,
     pair_lan: Option<String>,
+    applying: Option<bool>,
     ctx: &DomCtx,
 ) {
+    if let Some(on) = applying {
+        let label = crate::i18n::t("sysoverview.help_meet", &[]);
+        util::append(parent, &applying_row(&label, on, true));
+        return;
+    }
     let (state, text) = if b.signaling_node {
         // The address is the actionable half: "it is on" is not something a
         // user can do anything with, and this is the string the other browser
@@ -631,7 +594,7 @@ fn render_rendezvous_row(
         )
     };
     let row = components::service_row(
-        &crate::i18n::t("sysoverview.rendezvous", &[]),
+        &crate::i18n::t("sysoverview.help_meet", &[]),
         state,
         &text,
         switch(b, b.signaling_node, "sb_set_signaling_node", ctx),
@@ -654,9 +617,27 @@ fn render_rendezvous_row(
     util::append(parent, &row);
 }
 
+/// ⭐ **A row whose setting is being applied** (operator's desktop, 12-13): *Turning on/off…* at
+/// once, and **no button** — a second press of a row that had not moved restarted B a second
+/// time. A setting B restarts for says so, because every connection to it drops for seconds.
+fn applying_row(label: &str, on: bool, restarts: bool) -> Element {
+    let mut text = crate::i18n::t(if on { "sysoverview.applying_on" } else { "sysoverview.applying_off" }, &[]);
+    if restarts {
+        text = format!("{text} {}", crate::i18n::t("sysoverview.settings_restarting", &[]));
+    }
+    let row = components::service_row(label, components::ServiceState::Pending, &text, util::create_element("span"));
+    row.set_attribute("data-applying", if on { "on" } else { "off" }).ok();
+    row
+}
+
 /// The **Native peer** row: does this desktop run its native peer. First in
 /// card A, because the desktop IS that peer — every other row describes it.
 fn render_native_peer_row(parent: &Element, n: &NativePeerSwitch, ctx: &DomCtx) {
+    // Asked for and not yet reported: say so, and offer no second press (the settings' rule).
+    if let Some(on) = n.applying {
+        util::append(parent, &applying_row(&crate::i18n::t("sysoverview.native_peer_switch", &[]), on, false));
+        return;
+    }
     let (state, key) = match (n.enabled, n.running) {
         (true, true) if n.tray_up => (components::ServiceState::On, "sysoverview.native_peer_on_tray"),
         (true, true) => (components::ServiceState::On, "sysoverview.native_peer_on"),
@@ -751,8 +732,13 @@ fn render_app_server_row(
     b: &BackendStatusView,
     s: &AppServerView,
     url_step: Option<(String, bool)>,
+    applying: Option<bool>,
     ctx: &DomCtx,
 ) {
+    if let Some(on) = applying {
+        util::append(parent, &applying_row(&crate::i18n::t("sysoverview.appserver", &[]), on, false));
+        return;
+    }
     // The URL is deliberately NOT interpolated into these sentences: it is
     // rendered below as a copyable code row, because it is going to be typed on
     // a different device and a string inside a sentence cannot be copied.
@@ -836,8 +822,13 @@ fn render_port_mapping_row(
     parent: &Element,
     b: &BackendStatusView,
     pair_wan: Option<String>,
+    applying: Option<bool>,
     ctx: &DomCtx,
 ) {
+    if let Some(on) = applying {
+        util::append(parent, &applying_row(&crate::i18n::t("sysoverview.portmap", &[]), on, true));
+        return;
+    }
     // The four states get four CHIPS as well as four sentences. That is the
     // point of the vocabulary having `Pending` and `Refused` as separate words:
     // "still asking" and "your router said no" are the same absence of an
@@ -942,16 +933,3 @@ fn link_state(output: &SystemOverviewOutput) -> ConnState {
     }
     ConnState::Offline
 }
-
-/// Color for the Status row, by scanning the lifecycle string.
-fn status_color_for(status: &str) -> &'static str {
-    let up = status.to_ascii_uppercase();
-    if up.contains("RUN") {
-        crate::base::theme_tokens::STATUS_OK
-    } else if up.contains("STOP") {
-        crate::base::theme_tokens::STATUS_WARN
-    } else {
-        "var(--text-muted, #c0c0c0)"
-    }
-}
-

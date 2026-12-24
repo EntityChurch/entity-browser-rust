@@ -11,7 +11,7 @@
 # bare `cargo test` / `cargo clippy` at this root reaches a member (there IS a root package here
 # and no `default-members`) is a MEASUREMENT, and the gate names the package explicitly rather
 # than trusting the default.
-members = ["worker", "backend"]
+members = ["worker", "backend", "host-settings"]
 exclude = ["src-tauri"]
 
 [package]
@@ -203,11 +203,18 @@ entity-shell-port = { path = "../entity-core-rust/bindings/shell-port" }
 # that is written against the handle, and B does not link this library
 # (`DESIGN-2026-11-27-a`).
 entity-sdk-dispatch = { path = "../entity-core-rust/bindings/sdk-conventions/dispatch" }
+# ⭐ `host/process`'s wire (`B-375`): the Terminal window speaks `spawn`, `input`, `resize` and
+# `signal` to a native peer and reads the output log with the crate that defines them. On wasm only
+# its `records` half builds; the bridge is native and B's (`backend/src/terminal.rs`).
+entity-sdk-process = { path = "../entity-core-rust/bindings/sdk-conventions/process" }
+entity-sdk-append-log = { path = "../entity-core-rust/bindings/sdk-conventions/append-log" }
 # ⭐ **The app's tree addresses and the folder loop, as packages** — what B runs
 # with no window, written once (`DESIGN-2026-11-27-j` S3). Re-exported at their
 # old module paths (`base::app_paths`, `base::{bytes,line_diff}`,
 # `adapters::storage::blob`), so no call site changed.
 entity-sdk-convention = { path = "../entity-core-rust/bindings/sdk-conventions/convention" }
+# The native peer's settings: the call and the record B keeps, one copy shared with `backend/` (`B-376`).
+entity-browser-host-settings = { path = "host-settings" }
 entity-sdk-port = { path = "../entity-core-rust/bindings/sdk-conventions/port" }
 entity-sdk-files = { path = "../entity-core-rust/bindings/sdk-conventions/files" }
 # The kept set and (slice 3b) the duty that keeps it, for the page and B (`B-323`).
@@ -456,6 +463,8 @@ web-sys = { version = "0.3", features = [
     # Files dropped onto the File Manager land in My files (src/shell/dom/files.rs).
     "DragEvent",
     "DataTransfer",
+    # The Terminal's screen: xterm.js's script and stylesheet go into the page's head once (src/shell/dom/xterm.rs).
+    "HtmlHeadElement",
     "KeyboardEvent",
     "CssStyleDeclaration",
     "DomTokenList",

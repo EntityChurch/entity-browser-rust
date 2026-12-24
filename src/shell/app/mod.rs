@@ -1869,7 +1869,7 @@ impl EntityApp {
         // stale link surfaces as the read failing, then self-heals on reconnect.
         #[cfg(target_arch = "wasm32")]
         {
-            if let Some((local, backend)) = self.device_auth.due(&self.peer_manager) {
+            for (local, backend) in self.device_auth.due(&self.peer_manager) {
                 self.handle_refresh_backend_auth(local, backend);
             }
             // …and say so where somebody who is not looking for it will see it.

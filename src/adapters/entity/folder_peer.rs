@@ -9,7 +9,7 @@
 
 use std::borrow::Cow;
 
-use entity_sdk_port::port::{HostPeer, Renewing, Ring, Subscribing, Watch};
+use entity_sdk_port::port::{HostPeer, PayloadRing, Renewing, Ring, Subscribing, Watch};
 use entity_sdk::body_copy::HeldRead;
 
 use crate::adapters::entity::dispatch_handle::DispatchHandle;
@@ -79,6 +79,12 @@ impl HostPeer for PeersPort<'_> {
 
     fn subscribe_remote(&self, remote: &str, pattern: String, ring: Ring, open_only: bool) -> Option<Subscribing> {
         self.peers.subscribe_remote_changes(&self.peer_id, remote, pattern, open_only, ring)
+    }
+
+    /// Direct arm only: `None` on the Worker arm, whose proxy carries a path and no entity, and the
+    /// caller takes [`subscribe_remote`](HostPeer::subscribe_remote).
+    fn subscribe_remote_payload(&self, remote: &str, pattern: String, ring: PayloadRing, open_only: bool) -> Option<Subscribing> {
+        self.peers.subscribe_remote_payload(&self.peer_id, remote, pattern, open_only, ring)
     }
 
     /// The liveness read-model, from this peer's vantage only: on the page a

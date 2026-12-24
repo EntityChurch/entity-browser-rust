@@ -29,6 +29,10 @@ pub struct BackendStatusView {
     pub port_mapping: bool,
     /// Why there is no address, when there is a reason worth showing.
     pub port_mapping_note: Option<String>,
+    /// Whether the manager may open a shell here now: `host/process` served and granted (`B-375`).
+    pub terminal: bool,
+    /// The program that grant names, while it does.
+    pub terminal_program: Option<String>,
 }
 
 /// The *Problems* section — Entity Doctor's checks, rendered inside System
@@ -75,6 +79,8 @@ pub struct NativePeerSwitch {
     /// Whether closing this window leaves the native peer running (the tray is
     /// up) or quits the desktop.
     pub tray_up: bool,
+    /// Switched on (`true`) or off and not yet reported back: the row says so and offers no button.
+    pub applying: Option<bool>,
 }
 
 /// Everything the System Backend window renders.
@@ -97,9 +103,7 @@ pub struct SystemOverviewOutput {
     /// progress, not breakage. `false` once connected or after the dial burst is
     /// exhausted (genuine Offline).
     pub dialing: bool,
-    /// Tree prefix B shares its files at.
-    pub share_prefix: String,
-    /// The backend's shared-files directory on disk (behind `share_prefix`);
+    /// The backend's shared-files directory on disk;
     /// `None` until fetched. Answers "where do shared files actually live".
     pub share_path: Option<String>,
     /// Current backend log level (`off`/…/`trace`) — the level control's
@@ -110,13 +114,18 @@ pub struct SystemOverviewOutput {
     /// Whether we're in the desktop app (backend visibility requires Tauri).
     /// `false` in a plain browser → the view shows a desktop-only note.
     pub tauri: bool,
-    /// A backend is known, so there are connections to it to see — and they are
-    /// in **Connections**, which this window points at and does not repeat
-    /// (`REFERENCE-CONNECTIONS-UI` §3, §9 row 2).
-    pub has_connections: bool,
     /// Whether another device on this network can load the app from this
     /// desktop, and whether it arrives already knowing the rendezvous.
     pub app_server: AppServerView,
+    /// What the last settings change answered, when there is something to say (refused, or B is
+    /// restarting to apply it).
+    pub settings_notice: Option<String>,
+    /// The setting asked for and not yet in effect by B's record: its row reads *turning on/off*
+    /// and offers no button until it is.
+    pub applying: Option<entity_browser_host_settings::Setting>,
+    /// The log section is open. Display state, held by the model so a poll's repaint cannot fold it
+    /// under a reader.
+    pub log_open: bool,
 }
 
 /// The "serve the app from here" row.
@@ -333,6 +342,8 @@ mod connect_tests {
             external_addr: None,
             port_mapping: false,
             port_mapping_note: None,
+            terminal: false,
+            terminal_program: None,
         }
     }
 
@@ -445,6 +456,8 @@ mod pairing_tests {
             external_addr: None,
             port_mapping: false,
             port_mapping_note: None,
+            terminal: false,
+            terminal_program: None,
         }
     }
 

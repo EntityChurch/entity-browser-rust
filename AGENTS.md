@@ -62,7 +62,10 @@ D12–D16 here are ours, earned on our own bugs.
   `docs/architecture/specs/MODEL-STAKEHOLDERS-AND-OWNERSHIP.md`. Three **positional** roles
   (vendor / deployer / end user — one party often holds all three); **two** partitions, only one of which exists; and the deployer↔end-user line is
   **configured per deployment**, so an ownership table is the default when a deployment says
-  nothing, never the model. Four design threads each drew this line differently first.
+  nothing, never the model.
+- ⭐⭐ **Permissions between peers** (ground truth — read before any screen, copy or design that gives, shows or
+  takes a permission, or says *desktop*, *mine* or *manage*): `specs/MODEL-PERMISSIONS-BETWEEN-PEERS.md`. A grant
+  is held by a peer on a peer; whose device or person decides nothing.
 - ⭐⭐ **The composition model** (ground truth — read before designing ANY mechanism, answering *do
   we have X*, or touching the window↔B boundary): `specs/REFERENCE-SUBSTRATE-COMPOSITIONS.md`.
   The layers · the parts · take-vs-leave · the host-duty/UI line · the decision ledger. **Four
@@ -100,8 +103,7 @@ must make us stronger, not weaker*).
 
 ```bash
 make test          # native suite + `-p entity-browser-backend`; `entity-sdk-*` tests are core-rust's
-make test-tauri    # ⛔⛔ ZERO TESTS since 11-26 (i) — they moved to `backend/`. It only
-                   # COMPILES the excluded crate. **Never read its green as coverage.**
+make test-tauri    # ⛔⛔ ZERO TESTS (moved to `backend/`, 11-26): only COMPILES. Green is not coverage.
 make lint          # Clippy (app + backend) + UI/i18n/hygiene linters
 make lint-tauri    # ⛔ clippy -D warnings for src-tauri, invisible to `make lint`
                    # (excluded) ⇒ **the shell's only gate with teeth**; catches a
@@ -114,12 +116,10 @@ make serve         # dist/ on :8480 — every serve target goes through
 make tauri-run     # build WASM + Tauri, launch with stdout logs (active desktop path)
 make e2e-grid      # FRESH Selenium node, correctly configured. Run this FIRST
 make e2e-worker WEBDRIVER=http://localhost:<yours>  # Worker-mode E2E, headless; refuses unnamed grid
-make e2e-phases    # list the e2e test names + phase labels the filters accept
 make preview SCENARIO=federated  # a whole deployment, served + checked (B-132)
 ```
 
-⭐ **`make help` for the rest** — release/`dist`, `site`, the `e2e-webrtc-*` legs, `csp-probe`,
-`noscript-check`, `crossimpl-*`, `registry`, `federation`, `pair-serve`, and the knobs each takes.
+⭐ **`make help` for the rest** (`dist`, `site`, `e2e-webrtc-*`, `crossimpl-*`, …) and the knobs each takes.
 **The Makefile is the only complete list** (`grep -E '^[a-z][a-z0-9_-]*:' Makefile` ⇒ 131 targets,
 against `make help`'s ~40 — hand-maintained, drifts, `AP77`). ⛔ **Not `guides/TOOLS.md`** (`B-115`:
 declared *"every make target"*, covered none of nine checked). ⚠ Some e2e targets exit
@@ -139,12 +139,10 @@ denominators drift, and `make e2e-worker` scores differently with `E2E_DISPLAY=1
 
 ### Build-time knobs
 
-⛔⛔ **THIRTEEN, and this file said *"two, and they are the only ones"*.** The eight undocumented
-ones decide **what a deployment IS** — the signaling node the web rung needs (`ENTITY_WEBRTC_*`),
-whose site a cold boot calls home (`ENTITY_HOME_*`). A baked knob is invisible to a consumer and
-unaskable of a running peer ⇒ the list, semantics, precedence (`D25`) and ⛔ **what `make e2e-worker`
-forbids**: `DEVELOPER-GUIDE.md` §Build-time knobs. **Gate: `tools/build-knob-lint.py`** — derived;
-never recall the count.
+⛔⛔ **This file once said *"two, and they are the only ones"*; there were thirteen.** The undocumented
+ones decide **what a deployment IS** (`ENTITY_WEBRTC_*`, `ENTITY_HOME_*`), invisible to a consumer and
+unaskable of a running peer ⇒ list, precedence (`D25`) and ⛔ **what `make e2e-worker` forbids**:
+`DEVELOPER-GUIDE.md` §Build-time knobs. **Gate: `tools/build-knob-lint.py`** — derived; never recall the count.
 
 ## The earned-lesson ledger — `docs/agents/memory/`
 
@@ -186,8 +184,10 @@ same session, and when you land something that spends a stated concession, grep 
 
 ## Code style & conventions
 
-- **A window shows and asks; a verb does the work** — an `async fn(&DispatchHandle, …)` in the
-  data's package, guards inside, run via `act`. `tools/window-logic-lint.py` only falls.
+- ⭐⭐ **A feature is a SHELL VERB first; a window is one render of it** (`B-378`). The work: an
+  `async fn(&DispatchHandle, …)` in an `entity-sdk-*` crate; `entity-shell` parses a line into it via a
+  `PeerData` method `ShellBinding` implements once; the window calls it via `act`. ⛔ This line once
+  said *verb* and meant the SDK fn alone. Recipe: `memory/substrate-ops-and-the-sdk`.
 - **DOM events go through `DomCtx` helpers** (`on_window_event`, `on_select_change`,
   `on_action`, `listen`). **Never `Closure::forget()`** — it leaks permanently;
   closures live in `DomCtx.closures` and are freed on each rebuild.
@@ -209,19 +209,19 @@ same session, and when you land something that spends a stated concession, grep 
   `peer.tree().get()`, `peer.location_index()`, `peer.shared()` at runtime.
   ⛔ **Operator, 11-18: the STRUCTURE enforces this, not memory** — standard ops respect
   capabilities by construction; the owner road is an explicit, gated handle (`B-163`–`B-166`).
-- **Change detection is subscription-driven** (`WindowWatch` wraps
-  `ctx.store().subscribe`) — don't poll or hash.
+- **Change detection is subscription-driven** (`WindowWatch`) — don't poll or hash.
 - **Tree paths are fully qualified** `/{peer_id}/...` (leading slash) — never
   strip `peer_id`; the qualified path *is* the data model.
-- **Reuse before abstraction:** parameterize/filter an existing view before
-  extracting a shared component.
+- **Reuse before abstraction:** parameterize an existing view before extracting one.
 
 ## Project structure
 
 Five parts, `base` · `adapters` · `domain` · `shell` · `probes`; a module uses its own part or a lower
 one (`tools/part-map.py --check`). **What each holds and where new code goes:
 `PROJECT-ARCHITECTURE.md` §Module structure**; the files a session opens first:
-`DEVELOPER-GUIDE.md` §Inside `src/`. Below, only the modules with a rule to know first.
+`DEVELOPER-GUIDE.md` §Inside `src/`.
+⛔⛔ **`src/domain` only shrinks**: logic any client needs goes to an `entity-sdk-*` crate; a CLI
+must reach what a window does. Gate `tools/domain-shrink-ratchet.py` (`B-345`).
 
 - ⭐ `domain/files/person_files.rs` — **the person's files at the convention's address** (`APP-CONVENTION-FILES`:
   `files/{id}/` + `.folder`, `B-106`). The records, the id, F-2/F-3/F-4/F-8. ⛔ **A new place a
@@ -268,7 +268,7 @@ extension ops are the **first** thing to read when building anything.
 
 | | |
 |---|---|
-| ⭐ **`bindings/*` — the SDK** | **Ours to answer for** (operator 11-10), **in lanes core-rust set for its tree** (`-10-e`): **we write** `sdk-conventions/*` but `port`, and `wasm-worker-*` · **they write** `shell`, `shell-port`, `godot`, `ffi` · `sdk` and `port` are **seams, claimed by packet**. Outside our lane: **a patch**, they land it |
+| ⭐ **`bindings/*` — the SDK** | **Ours to answer for** (operator 11-10), **in lanes core-rust set for its tree** (`-10-e`): **we write** `sdk-conventions/*` but `port`, `wasm-worker-*`, ⭐ `shell`, `shell-port` (operator 12-14) · **they write** `godot`, `ffi` · `sdk` and `port` are **seams, claimed by packet**. Outside our lane: **a patch**, they land it |
 | **`core/*` — the kernel** | **theirs**, and the spec governs it. A kernel defect is a `K-` row and a packet, never a local fix |
 | **`extensions/*`** | theirs to implement; **their ops are the parts we build with**, and arch's specs govern them |
 | **this repo** | the app tier and the veneer — windows, DOM, places, copy, app conventions (`app/entity-browser/…`) |
@@ -366,9 +366,6 @@ What stays below is only what is OURS:
   *their* tracker tracks the ask; `BACKLOG.md` schedules the work, and a release scope is assembled
   from the second (`B-63`: two asks answered yes, zero lines changed, no row).
 
-- **Our one local exception to the standard's outbox rule:** the 132 `ROUTING-*` files under
-  `docs/status/` predate the `docs/outbox/` split and **stay there**. New packets go to
-  `docs/outbox/`.
 - ⛔⛔ **The watermark is not only their outbox — `docs/maps/` is where arch assigns OWNERS.**
   `B-209`: five scrupulous outbox watermarks, **zero reads of `docs/maps/` ever**, and a map had
   already framed a question four of our designs answered from scratch. **Carry a second watermark

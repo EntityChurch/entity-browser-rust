@@ -480,3 +480,40 @@ pub const MONITOR_ROW_ACTIONS: &str = "display:flex;flex-wrap:wrap;gap:4px;justi
 /// The explanation drawer: room above the button, and above the pane it opens,
 /// whose title is set into its top border.
 pub const MONITOR_DRAWER: &str = "margin:14px 0 0;display:flex;flex-direction:column;align-items:flex-start;gap:16px";
+
+// ── The Terminal window (`B-375`) ────────────────────────────────────────────────────────────
+
+/// The window's body: the status line above, the screen filling the rest.
+pub const TERM_BODY: &str = "display:flex;flex-direction:column;height:100%;min-height:240px;gap:6px;padding:8px;\
+    box-sizing:border-box";
+
+/// The screen's frame: the space xterm fills (`dom::xterm`), on the terminal's background.
+pub const TERM_SCREEN: &str = "flex:1;min-height:0;overflow:hidden;outline:none;\
+    background:var(--term-bg,#0a0a12);border:1px solid var(--border,#333);border-radius:4px;padding:4px";
+
+/// The terminal's font.
+pub const TERM_FONT: &str = "var(--font-mono,monospace)";
+
+/// The 16 ANSI colours, each a token with its xterm default.
+pub const TERM_ANSI: [&str; 16] = [
+    "var(--term-ansi-0,#000000)",
+    "var(--term-ansi-1,#cd3131)",
+    "var(--term-ansi-2,#0dbc79)",
+    "var(--term-ansi-3,#e5e510)",
+    "var(--term-ansi-4,#2472c8)",
+    "var(--term-ansi-5,#bc3fbc)",
+    "var(--term-ansi-6,#11a8cd)",
+    "var(--term-ansi-7,#e5e5e5)",
+    "var(--term-ansi-8,#666666)",
+    "var(--term-ansi-9,#f14c4c)",
+    "var(--term-ansi-10,#23d18b)",
+    "var(--term-ansi-11,#f5f543)",
+    "var(--term-ansi-12,#3b8eea)",
+    "var(--term-ansi-13,#d670d6)",
+    "var(--term-ansi-14,#29b8db)",
+    "var(--term-ansi-15,#ffffff)",
+];
+
+/// The terminal's default foreground and background, as tokens.
+pub const TERM_FG: &str = "var(--term-fg,#d0d0d0)";
+pub const TERM_BG: &str = "var(--term-bg,#0a0a12)";

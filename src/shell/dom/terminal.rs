@@ -1,0 +1,229 @@
+//! **Terminal** window DOM (`B-375`): a status line, and the screen.
+//!
+//! The screen is a [`Pane`]: one element per open shell, kept across redraws (`morph::KEEP`, keyed
+//! by the session) and repainted by the session's own output, not by a window redraw — output
+//! arrives tens of times a second and a redraw would rebuild everything else with it. The pane owns
+//! its listeners (keys, paste, the size observer) for exactly as long as it lives, so a redraw's
+//! closure sweep never frees one the kept element still calls.
+
+use std::cell::RefCell;
+use std::rc::Rc;
+
+use wasm_bindgen::closure::Closure;
+use wasm_bindgen::JsCast;
+use web_sys::Element;
+
+use crate::domain::terminal::{Notice, Session, State};
+use crate::shell::dom::components;
+use crate::shell::dom::theme;
+use crate::shell::dom::util::{self, DomCtx};
+use crate::shell::dom::xterm::Xterm;
+use crate::shell::views::terminal::{Offer, HANG_UP_EVENT, OPEN_EVENT};
+
+/// One open shell's screen on the page: an element kept across redraws, and the xterm inside it,
+/// opened the first time the element is on the page (it measures its cells there).
+pub struct Pane {
+    session: Rc<Session>,
+    screen: Element,
+    term: RefCell<Option<Xterm>>,
+    observer: Option<web_sys::ResizeObserver>,
+    _on_resize: Option<Closure<dyn FnMut()>>,
+}
+
+impl Pane {
+    pub fn new(session: Rc<Session>) -> Rc<Pane> {
+        let screen = util::create_element("div");
+        util::set_attr(&screen, "style", theme::TERM_SCREEN);
+        util::set_attr(&screen, "data-field", "terminal-screen");
+        util::set_attr(&screen, "data-key", &format!("term-screen:{}", session.key())); // i18n-ignore — a key
+        util::set_attr(&screen, crate::shell::dom::morph::KEEP, "");
+        Rc::new_cyclic(|me: &std::rc::Weak<Pane>| {
+            // The element's size changed: fit xterm to it, which reports the cells to the session.
+            let me = me.clone();
+            let on_resize = Closure::wrap(Box::new(move || {
+                let Some(p) = me.upgrade() else { return };
+                let opened = p.term.borrow().is_some();
+                if opened {
+                    if let Some(t) = p.term.borrow().as_ref() {
+                        t.fit();
+                    }
+                } else {
+                    p.open();
+                }
+            }) as Box<dyn FnMut()>);
+            let observer = web_sys::ResizeObserver::new(on_resize.as_ref().unchecked_ref()).ok();
+            if let Some(o) = &observer {
+                o.observe(&screen);
+            }
+            Pane { session, screen, term: RefCell::new(None), observer, _on_resize: Some(on_resize) }
+        })
+    }
+
+    pub fn is_for(&self, session: &Rc<Session>) -> bool {
+        Rc::ptr_eq(&self.session, session)
+    }
+
+    /// Open xterm in the element, once it is on the page, and show what the shell printed so far.
+    fn open(&self) {
+        if self.term.borrow().is_some() || !self.screen.is_connected() {
+            return;
+        }
+        let Some(el) = self.screen.dyn_ref::<web_sys::HtmlElement>() else { return };
+        let typing = self.session.clone();
+        let sizing = self.session.clone();
+        match Xterm::open(el, move |bytes| typing.type_bytes(bytes), move |cols, rows| sizing.resize(cols, rows)) {
+            Ok(t) => {
+                t.write(&self.session.output_so_far());
+                t.fit();
+                let (cols, rows) = t.size();
+                self.session.resize(cols, rows);
+                *self.term.borrow_mut() = Some(t);
+            }
+            Err(e) => tracing::warn!(error = %e, "terminal: the screen did not open"),
+        }
+    }
+
+    /// ⭐ **What the program printed**, onto the screen.
+    pub fn write(&self, bytes: &[u8]) {
+        if let Some(t) = self.term.borrow().as_ref() {
+            t.write(bytes);
+        }
+    }
+
+    fn take_focus(&self) {
+        if let Some(t) = self.term.borrow().as_ref() {
+            t.take_focus();
+        }
+    }
+}
+
+impl Drop for Pane {
+    fn drop(&mut self) {
+        if let Some(o) = &self.observer {
+            o.disconnect();
+        }
+    }
+}
+
+/// The short form of a peer id, for the status line.
+fn short(id: &str) -> String {
+    id.chars().take(12).collect()
+}
+
+/// Draw the window: the status line, then the screen of the open shell, if any.
+pub fn render(
+    container: &Element,
+    ctx: &DomCtx,
+    session: Option<&Rc<Session>>,
+    pane: &Rc<RefCell<Option<Rc<Pane>>>>,
+    offers: &[Offer],
+) {
+    use crate::i18n::t;
+    util::clear_children(container);
+    let body = util::create_element("div");
+    util::set_attr(&body, "style", theme::TERM_BODY);
+    util::set_attr(&body, "data-field", "terminal");
+
+    let status = util::create_element("div");
+    util::set_attr(&status, "style", theme::ROW_INLINE);
+    match session {
+        None => match offers.first() {
+            None => util::append(&body, &components::empty(&t("terminal.none", &[]))),
+            Some(o) => {
+                let line = util::create_element("span");
+                util::set_text(&line, &t("terminal.on_host", &[("program", &o.program), ("peer", &short(&o.host))]));
+                util::append(&status, &line);
+                util::append(
+                    &status,
+                    &components::button_value(
+                        ctx,
+                        &t("terminal.open", &[]),
+                        components::ButtonKind::Primary,
+                        OPEN_EVENT,
+                        &format!("{}\u{1f}{}", o.host, o.program),
+                    ),
+                );
+            }
+        },
+        Some(s) => {
+            let line = util::create_element("span");
+            util::set_text(&line, &t("terminal.on_host", &[("program", s.program()), ("peer", &short(s.host()))]));
+            util::append(&status, &line);
+            let state = s.state();
+            let word = match &state {
+                State::Opening => t("terminal.opening", &[]),
+                State::Running => t("terminal.running", &[]),
+                State::Ended(how) => t("terminal.ended", &[("how", how)]),
+                State::Failed(why) => t("terminal.failed", &[("why", why)]),
+            };
+            let mark = util::create_element("span");
+            util::set_attr(&mark, "style", theme::HINT);
+            util::set_text(&mark, &word);
+            util::set_attr(&mark, "data-state", match &state {
+                State::Opening => "opening",
+                State::Running => "running",
+                State::Ended(_) => "ended",
+                State::Failed(_) => "failed",
+            });
+            util::append(&status, &mark);
+            match &state {
+                State::Running => util::append(
+                    &status,
+                    &components::button(ctx, &t("terminal.hang_up", &[]), components::ButtonKind::Small, HANG_UP_EVENT),
+                ),
+                State::Ended(_) | State::Failed(_) => {
+                    let again = offers.iter().find(|o| o.host == s.host()).or(offers.first());
+                    if let Some(o) = again {
+                        util::append(
+                            &status,
+                            &components::button_value(
+                                ctx,
+                                &t("terminal.open_again", &[]),
+                                components::ButtonKind::Small,
+                                OPEN_EVENT,
+                                &format!("{}\u{1f}{}", o.host, o.program),
+                            ),
+                        );
+                    }
+                }
+                State::Opening => {}
+            }
+        }
+    }
+    util::append(&body, &status);
+    if let Some(notice) = session.and_then(|s| s.notice()) {
+        let text = match notice {
+            Notice::Missed => t("terminal.missed", &[]),
+            Notice::InputFailed(why) => t("terminal.input_failed", &[("why", &why)]),
+        };
+        util::append(&body, &components::hint_line(&text));
+    }
+
+    let mut shown = None;
+    if let Some(s) = session {
+        let mut held = pane.borrow_mut();
+        if !matches!(held.as_ref(), Some(p) if p.is_for(s)) {
+            *held = Some(Pane::new(s.clone()));
+        }
+        let p = held.as_ref().expect("just set").clone();
+        if p.screen.is_connected() {
+            // On the page already: an empty kept twin, which the redraw leaves as the live one is.
+            let twin = util::create_element("div");
+            util::set_attr(&twin, "data-key", &format!("term-screen:{}", s.key())); // i18n-ignore — a key
+            util::set_attr(&twin, crate::shell::dom::morph::KEEP, "");
+            util::append(&body, &twin);
+        } else {
+            util::append(&body, &p.screen);
+            shown = Some((p, matches!(s.state(), State::Opening | State::Running)));
+        }
+    }
+    util::append(container, &body);
+    // On the page now, if the container is: open the screen here; otherwise the size observer does
+    // when it first lays out.
+    if let Some((p, live)) = shown {
+        p.open();
+        if live {
+            p.take_focus();
+        }
+    }
+}

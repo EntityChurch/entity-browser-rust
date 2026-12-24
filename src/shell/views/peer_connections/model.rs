@@ -537,16 +537,19 @@ impl PeerConnectionsModel {
         }
 
         // ⭐ **The Requests, and who sees nothing** (`REFERENCE-CONNECTIONS-UI`
-        // §5), from each desktop backend's mirror. The Requests are the banner's
-        // own list (`device_authorizations::requests`), so the two cannot
-        // disagree (`AP83`); *sees nothing* is every pending row, named or not.
+        // §5), from the mirror of every peer this app manages. The Requests are
+        // the banner's own list over the banner's own peers
+        // (`device_authorizations::{managed_peers, requests}`), so the two
+        // cannot disagree (`AP83`); *sees nothing* is every pending row, named or
+        // not. ⛔ Not `backend_peers` (a peer with a listen address): B reached
+        // over WebRTC has none, and its Requests were counted and never shown.
         let sys = peers.system_peer_id().to_string();
         let mut requests = Vec::new();
         let mut earlier = Vec::new();
         let mut requests_error = None;
         let mut sees_nothing: Vec<String> = Vec::new();
-        for bp in &backend_peers {
-            let path = crate::app_paths::backend_auth_entry_path(crate::app_paths::APP_ID, &sys, &bp.peer_id);
+        for managed in crate::adapters::desktop::device_authorizations::managed_peers(peers, &sys) {
+            let path = crate::app_paths::backend_auth_entry_path(crate::app_paths::APP_ID, &sys, &managed);
             let Some(obs) = peers
                 .get_entity(&sys, &path)
                 .map(|e| crate::adapters::desktop::backend_auth::BackendAuthObservation::from_entity(&e))
@@ -566,8 +569,8 @@ impl PeerConnectionsModel {
                 key: r.peer_id,
                 remote_pid: r.remote_pid,
             };
-            requests.extend(crate::adapters::desktop::device_authorizations::requests(peers, &sys, &bp.peer_id).into_iter().map(as_row));
-            earlier.extend(crate::adapters::desktop::device_authorizations::earlier(peers, &sys, &bp.peer_id).into_iter().map(as_row));
+            requests.extend(crate::adapters::desktop::device_authorizations::requests(peers, &sys, &managed).into_iter().map(as_row));
+            earlier.extend(crate::adapters::desktop::device_authorizations::earlier(peers, &sys, &managed).into_iter().map(as_row));
         }
 
         // Labels and groups (§2, §3): the name you gave → the label it declares
@@ -1187,6 +1190,38 @@ mod tests {
             "a metadata-derived row has no registry entry, so Forget would remove \
              nothing and the row would survive the click — the renderer must not \
              offer it. A visible no-op is the same disease as the silent Connect."
+        );
+    }
+
+    /// ⭐⭐ **`B-376`: a managed peer reached with no address — B, from a
+    /// browser paired with it over WebRTC — shows its Requests**, and the list
+    /// is the banner's count (`AP83`). Until 12-13 (e) the Requests were read
+    /// only for a peer with a listen address, so this peer's were counted by
+    /// the banner and shown nowhere.
+    #[tokio::test]
+    async fn a_managed_peer_with_no_address_shows_the_requests_the_banner_counts() {
+        use crate::adapters::desktop::backend_auth::BackendAuthObservation;
+        use crate::adapters::desktop::peer_auth::{AuthState, PeerAuthRow};
+        let peers = Peers::new_direct();
+        let pid = peers.system_peer_id().to_string();
+        let b = "2KDeskOverWebRtc";
+        assert!(peers.peer_metadata(b).is_none(), "the precondition: nothing gives this peer an address");
+        let waiting = |hex: &str| PeerAuthRow { peer_id: hex.into(), state: AuthState::Pending, live: true, ..Default::default() };
+        peers.seed_write(
+            &pid,
+            crate::app_paths::backend_auth_entry_path(crate::app_paths::APP_ID, &pid, b),
+            BackendAuthObservation::ok(b, vec![waiting("aa"), waiting("bb")]).to_entity(),
+        );
+        let dials = crate::adapters::connectivity::dial_markers::DialMarkers::new();
+        let attempt = crate::adapters::runtime::connect_attempt::ConnectAttempt::new();
+        let model = PeerConnectionsModel::new(7, pid.clone());
+        let out = model.render_output(&peers, &dials, &attempt, false);
+        let shown: Vec<&str> = out.requests.iter().map(|r| r.key.as_str()).collect();
+        assert_eq!(shown, ["aa", "bb"], "a managed peer with no address had its Requests counted and not shown");
+        assert_eq!(
+            out.requests.len(),
+            crate::adapters::desktop::device_authorizations::pending_total(&peers, &pid),
+            "Connections shows a different list from the one the banner counts"
         );
     }
 

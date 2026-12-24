@@ -1,0 +1,24 @@
+# ⭐ **The wire shape of the native peer's settings** (`B-376`): the `app/host-settings` call, its
+# params, and the record B keeps at `/{B}/app/entity-browser/host/settings`. Its own small package
+# because two sides speak it and neither may depend on the other: `backend/` (B, native: the
+# handler) and the app (wasm: the screen that reads the record and asks). A copy in each was the
+# alternative, and a copy is how one side changes and the other does not. Wasm-clean by
+# construction: no tokio, no store, no peer of its own.
+[package]
+name = "entity-browser-host-settings"
+version = "0.11.0"
+edition = "2021"
+license = "Apache-2.0"
+description = "Entity Browser — the native peer's settings: the call and the record, both sides' one copy"
+publish = false
+
+[dependencies]
+entity-ecf = { path = "../../entity-core-rust/core/ecf" }
+entity-entity = { path = "../../entity-core-rust/core/entity" }
+entity-sdk-convention = { path = "../../entity-core-rust/bindings/sdk-conventions/convention" }
+ciborium = "0.2"
+# The two verbs (`read`, `set`) run over the caller's own dispatch, so the app's screen and a native
+# test run one body.
+entity-sdk-dispatch = { path = "../../entity-core-rust/bindings/sdk-conventions/dispatch" }
+entity-handler = { path = "../../entity-core-rust/core/handler" }
+entity-capability = { path = "../../entity-core-rust/core/capability" }

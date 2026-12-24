@@ -35,9 +35,9 @@ qualifier — the backend has its own name.
 ### Where the names come from in code
 
 - Friendly labels are produced in **one** place per surface, not sprinkled:
-  `views/access_log/model.rs::label_for` (Access Log) and
-  `views/system_peers/model.rs` → `dom/system_peers.rs` (the System Overview
-  window's peer cards). Both return the strings in the table above.
+  `views/access_log/model.rs::label_for` (Access Log) and the Peers window's
+  table (`views/peer_management/`). (The System Overview window's own peer
+  cards, `system_peers`, were removed 12-13 (k): they repeated the Peers table.)
 - `peer_display::PeerDescriptor::role_name()` still returns the terse
   `"system"` / `"system (native)"` — that is a **descriptor/log** string for
   *other* peers, not a user-facing name for these two (the surfaces above
@@ -55,10 +55,9 @@ window" module that's actually System Overview):
 | Module | Is | Types |
 |---|---|---|
 | `views/system_overview/` + `dom/system_overview.rs` | **The** System Overview governance window. | `SystemOverviewWindow` / `SystemOverviewModel` / `SystemOverviewOutput` |
-| `views/system_peers/` + `dom/system_peers.rs` | The system-peer identity cards + posture folded into that window's top. | `SystemPeersModel` / `SystemPeersOutput` |
 | `SystemBackend*` names (`SYSTEM_BACKEND_LABEL`, `ensure_system_backend`, `SystemBackendConnect`, `drain_system_backend_connect`) | The **System backend peer** and its IPC/connection — legitimately "backend". | (unchanged) |
 
-Rule of thumb: `system_overview` = the *window*; `system_peers` = the *cards*;
+Rule of thumb: `system_overview` = the *window* (titled **Native peer**);
 `system_backend` (in a name) = the *backend peer*, never the window.
 
 ---
@@ -89,7 +88,8 @@ governance surfaces, not a per-peer view.
 
 ### The one governance window
 
-- **Title + type key:** both `"System Overview"`. The key was renamed from the
+- **Title: *Native peer*** (12-13 (k), `DESIGN-2026-12-13-k` §3.1: one peer, one question). **Type key:
+  `"System Overview"`**, unchanged so saved layouts keep resolving. The key was renamed from the
   legacy `"System Backend"` on 2026-07-13. Per-window state keys on the numeric
   window id (`window_state_path`), not the type name, so nothing was stranded;
   any stale **persisted reference** to the old key (a boot-surface `window_type`,

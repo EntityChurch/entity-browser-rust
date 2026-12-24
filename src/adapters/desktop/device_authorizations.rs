@@ -47,6 +47,17 @@
 //! precedent: an app-lifetime [`WindowWatch`](crate::adapters::entity::window_watch::WindowWatch)
 //! held here, so the prefix is subscribed from boot.
 //!
+//! ## Whose Requests — the entry (`B-376`, 12-13 (e))
+//!
+//! ⛔ **Not *am I inside Tauri*, and not *which peer does the desktop say is
+//! its backend*.** Both were here until 12-13 (e), so a browser paired with B,
+//! holding the same grant over the same kind of connection, never saw a
+//! Request. Administering a peer is a caller holding grants (arch `AD-19`): the
+//! Requests are shown for **every peer whose grant ledger the system peer can
+//! read** ([`managed_peers`]), and that is learned by reading it — every peer the
+//! system peer is connected to is asked ([`connected_remotes`]), an admitted read
+//! puts it in the mirror, a refusal (401/403) takes it out.
+//!
 //! ## What this is not
 //!
 //! It is **not** a grant (that is folder Share's) and not a second record of who is pending — it reads the one mirror
@@ -61,11 +72,55 @@ const REFRESH_MS_ACTIVE: f64 = 1_500.0;
 /// …and when nobody is. A newly connecting device appears within this interval
 /// and then the fast cadence takes over.
 const REFRESH_MS_IDLE: f64 = 8_000.0;
-/// How often to ask the desktop backend who it is, while we do not know.
-const DISCOVER_MS: f64 = 5_000.0;
+/// How often to ask again a connected peer that refused the read. A grant can
+/// be conferred at any time and nobody tells us, so it is asked again — and at
+/// once whenever it reconnects. ⚠ **Rarely, because a refusal is a line in that
+/// peer's own access log** (B's inbound ring records every 403 with its caller):
+/// at a minute, every paired browser wrote 60 *denied* rows an hour into the
+/// desktop's log for asking a question whose answer had not changed.
+const REFRESH_MS_REFUSED: f64 = 600_000.0;
 
 /// The banner's element id — one banner, replaced in place.
 pub const BANNER_ID: &str = "device-auth-banner";
+
+/// ⭐⭐ **The peers whose Requests this app shows: every peer it has read the
+/// grant ledger of** (`B-376`, 12-13 (e)).
+///
+/// The population is the mirror itself: an observation under
+/// [`backend_auth_prefix`](crate::app_paths::backend_auth_prefix) exists for a
+/// peer exactly when a read of its ledger was ADMITTED (a refusal removes it,
+/// `authorization.rs`). ⛔ **Never *which peer is the desktop's backend*** —
+/// that question was asked of the Tauri IPC, so a browser holding the same
+/// grant over the same connection never saw the screen. Administering a peer
+/// is a caller holding grants (arch `AD-19`); the window over B and a browser
+/// paired with B are one case. The banner and Connections both iterate this
+/// list (`AP83`).
+pub fn managed_peers(peers: &Peers, system_pid: &str) -> Vec<String> {
+    let prefix = crate::app_paths::backend_auth_prefix(crate::app_paths::APP_ID, system_pid);
+    let mut out: Vec<String> = peers
+        .tree_listing(system_pid, &prefix)
+        .into_iter()
+        .filter_map(|e| {
+            let seg = e.path.strip_prefix(&prefix)?;
+            (!seg.is_empty() && !seg.contains('/')).then(|| seg.to_string())
+        })
+        .collect();
+    out.sort();
+    out.dedup();
+    out
+}
+
+/// **Who to ask whether we may read their ledger**: the remote peers the
+/// system peer is connected to NOW, by the kernel's liveness record. This
+/// app's own peers are never asked.
+pub fn connected_remotes(peers: &Peers, system_pid: &str) -> Vec<String> {
+    crate::adapters::connectivity::peer_liveness::read_peer_liveness(peers, system_pid)
+        .into_iter()
+        .filter(|r| r.status.is_connected())
+        .map(|r| r.remote_pid)
+        .filter(|pid| pid != system_pid && !peers.has_peer_context(pid) && !peers.is_backend_hosted(pid))
+        .collect()
+}
 
 /// ⭐⭐ **The Requests: the one list the banner counts and Connections shows**
 /// (`REFERENCE-CONNECTIONS-UI` §5; `AP83`, *counts and shows must agree*).
@@ -121,27 +176,85 @@ fn unanswered(peers: &Peers, system_pid: &str, backend_pid: &str) -> Vec<crate::
         .collect()
 }
 
-/// How many [`requests`] there are: what the banner says.
+/// How many [`requests`] one peer has.
 pub fn pending_count(peers: &Peers, system_pid: &str, backend_pid: &str) -> usize {
     requests(peers, system_pid, backend_pid).len()
+}
+
+/// How many [`requests`] there are across every [`managed_peers`]: what the
+/// banner says.
+pub fn pending_total(peers: &Peers, system_pid: &str) -> usize {
+    managed_peers(peers, system_pid).iter().map(|b| pending_count(peers, system_pid, b)).sum()
+}
+
+/// **The peers that refused the last read of their ledger** (401/403), shared
+/// between the watcher's cadence and the refresh task that learns it. In
+/// memory on purpose: it only paces the next question, and a reload asks again.
+#[derive(Clone, Default)]
+pub struct Refusals(std::rc::Rc<std::cell::RefCell<std::collections::BTreeSet<String>>>);
+
+impl Refusals {
+    pub fn refused(&self, pid: &str) {
+        self.0.borrow_mut().insert(pid.to_string());
+    }
+    pub fn admitted(&self, pid: &str) {
+        self.0.borrow_mut().remove(pid);
+    }
+    pub fn contains(&self, pid: &str) -> bool {
+        self.0.borrow().contains(pid)
+    }
+}
+
+/// **The cadence decision, pure.** Which peers to read now, and stamps each in
+/// `last`.
+///
+/// - a peer we manage (`managed`, with *somebody is waiting* per peer): fast
+///   while somebody waits, backed off when nobody does, and asked **whether or
+///   not it is connected**, so a dead link surfaces as the read failing;
+/// - a connected peer we do not manage yet: asked at once, then on the idle
+///   cadence, or [`REFRESH_MS_REFUSED`] after it refused.
+fn reads_due(
+    now: f64,
+    managed: &[(String, bool)],
+    connected: &[String],
+    refusals: &Refusals,
+    last: &mut std::collections::HashMap<String, f64>,
+) -> Vec<String> {
+    let mut targets: Vec<(&str, f64)> = managed
+        .iter()
+        .map(|(pid, waiting)| (pid.as_str(), if *waiting { REFRESH_MS_ACTIVE } else { REFRESH_MS_IDLE }))
+        .collect();
+    for pid in connected {
+        if targets.iter().any(|(p, _)| p == pid) {
+            continue;
+        }
+        let interval = if refusals.contains(pid) { REFRESH_MS_REFUSED } else { REFRESH_MS_IDLE };
+        targets.push((pid.as_str(), interval));
+    }
+    let mut due = Vec::new();
+    for (pid, interval) in targets {
+        let fresh = last.get(pid).is_some_and(|t| now - t < interval);
+        if !fresh {
+            last.insert(pid.to_string(), now);
+            due.push(pid.to_string());
+        }
+    }
+    // A peer neither managed nor connected is forgotten, so it is asked at
+    // once when it comes back.
+    last.retain(|p, _| managed.iter().any(|(m, _)| m == p) || connected.iter().any(|c| c == p));
+    due
 }
 
 /// The app-lifetime watcher: who to ask, when to ask, and what the answer means
 /// for the banner.
 pub struct PendingDevices {
-    /// The system peer — the **manager**, whose grant the read rides and whose
+    /// The system peer — the **caller**, whose grants the read rides and whose
     /// tree holds the mirror.
     system_pid: String,
-    /// The desktop backend's peer id, once it has told us. `None` on a plain
-    /// browser forever, which is why nothing here is an error.
-    backend_pid: std::rc::Rc<std::cell::RefCell<Option<String>>>,
-    /// Epoch ms of the last read we asked for.
-    last_refresh_ms: f64,
-    /// Epoch ms of the last *discovery* attempt.
-    last_discover_ms: f64,
-    /// Is a discovery call in flight? One at a time — a frame loop would
-    /// otherwise start one per frame while the first is still awaiting.
-    discovering: std::rc::Rc<std::cell::Cell<bool>>,
+    /// Epoch ms of the last read asked of each peer.
+    last_read: std::collections::HashMap<String, f64>,
+    /// Who refused the last read; written by the refresh task.
+    refusals: Refusals,
     /// ⛔ D27 — the subscription that makes [`pending_count`]'s synchronous read
     /// answer at all on the Worker arm. See the module note.
     #[allow(dead_code)] // held for its subscription, never read
@@ -158,7 +271,8 @@ pub struct PendingDevices {
 }
 
 impl PendingDevices {
-    /// Subscribe the backend-auth prefix on the system peer and start asking.
+    /// Subscribe what the count and the cadence read, on the system peer, and
+    /// start asking.
     pub fn new(peers: &Peers) -> Self {
         let system_pid = peers.system_peer_id().to_string();
         let mut watch = crate::adapters::entity::window_watch::WindowWatch::new();
@@ -171,12 +285,16 @@ impl PendingDevices {
         // name has to take the banner down without a window open.
         peers.watch_prefix(&mut watch, &system_pid, crate::app_paths::peer_names_prefix(crate::app_paths::APP_ID, &system_pid));
         peers.watch_prefix(&mut watch, &system_pid, crate::app_paths::ignored_peers_prefix(crate::app_paths::APP_ID, &system_pid));
+        // …and who is connected, which is who gets asked (`connected_remotes`).
+        peers.watch_prefix(
+            &mut watch,
+            &system_pid,
+            crate::adapters::connectivity::peer_liveness::peer_status_prefix(&system_pid),
+        );
         Self {
             system_pid,
-            backend_pid: std::rc::Rc::new(std::cell::RefCell::new(None)),
-            last_refresh_ms: 0.0,
-            last_discover_ms: 0.0,
-            discovering: std::rc::Rc::new(std::cell::Cell::new(false)),
+            last_read: std::collections::HashMap::new(),
+            refusals: Refusals::default(),
             watch,
             shown: None,
             #[cfg(target_arch = "wasm32")]
@@ -184,64 +302,26 @@ impl PendingDevices {
         }
     }
 
-    /// The backend we are asking about, if we know it yet.
-    pub fn backend_pid(&self) -> Option<String> {
-        self.backend_pid.borrow().clone()
+    /// The refusal record the refresh task writes.
+    pub fn refusals(&self) -> Refusals {
+        self.refusals.clone()
     }
 
-    /// **The cadence decision, pure in everything but the clock.** `Some((manager,
-    /// backend))` means *fire the read now*.
-    ///
-    /// Adaptive: fast while somebody is waiting, backed off when nobody is —
-    /// the cadence `due_for_auth_refresh` used to own inside System Overview's
-    /// model, moved here with it.
+    /// `(caller, peer)` for every read to fire now ([`reads_due`]).
     #[cfg(target_arch = "wasm32")]
-    pub fn due(&mut self, peers: &Peers) -> Option<(String, String)> {
-        if !crate::adapters::desktop::tauri_ipc::is_tauri() {
-            // A plain browser has no backend peer to be refused by. Nothing to
-            // ask, nothing to show.
-            return None;
-        }
-        let now = js_sys::Date::now();
-        let Some(backend) = self.backend_pid() else {
-            self.discover(now);
-            return None;
-        };
-        let waiting = pending_count(peers, &self.system_pid, &backend) > 0;
-        let interval = if waiting { REFRESH_MS_ACTIVE } else { REFRESH_MS_IDLE };
-        if now - self.last_refresh_ms < interval {
-            return None;
-        }
-        self.last_refresh_ms = now;
-        Some((self.system_pid.clone(), backend))
-    }
-
-    /// Ask the desktop which peer its backend is. One call at a time, retried on
-    /// [`DISCOVER_MS`] — a backend that is still starting answers an empty list,
-    /// and that is not an error.
-    #[cfg(target_arch = "wasm32")]
-    fn discover(&mut self, now: f64) {
-        if self.discovering.get() || now - self.last_discover_ms < DISCOVER_MS {
-            return;
-        }
-        self.last_discover_ms = now;
-        self.discovering.set(true);
-        let slot = self.backend_pid.clone();
-        let flight = self.discovering.clone();
-        wasm_bindgen_futures::spawn_local(async move {
-            match crate::adapters::desktop::tauri_ipc::list_backend_peers().await {
-                // The canonical backend is the first one the desktop lists —
-                // the same choice System Overview's own model makes, and there
-                // is one today.
-                Ok(list) => {
-                    if let Some(first) = list.first() {
-                        *slot.borrow_mut() = Some(first.peer_id.clone());
-                    }
-                }
-                Err(e) => tracing::debug!(error = %e, "device authorizations: backend list unavailable"),
-            }
-            flight.set(false);
-        });
+    pub fn due(&mut self, peers: &Peers) -> Vec<(String, String)> {
+        let managed: Vec<(String, bool)> = managed_peers(peers, &self.system_pid)
+            .into_iter()
+            .map(|b| {
+                let waiting = pending_count(peers, &self.system_pid, &b) > 0;
+                (b, waiting)
+            })
+            .collect();
+        let connected = connected_remotes(peers, &self.system_pid);
+        reads_due(js_sys::Date::now(), &managed, &connected, &self.refusals, &mut self.last_read)
+            .into_iter()
+            .map(|b| (self.system_pid.clone(), b))
+            .collect()
     }
 
     /// Draw, update or remove the banner. Called every frame; a write happens
@@ -252,10 +332,7 @@ impl PendingDevices {
     /// draws the banner, and knows no window (`PLAN-2026-11-20-a` P4).
     #[cfg(target_arch = "wasm32")]
     pub fn show_banner(&mut self, peers: &Peers, on_review: std::rc::Rc<dyn Fn()>) {
-        let n = match self.backend_pid() {
-            Some(backend) => pending_count(peers, &self.system_pid, &backend),
-            None => 0,
-        };
+        let n = pending_total(peers, &self.system_pid);
         if self.shown == Some(n) {
             return;
         }
@@ -417,12 +494,93 @@ mod tests {
         let peers = Peers::new_direct();
         let sys = peers.system_peer_id().to_string();
         let watcher = PendingDevices::new(&peers);
-        assert_eq!(watcher.system_pid, sys, "the mirror lives on the MANAGER's tree");
-        assert!(watcher.backend_pid().is_none(), "nothing has told us who the backend is yet");
+        assert_eq!(watcher.system_pid, sys, "the mirror lives on the CALLER's tree");
+        assert!(watcher.last_read.is_empty(), "nothing has been asked yet");
         // The subscribed prefix is the one the path sits under — derived from
         // the same builders, so a prefix move cannot leave this behind.
         let prefix = crate::app_paths::backend_auth_prefix(crate::app_paths::APP_ID, &sys);
         let path = crate::app_paths::backend_auth_entry_path(crate::app_paths::APP_ID, &sys, BACKEND);
         assert!(path.starts_with(&prefix), "{path} is not under {prefix}");
+    }
+
+    /// ⭐⭐ **`B-376`: the peers this app manages are the mirror's, never *which
+    /// peer the desktop says is its backend*.** Two peers whose ledgers were
+    /// read are both managed, with no IPC and no `is_tauri()` anywhere on the
+    /// road, and the banner counts the Requests of both (`AP83`).
+    #[tokio::test]
+    async fn every_peer_whose_ledger_was_read_is_managed_and_the_banner_counts_them_all() {
+        let peers = Peers::new_direct();
+        let sys = peers.system_peer_id().to_string();
+        assert!(managed_peers(&peers, &sys).is_empty(), "a peer nobody read was managed");
+        assert_eq!(pending_total(&peers, &sys), 0);
+        let waiting = |hex: &str| PeerAuthRow { peer_id: hex.into(), state: AuthState::Pending, live: true, ..Default::default() };
+        for (backend, rows) in [("2KDesk", vec![waiting("aa")]), ("2KServer", vec![waiting("bb"), waiting("cc")])] {
+            peers.seed_write(
+                &sys,
+                crate::app_paths::backend_auth_entry_path(crate::app_paths::APP_ID, &sys, backend),
+                BackendAuthObservation::ok(backend, rows).to_entity(),
+            );
+        }
+        assert_eq!(managed_peers(&peers, &sys), ["2KDesk", "2KServer"]);
+        assert_eq!(pending_total(&peers, &sys), 3, "the banner counted one peer's Requests, not every managed peer's");
+    }
+
+    /// ⭐ **Who is asked, and how often** (`reads_due`). A managed peer is read
+    /// connected or not (a dead link must surface as a failed read); a connected
+    /// peer we do not manage is asked at once, and after a refusal only every
+    /// [`REFRESH_MS_REFUSED`]; a peer that is neither is forgotten, so it is
+    /// asked at once when it comes back.
+    #[test]
+    fn a_connected_peer_is_asked_at_once_a_refusal_slows_it_and_a_managed_peer_is_read_regardless() {
+        let mut last = std::collections::HashMap::new();
+        let refusals = Refusals::default();
+        let managed = vec![("2KDesk".to_string(), false)];
+        let connected = vec!["2KAna".to_string()];
+
+        let mut due = reads_due(0.0, &managed, &connected, &refusals, &mut last);
+        due.sort();
+        assert_eq!(due, ["2KAna", "2KDesk"], "the managed peer (not connected) or the new connection was not asked");
+        assert!(reads_due(1_000.0, &managed, &connected, &refusals, &mut last).is_empty(), "asked every frame");
+
+        // Ana refuses; the desktop has somebody waiting.
+        refusals.refused("2KAna");
+        let busy = vec![("2KDesk".to_string(), true)];
+        assert_eq!(reads_due(REFRESH_MS_ACTIVE + 1.0, &busy, &connected, &refusals, &mut last), ["2KDesk"]);
+        let t = REFRESH_MS_IDLE + 1.0;
+        assert_eq!(reads_due(t, &busy, &connected, &refusals, &mut last), ["2KDesk"], "a refused peer was asked on the idle cadence");
+        let mut again = reads_due(REFRESH_MS_REFUSED + 1.0, &busy, &connected, &refusals, &mut last);
+        again.sort();
+        assert_eq!(
+            again,
+            ["2KAna", "2KDesk"],
+            "a refused peer was never asked again: a grant conferred later would never be seen"
+        );
+
+        // Ana leaves; when she is back she is asked at once.
+        reads_due(REFRESH_MS_REFUSED + 2.0, &busy, &[], &refusals, &mut last);
+        assert!(!last.contains_key("2KAna"), "a peer that left kept its timer");
+        let back = reads_due(REFRESH_MS_REFUSED + 3.0, &busy, &connected, &refusals, &mut last);
+        assert_eq!(back, ["2KAna"], "a peer that came back waited out its old timer");
+    }
+
+    /// Who is asked is who the SYSTEM peer is connected to now, by the
+    /// kernel's record — never a disconnected one, never this app's own.
+    #[tokio::test]
+    async fn the_peers_asked_are_the_system_peers_live_connections() {
+        use entity_peer::peer_status::{PeerStatusData, PEER_STATUS_CONNECTED, PEER_STATUS_DISCONNECTED};
+        let peers = Peers::new_direct();
+        let sys = peers.system_peer_id().to_string();
+        let status = |pid: &str, st: &str, hex: &str| {
+            let d = PeerStatusData::bare(pid, st);
+            peers.seed_write(
+                &sys,
+                format!("{}{hex}", crate::adapters::connectivity::peer_liveness::peer_status_prefix(&sys)),
+                d.to_entity(),
+            );
+        };
+        status("2KDesk", PEER_STATUS_CONNECTED, "01");
+        status("2KGone", PEER_STATUS_DISCONNECTED, "02");
+        status(&sys, PEER_STATUS_CONNECTED, "03");
+        assert_eq!(connected_remotes(&peers, &sys), ["2KDesk"]);
     }
 }

@@ -54,8 +54,10 @@ Source of truth: `window_registry::window_groups()`. These are keyed
 `window.<slug>` and localized via `i18n::window_title`. **Never invent a variant.**
 
 - **Apps & Content:** Games · Apps · Site Browser · Site Creator · Knowledge Base
-- **System:** System Overview · Settings · Theme Editor · Peers · Peer Connections ·
-  File Transfer · Key Manager · Storage · Access Log
+- **System** (12-13 (k), `DESIGN-2026-12-13-k` §4): Native peer · Connections · Permissions (type key *Sharing*) · Files ·
+  File Transfer · Settings
+- **Advanced:** System Monitor · Storage · Access Log · Key Manager · Registry Browser · Peers ·
+  Keybinds · Theme Editor
 - **Developer:** Entity Tree · Shell · Execute Console · Query Console · Event Log ·
   Chain Trace · Path Tap · Wire Recorder · Content Stream
 

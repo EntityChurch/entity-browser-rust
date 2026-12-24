@@ -94,6 +94,9 @@ struct PeerConfigFile {
     /// one that was switched off. **Absent from a readable document means TRUE**
     /// ([`DEFAULT_ENABLED`]); an explicit `false` is the person's and is kept.
     enabled: bool,
+    /// Let the manager open a shell on this host (`host/process`, `B-375`). **Absent means
+    /// false** ([`DEFAULT_TERMINAL`]): a shell acts as the account this peer runs as.
+    terminal: bool,
 }
 
 /// **The no-document defaults, and they are deliberately NOT the absent-key
@@ -120,6 +123,7 @@ impl Default for PeerConfigFile {
             port_mapping: false,
             app_server: false,
             enabled: false,
+            terminal: false,
         }
     }
 }
@@ -151,6 +155,12 @@ pub const DEFAULT_PORT_MAPPING: bool = false;
 /// window is a front end to it. Same single-expression rule as
 /// [`DEFAULT_SIGNALING_NODE`].
 pub const DEFAULT_ENABLED: bool = true;
+
+/// **Never** serve a shell unless explicitly told to (`B-375`). Like
+/// [`DEFAULT_PORT_MAPPING`] and for a stronger reason: a shell is everything the
+/// account this peer runs as can do. A feature existing is not a feature handed
+/// out (the operator, 12-13).
+pub const DEFAULT_TERMINAL: bool = false;
 
 /// Parse one peer's `config.toml`.
 ///
@@ -207,6 +217,10 @@ fn read_config(dir: &Path) -> PeerConfigFile {
             .get("enabled")
             .and_then(|v| v.as_bool())
             .unwrap_or(DEFAULT_ENABLED),
+        terminal: table
+            .get("terminal")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(DEFAULT_TERMINAL),
     }
 }
 
@@ -228,6 +242,13 @@ pub fn set_signaling_node(peer_id: &str, enabled: bool) -> bool {
 /// See [`set_peer_flag`] for the round-trip rule both toggles depend on.
 pub fn set_port_mapping(peer_id: &str, enabled: bool) -> bool {
     set_peer_flag(peer_id, "port_mapping", enabled)
+}
+
+/// Flip the persisted "let the manager open a shell here" setting. Applied on
+/// restart, like the rendezvous: the bridge is installed and the grant seeded
+/// when the peer is built.
+pub fn set_terminal(peer_id: &str, enabled: bool) -> bool {
+    set_peer_flag(peer_id, "terminal", enabled)
 }
 
 /// Flip the persisted "serve the SPA over HTTP" setting.
@@ -296,6 +317,8 @@ pub struct LoadedBackendPeer {
     pub app_server: bool,
     /// Persisted "run this peer" setting ([`DEFAULT_ENABLED`]).
     pub enabled: bool,
+    /// Persisted "let the manager open a shell here" setting ([`DEFAULT_TERMINAL`]).
+    pub terminal: bool,
 }
 
 pub fn save_peer(keypair: &Keypair, label: Option<&str>) -> Option<PathBuf> {
@@ -367,6 +390,7 @@ pub fn load_all_peers() -> Vec<LoadedBackendPeer> {
                 port_mapping: cfg.port_mapping,
                 app_server: cfg.app_server,
                 enabled: cfg.enabled,
+                terminal: cfg.terminal,
             }
         })
         .collect();

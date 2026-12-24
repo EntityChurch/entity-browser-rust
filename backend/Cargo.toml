@@ -114,6 +114,14 @@ entity-types = { path = "../../entity-core-rust/core/types" }
 # `registry` enables the layered subscriber + `reload` (runtime-adjustable log
 # level for the System Backend window).
 tracing-subscriber = { version = "0.3", default-features = false, features = ["std", "fmt", "ansi", "env-filter", "registry"] }
+# `app/host-settings` (`host_settings.rs`, `B-376`): a handler body's context, result and refusals,
+# and decoding its params — what `entity_sdk_files::join_handler` uses for the same shape.
+entity-handler = { path = "../../entity-core-rust/core/handler" }
+# The call's and the record's one shape, shared with the app's screen (`host-settings/`).
+entity-browser-host-settings = { path = "../host-settings" }
+# `host/process` for the manager's terminal pane (`terminal.rs`, `B-375`): the bridge, installed only
+# when the person turns the terminal on.
+entity-sdk-process = { path = "../../entity-core-rust/bindings/sdk-conventions/process" }
 
 [dev-dependencies]
 # Itself, with `test-rig`: the integration tests in `tests/` are a separate
@@ -125,11 +133,17 @@ entity-sdk-port = { path = "../../entity-core-rust/bindings/sdk-conventions/port
 entity-sdk-feed = { path = "../../entity-core-rust/bindings/sdk-conventions/feed" }
 entity-sdk-duties = { path = "../../entity-core-rust/bindings/sdk-conventions/duties" }
 entity-sdk-files = { path = "../../entity-core-rust/bindings/sdk-conventions/files" }
+# `a_shell_through_the_process_verb`: a terminal driven by lines of text, the shared shell over B's port
+# as a command line holds it (`B-378`).
+entity-shell = { path = "../../entity-core-rust/bindings/shell" }
+entity-shell-port = { path = "../../entity-core-rust/bindings/shell-port" }
 entity-sdk-dispatch = { path = "../../entity-core-rust/bindings/sdk-conventions/dispatch" }
 # `a_timer_pass_dials_nothing`: the shared duty driven on a test clock, and the port a wrapper restates.
 entity-sdk-exchange = { path = "../../entity-core-rust/bindings/sdk-conventions/exchange" }
 # `a_conversation_rings_both_ways`: the conversation kind held by the test, so it can read its doorbells.
 entity-sdk-chat = { path = "../../entity-core-rust/bindings/sdk-conventions/chat" }
+# `a_terminal_over_the_connection`: the output log's head, read as the pane reads it.
+entity-sdk-append-log = { path = "../../entity-core-rust/bindings/sdk-conventions/append-log" }
 entity-store = { path = "../../entity-core-rust/core/store" }
 entity-sdk = { path = "../../entity-core-rust/bindings/sdk" }
 tempfile = "3"

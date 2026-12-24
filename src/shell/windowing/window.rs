@@ -452,9 +452,15 @@ pub enum WindowCategory {
     /// first paint. Apps, Entity Native Apps, Chat, Site Browser, Site Creator,
     /// Knowledge Base.
     AppsContent,
-    /// The "control panel" — manage your peers, identity, storage, settings.
-    /// User-facing but occasional; collapsed by default.
+    /// The "control panel" — the native peer, connections, sharing, files,
+    /// settings: one window per question a person asks (`DESIGN-2026-12-13-k`
+    /// §4). User-facing but occasional; collapsed by default.
     System,
+    /// What a person opens when something needs looking into or tuning — the
+    /// monitor, storage, the access log, keys, the registry, the peer list,
+    /// keybinds and themes. Was half of a 15-window System group the operator
+    /// called *"out of control"* (12-13). Collapsed by default.
+    Advanced,
     /// Power/inspection tools (consoles, shell, taps, raw tree). Collapsed by
     /// default; not hidden — developers can find them.
     Developer,
@@ -474,6 +480,7 @@ impl WindowCategory {
         match self {
             WindowCategory::AppsContent => "apps",
             WindowCategory::System => "system",
+            WindowCategory::Advanced => "advanced",
             WindowCategory::Developer => "developer",
         }
     }
@@ -490,10 +497,11 @@ impl WindowCategory {
     }
 
     /// All categories, in display order.
-    pub fn all() -> [WindowCategory; 3] {
+    pub fn all() -> [WindowCategory; 4] {
         [
             WindowCategory::AppsContent,
             WindowCategory::System,
+            WindowCategory::Advanced,
             WindowCategory::Developer,
         ]
     }

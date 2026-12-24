@@ -10,6 +10,8 @@ pub mod content_site;
 pub mod apps;
 pub mod files;
 pub mod share;
+/// ⭐ A shell on a native peer, over `host/process` (`B-375`): the verbs and the pane's session.
+pub mod terminal;
 /// The words for `share`'s decisions; app-side, as `share` leaves the app.
 pub mod share_words;
 /// ⭐ What this peer keeps current: the kept set, derived from its declarations (`B-323`).

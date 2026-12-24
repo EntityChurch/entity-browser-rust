@@ -498,10 +498,7 @@ pub const EN: &[(&str, Message)] = &[
     ),
     ("peers.kind_unavail.opfs", Message::Simple("needs OPFS storage")),
     ("peers.kind_unavail.desktop", Message::Simple("desktop app only")),
-    // -- system peers window: posture line + boot-surface descriptions --
-    ("system_peers.yours", Message::Simple("{n} yours")),
-    ("system_peers.startup_line", Message::Simple("Startup: {value}")),
-    ("system_peers.creation_line", Message::Simple("Peer creation: {value}")),
+    // -- boot-surface descriptions --
     ("boot_surface.chrome", Message::Simple("Window chrome")),
     ("boot_surface.site", Message::Simple("Content site")),
     ("boot_surface.site_named", Message::Simple("Content site: {id}")),
@@ -661,7 +658,7 @@ pub const EN: &[(&str, Message)] = &[
     ("files.upload_also_failed_more", Message::Simple("Also not added: {names}, and {more} more.")),
     ("files.read_changed", Message::Simple("it changed or moved on disk while it was being uploaded. Pick it again to add it.")),
     ("files.read_failed", Message::Simple("this browser couldn\u{2019}t read it ({why}).")),
-    ("deviceauth.connected", Message::Simple("New connections to this desktop see nothing until you share with them.")),
+    ("deviceauth.connected", Message::Simple("New connections to your desktop see nothing until you share with them.")),
     ("deviceauth.review", Message::Simple("Review")),
     // `B-223`: B, the desktop's own peer, stopped answering the window. `{time}`
     // is a clock time in the reader's locale ("14:02", or "Dec 7, 14:02").
@@ -1277,10 +1274,7 @@ pub const EN: &[(&str, Message)] = &[
             (PluralCategory::Other, "{n} bytes"),
         ]),
     ),
-    // -- system peers surface --
-    ("syspeers.system_peer", Message::Simple("System peer")),
-    ("syspeers.system_backend", Message::Simple("System backend")),
-    // -- system overview surface --
+    // -- system overview surface (the Native peer window) --
     ("sysoverview.clear_logs", Message::Simple("Clear logs")),
     ("sysoverview.logs", Message::Simple("Logs")),
     ("sysoverview.no_logs", Message::Simple("(no logs yet)")),
@@ -1308,10 +1302,10 @@ pub const EN: &[(&str, Message)] = &[
     // string sits under the switch that produces it now, so there is nothing
     // left for that heading to head.)
     ("sysoverview.card_device", Message::Simple("This device")),
-    (
-        "sysoverview.card_services",
-        Message::Simple("Other devices"),
-    ),
+    ("sysoverview.card_offers", Message::Simple("What it offers other devices")),
+    ("sysoverview.help_meet", Message::Simple("Help browsers meet")),
+    ("sysoverview.this_window_link", Message::Simple("This window")),
+    ("sysoverview.shared_folder", Message::Simple("Shared folder")),
     // The labels on the carry-strings, still ordered by `output::connect_steps`
     // — the URL is the whole flow, the pairing lines are the fallback, and that
     // ordering is now expressed as the ROW order (the app-server row leads).
@@ -1334,9 +1328,6 @@ pub const EN: &[(&str, Message)] = &[
              Rendezvous is on above, it has no way to reach anybody.",
         ),
     ),
-    ("sysoverview.app_addr", Message::Simple("App at")),
-    ("sysoverview.app_not_serving", Message::Simple("(not serving the app)")),
-    ("sysoverview.native_peer", Message::Simple("Native peer")),
     // The desktop IS its native peer; this window is a front end to it. Off is
     // the person's choice, so the strings say what off costs, not that it is
     // broken — and stopped-while-on is the one state that IS a fault.
@@ -1365,15 +1356,7 @@ pub const EN: &[(&str, Message)] = &[
              lets other devices reach you. It starts when the app starts.",
         ),
     ),
-    ("sysoverview.listen", Message::Simple("Listen")),
     ("sysoverview.not_listening", Message::Simple("(not listening)")),
-    ("sysoverview.link", Message::Simple("Link (S↔B)")),
-    ("sysoverview.share_tree", Message::Simple("Share (tree)")),
-    (
-        "sysoverview.share_tree_hint",
-        Message::Simple("Files a connected device can browse and pull, exposed under this peer's tree"),
-    ),
-    ("sysoverview.share_disk", Message::Simple("Share (disk)")),
     // --- Rendezvous (§6.5 signaling node) ---
     //
     // The vocabulary here is deliberate. "Rendezvous" rather than "signaling
@@ -1382,7 +1365,6 @@ pub const EN: &[(&str, Message)] = &[
     // act on — that address is what the other browser types into `connector
     // add`. The off-state says what turning it on would buy, since a person
     // arriving here is asking "why can't my two browsers find each other".
-    ("sysoverview.rendezvous", Message::Simple("Rendezvous")),
     (
         "sysoverview.rendezvous_on",
         Message::Simple("Browsers can meet here — {addr}"),
@@ -1395,6 +1377,18 @@ pub const EN: &[(&str, Message)] = &[
     (
         "sysoverview.rendezvous_off",
         Message::Simple("This desktop is not helping other devices find each other"),
+    ),
+    // `B-376`: what a settings change answered — B restarts for the rendezvous and port mapping,
+    // and a refusal carries B's own sentence in `{why}`.
+    ("sysoverview.settings_restarting", Message::Simple("The native peer is restarting to apply this.")),
+    ("sysoverview.settings_refused", Message::Simple("The native peer did not apply this: {why}")),
+    // A setting asked for and not yet in effect by B's record: the row says so at once, and offers
+    // no second press (operator's desktop, 12-13).
+    ("sysoverview.applying_on", Message::Simple("Turning on…")),
+    ("sysoverview.applying_off", Message::Simple("Turning off…")),
+    (
+        "sysoverview.settings_unconfirmed",
+        Message::Simple("The native peer has not shown this change yet. Its log may say why, or try again."),
     ),
     // (`rendezvous_start` / `rendezvous_stop` retired — this switch uses the
     // shared `label.turn_on` / `label.turn_off`. "Start serving" here and
@@ -1474,6 +1468,14 @@ pub const EN: &[(&str, Message)] = &[
         Message::Simple("No opening — {why}"),
     ),
     ("sysoverview.portmap_start", Message::Simple("Ask my router")),
+    // Terminal (`B-375`): off unless turned on, and the row says what turning it on hands out.
+    ("sysoverview.terminal", Message::Simple("Terminal")),
+    ("sysoverview.terminal_on", Message::Simple("This window may open a shell here: {program}")),
+    ("sysoverview.terminal_off", Message::Simple("Off: nothing may open a shell on this computer")),
+    (
+        "sysoverview.terminal_hint",
+        Message::Simple("A shell acts as your account on this computer: anything you can do, it can."),
+    ),
     ("sysoverview.portmap_stop", Message::Simple("Stop asking")),
     (
         "sysoverview.portmap_hint",
@@ -1590,6 +1592,7 @@ pub const EN: &[(&str, Message)] = &[
     ("keyboard.field.close_image", Message::Simple("Close the enlarged image")),
     ("keyboard.field.file_picker", Message::Simple("In an app's file picker: Enter creates the new folder, Esc closes the box")),
     ("keyboard.field.hand_chooser", Message::Simple("Close the chooser when one app hands something to another")),
+    ("keyboard.field.terminal", Message::Simple("Every other key goes to the shell; this one pastes")),
     ("tooltip.minimize_window", Message::Simple("Minimize to the taskbar")),
     // -- The taskbar (desktop / tiled arrangements) --
     ("taskbar.start", Message::Simple("Menu")),
@@ -1851,6 +1854,7 @@ pub const EN: &[(&str, Message)] = &[
     // -- menu category headers + blurbs (WindowCategory label/description) --
     ("category.apps", Message::Simple("Apps & Content")),
     ("category.system", Message::Simple("System")),
+    ("category.advanced", Message::Simple("Advanced")),
     ("category.developer", Message::Simple("Developer")),
     (
         "category.apps.desc",
@@ -1858,7 +1862,11 @@ pub const EN: &[(&str, Message)] = &[
     ),
     (
         "category.system.desc",
-        Message::Simple("Peers, keys, connections, settings, storage"),
+        Message::Simple("Your computer's peer, connections, sharing, files, settings"),
+    ),
+    (
+        "category.advanced.desc",
+        Message::Simple("Monitor, storage, access log, keys, peers, keybinds, themes"),
     ),
     (
         "category.developer.desc",
@@ -1874,10 +1882,10 @@ pub const EN: &[(&str, Message)] = &[
     ("window.file_transfer", Message::Simple("File Transfer")),
     ("window.files", Message::Simple("File Manager")),
     // -- Sharing window (the capability surface) --
-    ("window.sharing", Message::Simple("Sharing")),
+    ("window.sharing", Message::Simple("Permissions")),
     (
         "sharing.subtitle",
-        Message::Simple("What you have shared, and who can see it."),
+        Message::Simple("The grants you have given other peers, and taking them back."),
     ),
     (
         "sharing.empty",
@@ -1998,7 +2006,24 @@ pub const EN: &[(&str, Message)] = &[
     ("window.registry_browser", Message::Simple("Registry Browser")),
     ("window.storage", Message::Simple("Storage")),
     ("window.site_creator", Message::Simple("Site Creator")),
-    ("window.system_overview", Message::Simple("System Overview")),
+    ("window.system_overview", Message::Simple("Native peer")),
+    ("window.terminal", Message::Simple("Terminal")),
+    // The Terminal window (`B-375`): a shell on a native peer over `host/process`. "Hang up" is
+    // the act's own name — closing a terminal IS a hangup, and it is what ends a shell.
+    ("terminal.on_host", Message::Simple("{program} on native peer {peer}")),
+    (
+        "terminal.none",
+        Message::Simple("No native peer offers a terminal. Turn it on in Native peer, under Terminal."),
+    ),
+    ("terminal.open", Message::Simple("Open a shell")),
+    ("terminal.open_again", Message::Simple("Open another")),
+    ("terminal.opening", Message::Simple("Opening…")),
+    ("terminal.running", Message::Simple("Running")),
+    ("terminal.hang_up", Message::Simple("Hang up")),
+    ("terminal.ended", Message::Simple("Ended ({how})")),
+    ("terminal.failed", Message::Simple("Could not open a shell: {why}")),
+    ("terminal.input_failed", Message::Simple("Typing did not reach the shell: {why}")),
+    ("terminal.missed", Message::Simple("Some output was dropped before it was shown.")),
     ("window.system_monitor", Message::Simple("System Monitor")),
     ("window.access_log", Message::Simple("Access Log")),
     ("window.theme_editor", Message::Simple("Theme Editor")),
@@ -3178,10 +3203,8 @@ pub const EN: &[(&str, Message)] = &[
     ("peerconn.meet_found_col", Message::Simple("Found")),
     ("peerconn.meet_found_hint", Message::Simple("Finding someone doesn't connect you. Save them to your list, then start a Chat with them to connect.")),
     ("peerconn.by_address_only", Message::Simple("Reached at its address only: the desktop app doesn't use WebRTC.")),
-    ("sysoverview.see_connections", Message::Simple("Who is connected to this desktop, and what each one can see, is in Connections.")),
-    ("sysoverview.open_connections", Message::Simple("Open Connections")),
     ("peerconn.requests", Message::Simple("Requests")),
-    ("peerconn.requests_hint", Message::Simple("Someone connected to this desktop. They see nothing until you share with them. Share only with someone you know; if you don't know them, Ignore.")),
+    ("peerconn.requests_hint", Message::Simple("Someone connected to your desktop. They see nothing until you share with them. Share only with someone you know; if you don't know them, Ignore.")),
     ("peerconn.request_checking", Message::Simple("A peer connected · checking who it is…")),
     ("peerconn.sees_nothing", Message::Simple("Connected · sees nothing yet")),
     ("peerconn.share", Message::Simple("Share…")),
@@ -4899,7 +4922,8 @@ mod tests {
     fn window_title_maps_and_falls_back() {
         set_active("en");
         assert_eq!(window_title("File Transfer"), "File Transfer");
-        assert_eq!(window_title("System Overview"), "System Overview");
+        // The type key stays `System Overview` (saved layouts); the title is the native peer (12-13 (k)).
+        assert_eq!(window_title("System Overview"), "Native peer");
         // An unkeyed name renders verbatim — never a raw `window.<slug>` key.
         let unknown = window_title("Totally Unknown Window");
         assert_eq!(unknown, "Totally Unknown Window");

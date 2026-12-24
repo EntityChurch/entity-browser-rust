@@ -19,14 +19,6 @@ use super::output::{
 
 pub use crate::adapters::desktop::peer_display::SYSTEM_BACKEND_LABEL;
 
-/// Tree prefix B shares its filesystem root at. Shown in the status panel so
-/// the operator knows where shared files live in B's namespace.
-///
-/// ⭐ **Re-exported, not defined** — one app-side home for the value
-/// ([`crate::domain::files::local_files::SHARE_PREFIX`], `B-75` increment 1). See the note
-/// there about the backend's own third copy.
-pub use crate::domain::files::local_files::SHARE_PREFIX;
-
 /// Log levels the window's control offers, coarsest → finest — must match
 /// `src-tauri`'s `backend_log::LEVELS`. `off` silences the backend.
 pub const LEVELS: &[&str] = &["off", "error", "warn", "info", "debug", "trace"];
@@ -47,18 +39,9 @@ pub struct BackendStatus {
     pub peer_id: String,
     pub status: String,
     pub ws_addr: Option<String>,
-    /// Whether the backend is serving `system/signaling` right now — browsers
-    /// on this LAN can rendezvous through it. Part of the polled identity so a
-    /// change to it dirties the view like any other (the poll compares the
-    /// whole struct); a field left out here is a toggle whose result never
-    /// repaints.
-    pub signaling_node: bool,
-    /// The internet-reachable address the router is forwarding here, when one
-    /// is open. **`None` is four situations** — not asked, probing, refused,
-    /// CGNAT — told apart by `port_mapping` + `port_mapping_note`.
-    pub external_addr: Option<String>,
-    pub port_mapping: bool,
-    pub port_mapping_note: Option<String>,
+    // ⭐ **The settings are not here any more** (`B-376`): what B serves and asks for is B's own
+    // record in its tree, read by grant and mirrored (`backend_settings_entry_path`), so a browser
+    // peer holding the grant shows the same rows. This poll keeps what only the process knows.
     /// The persisted *run the native peer* setting. Part of the polled
     /// identity, so the switch repaints when it changes.
     pub enabled: bool,
@@ -82,16 +65,19 @@ struct Inner {
     /// Whether the desktop's tray is up (closing the window hides it). Fetched
     /// once at open; `None` until then.
     tray_up: Option<bool>,
-    /// Current backend log level (`off`/…/`trace`). Fetched once at open, then
-    /// updated optimistically when the user changes the level control.
-    level: String,
-    /// What the SPA server is doing — whether another device can load the app
-    /// from this desktop, and whether it arrives provisioned.
-    ///
-    /// Stored **already graded** rather than as the raw IPC report: the IPC type
-    /// is `wasm32`-only, and holding it here would drag the whole model out of
-    /// `make test`'s reach.
-    app_server: AppServerView,
+    /// The peer whose settings the last render showed, so a control that carries no peer id (the
+    /// level selector) asks the peer the person was looking at.
+    settings_host: Option<String>,
+    /// What the last settings change answered, when it was refused or B is restarting for it.
+    settings_notice: Option<String>,
+    /// ⭐ **The setting asked for and not yet shown in effect by B's record**: its row says so at
+    /// once and offers no second press (operator's desktop, 12-13: a row that did not move read as
+    /// a dead button, and the second press restarted B again).
+    applying: Option<entity_browser_host_settings::Setting>,
+    /// The native peer switched on (`true`) or off, asked of the shell and not yet answered.
+    native_applying: Option<bool>,
+    /// The log section is open (display state; closed at open).
+    log_open: bool,
 }
 
 #[derive(Clone, Default)]
@@ -120,7 +106,7 @@ impl SystemOverviewModel {
         peers: &Peers,
         dials: &crate::adapters::connectivity::dial_markers::DialMarkers,
     ) -> SystemOverviewOutput {
-        let inner = self.inner.lock().unwrap();
+        let mut inner = self.inner.lock().unwrap();
 
         // B = the peer-registry record classified System + Native (same
         // structural test the Peers roster / System Overview cards use — no
@@ -148,17 +134,37 @@ impl SystemOverviewModel {
         let connected = display == Some(crate::adapters::connectivity::peer_liveness::ConnDisplay::Connected);
         let dialing = display == Some(crate::adapters::connectivity::peer_liveness::ConnDisplay::Dialing);
 
-        // Who is connected to B, and what each sees, is Connections' list
-        // (`REFERENCE-CONNECTIONS-UI` §3): this window only points there.
-        let has_connections = native.is_some();
+        // ⭐ **Whose settings: the native peer this desktop runs, else any peer whose settings this
+        // peer may read** (`B-376`). Administering a peer is a caller holding grants (arch `-13-e`
+        // §3), so a browser peer given them gets the same rows, from the same record.
+        let settings_of = |pid: &str| settings_record(peers, pid);
+        let host_pid = native.as_ref().map(|r| r.peer_id.clone()).or_else(|| {
+            crate::adapters::desktop::device_authorizations::managed_peers(peers, peers.system_peer_id())
+                .into_iter()
+                .find(|pid| settings_of(pid).is_some())
+        });
+        let record = host_pid.as_deref().and_then(settings_of);
+        let (connected, dialing) = match (&native, &host_pid) {
+            (None, Some(pid)) => {
+                let d = crate::adapters::connectivity::peer_liveness::conn_display(
+                    crate::adapters::connectivity::peer_liveness::liveness_of(peers, pid),
+                    dials.hint(pid),
+                );
+                (
+                    d == crate::adapters::connectivity::peer_liveness::ConnDisplay::Connected,
+                    d == crate::adapters::connectivity::peer_liveness::ConnDisplay::Dialing,
+                )
+            }
+            _ => (connected, dialing),
+        };
 
-        let backend_view = native.as_ref().map(|r| {
-            let short = r.peer_id.chars().take(12).collect::<String>();
-            // Listen address from the registry; the IPC-polled one is a fallback.
-            let ws_addr = r
-                .listen_addresses
-                .first()
-                .cloned()
+        let backend_view = host_pid.as_ref().map(|pid| {
+            let short = pid.chars().take(12).collect::<String>();
+            // Listen address from the registry, else B's own record, else the IPC poll.
+            let ws_addr = native
+                .as_ref()
+                .and_then(|r| r.listen_addresses.first().cloned())
+                .or_else(|| record.as_ref().and_then(|r| r.ws_addr.clone()))
                 .or_else(|| inner.backend.as_ref().and_then(|b| b.ws_addr.clone()));
             // Lifecycle string ("running"/"stopped") is genuine native-process
             // state not in the tree — take it from the IPC poll when present;
@@ -168,34 +174,40 @@ impl SystemOverviewModel {
                 .as_ref()
                 .map(|b| b.status.clone())
                 .unwrap_or_else(|| if connected { "running".into() } else { "starting…".into() });
-            // Only the IPC poll knows this — it is native-process state, not a
-            // tree fact, and there is no registry fallback. Absent poll ⇒ not
-            // serving, which is the truthful reading of "we do not know yet".
-            let signaling_node = inner
-                .backend
-                .as_ref()
-                .is_some_and(|b| b.signaling_node);
-            // Same reasoning as `signaling_node`: only the IPC poll knows any
-            // of this, and an absent poll means "not asking", which is the
-            // truthful reading of not knowing yet.
-            let (external_addr, port_mapping, port_mapping_note) = inner
-                .backend
-                .as_ref()
-                .map(|b| {
-                    (b.external_addr.clone(), b.port_mapping, b.port_mapping_note.clone())
-                })
-                .unwrap_or((None, false, None));
+            // B's own record, as last read. Absent ⇒ not serving and not asking, which is the
+            // truthful reading of *we have not read it yet*.
+            let rec = record.clone().unwrap_or_default();
             BackendStatusView {
                 short_id: short,
-                peer_id: r.peer_id.clone(),
+                peer_id: pid.clone(),
                 status,
                 ws_addr,
-                signaling_node,
-                external_addr,
-                port_mapping,
-                port_mapping_note,
+                signaling_node: rec.signaling_serving,
+                external_addr: rec.external_addr,
+                port_mapping: rec.port_mapping_asked,
+                port_mapping_note: rec.port_mapping_note,
+                terminal: rec.terminal_serving,
+                terminal_program: rec.terminal_program,
             }
         });
+        let app_server = record
+            .as_ref()
+            .map(|r| {
+                AppServerView::grade(
+                    r.app_server_url.is_some(),
+                    r.app_server_url.as_deref(),
+                    r.app_server_node.as_deref(),
+                    r.app_server_error.as_deref(),
+                )
+            })
+            .unwrap_or_default();
+        let log_level = record.as_ref().map(|r| r.log_level.clone()).unwrap_or_default();
+        // The record caught up (the mirror's own refresh can land before the verb's read does).
+        if let (Some(rec), Some(asked)) = (&record, &inner.applying) {
+            if rec.shows(asked) {
+                inner.applying = None;
+            }
+        }
 
         // The native-peer switch reads the IPC poll, NOT the registry: a peer
         // the person switched off has no live connection to register, and its
@@ -205,7 +217,10 @@ impl SystemOverviewModel {
             running: b.status == "running",
             manager_pid: peers.system_peer_id().to_string(),
             tray_up: inner.tray_up.unwrap_or(false),
+            applying: inner.native_applying,
         });
+
+        inner.settings_host = host_pid.clone();
 
         SystemOverviewOutput {
             native_peer,
@@ -213,62 +228,15 @@ impl SystemOverviewModel {
             fetched: inner.fetched,
             connected,
             dialing,
-            share_prefix: SHARE_PREFIX.to_string(),
             share_path: inner.share_path.clone(),
-            log_level: inner.level.clone(),
+            log_level,
             log_lines: inner.lines.clone(),
             tauri: is_tauri_runtime(),
-            has_connections,
-            app_server: inner.app_server.clone(),
+            app_server,
+            settings_notice: inner.settings_notice.clone(),
+            applying: inner.applying.clone(),
+            log_open: inner.log_open,
         }
-    }
-
-    /// Change the backend log level (a user action on the level control).
-    /// Optimistic: reflect the choice locally at once, then apply it server-side
-    /// over IPC. The effect is self-evident in the stream (more / fewer lines).
-    #[cfg(target_arch = "wasm32")]
-    pub fn set_level(&self, level: &str) {
-        self.inner.lock().unwrap().level = level.to_string();
-        let level = level.to_string();
-        wasm_bindgen_futures::spawn_local(async move {
-            let _ = crate::adapters::desktop::tauri_ipc::set_backend_log_level(&level).await;
-        });
-    }
-
-    /// Turn the backend's §6.5 rendezvous on or off.
-    ///
-    /// **Deliberately NOT optimistic**, unlike [`Self::set_level`]. The backend
-    /// has to stop and rebuild the peer to add or remove the handler, so the
-    /// flip can fail (the config write), and until the restart completes the
-    /// node genuinely is not serving. Painting "on" immediately would claim a
-    /// rendezvous that browsers would then fail to reach — the exact
-    /// "that peer is offline" confusion this whole arc exists to remove. The
-    /// poll picks up the real state within its cadence, and the response is
-    /// folded in here as soon as it lands so the common case is not a wait.
-    #[cfg(target_arch = "wasm32")]
-    pub fn set_signaling_node(&self, peer_id: &str, enabled: bool, dirty: crate::adapters::entity::window_watch::DirtyFlag) {
-        let peer_id = peer_id.to_string();
-        let inner = std::sync::Arc::downgrade(&self.inner);
-        wasm_bindgen_futures::spawn_local(async move {
-            let result = crate::adapters::desktop::tauri_ipc::set_backend_signaling_node(&peer_id, enabled).await;
-            let Some(inner) = inner.upgrade() else { return };
-            let Ok(mut inner) = inner.lock() else { return };
-            match result {
-                Ok(info) => {
-                    if let Some(b) = inner.backend.as_mut() {
-                        // Report what is actually served, which is not
-                        // necessarily what was asked for.
-                        b.signaling_node = info.signaling_node;
-                        b.status = info.status;
-                        b.ws_addr = info.ws_addr;
-                    }
-                }
-                Err(e) => {
-                    tracing::warn!(error = %e, "rendezvous toggle failed");
-                }
-            }
-            dirty.mark();
-        });
     }
 
     /// Switch the desktop's native peer on or off, persistently. Not
@@ -282,12 +250,15 @@ impl SystemOverviewModel {
         dirty: crate::adapters::entity::window_watch::DirtyFlag,
     ) {
         let manager_pid = manager_pid.to_string();
+        self.inner.lock().unwrap().native_applying = Some(enabled);
+        dirty.mark();
         let inner = std::sync::Arc::downgrade(&self.inner);
         wasm_bindgen_futures::spawn_local(async move {
             let result =
                 crate::adapters::desktop::tauri_ipc::set_system_backend_enabled(enabled, &manager_pid).await;
             let Some(inner) = inner.upgrade() else { return };
             let Ok(mut inner) = inner.lock() else { return };
+            inner.native_applying = None;
             match result {
                 Ok(info) => {
                     if let Some(b) = inner.backend.as_mut() {
@@ -302,6 +273,28 @@ impl SystemOverviewModel {
         });
     }
 
+    /// Open or fold the log section.
+    pub fn toggle_log(&self) {
+        let mut inner = self.inner.lock().unwrap();
+        inner.log_open = !inner.log_open;
+    }
+
+    /// The peer whose settings the window shows now (`B-376`).
+    pub fn settings_host(&self) -> Option<String> {
+        self.inner.lock().unwrap().settings_host.clone()
+    }
+
+    /// What a settings change answered, shown under the settings until the next one.
+    pub fn set_settings_notice(&self, notice: Option<String>) {
+        self.inner.lock().unwrap().settings_notice = notice;
+    }
+
+    /// A setting was asked for: its row shows it being applied until B's record shows it, or the
+    /// ask ends ([`Self::set_applying`] with `None`).
+    pub fn set_applying(&self, setting: Option<entity_browser_host_settings::Setting>) {
+        self.inner.lock().unwrap().applying = setting;
+    }
+
     /// Quit the desktop, native peer included.
     #[cfg(target_arch = "wasm32")]
     pub fn quit(&self) {
@@ -309,78 +302,6 @@ impl SystemOverviewModel {
             if let Err(e) = crate::adapters::desktop::tauri_ipc::quit_app().await {
                 tracing::warn!(error = %e, "quit failed");
             }
-        });
-    }
-
-    /// Turn the SPA server on or off.
-    ///
-    /// **Optimistic is still wrong here, but for a different reason than its two
-    /// neighbours.** Nothing restarts — the listener is independent — so the
-    /// flip is fast; what can still be wrong is the *outcome*. The port may be
-    /// taken (the server moves and reports a different URL), and whether a
-    /// visitor arrives provisioned depends on the rendezvous, which this toggle
-    /// does not touch. Painting a URL we have not been given back is inventing
-    /// the one string the user is about to type into another device.
-    #[cfg(target_arch = "wasm32")]
-    pub fn set_app_server(
-        &self,
-        peer_id: &str,
-        enabled: bool,
-        dirty: crate::adapters::entity::window_watch::DirtyFlag,
-    ) {
-        let peer_id = peer_id.to_string();
-        let inner = std::sync::Arc::downgrade(&self.inner);
-        wasm_bindgen_futures::spawn_local(async move {
-            let result = crate::adapters::desktop::tauri_ipc::set_backend_app_server(&peer_id, enabled).await;
-            let Some(inner) = inner.upgrade() else { return };
-            let Ok(mut inner) = inner.lock() else { return };
-            match result {
-                Ok(info) => {
-                    inner.app_server = AppServerView::grade(
-                        info.serving,
-                        info.url.as_deref(),
-                        info.node_peer_id.as_deref(),
-                        info.error.as_deref(),
-                    )
-                }
-                Err(e) => tracing::warn!(error = %e, "app-server toggle failed"),
-            }
-            dirty.mark();
-        });
-    }
-
-    /// Turn the backend's port mapping on or off.
-    ///
-    /// **Not optimistic, for the rendezvous toggle's reason and one more.** The
-    /// backend restarts (the lease is bound to the port this run bound), and
-    /// even after the restart the answer is not known yet: asking a router
-    /// takes up to a few seconds and its usual answer is no. So this folds in
-    /// what came back — which deliberately carries **no address** — and the
-    /// real answer arrives on the next poll. Painting an address here would be
-    /// inventing one.
-    #[cfg(target_arch = "wasm32")]
-    pub fn set_port_mapping(&self, peer_id: &str, enabled: bool, dirty: crate::adapters::entity::window_watch::DirtyFlag) {
-        let peer_id = peer_id.to_string();
-        let inner = std::sync::Arc::downgrade(&self.inner);
-        wasm_bindgen_futures::spawn_local(async move {
-            let result = crate::adapters::desktop::tauri_ipc::set_backend_port_mapping(&peer_id, enabled).await;
-            let Some(inner) = inner.upgrade() else { return };
-            let Ok(mut inner) = inner.lock() else { return };
-            match result {
-                Ok(info) => {
-                    if let Some(b) = inner.backend.as_mut() {
-                        b.port_mapping = info.port_mapping;
-                        b.external_addr = info.external_addr;
-                        b.port_mapping_note = info.port_mapping_note;
-                        b.status = info.status;
-                        b.ws_addr = info.ws_addr;
-                    }
-                }
-                Err(e) => {
-                    tracing::warn!(error = %e, "port-mapping toggle failed");
-                }
-            }
-            dirty.mark();
         });
     }
 
@@ -432,14 +353,6 @@ impl SystemOverviewModel {
                     inner_arc.lock().unwrap().share_path = Some(path);
                 }
             }
-            // Seed the level control with the backend's current level.
-            if let Ok(level) = crate::adapters::desktop::tauri_ipc::get_backend_log_level().await {
-                if !level.is_empty() {
-                    if let Some(inner_arc) = weak.upgrade() {
-                        inner_arc.lock().unwrap().level = level;
-                    }
-                }
-            }
             // Counts poll ticks so we can nudge a render on a slower cadence
             // (~every 7 ticks ≈ 4s) even when nothing changed — that render
             // drives the reactive backend-auth re-read (which is throttled +
@@ -455,13 +368,6 @@ impl SystemOverviewModel {
                 let cursor = inner_arc.lock().unwrap().cursor;
                 let list = crate::adapters::desktop::tauri_ipc::list_backend_peers().await.ok();
                 let tail = crate::adapters::desktop::tauri_ipc::backend_log_tail(cursor).await.ok();
-                // Polled in the same tick as everything else rather than on its
-                // own timer. Its `node_peer_id` half is changed by the
-                // *rendezvous* toggle — a different control — so folding in the
-                // app-server toggle's own response is not sufficient: the row
-                // would keep saying "visitors must add a connector by hand"
-                // after the user had just fixed precisely that.
-                let app_server = crate::adapters::desktop::tauri_ipc::app_server_status().await.ok();
 
                 let mut changed = false;
                 {
@@ -475,26 +381,10 @@ impl SystemOverviewModel {
                                 peer_id: p.peer_id,
                                 status: p.status,
                                 ws_addr: p.ws_addr,
-                                signaling_node: p.signaling_node,
-                                external_addr: p.external_addr,
-                                port_mapping: p.port_mapping,
-                                port_mapping_note: p.port_mapping_note,
                                 enabled: p.enabled,
                             });
                         if found != inner.backend {
                             inner.backend = found;
-                            changed = true;
-                        }
-                    }
-                    if let Some(info) = app_server {
-                        let graded = AppServerView::grade(
-                            info.serving,
-                            info.url.as_deref(),
-                            info.node_peer_id.as_deref(),
-                            info.error.as_deref(),
-                        );
-                        if inner.app_server != graded {
-                            inner.app_server = graded;
                             changed = true;
                         }
                     }
@@ -522,6 +412,16 @@ impl SystemOverviewModel {
             }
         });
     }
+}
+
+/// A managed peer's settings record, from this peer's mirror of it (`B-376`). `None` when it was
+/// never read, the peer keeps none, or it refused.
+fn settings_record(peers: &Peers, host_pid: &str) -> Option<entity_browser_host_settings::HostSettingsRecord> {
+    let sys = peers.system_peer_id();
+    let path = crate::app_paths::backend_settings_entry_path(crate::app_paths::APP_ID, sys, host_pid);
+    peers
+        .get_entity(sys, &path)
+        .and_then(|e| entity_browser_host_settings::HostSettingsRecord::from_entity(&e).ok())
 }
 
 /// Whether we're in a Tauri WebView (backend IPC available). Split out so
@@ -579,8 +479,6 @@ mod tests {
         assert!(!out.fetched);
         assert!(!out.connected);
         assert!(out.log_lines.is_empty());
-        assert_eq!(out.share_prefix, SHARE_PREFIX);
-        assert!(!out.has_connections, "no backend → nothing to point at");
     }
 
     #[test]
@@ -615,15 +513,108 @@ mod tests {
         assert!(!out.connected);
     }
 
-    /// ⭐ **System Overview lists no connections of its own**
-    /// (`REFERENCE-CONNECTIONS-UI` §3, §9 row 2): with a backend it points at
-    /// Connections, whose Requests are the banner's list. Its old card read the
-    /// same mirror into a second table with its own words.
+    fn record() -> entity_browser_host_settings::HostSettingsRecord {
+        entity_browser_host_settings::HostSettingsRecord {
+            signaling_node: true,
+            signaling_serving: true,
+            ws_addr: Some("ws://192.168.1.2:4041".into()),
+            port_mapping: true,
+            port_mapping_asked: true,
+            external_addr: None,
+            port_mapping_note: Some("the router answered no".into()),
+            app_server: true,
+            app_server_url: Some("http://192.168.1.2:8081".into()),
+            app_server_error: None,
+            app_server_node: Some("2KDesk".into()),
+            log_level: "debug".into(),
+            terminal: true,
+            terminal_serving: true,
+            terminal_program: Some("/bin/bash".into()),
+        }
+    }
+
+    /// Mirror `rec` as `host`'s settings, and mark `host` managed (its ledger was read).
+    fn mirror(peers: &Peers, host: &str, rec: &entity_browser_host_settings::HostSettingsRecord) {
+        let sys = peers.system_peer_id().to_string();
+        peers.seed_write(
+            &sys,
+            crate::app_paths::backend_auth_entry_path(crate::app_paths::APP_ID, &sys, host),
+            crate::adapters::desktop::backend_auth::BackendAuthObservation::ok(host, vec![]).to_entity(),
+        );
+        peers.seed_write(
+            &sys,
+            crate::app_paths::backend_settings_entry_path(crate::app_paths::APP_ID, &sys, host),
+            rec.to_entity().unwrap(),
+        );
+    }
+
+    /// ⭐ **`B-376`: a browser peer holding the grant shows the native peer's settings, from the
+    /// native peer's own record** — no registry entry, no IPC, no `is_tauri()` on the road. Each
+    /// row reads what is RUNNING (serving, asked, the router's note, the URL with its rendezvous),
+    /// and the level selector reads the record's level.
     #[test]
-    fn with_a_backend_system_overview_points_at_connections() {
+    fn a_managed_peers_settings_record_is_the_settings_rows_anywhere() {
+        let peers = Peers::new_direct();
+        let model = SystemOverviewModel::new();
+        let dials = crate::adapters::connectivity::dial_markers::DialMarkers::new();
+        assert!(model.render_output(&peers, &dials).backend.is_none(), "no record read, no settings shown");
+
+        mirror(&peers, "2KDesk", &record());
+        let out = model.render_output(&peers, &dials);
+        let b = out.backend.as_ref().expect("the managed peer's settings are shown");
+        assert_eq!(b.peer_id, "2KDesk");
+        assert!(b.signaling_node, "serving a rendezvous, by B's record");
+        assert_eq!(b.ws_addr.as_deref(), Some("ws://192.168.1.2:4041"));
+        assert!(b.port_mapping && b.external_addr.is_none());
+        assert_eq!(b.port_mapping_note.as_deref(), Some("the router answered no"));
+        assert_eq!(
+            out.app_server,
+            AppServerView::Serving { url: "http://192.168.1.2:8081".into(), node_peer_id: "2KDesk".into() }
+        );
+        assert_eq!(out.log_level, "debug");
+        assert_eq!(model.settings_host().as_deref(), Some("2KDesk"), "the level selector asks the peer shown");
+    }
+
+    /// ⭐ **A setting asked for shows as being applied until B's record shows it in effect** —
+    /// and not one render longer (operator's desktop, 12-13: B applied a *Turn off* and the row,
+    /// reading the old copy, still offered *Turn off*).
+    #[test]
+    fn a_setting_asked_for_is_shown_applying_until_the_record_shows_it() {
+        use entity_browser_host_settings::Setting;
+        let peers = Peers::new_direct();
+        let model = SystemOverviewModel::new();
+        let dials = crate::adapters::connectivity::dial_markers::DialMarkers::new();
+        mirror(&peers, "2KDesk", &record());
+        model.set_applying(Some(Setting::SignalingNode(false)));
+        assert_eq!(
+            model.render_output(&peers, &dials).applying,
+            Some(Setting::SignalingNode(false)),
+            "the old record still serves: the row must say it is being turned off"
+        );
+        let mut off = record();
+        off.signaling_node = false;
+        off.signaling_serving = false;
+        mirror(&peers, "2KDesk", &off);
+        let out = model.render_output(&peers, &dials);
+        assert_eq!(out.applying, None, "the record shows it off: the row is the record's again");
+        assert!(!out.backend.unwrap().signaling_node);
+    }
+
+    /// The desktop's own native peer, when the registry has one, is the peer whose settings are
+    /// shown — not another managed peer that happens to sort first.
+    #[test]
+    fn the_desktops_native_peer_wins_over_another_managed_peer() {
         let mut peers = crate::adapters::entity::peers::PeerHost::new(Peers::new_direct());
         register_native_backend(&mut peers, "REMOTE_B");
-        let out = SystemOverviewModel::new().render_output(&peers, &crate::adapters::connectivity::dial_markers::DialMarkers::new());
-        assert!(out.has_connections);
+        mirror(&peers, "0Other", &record());
+        let mut own = record();
+        own.signaling_serving = false;
+        mirror(&peers, "REMOTE_B", &own);
+        let model = SystemOverviewModel::new();
+        let out = model.render_output(&peers, &crate::adapters::connectivity::dial_markers::DialMarkers::new());
+        let b = out.backend.as_ref().unwrap();
+        assert_eq!(b.peer_id, "REMOTE_B");
+        assert!(!b.signaling_node, "another peer's record was shown as the desktop's");
+        assert_eq!(b.ws_addr.as_deref(), Some("ws://127.0.0.1:4042"), "the registry's address comes first");
     }
 }

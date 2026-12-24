@@ -2936,6 +2936,43 @@ impl Peers {
         }
     }
 
+    /// ⭐ **[`subscribe_remote_changes`](Self::subscribe_remote_changes) with the changed entity in
+    /// each notification** (`include_payload`, `EXTENSION-SUBSCRIPTION` §2.2): what a watcher takes
+    /// when its spec says each page reaches it in one delivery (`EXTENSION-HOST-PROCESS` §5.2; the
+    /// terminal, `B-375` T2, ≈ 50 ms a keystroke measured). The caller must hold `tree:get` on
+    /// `pattern`, or `remote` refuses the subscribe (§2.3).
+    ///
+    /// ⛔ **`None` on the Worker arm**: its proxy posts a path back and no entity. The caller takes
+    /// the path-only doorbell there.
+    pub fn subscribe_remote_payload<F>(
+        &self,
+        peer_id: &str,
+        remote: &str,
+        pattern: String,
+        open_only: bool,
+        on_change: F,
+    ) -> Option<RemoteSubscribeFuture>
+    where
+        F: Fn(Option<String>, Option<entity_entity::Entity>) + Send + Sync + 'static,
+    {
+        match self.sdk_for(peer_id).ok()? {
+            Sdk::Direct(pm) => {
+                let ctx = pm.peer_context(peer_id)?;
+                let options = entity_sdk::subscription::SubscribeOptions {
+                    include_payload: true,
+                    open_connection_only: open_only,
+                    ..Default::default()
+                };
+                let fut = ctx.subscribe_at_with_options(remote.to_string(), pattern, options, move |ev| on_change(ev.path, ev.included));
+                Some(Box::pin(async move {
+                    fut.await.map(|h| Box::new(h) as entity_sdk_port::port::Held).map_err(|e| e.to_string())
+                }))
+            }
+            #[cfg(target_arch = "wasm32")]
+            Sdk::Worker(_) => None,
+        }
+    }
+
     /// ⭐ **`connect:renew`** (core §4.4) — ask the already-connected `remote`
     /// for the grant its policy gives `peer_id` **now**, and present it from
     /// here on. `B-104`'s answer: a share authored after the handshake reaches
