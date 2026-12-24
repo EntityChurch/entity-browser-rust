@@ -29,6 +29,8 @@ mod authorization;
 mod actions;
 mod writers;
 mod palette;
+// The notification centre's producers and the person's acts on its records (toolset model §6b).
+pub mod notices;
 // `start()`, the browser's boot entry, out of main.rs (plan §3b Q4).
 #[cfg(target_arch = "wasm32")]
 pub(crate) mod start;
@@ -192,6 +194,9 @@ pub struct EntityApp {
     /// somebody happened to open a window the cold boot does not open. Holds its
     /// own watch on the backend-auth prefix (`D27`).
     device_auth: crate::adapters::desktop::device_authorizations::PendingDevices,
+    /// ⭐⭐ **The notification centre's records, app-wide** (toolset model §6b): its subscription (`D27`), the
+    /// producers that raise the person's events (a chat message to them first), the drop-down's redraw.
+    notices: notices::Notices,
     /// ⭐ Follows every connected peer's grants doorbell and renews on a ring (AUDIT-2026-12-17-a).
     grant_follower: crate::adapters::connectivity::grant_follower::GrantFollower,
     /// The command palette's runner (§4b of the toolset model): made on the first line the palette runs.
@@ -1527,6 +1532,7 @@ impl EntityApp {
         // readable before any window asks for it (`B-107` step 3, `D27`).
         let device_auth = crate::adapters::desktop::device_authorizations::PendingDevices::new(&peer_manager);
         let grant_follower = crate::adapters::connectivity::grant_follower::GrantFollower::new(&peer_manager);
+        let notices = notices::Notices::new(&peer_manager);
         let backend_silence = crate::adapters::desktop::backend_silence::BackendSilence::new(&peer_manager);
         let connectors = crate::adapters::connectivity::connectors::ConnectorRegistry::new(&peer_manager);
         // Capture what this session booted with, BEFORE any frame can run —
@@ -1729,6 +1735,7 @@ impl EntityApp {
             _files_handler: files_handler,
             _feed_handler: feed_handler,
             device_auth,
+            notices,
             grant_follower,
             palette: None,
             backend_silence,
@@ -1880,6 +1887,23 @@ impl EntityApp {
         // ⭐ What this page may do on each connected peer, followed (AUDIT-2026-12-17-a): its doorbell,
         // a renew on a ring, the held token recorded in our tree for every reader to watch.
         self.grant_follower.tick(&self.peer_manager, crate::base::clock::now_ms());
+        // ⭐ The notification centre's producers, whatever window is open (toolset model §6b). What an open window
+        // shows is raised already seen: a window does not notify about what it shows.
+        {
+            let on_screen = notices::OnScreen(
+                self.window_manager
+                    .windows
+                    .iter()
+                    .filter(|w| w.open)
+                    .map(|w| (w.view.type_name(), w.view.maintained_remotes()))
+                    .collect(),
+            );
+            let _due = self.notices.tick(&self.peer_manager, crate::base::clock::now_ms(), &on_screen);
+            #[cfg(target_arch = "wasm32")]
+            if _due {
+                self.notices.draw(&self.peer_manager);
+            }
+        }
         #[cfg(target_arch = "wasm32")]
         {
             for (local, backend) in self.device_auth.due(&self.peer_manager) {

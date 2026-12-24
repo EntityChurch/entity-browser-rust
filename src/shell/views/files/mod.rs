@@ -3033,12 +3033,16 @@ impl WindowView for FilesWindow {
             return Aim::NotMine;
         };
         let id = id.trim_end_matches('/');
-        if target.peer() != self.peer_id {
-            // An `Aim` detail is a D13 log field, never a label.
-            return Aim::Unusable("a folder of another peer; this window shows its own"); // i18n-ignore
-        }
         if !crate::domain::files::person_files::valid_folder_id(id) {
+            // An `Aim` detail is a D13 log field, never a label.
             return Aim::Unusable("names no folder id"); // i18n-ignore
+        }
+        // ⭐ Another peer's folder is one shared with this one (a notice's *Open*): *Shared with me*, asked again,
+        // and that folder opened when its owner answers (`SharedState::take_want`, in `tick`).
+        if target.peer() != self.peer_id {
+            self.handle_action(&Action::WindowEvent { window_id: 0, event: shared::SHARED_EVENT.into(), value: String::new() }, peers);
+            self.shared.borrow_mut().want = Some(format!("{}|{id}", target.peer()));
+            return Aim::Aimed;
         }
         for (event, value) in [(PLACE_EVENT, Place::MyFiles.key()), (FOLDER_EVENT, id)] {
             self.handle_action(&Action::WindowEvent { window_id: 0, event: event.into(), value: value.into() }, peers);
@@ -3050,6 +3054,10 @@ impl WindowView for FilesWindow {
     /// or by a follow-back the background sync recorded — at most once a
     /// second, since this runs every frame.
     fn tick(&mut self, peers: &Peers) {
+        let want = self.shared.borrow_mut().take_want();
+        if let Some(value) = want {
+            self.open_shared(peers, &value);
+        }
         #[cfg(target_arch = "wasm32")]
         {
             let now = js_sys::Date::now();
@@ -3394,8 +3402,9 @@ mod tests {
 
     /// ⭐ `B-232` item 6: the Sharing window's folder link opens that folder
     /// here — the place becomes the Files Hub and the folder is the one shown,
-    /// from wherever the window was. Another peer's folder and another kind of
-    /// address are refused, not half-honoured.
+    /// from wherever the window was. An invalid id and another kind of address
+    /// are refused, not half-honoured; another peer's folder is one shared with
+    /// this peer, so it goes to *Shared with me* and waits for its owner.
     #[test]
     fn aimed_at_a_folder_it_opens_that_folder_in_the_files_hub() {
         use crate::shell::windowing::window::{Aim, WindowView};
@@ -3409,10 +3418,15 @@ mod tests {
         assert_eq!(w.chosen.lock().unwrap().chosen, Some(Place::MyFiles));
         assert_eq!(*w.cwd.borrow(), "f0a1");
 
-        assert!(matches!(w.aim(&folder_target("SOMEONE-ELSE", "f0a1"), &peers), Aim::Unusable(_)));
         assert!(matches!(w.aim(&folder_target(&pid, ".."), &peers), Aim::Unusable(_)));
         assert_eq!(w.aim(&crate::domain::open_target::feed(&pid), &peers), Aim::NotMine);
         assert_eq!(*w.cwd.borrow(), "f0a1", "a refused aim moves nothing");
+
+        // A notice's *Open* on a folder shared with me (B-392).
+        assert_eq!(w.aim(&folder_target("SOMEONE-ELSE", "f0a1"), &peers), Aim::Aimed);
+        let shared = w.shared.borrow();
+        assert!(shared.showing, "another peer's folder is shown through Shared with me");
+        assert_eq!(shared.want.as_deref(), Some("SOMEONE-ELSE|f0a1"), "and opened when its owner answers");
     }
 
     /// The window's own half of the USB flow: a picked `.entitysave` lands as

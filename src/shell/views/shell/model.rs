@@ -307,7 +307,8 @@ mod app_commands {
     );
     pub(super) const NAME: Command = Command {
         subcommands: &[
-            cmd("pin", Act, "Pin a registry: the one a priori string.", &[Param::req("registry-peer-id", Peer), Param::req("origin", Text)]), // i18n-ignore — dev-facing CLI
+            cmd("lookup", Navigate, "Which registry an address names, checked.", &[Param::req("address", Text)]), // i18n-ignore — dev-facing CLI
+            cmd("pin", Act, "Pin a registry: by its address, or by peer id and origin.", &[Param::req("address|registry-peer-id", Text), Param::opt("origin", Text)]), // i18n-ignore — dev-facing CLI
             cmd("unpin", Act, "Drop the pin, back to the deployment's seed.", &[]), // i18n-ignore — dev-facing CLI
             cmd("resolve", Navigate, "Hop 1: a name to a peer id and where.", &[Param::req("name", Text)]), // i18n-ignore — dev-facing CLI
             cmd("open", Navigate, "Hops 1 and 2: a name to verified page bytes.", &[Param::req("name", Text), Param::opt("site", Text), Param::opt("page", Text)]), // i18n-ignore — dev-facing CLI
@@ -1073,10 +1074,20 @@ impl ShellModel {
         };
 
         match args.first().map(|s| s.as_str()) {
+            // `B-412`: an address names its registry; `lookup` shows it, and
+            // `pin <address>` pins it — both only once its signed root checks out.
+            Some("lookup") => {
+                let Some(addr) = args.get(1).cloned() else {
+                    push(ScrollbackEntry::ErrorText("usage: name lookup <address>".into())); // i18n-ignore — dev-facing CLI
+                    return;
+                };
+                registry_lookup_verb(addr, false, report);
+            }
+            Some("pin") if args.len() == 2 => registry_lookup_verb(args[1].clone(), true, report),
             Some("pin") => {
                 let (Some(pid), Some(origin)) = (args.get(1), args.get(2)) else {
                     push(ScrollbackEntry::ErrorText(
-                        "usage: name pin <registry-peer-id> <origin>".into(), // i18n-ignore — dev-facing CLI
+                        "usage: name pin <address> | name pin <registry-peer-id> <origin>".into(), // i18n-ignore — dev-facing CLI
                     ));
                     return;
                 };
@@ -1183,7 +1194,8 @@ impl ShellModel {
             }
             _ => {
                 push(ScrollbackEntry::ErrorText(
-                    "usage: name pin <registry-peer-id> <origin> | name unpin | \
+                    "usage: name lookup <address> | name pin <address> | \
+                     name pin <registry-peer-id> <origin> | name unpin | \
                      name resolve <name> | name open <name> [site] [page] | name pins" // i18n-ignore — dev-facing CLI
                         .into(),
                 ));
@@ -1471,7 +1483,7 @@ impl ShellModel {
         let usage = || {
             ScrollbackEntry::ErrorText(
                 "usage: connector ls | add <addr> [label…] | \
-                 add <peer-id> <addr> [label…] | \
+                 add <peer-id> <addr> [label…] (replaces that node's row) | \
                  rm <peer-id> | use <peer-id> | check [peer-id]" // i18n-ignore — dev-facing CLI
                     .to_string(),
             )
@@ -1501,15 +1513,11 @@ impl ShellModel {
                     } else {
                         format!("  {}", c.label)
                     };
-                    // Say which reachability posture this row is in. "Why does
-                    // it never connect across networks" is invisible otherwise —
-                    // host-only is legal and silent, and silence is what makes
-                    // it hard to diagnose.
-                    let ice = if c.ice.trim().is_empty() {
-                        "  [host-only]".to_string()
-                    } else {
-                        format!("  [ice {}]", c.ice.trim())
-                    };
+                    // Say what the node serves, from both halves (`NodeServes`,
+                    // the same derivation as the window's node row). It used to
+                    // print the TYPED half alone, so a node that advertised its
+                    // own reflector read `[host-only]` (12-19).
+                    let ice = format!("  [{}]", connectors::NodeServes::of(&c).summary());
                     push(ScrollbackEntry::Info(format!(
                         "{mark} {}  {}{}{}",
                         crate::shell::views::short_pid(&c.node_peer_id),
@@ -2666,6 +2674,48 @@ fn source_note() -> Option<&'static str> {
 #[cfg(not(target_arch = "wasm32"))]
 fn source_note() -> Option<&'static str> {
     None
+}
+
+/// `name lookup` / `name pin <address>` (`B-412`): the Registry Browser's
+/// *Look up*, the same op ([`crate::domain::content_site::named_site::registry_by_address`]).
+fn registry_lookup_verb(address: String, pin: bool, report: impl Fn(ScrollbackEntry) + 'static) {
+    #[cfg(target_arch = "wasm32")]
+    {
+        let asked = crate::shell::registry_lookup::shown_address(&address);
+        let again = address.clone();
+        crate::shell::windowing::act::act(crate::domain::content_site::named_site::registry_by_address(address), move |r| match r {
+            Err(why) => report(ScrollbackEntry::ErrorText(crate::shell::registry_lookup::refusal_text(&why, &asked))),
+            Ok(found) => {
+                let names = if found.complete {
+                    format!("{} names", found.names) // i18n-ignore — dev-facing CLI
+                } else {
+                    format!("{}+ names (walk bounded)", found.names) // i18n-ignore — dev-facing CLI
+                };
+                report(ScrollbackEntry::Info(format!(
+                    "{} names registry {} (key {}) at {}; signed root checked, {names}", // i18n-ignore — dev-facing CLI
+                    found.asked,
+                    crate::shell::views::short_pid(&found.pin.peer_id),
+                    crate::domain::apps::sources::display_fingerprint(&found.pin.peer_id),
+                    found.pin.origin,
+                )));
+                if pin {
+                    crate::shell::session_config::set_user_registry_pin(Some(found.pin));
+                    report(ScrollbackEntry::Info("pinned; `name unpin` drops it".into())); // i18n-ignore — dev-facing CLI
+                } else {
+                    report(ScrollbackEntry::Info(format!(
+                        "not pinned; `name pin {again}` pins it" // i18n-ignore — dev-facing CLI
+                    )));
+                }
+            }
+        });
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let _ = (address, pin);
+        report(ScrollbackEntry::ErrorText(
+            "`name lookup` needs the browser: the fetch is window.fetch".into(), // i18n-ignore — dev-facing CLI
+        ));
+    }
 }
 
 #[cfg(test)]

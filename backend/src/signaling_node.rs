@@ -5,10 +5,11 @@
 //!
 //! A browser peer has no listener, so two browsers cannot find each other
 //! without a third party holding a bulletin board: A deposits an offer under a
-//! rendezvous key, B collects it. That is the *only* infrastructure a
-//! browser↔browser connection needs on a LAN — `make e2e-webrtc-lan` proved
-//! host candidates carry the media with **zero** reflectors, but it did not
-//! remove the rendezvous, and nothing else can.
+//! rendezvous key, B collects it. On a LAN that and a **reflector** are the
+//! infrastructure a browser↔browser connection needs. `make e2e-webrtc-lan`
+//! connects on host candidates with zero reflectors, but only because its
+//! containers resolve `.local` every time; a real Wi-Fi did it one negotiation
+//! in eight (`B-411`), so a node also runs [`crate::stun_reflector`].
 //!
 //! Before this module the only way to get one was to run
 //! `cmd/entity-signaling-node` yourself. Meanwhile *this* process already binds
@@ -45,7 +46,9 @@
 use std::sync::Arc;
 
 use entity_capability::GrantEntry;
-use entity_signaling::{signaling_seed_grants, Limits, SignalingCore, SignalingHandler};
+use entity_signaling::{
+    signaling_seed_grants, validate_reflection_endpoint, Limits, SignalingCore, SignalingHandler,
+};
 
 /// Environment override for the per-peer persisted setting. `1`/`true` forces
 /// the node on, `0`/`false` forces it off, absent defers to what was persisted.
@@ -112,19 +115,40 @@ pub fn resolve_enabled(persisted: bool) -> bool {
 /// — a node writes no disk and keeps nothing** (§1.3: losing a node drops
 /// in-flight handshakes and nothing that mattered).
 ///
-/// # No reflection endpoints, deliberately
+/// # Reflection endpoints: this node's own listener, or none (§4.5.1, §11.1)
 ///
-/// `advertise` can carry `reflection_endpoints` (§4.5.1) and this node
-/// publishes **none**. The field is *"this node's own §9.3 STUN listener(s),
-/// never a directory of anyone else's"* — we run no STUN server, so there is
-/// nothing truthful to put there, and pointing it at a public reflector would
-/// be advertising infrastructure we neither run nor vouch for. A user who wants
-/// a reflector types one on the connector row, where it is their own choice.
-pub fn mount(endpoint: &str, node_peer_id: &str) -> NodeMount {
-    let core = Arc::new(SignalingCore::with_limits(
-        endpoint.to_string(),
-        Limits::default(),
-    ));
+/// `reflection` is the URI of **this B's** §9.3 listener
+/// ([`crate::stun_reflector`]), bound in the same rendezvous decision, and it is
+/// published in `advertise`'s `reflection_endpoints`. Empty advertises none.
+/// The field is *"this node's own §9.3 STUN listener(s), never a directory of
+/// anyone else's"*, so a public reflector is never passed here: a user who
+/// wants one types it on the connector row, where it is their own choice.
+///
+/// Until 2026-12-19 this node served and advertised no reflection, on the
+/// reading that *"a LAN needs no reflector"* (`e2e-webrtc-lan` connects on host
+/// candidates alone). Real Wi-Fi falsified it: mDNS-only ICE formed a pair one
+/// negotiation in eight (`B-411`).
+///
+/// Each entry is checked with [`validate_reflection_endpoint`] and a malformed
+/// one is **dropped and logged, never published**: a browser hands these to
+/// `RTCIceServer.urls` verbatim and a bad one throws at `RTCPeerConnection`
+/// construction, taking the establisher with it (§4.5.1).
+pub fn mount(endpoint: &str, node_peer_id: &str, reflection: &[String]) -> NodeMount {
+    let reflectors: Vec<String> = reflection
+        .iter()
+        .filter(|uri| match validate_reflection_endpoint(uri) {
+            Ok(()) => true,
+            Err(e) => {
+                log::error!("not advertising a malformed reflection endpoint: {e}");
+                false
+            }
+        })
+        .cloned()
+        .collect();
+    let core = Arc::new(
+        SignalingCore::with_limits(endpoint.to_string(), Limits::default())
+            .with_reflection_endpoints(reflectors),
+    );
     NodeMount {
         handler: Arc::new(SignalingHandler::new(core, node_peer_id)),
         seed_policy: vec![("default".to_string(), signaling_seed_grants())],
@@ -170,7 +194,7 @@ mod tests {
     /// this peer, above all the file share it sits beside.
     #[test]
     fn the_seeded_grant_covers_signaling_only_and_never_the_share() {
-        let m = mount("ws://192.168.1.10:4041", "2KTestNode");
+        let m = mount("ws://192.168.1.10:4041", "2KTestNode", &[]);
         assert_eq!(m.seed_policy.len(), 1);
         let (pattern, grants) = &m.seed_policy[0];
         assert_eq!(pattern, "default", "a rendezvous serves peers it has never met");
@@ -191,17 +215,28 @@ mod tests {
         );
     }
 
-    /// We publish no reflectors because we run no STUN server. A future edit
-    /// that "helpfully" points this at a public one is advertising
-    /// infrastructure we do not run — the misuse §4.5.1's own wording names.
+    /// A node advertises exactly its own reflector, and none when it runs
+    /// none (§4.5.1: the field is this node's listener, never a directory).
     #[test]
-    fn the_node_advertises_no_reflectors_it_does_not_run() {
-        let m = mount("ws://192.168.1.10:4041", "2KTestNode");
-        assert_eq!(m.endpoint, "ws://192.168.1.10:4041");
+    fn the_node_advertises_its_own_reflector_and_only_that() {
+        let none = mount("ws://192.168.1.10:4041", "2KTestNode", &[]);
+        assert_eq!(none.endpoint, "ws://192.168.1.10:4041");
         // Reached through the handler's core, which is what `advertise` reads.
-        assert!(
-            m.handler.core().reflection_endpoints().is_empty(),
-            "this deployment serves no §9.3 reflection, so it must claim none"
+        assert!(none.handler.core().reflection_endpoints().is_empty());
+
+        let own = mount("ws://192.168.1.10:4041", "2KTestNode", &["stun:192.168.1.10:3478".to_string()]);
+        assert_eq!(own.handler.core().reflection_endpoints(), ["stun:192.168.1.10:3478"]);
+    }
+
+    /// A malformed URI never reaches `advertise`: a browser would throw at
+    /// `RTCPeerConnection` construction over it (§4.5.1).
+    #[test]
+    fn a_malformed_reflector_is_not_advertised() {
+        let m = mount(
+            "ws://192.168.1.10:4041",
+            "2KTestNode",
+            &["stun://192.168.1.10:3478".to_string(), "192.168.1.10:3478".to_string(), "stun:192.168.1.10:3478".to_string()],
         );
+        assert_eq!(m.handler.core().reflection_endpoints(), ["stun:192.168.1.10:3478"]);
     }
 }

@@ -100,6 +100,11 @@ impl WindowView for RegistryBrowserWindow {
                 let _ = self.model.pin(pid, origin);
                 self.watch.mark_dirty();
             }
+            "registry_lookup" => self.model.lookup(value),
+            "registry_pin_found" => {
+                self.model.pin_found();
+                self.watch.mark_dirty();
+            }
             "registry_unpin" => {
                 self.model.unpin();
                 self.watch.mark_dirty();

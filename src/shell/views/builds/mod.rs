@@ -14,7 +14,7 @@
 //!
 //! ⭐ **A run open shows what was built, not hashes**: each output's files, read from the bundle the
 //! host holds (`client::held_files`, FILE-BUNDLE §2.3), and each input as the repository version it
-//! was (`entity_sdk_repos::build::built_from`: a build's instance is its repository's id). The
+//! was (`entity_sdk_repos::build::built_from`: a build's instance is its repository's `{H}`). The
 //! hashes, settings and records stay, under *Details*.
 //!
 //! ⭐ **What a run printed and what it made are read through the run** (`entity_sdk_builds_handler`,
@@ -78,6 +78,20 @@ pub const DETAILS_EVENT: &str = "builds_details";
 pub const SHOW_FILE_EVENT: &str = "builds_show_file";
 /// Save a file of the open run's output as a download. `value`: [`file_value`].
 pub const SAVE_FILE_EVENT: &str = "builds_save_file";
+
+/// Draw more of an output's file list (`B-413`). `value`: the output's name.
+pub const MORE_FILES_EVENT: &str = "builds_more_files";
+
+/// How many of an output's files are drawn at first, and how many more each *More* draws: the
+/// release build's *dependencies* output holds hundreds (operator, 12-19), each row two buttons.
+pub const FILES_PAGE: usize = 50;
+
+/// How many of `total` files are drawn under a cap (`None`: the first page), and how many are not —
+/// the count *More* says, so a list cut short is never a list that looks whole (`AP83`).
+pub fn files_page(total: usize, cap: Option<usize>) -> (usize, usize) {
+    let drawn = total.min(cap.unwrap_or(FILES_PAGE));
+    (drawn, total - drawn)
+}
 
 /// The value a file's buttons carry: `{output}/{path}`, the path `""` for an output that is one file.
 /// An output's name is a mount's, which holds no `/`.
@@ -203,9 +217,9 @@ fn last_press() -> (u64, String) {
     PRESSES.with(|p| p.borrow().clone())
 }
 
-/// ⭐ **Which repository and step a run's instance is** (`entity_sdk_repos::build`: the repository's
-/// id, or `{repo}-{step}` for a build file of several steps): the longest repository id `repos` holds
-/// that the instance is, or begins with followed by `-`. `None`: not a repository's build.
+/// ⭐ **Which repository and step a run's instance is** (`entity_sdk_repos::build::instance_of`: the
+/// repository's `{H}`, or `{H}-{step}` for a build file of several steps): the longest key `repos`
+/// holds that the instance is, or begins with followed by `-`. `None`: not a repository's build.
 pub fn step_of<'a>(instance: &str, repos: &'a [(String, String)]) -> Option<(&'a str, Option<String>)> {
     repos
         .iter()
@@ -296,8 +310,10 @@ pub struct OpenRun {
     pub opening: u64,
     /// The file the person asked to see.
     pub shown: Option<Shown>,
-    /// A save the host did not answer, said under the output it was asked from.
-    pub save_failed: Option<(String, String)>,
+    /// A save the host did not answer, `(output, rel, why)`: said under the file's row (S10).
+    pub save_failed: Option<(String, String, String)>,
+    /// By output name: how many of its files are drawn, once *More* was pressed (`files_page`).
+    pub files_cap: BTreeMap<String, usize>,
     /// The file being read to be saved, `(output, rel)`: said while it reads, since a large one takes
     /// a while and nothing else shows it (operator, 12-17: a 123 MB save, *"super slow, super clunky"*).
     pub saving: Option<(String, String)>,
@@ -327,6 +343,7 @@ impl OpenRun {
             shown: None,
             save_failed: None,
             saving: None,
+            files_cap: BTreeMap::new(),
         }
     }
 
@@ -354,7 +371,7 @@ pub struct State {
     pub details_open: bool,
     /// The list is being read again while a run on it is going ([`watch_list`]).
     pub watching: bool,
-    /// The host's repositories, `(id, name)`, so a run is named by its repository and step
+    /// The host's repositories, `({H}, name)`, so a run is named by its repository and step
     /// ([`step_of`]); empty while unread or unreadable, and a run is then named by its instance.
     pub repos: Vec<(String, String)>,
     /// **The window follows the build**: it opens the newest run going, and the next step's when the
@@ -532,12 +549,14 @@ impl BuildsWindow {
         {
             let (d, host, state, dirty) = (d.clone(), host.clone(), state.clone(), dirty.clone());
             let src = entity_sdk_repos::source::Source::Live(entity_sdk_repos::live::source(&d, &host));
+            let of = host.clone();
             act(
-                async move { entity_sdk_repos::read::catalog(&src).await },
+                async move { entity_sdk_repos::kept::subjects(&src, &of).await },
                 move |read| {
                     let mut s = state.borrow_mut();
                     if s.host == host {
-                        s.repos = repos_of(read.ok().flatten().map(|(_, rows)| rows).unwrap_or_default());
+                        // A build's instance is its repository's `{H}` (BUILD-FILE Am. 6 §15.1).
+                        s.repos = read.into_iter().map(|(h, repo)| (h, repo.name)).collect();
                     }
                     dirty.mark();
                 },
@@ -675,7 +694,7 @@ impl BuildsWindow {
                 land(&state, &host, &at, &|o| {
                     o.saving = None;
                     if let Err(why) = &saved {
-                        o.save_failed = Some((output.clone(), why.clone()));
+                        o.save_failed = Some((output.clone(), rel.clone(), why.clone()));
                     }
                 });
                 dirty.mark();
@@ -1046,18 +1065,6 @@ pub fn named_run<'a>(build: Option<&entity_sdk_builds_handler::Started>, rows: &
 }
 
 /// The host's repositories as `(id, name)`, from its catalog.
-fn repos_of(rows: Vec<entity_sdk_repos::records::CatalogRow>) -> Vec<(String, String)> {
-    rows.into_iter()
-        .filter_map(|r| match r {
-            entity_sdk_repos::records::CatalogRow::Entry(e) => {
-                let id = e.id.as_str().to_string();
-                Some((id.clone(), e.name.clone().unwrap_or(id)))
-            }
-            _ => None,
-        })
-        .collect()
-}
-
 impl WindowView for BuildsWindow {
     fn title(&self) -> String {
         crate::i18n::window_title(TYPE_NAME)
@@ -1161,6 +1168,13 @@ impl WindowView for BuildsWindow {
                     self.save_file(peers, output, rel);
                 }
             }
+            MORE_FILES_EVENT => {
+                if let Some(open) = self.state.borrow_mut().open.as_mut() {
+                    let cap = open.files_cap.entry(value.clone()).or_insert(FILES_PAGE);
+                    *cap += FILES_PAGE;
+                }
+                self.watch.mark_dirty();
+            }
             _ => {}
         }
     }
@@ -1177,6 +1191,15 @@ impl WindowView for BuildsWindow {
 mod tests {
     use super::*;
     use entity_hash::Hash;
+
+    /// A long file list is drawn a page at a time, and says how many it left out (`B-413`).
+    #[test]
+    fn a_long_file_list_is_paged_and_counts_what_it_left_out() {
+        assert_eq!(files_page(812, None), (FILES_PAGE, 812 - FILES_PAGE));
+        assert_eq!(files_page(812, Some(FILES_PAGE * 2)), (FILES_PAGE * 2, 812 - FILES_PAGE * 2));
+        assert_eq!(files_page(812, Some(10_000)), (812, 0));
+        assert_eq!(files_page(3, None), (3, 0), "a short list is drawn whole, with no More");
+    }
 
     /// A run is read through its host's handlers, so a host read only from its publication is not
     /// offered; the first native peer is where a new window opens.
@@ -1329,6 +1352,7 @@ mod tests {
         let record = |state| Started {
             id: "b".into(),
             repository: "r".into(),
+            subject: "h".into(),
             version: Hash::compute("test", b"v"),
             key: "k".into(),
             by: "p".into(),
@@ -1367,6 +1391,7 @@ mod tests {
         let b = |state| Started {
             id: "b".into(),
             repository: "r".into(),
+            subject: "h".into(),
             version: Hash::compute("test", b"v"),
             key: "k".into(),
             by: "p".into(),

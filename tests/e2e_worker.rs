@@ -20709,7 +20709,7 @@ async fn palette_probe(client: &Client) -> Result<serde_json::Value, Box<dyn std
 /// 1. **No labels on the top bar**: no `<details>` and no `#notice-indicators` in `#status-bar` (the operator,
 ///    12-17 (o): *the top bar is prime real estate; info goes in the notification panel*).
 /// 2. **The bell is there and named**, and the centre is **closed on arrival** (first arrival is quiet).
-/// 3. **The pinned research entry is first**, and nothing in the centre can be dismissed: no button in it.
+/// 3. **The pinned research entry is first**, and nothing in the centre can be dismissed: no button on an entry.
 /// 4. **A real click on the bell opens it**, each fact **folded to its title** (12-17 (o) remark: not the long
 ///    text every time); a click on the title shows the sentence; **Escape closes it**; a second click on the bell
 ///    closes it too, and the next open starts folded again.
@@ -20745,7 +20745,8 @@ async fn the_notification_centre_holds_the_standing_facts_and_the_top_bar_only_i
                 open: c.matches(':popover-open'),
                 ids: [...list.children].map(e => e.id),
                 first_pinned: !!(first && first.hasAttribute('data-pinned')),
-                buttons: c.querySelectorAll('button').length,
+                // Buttons on the ENTRIES: the bell's mode switch and *All notifications* are the drop-down's own (§6b).
+                buttons: list.querySelectorAll('button').length,
                 // `checkVisibility`, not a rect: Firefox lays out a closed <details>'s content (content-visibility).
                 body_visible: body ? body.checkVisibility() : null,
                 body: body ? body.textContent : null,
@@ -20793,6 +20794,360 @@ async fn the_notification_centre_holds_the_standing_facts_and_the_top_bar_only_i
         sleep(Duration::from_millis(300)).await;
         let p = client.execute(probe, vec![]).await?;
         assert_eq!(p["open"], false, "[{label}] a second press on the bell did not close it: {p}");
+        Ok::<(), Box<dyn std::error::Error>>(())
+    }
+    .await;
+    client.close().await.ok();
+    r
+}
+
+/// ⭐⭐ **A chat message to me reaches the bell, the drop-down and the Notifications window** (toolset model §6b,
+/// operator 12-18 (d)) — the whole road through the real store, on the default (Direct, IndexedDB) arm.
+///
+/// The message is landed the way delivery lands one — at the other member's path, in this peer's store — with the
+/// Shell's `put` (a real face over the same write), beside a conversation keep. Then:
+/// 1. **History is quiet**: a message there before the first look raises nothing.
+/// 2. **A new one counts**: the bell's `data-count` is 1, and the drop-down holds one record entry with the sentence.
+/// 3. **Opening the drop-down is *seen*** — in the tree: the mark goes and does not come back on the next redraw.
+/// 4. **The switch is the setting**: *Dot* from the drop-down puts `data-notice-bell="dot"` on the page; a second
+///    message is the SAME record (count 2) and the bell draws a dot, not a number; Settings shows *Dot* chosen.
+/// 5. **A reload keeps it all**: the mode and the record (count 2) come back from the tree.
+/// 6. **The window is the history**: *All notifications* opens it with the one row; *Open* opens Chat; *Dismiss*
+///    takes the record out of the drop-down and marks the row dismissed; *Delete dismissed* empties the window.
+#[tokio::test(flavor = "current_thread")]
+async fn a_chat_message_to_me_reaches_the_bell_the_drop_down_and_the_notifications_window(
+) -> Result<(), Box<dyn std::error::Error>> {
+    const ESC: &str = "\u{E00C}";
+    let label = "notify";
+    // Well-formed, and nothing has ever connected to it (the reachability gate's id).
+    let other = "2KnobodyHomeAtThisPeerdForTheReachabiityGatezz";
+    let conv = "e2e-notice-conversation";
+    let (client, _server) = setup().await?;
+    let url = format!("http://localhost:{}/?log=trace", http_server_port());
+    let r = async {
+        client.goto(&url).await?;
+        wipe_all_storage(&client).await?;
+        client.goto(&url).await?;
+        wait_for_boot(&client, 30_000).await?;
+        spawn_shell_window(&client).await?;
+        let me = client
+            .execute(
+                r#"const root = document.getElementById('dom-layer').shadowRoot;
+                   const s = [...root.querySelectorAll('section.window')].find(s => s.getAttribute('data-window-type') === 'Shell');
+                   return s ? s.getAttribute('data-peer-id') : null;"#,
+                vec![],
+            )
+            .await?;
+        let me = me.as_str().expect("the Shell window carries its peer id").to_string();
+        println!("  [{label}] system peer {me}");
+        let message = |key: &str, body: &str, at: u64| {
+            format!(
+                "put /{other}/app/chat/{conv}/messages/{key} app/chat/message \
+                 {{\"author\":\"{other}\",\"conversation_id\":\"{conv}\",\"body\":\"{body}\",\"sent_at\":{at}}}"
+            )
+        };
+        let sb = shell_submit(&client, &message("m0", "old history", 1), 600).await?;
+        println!("  [{label}] history: {}", last_shell_output(&sb, "put"));
+        let sb = shell_submit(
+            &client,
+            &format!("put /{me}/app/entity-browser/conversation-keeps/{conv}/{other} app/entity-browser/conversation-keep {{}}"),
+            600,
+        )
+        .await?;
+        println!("  [{label}] keep: {}", last_shell_output(&sb, "put"));
+        // The notifier's first look (it scans every 2 s and when its watch wakes).
+        sleep(Duration::from_millis(3_000)).await;
+        let probe = r#"const bell = document.getElementById('notice-bell');
+            const list = document.getElementById('notice-centre-list');
+            const recs = [...list.querySelectorAll(':scope > [data-record]')];
+            const after = getComputedStyle(bell, '::after');
+            const root = document.getElementById('dom-layer').shadowRoot;
+            const w = root.querySelector('[data-notifications]');
+            return {
+                count: bell.getAttribute('data-count'),
+                mode: document.documentElement.getAttribute('data-notice-bell'),
+                after_content: after.content,
+                after_display: after.display,
+                records: recs.map(e => ({ title: e.querySelector('.notice-entry-title').textContent,
+                                          body: e.querySelector('.notice-entry-text').textContent,
+                                          unseen: e.hasAttribute('data-unseen') })),
+                pressed: [...document.querySelectorAll('#notice-bell-modes [aria-pressed="true"]')].map(b => b.getAttribute('data-mode')),
+                open: document.getElementById('notice-centre').matches(':popover-open'),
+                window_rows: w ? [...w.querySelectorAll('tr[data-key]')].map(t => ({ key: t.getAttribute('data-key'),
+                    mark: (t.querySelector('[data-mark]') || {}).getAttribute ? t.querySelector('[data-mark]').getAttribute('data-mark') : null,
+                    text: t.textContent })) : null,
+                window_text: w ? w.textContent : null,
+                windows: [...root.querySelectorAll('section.window')].map(s => s.getAttribute('data-window-type')),
+            };"#;
+        let p = client.execute(probe, vec![]).await?;
+        println!("  [{label}] after the first look: {p}");
+        assert_eq!(p["records"], serde_json::json!([]), "[{label}] history notified: {p}");
+        assert!(p["count"].is_null(), "[{label}] the bell counts history: {p}");
+
+        // 2. A new message.
+        shell_submit(&client, &message("m1", "hello from e2e", 2), 600).await?;
+        let mut p = serde_json::Value::Null;
+        for _ in 0..30 {
+            p = client.execute(probe, vec![]).await?;
+            if p["count"] == "1" {
+                break;
+            }
+            sleep(Duration::from_millis(300)).await;
+        }
+        println!("  [{label}] after a message: {p}");
+        assert_eq!(p["count"], "1", "[{label}] the bell does not count the message: {p}");
+        assert_eq!(p["records"].as_array().map(Vec::len), Some(1), "[{label}] one record: {p}");
+        assert_eq!(p["records"][0]["body"], "hello from e2e", "[{label}] the sentence: {p}");
+        assert!(p["records"][0]["title"].as_str().is_some_and(|t| t.starts_with("Message from")), "[{label}] the title: {p}");
+        assert_eq!(p["records"][0]["unseen"], true, "[{label}] a new record is not marked new: {p}");
+        assert_eq!(p["pressed"], serde_json::json!(["count"]), "[{label}] the switch does not show Count: {p}");
+
+        // 3. Opening the drop-down is seen, in the tree.
+        client.find(fantoccini::Locator::Css("#notice-bell")).await?.click().await?;
+        sleep(Duration::from_millis(1_500)).await;
+        let p = client.execute(probe, vec![]).await?;
+        println!("  [{label}] opened: {p}");
+        assert_eq!(p["open"], true, "[{label}] the bell did not open the drop-down: {p}");
+        assert!(p["count"].is_null(), "[{label}] the mark came back after opening: {p}");
+        assert_eq!(p["records"][0]["unseen"], false, "[{label}] the record is still new after opening: {p}");
+
+        // 4. The switch is the setting.
+        client.find(fantoccini::Locator::Css("#notice-bell-modes [data-mode='dot']")).await?.click().await?;
+        sleep(Duration::from_millis(500)).await;
+        type_keys(&client, ESC).await?;
+        shell_submit(&client, &message("m2", "second from e2e", 3), 600).await?;
+        let mut p = serde_json::Value::Null;
+        for _ in 0..30 {
+            p = client.execute(probe, vec![]).await?;
+            if p["count"].is_string() && p["mode"] == "dot" {
+                break;
+            }
+            sleep(Duration::from_millis(300)).await;
+        }
+        println!("  [{label}] dot, second message: {p}");
+        assert_eq!(p["mode"], "dot", "[{label}] the switch did not set the mode: {p}");
+        assert_eq!(p["pressed"], serde_json::json!(["dot"]), "[{label}] the switch does not show Dot: {p}");
+        assert_eq!(p["records"].as_array().map(Vec::len), Some(1), "[{label}] a second message is a second record: {p}");
+        assert!(p["records"][0]["title"].as_str().is_some_and(|t| t.ends_with('2')), "[{label}] not counted to 2: {p}");
+        assert_eq!(p["records"][0]["body"], "second from e2e", "[{label}] not the latest sentence: {p}");
+        assert_eq!(p["after_content"], "\"\"", "[{label}] the dot draws a number: {p}");
+        spawn_window_labeled(&client, "+ Settings").await?;
+        sleep(Duration::from_millis(800)).await;
+        let chosen = client
+            .execute(
+                r#"const root = document.getElementById('dom-layer').shadowRoot;
+                   const r = root.querySelector('input[type=radio][name^="notice-bell-"]:checked');
+                   return r ? r.getAttribute('data-kind') : null;"#,
+                vec![],
+            )
+            .await?;
+        assert_eq!(chosen, "dot", "[{label}] Settings does not show the mode the drop-down set");
+
+        // 5. A reload keeps it.
+        client.goto(&url).await?;
+        wait_for_boot(&client, 30_000).await?;
+        let mut p = serde_json::Value::Null;
+        for _ in 0..30 {
+            p = client.execute(probe, vec![]).await?;
+            if p["mode"] == "dot" && p["records"].as_array().is_some_and(|r| !r.is_empty()) {
+                break;
+            }
+            sleep(Duration::from_millis(300)).await;
+        }
+        println!("  [{label}] reloaded: {p}");
+        assert_eq!(p["mode"], "dot", "[{label}] the mode did not survive a reload: {p}");
+        assert!(p["records"][0]["title"].as_str().is_some_and(|t| t.ends_with('2')), "[{label}] the record did not survive: {p}");
+
+        // 6. The window is the history.
+        client.find(fantoccini::Locator::Css("#notice-bell")).await?.click().await?;
+        sleep(Duration::from_millis(500)).await;
+        client.find(fantoccini::Locator::Css("#notice-centre-all")).await?.click().await?;
+        sleep(Duration::from_millis(1_200)).await;
+        let p = client.execute(probe, vec![]).await?;
+        println!("  [{label}] the window: {p}");
+        assert_eq!(p["open"], false, "[{label}] All notifications left the drop-down open: {p}");
+        assert_eq!(p["window_rows"].as_array().map(Vec::len), Some(1), "[{label}] the window's rows: {p}");
+        assert_eq!(p["window_rows"][0]["key"], conv, "[{label}] the row's record: {p}");
+        let press = |act: &'static str| {
+            let client = client.clone();
+            async move {
+                client
+                    .execute(
+                        r#"const [label] = arguments;
+                           const w = document.getElementById('dom-layer').shadowRoot.querySelector('[data-notifications]');
+                           const b = [...w.querySelectorAll('button')].find(b => b.textContent.trim() === label);
+                           if (!b) return false; b.click(); return true;"#,
+                        vec![act.into()],
+                    )
+                    .await
+            }
+        };
+        assert_eq!(press("Open").await?, true, "[{label}] no Open in the window");
+        sleep(Duration::from_millis(1_200)).await;
+        let p = client.execute(probe, vec![]).await?;
+        assert!(p["windows"].as_array().is_some_and(|w| w.iter().any(|t| t == "Chat")), "[{label}] Open did not open Chat: {p}");
+        assert_eq!(press("Dismiss").await?, true, "[{label}] no Dismiss in the window");
+        sleep(Duration::from_millis(1_200)).await;
+        let p = client.execute(probe, vec![]).await?;
+        println!("  [{label}] dismissed: {p}");
+        assert_eq!(p["window_rows"][0]["mark"], "dismissed", "[{label}] the row is not dismissed: {p}");
+        assert_eq!(p["records"], serde_json::json!([]), "[{label}] a dismissed record is still in the drop-down: {p}");
+        assert_eq!(press("Delete dismissed").await?, true, "[{label}] no Delete dismissed in the window");
+        sleep(Duration::from_millis(1_200)).await;
+        let p = client.execute(probe, vec![]).await?;
+        println!("  [{label}] deleted: {p}");
+        assert_eq!(p["window_rows"], serde_json::json!([]), "[{label}] the window still lists the record: {p}");
+        assert!(p["window_text"].as_str().is_some_and(|t| t.contains("No notifications yet")), "[{label}] no empty state: {p}");
+        Ok::<(), Box<dyn std::error::Error>>(())
+    }
+    .await;
+    client.close().await.ok();
+    r
+}
+
+/// ⭐⭐ **What notifies you is the person's, per kind** (toolset model §6c, operator 12-18 (h): *"expose the right
+/// granularity"*) — Settings → Notifications' rows against the real store, on the default arm.
+/// 1. **Every kind is a row with its default**: chat *Count it*, a peer connected *List only*, a peer disconnected
+///    *Off*.
+/// 2. **List only**: a message is listed, already seen — in the drop-down, and nothing on the bell.
+/// 3. **Off**: a further message raises nothing — the record keeps its earlier sentence and count.
+/// 4. **A reload keeps the choice** (it is in the tree, where the SDK's `raise` reads it).
+/// 5. The Notifications window's *Notification settings* opens Settings.
+#[tokio::test(flavor = "current_thread")]
+async fn what_notifies_you_is_the_persons_per_kind_and_raise_honours_it(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let label = "notify-kinds";
+    let other = "2KnobodyHomeAtThisPeerdForTheReachabiityGatezz";
+    let conv = "e2e-notice-kinds";
+    let (client, _server) = setup().await?;
+    let url = format!("http://localhost:{}/?log=trace", http_server_port());
+    let r = async {
+        client.goto(&url).await?;
+        wipe_all_storage(&client).await?;
+        client.goto(&url).await?;
+        wait_for_boot(&client, 30_000).await?;
+        spawn_shell_window(&client).await?;
+        let me = client
+            .execute(
+                r#"const root = document.getElementById('dom-layer').shadowRoot;
+                   const s = [...root.querySelectorAll('section.window')].find(s => s.getAttribute('data-window-type') === 'Shell');
+                   return s ? s.getAttribute('data-peer-id') : null;"#,
+                vec![],
+            )
+            .await?;
+        let me = me.as_str().expect("the Shell window carries its peer id").to_string();
+        let message = |key: &str, body: &str, at: u64| {
+            format!(
+                "put /{other}/app/chat/{conv}/messages/{key} app/chat/message \
+                 {{\"author\":\"{other}\",\"conversation_id\":\"{conv}\",\"body\":\"{body}\",\"sent_at\":{at}}}"
+            )
+        };
+        shell_submit(&client, &message("m0", "old history", 1), 600).await?;
+        shell_submit(
+            &client,
+            &format!("put /{me}/app/entity-browser/conversation-keeps/{conv}/{other} app/entity-browser/conversation-keep {{}}"),
+            600,
+        )
+        .await?;
+        sleep(Duration::from_millis(3_000)).await;
+
+        // 1. The rows and their defaults.
+        spawn_window_labeled(&client, "+ Settings").await?;
+        sleep(Duration::from_millis(800)).await;
+        let rows_probe = r#"const root = document.getElementById('dom-layer').shadowRoot;
+            return [...root.querySelectorAll('[data-notice-kind]')].map(r => ({
+                kind: r.getAttribute('data-notice-kind'),
+                chosen: (r.querySelector('input[type=radio]:checked') || { getAttribute: () => null }).getAttribute('data-delivery'),
+                choices: r.querySelectorAll('input[type=radio]').length,
+            }));"#;
+        let rows = client.execute(rows_probe, vec![]).await?;
+        println!("  [{label}] rows: {rows}");
+        assert_eq!(
+            rows,
+            serde_json::json!([
+                { "kind": "chat", "chosen": "count", "choices": 3 },
+                { "kind": "peer-connected", "chosen": "list", "choices": 3 },
+                { "kind": "peer-disconnected", "chosen": "off", "choices": 3 },
+            ]),
+            "[{label}] the kinds and their defaults"
+        );
+        let choose = |kind: &'static str, d: &'static str| {
+            let client = client.clone();
+            async move {
+                client
+                    .execute(
+                        r#"const [kind, d] = arguments;
+                           const root = document.getElementById('dom-layer').shadowRoot;
+                           const r = root.querySelector(`[data-notice-kind="${kind}"] input[data-delivery="${d}"]`);
+                           if (!r) return false; r.click(); return true;"#,
+                        vec![kind.into(), d.into()],
+                    )
+                    .await
+            }
+        };
+
+        // 2. List only.
+        assert_eq!(choose("chat", "list").await?, true, "[{label}] no List only for chat");
+        sleep(Duration::from_millis(1_000)).await;
+        shell_submit(&client, &message("m1", "listed only", 2), 600).await?;
+        let probe = r#"const bell = document.getElementById('notice-bell');
+            const recs = [...document.getElementById('notice-centre-list').querySelectorAll(':scope > [data-record]')];
+            return { count: bell.getAttribute('data-count'),
+                     records: recs.map(e => ({ title: e.querySelector('.notice-entry-title').textContent,
+                                               body: e.querySelector('.notice-entry-text').textContent,
+                                               unseen: e.hasAttribute('data-unseen') })) };"#;
+        let mut p = serde_json::Value::Null;
+        for _ in 0..30 {
+            p = client.execute(probe, vec![]).await?;
+            if p["records"].as_array().is_some_and(|r| !r.is_empty()) {
+                break;
+            }
+            sleep(Duration::from_millis(300)).await;
+        }
+        println!("  [{label}] list only: {p}");
+        assert_eq!(p["records"][0]["body"], "listed only", "[{label}] not listed: {p}");
+        assert_eq!(p["records"][0]["unseen"], false, "[{label}] listed only is marked new: {p}");
+        assert!(p["count"].is_null(), "[{label}] listed only reached the bell: {p}");
+
+        // 3. Off.
+        assert_eq!(choose("chat", "off").await?, true, "[{label}] no Off for chat");
+        sleep(Duration::from_millis(1_000)).await;
+        shell_submit(&client, &message("m2", "not raised", 3), 600).await?;
+        sleep(Duration::from_millis(4_000)).await;
+        let p = client.execute(probe, vec![]).await?;
+        println!("  [{label}] off: {p}");
+        assert_eq!(p["records"][0]["body"], "listed only", "[{label}] off still raised: {p}");
+        assert!(p["count"].is_null(), "[{label}] off reached the bell: {p}");
+
+        // 4. A reload keeps the choice.
+        client.goto(&url).await?;
+        wait_for_boot(&client, 30_000).await?;
+        spawn_window_labeled(&client, "+ Settings").await?;
+        let mut rows = serde_json::Value::Null;
+        for _ in 0..20 {
+            rows = client.execute(rows_probe, vec![]).await?;
+            if rows[0]["chosen"] == "off" {
+                break;
+            }
+            sleep(Duration::from_millis(300)).await;
+        }
+        println!("  [{label}] reloaded: {rows}");
+        assert_eq!(rows[0]["chosen"], "off", "[{label}] the choice did not survive a reload: {rows}");
+
+        // 5. The window's way to the settings.
+        client.find(fantoccini::Locator::Css("#notice-bell")).await?.click().await?;
+        sleep(Duration::from_millis(500)).await;
+        client.find(fantoccini::Locator::Css("#notice-centre-all")).await?.click().await?;
+        sleep(Duration::from_millis(1_200)).await;
+        let pressed = client
+            .execute(
+                r#"const w = document.getElementById('dom-layer').shadowRoot.querySelector('[data-notifications]');
+                   const b = w && w.querySelector('[data-act="notice-settings"]');
+                   if (!b) return false; b.click(); return true;"#,
+                vec![],
+            )
+            .await?;
+        assert_eq!(pressed, true, "[{label}] no Notification settings in the window");
         Ok::<(), Box<dyn std::error::Error>>(())
     }
     .await;

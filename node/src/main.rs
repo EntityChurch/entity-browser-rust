@@ -17,7 +17,7 @@ use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::Duration;
 
-use entity_browser_backend::{app_server, backend_log, host, persistence, Backend, Fatal};
+use entity_browser_backend::{app_server, backend_log, domain_build, host, persistence, Backend, Fatal};
 
 mod embedded {
     include!(concat!(env!("OUT_DIR"), "/assets.rs"));
@@ -83,6 +83,11 @@ fn main() -> ExitCode {
     let _ = log::set_logger(&LOGGER).map(|()| log::set_max_level(log::LevelFilter::Info));
     backend_log::init_tracing();
 
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().map(String::as_str) == Some("build") {
+        return build(&args[1..]);
+    }
+
     if embedded::ASSETS.is_empty() {
         return refuse(&Fatal {
             message: "this binary was built without the app (no dist/ at build time); build it with `make node`"
@@ -135,6 +140,47 @@ async fn run() -> ExitCode {
     } else {
         // As the window: a stop that left a door open is not a clean one.
         ExitCode::from(1)
+    }
+}
+
+/// ⭐ **`build`: the domain's peer builds the code host's published version and exits** (`B-407`;
+/// `entity_browser_backend::domain_build`). No port is opened. Exit `0` the build ended, `1` it failed
+/// or was refused before it started, `2` the words were wrong. SIGINT/SIGTERM stop the wait, not the
+/// build's runs: a run in progress is the supervisor's, and a restart fails the walk and reuses each
+/// step that succeeded.
+fn build(args: &[String]) -> ExitCode {
+    let ask = match domain_build::Ask::parse(args) {
+        Ok(a) => a,
+        Err(e) => {
+            eprintln!("entity-browser-node build: {e}\nusage: {}", domain_build::USAGE);
+            return ExitCode::from(2);
+        }
+    };
+    let runtime = match tokio::runtime::Builder::new_multi_thread().enable_all().build() {
+        Ok(rt) => rt,
+        Err(e) => return refuse(&Fatal { message: format!("cannot start an async runtime: {e}") }),
+    };
+    let say = |line: &str| eprintln!("build: {line}");
+    let ended = runtime.block_on(async {
+        tokio::select! {
+            r = domain_build::run(&ask, &say) => Some(r),
+            s = wait_for_stop() => { eprintln!("build: {s}: stopped waiting"); None }
+        }
+    });
+    match ended {
+        Some(Ok(s)) if s.state == domain_build::State::Ended => {
+            eprintln!("build: ended — {} step(s); its record is {}", s.steps.len(), s.id);
+            ExitCode::SUCCESS
+        }
+        Some(Ok(s)) => {
+            eprintln!("build: FAILED — {}", s.why.as_deref().unwrap_or("no reason recorded"));
+            ExitCode::from(1)
+        }
+        Some(Err(e)) => {
+            eprintln!("build: refused — {e}");
+            ExitCode::from(1)
+        }
+        None => ExitCode::from(1),
     }
 }
 

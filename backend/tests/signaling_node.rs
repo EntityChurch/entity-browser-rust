@@ -1,7 +1,7 @@
 //! The desktop backend really is a rendezvous — two peers meet through it.
 //!
 //! `signaling_node.rs`'s unit tests check the *shape* of the mount (the grant is
-//! narrow, no reflectors are claimed). They cannot tell you whether a peer that
+//! narrow, only the node's own reflector is claimed). They cannot tell you whether a peer that
 //! has never met this node can actually deposit an offer and have another peer
 //! collect it, which is the entire feature. This does.
 //!
@@ -62,7 +62,7 @@ async fn spawn_node(seed: u8, serve: bool) -> (String, String, tokio::task::Join
     });
 
     if serve {
-        let mount = entity_browser_backend::signaling_node::mount(&ws_addr, &peer_id);
+        let mount = entity_browser_backend::signaling_node::mount(&ws_addr, &peer_id, &[]);
         builder = builder
             .with_seed_policy(mount.seed_policy)
             .handler(mount.handler);
@@ -207,7 +207,7 @@ async fn a_backend_with_the_rendezvous_off_refuses_rather_than_silently_swallowi
 async fn the_node_advertises_the_address_it_actually_listens_on() {
     let (node_id, node_addr, handle) = spawn_node(14, true).await;
 
-    let mount = entity_browser_backend::signaling_node::mount(&node_addr, &node_id);
+    let mount = entity_browser_backend::signaling_node::mount(&node_addr, &node_id, &[]);
     let ad = mount.handler.core().advertise();
 
     assert_eq!(
@@ -221,7 +221,7 @@ async fn the_node_advertises_the_address_it_actually_listens_on() {
     );
     assert!(
         ad.reflection_endpoints.is_empty(),
-        "we run no §9.3 STUN listener, so we must claim none: {:?}",
+        "mounted with no reflector, so it must claim none: {:?} (B's own is `b_serves_stun_reflection`)",
         ad.reflection_endpoints
     );
     // Limits come from the §5 pins, not from anything we invented.

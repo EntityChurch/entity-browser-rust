@@ -256,14 +256,7 @@ impl DeploymentConfig {
 
         // The §7.4 preload. Tolerant like everything else here, and dropped
         // whole when the peer-id is missing — an origin alone is not a pin.
-        if let Some(p) = obj.get("name_registry_pin").and_then(|v| v.as_object()) {
-            let field = |k: &str| p.get(k).and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
-            let peer_id = field("peer_id");
-            if !peer_id.is_empty() {
-                cfg.name_registry_pin =
-                    Some(crate::shell::session_config::RegistryPin { peer_id, origin: field("origin") });
-            }
-        }
+        cfg.name_registry_pin = crate::base::deployment::RegistryPin::from_deployment(obj);
 
         // Declared succession (§1.1f item 1). Tolerant like `origins`, and
         // filtered on the way in: an empty side or a self-loop is not a

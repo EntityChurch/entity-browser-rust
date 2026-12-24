@@ -69,6 +69,15 @@ const RECONCILERS: &[(&str, &str, &[&str], &str)] = &[
     ("UserThemes", "src/shell/user_themes.rs", &["themes_prefix"], "reconciles the runtime theme registry"),
     ("PendingDevices", "src/adapters/desktop/device_authorizations.rs", &["backend_auth_prefix"], "asks whether a device is waiting (B-107)"),
     ("BackendSilence", "src/adapters/desktop/backend_silence.rs", &["peer_status_prefix"], "asks whether B has stopped answering (B-223)"),
+    (
+        "Notices",
+        "src/shell/app/notices.rs",
+        // The producers each subscribe their own population through the notifier's watch (`Producer::start`,
+        // `notices/{chat,connections}.rs`): chat from the conversation keeps, against its mark in the tree;
+        // connections from the kernel's liveness records, whose first look only records.
+        &["notices_prefix"],
+        "runs every notification producer (a chat message to me, a peer connected or disconnected) over the subscription it holds from boot; redraws the drop-down (B-392)",
+    ),
 ];
 
 /// `entity_sdk::keep`, in core-rust's tree beside ours: the keep loop, lifted into the SDK (`B-345`).
@@ -157,7 +166,11 @@ fn derived_population() -> BTreeMap<String, String> {
                 current = None;
             }
             if let Some(name) = &current {
-                let watch_field = t.contains("WindowWatch,") || t.contains("port::Watch>,") || t.contains("dyn Watch>,");
+                // An OWNED watch: a field that borrows one (`&'a mut WindowWatch`, `notices::Scan`, 12-18 (h)) is a
+                // reconciler's watch lent for one pass, and the reconciler that owns it has the row.
+                let borrowed = t.contains("&'") || t.contains("&mut ");
+                let watch_field = !borrowed
+                    && (t.contains("WindowWatch,") || t.contains("port::Watch>,") || t.contains("dyn Watch>,"));
                 if !t.starts_with("//") && watch_field && t.contains(':') {
                     found.insert(name.clone(), rel.clone());
                 }
@@ -200,6 +213,8 @@ const KEPT_KINDS: &[(&str, &str, &[&str])] = &[
     ("ConversationKind", "../entity-core-rust/bindings/sdk-conventions/chat/src/kept.rs", &["conversation_keeps_prefix"]),
     // The page's one named extra, until the apps' records are a package's (B-341 step 3).
     ("AppCatalogKind", "src/domain/kept.rs", &["adoptions_prefix"]),
+    // ⭐ The first kind on the one keep declaration (K-6, `B-408`): `keeps/repository/`, written only by `app/keep`.
+    ("RepositoryKind", "../entity-core-rust/bindings/sdk-conventions/repos/src/kept.rs", &["kind_prefix", "armed"]),
 ];
 
 /// Every shipped `impl KeptKind<…> for X`, by file.

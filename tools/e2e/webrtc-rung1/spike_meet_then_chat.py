@@ -887,6 +887,44 @@ def find_peers_here(base, sid, label):
     print(f"  {label} find-peers status: {status!r}")
     return "Looking for peers" in status
 
+PRESS_NODE_EDIT = _windows("Peer Connections") + (
+    "if(!out.length)return 'no-window';const w=out[out.length-1];"
+    "const b=w.querySelector('[data-field=\"node-edit\"]');"
+    "if(!b){const t=w.querySelector('[data-field=\"setup-toggle\"]');if(t){t.click();return 'unfolded';}return 'no-button';}"
+    "b.click();return 'clicked';")
+NODE_EDIT_PLACED = _windows("Peer Connections") + (
+    "if(!out.length)return {};const w=out[out.length-1];"
+    "const b=w.querySelector('[data-field=\"node-edit\"]');const tr=b&&b.closest('tr');"
+    "const nx=tr&&tr.nextElementSibling;"
+    "const form=w.querySelector('[data-field=\"node-edit-form\"]');"
+    "const sv=w.querySelector('[data-field=\"node-serves\"]');"
+    "return {form:!!form,at_row:!!(form&&nx&&nx.classList.contains('eb-row-panel')&&nx.contains(form)),"
+    "open:!!(tr&&tr.classList.contains('eb-row-open')),serves:sv?sv.textContent:''};")
+CLOSE_NODE_EDIT = _windows("Peer Connections") + (
+    "if(!out.length)return 'no-window';const f=out[out.length-1].querySelector('[data-field=\"node-edit-form\"]');"
+    "const c=f&&Array.from(f.querySelectorAll('button')).pop();if(!c)return 'no-cancel';c.click();return 'closed';")
+
+
+def node_edit_opens_at_its_row(base, sid):
+    """Press the node row's *Edit* (unfolding Setup first if it is folded) and
+    report where its form landed: `at_row` is the S10 claim — the form is inside
+    the table row directly after the pressed one."""
+    placed = {}
+    for _ in range(3):
+        pressed = ex(base, sid, PRESS_NODE_EDIT)
+        if pressed == "clicked":
+            for _ in range(20):
+                time.sleep(0.25)
+                placed = ex(base, sid, NODE_EDIT_PLACED) or {}
+                if placed.get("form"):
+                    break
+            break
+        time.sleep(0.5)
+    placed["pressed"] = pressed
+    ex(base, sid, CLOSE_NODE_EDIT)
+    return placed
+
+
 def send_and_wait(from_base, from_sid, to_base, to_sid, msg, label,
                   sends=3, wait_each=20):
     """Send `msg` and wait for it to appear on the other side.
@@ -959,6 +997,14 @@ def main():
                     time.sleep(0.5)
             print(f"  A/B still show 'takes effect on reload': {nag['A']}/{nag['B']}")
             checks["no reload notice for a node that is already live"] = not (nag["A"] or nag["B"])
+            # ⭐ S10 (12-19): what a row's button opens, opens AT that row. The
+            # node's Edit is pressed and its form must be the very next table row,
+            # with the pressed row marked open — not a card somewhere else in the
+            # window (AP104). And the row says what the node serves.
+            s10 = node_edit_opens_at_its_row(A_BASE, sa)
+            print(f"  A: node Edit opens under its row: {s10}")
+            checks["a node row's Edit opens directly under that row (S10)"] = s10.get("at_row") is True
+            checks["the node row says what the node serves"] = "Rendezvous" in s10.get("serves", "")
             if not (pa_ok and pb_ok):
                 print("\nRESULT: FAIL ❌ the one-button path did not start a meet")
                 return 1
@@ -1010,6 +1056,22 @@ def main():
                       "works, chat does not, and the only escape is a reload nobody "
                       "is told to do.")
                 return 1
+            if FIND_PEERS:
+                # **No stale "can't reach you" warning once the seam is armed**
+                # (12-18). The meet's reach warning was written once, at the
+                # frame the meet started — before this arm — and kept: the
+                # operator's hand run read *"no rendezvous node is set up …
+                # then reload"* over a node that was live. It is derived at
+                # render now; this asserts it is gone once the arm landed.
+                warn = {}
+                for base, sid, lbl in ((A_BASE, sa, "A"), (B_BASE, sb, "B")):
+                    for _ in range(20):
+                        warn[lbl] = "Heads up" in (ex(base, sid, peers_text) or "")
+                        if not warn[lbl]:
+                            break
+                        time.sleep(0.5)
+                print(f"  A/B still show a 'Heads up' reach warning: {warn['A']}/{warn['B']}")
+                checks["no stale reach warning once the seam is armed"] = not (warn["A"] or warn["B"])
         else:
             print("\n── 3. reload — provisioning from the registry ─")
             goto(A_BASE, sa); goto(B_BASE, sb)

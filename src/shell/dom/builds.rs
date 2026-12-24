@@ -22,7 +22,7 @@ use crate::shell::dom::components::{self, ButtonKind};
 use crate::shell::dom::{theme, util, DomCtx};
 use crate::shell::views::builds::{
     file_value, going, step_of, Files, Load, OpenRun, Records, State, Text, DETAILS_EVENT, HOST_EVENT, LOOK_AT, REFRESH_EVENT,
-    RUN_EVENT, SAVE_FILE_EVENT, SHOW_FILE_EVENT,
+    RUN_EVENT, SAVE_FILE_EVENT, SHOW_FILE_EVENT, MORE_FILES_EVENT,
 };
 use crate::shell::views::repos::Whose;
 
@@ -465,7 +465,11 @@ fn files(ctx: &DomCtx, card: &Element, open: &OpenRun, read: &Load<Files>, outpu
     let (table, tbody) = components::table(&[&t("builds.col_path", &[]), &t("builds.col_kind", &[]), ""]);
     util::set_attr(&table, "data-field", "builds-files");
     let shown = open.shown.as_ref().filter(|f| f.output == output);
-    for (rel, entry) in entries {
+    let saving = open.saving.as_ref().filter(|(o, _)| o == output).map(|(_, r)| r);
+    let failed = open.save_failed.as_ref().filter(|(o, ..)| o == output).map(|(_, r, why)| (r, why));
+    // ⭐ A page at a time (`B-413`): hundreds of rows, two buttons each, drawn on every render.
+    let (drawn, left) = crate::shell::views::builds::files_page(entries.len(), open.files_cap.get(output).copied());
+    for (rel, entry) in entries.iter().take(drawn) {
         let path = if rel.is_empty() { output } else { rel.as_str() };
         let kind = match entry {
             BundleEntry::File { executable: true, .. } => t("builds.kind_program", &[]),
@@ -488,23 +492,37 @@ fn files(ctx: &DomCtx, card: &Element, open: &OpenRun, read: &Load<Files>, outpu
         let row = components::tr(vec![components::td_mono(path), components::td_text(&kind), components::td(&acts)]);
         util::set_attr(&row, "data-key", &format!("file|{rel}"));
         util::append(&tbody, &row);
+        // ⭐ S10 (`B-414`): what this row's Show and Save answer, under this row — never under the
+        // whole list, hundreds of rows from the button.
+        let shown_here = shown.filter(|f| &f.rel == rel);
+        let saving_here = saving.is_some_and(|r| r == rel);
+        let failed_here = failed.filter(|(r, _)| *r == rel);
+        if shown_here.is_some() || saving_here || failed_here.is_some() {
+            let (panel_row, panel) = components::row_panel(3, "");
+            util::set_attr(&panel_row, "data-key", &format!("file-panel|{rel}"));
+            components::mark_row_open(&row);
+            if saving_here {
+                let line = components::loading(&t("builds.saving", &[("path", path), ("host", host)]));
+                util::set_attr(&line, "data-field", "builds-saving");
+                util::append(&panel, &line);
+            }
+            if let Some((_, why)) = failed_here {
+                util::append(&panel, &components::error(&t("builds.save_failed", &[("why", why)])));
+            }
+            if let Some(f) = shown_here {
+                let text = text_box(&f.text, host, &t("builds.files_empty", &[]));
+                util::set_attr(&text, "data-field", "builds-file-text");
+                util::append(&panel, &text);
+            }
+            util::append(&tbody, &panel_row);
+        }
     }
     util::append(card, &table);
-    if let Some((_, rel)) = open.saving.as_ref().filter(|(o, _)| o == output) {
-        let path = if rel.is_empty() { output } else { rel.as_str() };
-        let line = components::loading(&t("builds.saving", &[("path", path), ("host", host)]));
-        util::set_attr(&line, "data-field", "builds-saving");
-        util::append(card, &line);
-    }
-    if let Some((_, why)) = open.save_failed.as_ref().filter(|(o, _)| o == output) {
-        util::append(card, &components::error(&t("builds.save_failed", &[("why", why)])));
-    }
-    if let Some(f) = shown {
-        let path = if f.rel.is_empty() { output } else { f.rel.as_str() };
-        util::append(card, &components::hint_line(path));
-        let text = text_box(&f.text, host, &t("builds.files_empty", &[]));
-        util::set_attr(&text, "data-field", "builds-file-text");
-        util::append(card, &text);
+    if left > 0 {
+        // `contentsite.more` — *"More ▾ ({n})"*, the Feed's control, counting what is not drawn.
+        let more = components::button_value(ctx, &t("contentsite.more", &[("n", &left.to_string())]), ButtonKind::Secondary, MORE_FILES_EVENT, output);
+        util::set_attr(&more, "data-field", "builds-files-more");
+        util::append(card, &more);
     }
 }
 

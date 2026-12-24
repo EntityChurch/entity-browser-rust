@@ -178,11 +178,32 @@ impl ReachWindow {
     }
 
     /// Drop windows that closed, so the map does not grow with every peer ever
-    /// armed in a long session.
-    fn prune(&mut self, now: f64) {
+    /// armed in a long session. Returns how many windows closed.
+    fn prune(&mut self, now: f64) -> usize {
+        let before = self.until.len();
         self.until.retain(|_, end| now < *end);
         self.dropped.retain(|_, since| now - *since < LISTEN_FOR_MS);
+        before - self.until.len()
     }
+}
+
+/// Bumped whenever a window opens or closes — **this module's dirty signal**.
+///
+/// A window is opened by an action and closed by the clock, and neither writes
+/// the tree, so no `WindowWatch` fires. A surface that shows *trying* (the
+/// Connections row after *Reconnect*) read this map and kept painting the
+/// pre-press row: the operator pressed Reconnect and nothing on the screen moved
+/// (12-18). Folded into the DOM loop's force-rebuild beside
+/// `reachability::generation`.
+static GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// See [`GENERATION`].
+pub fn generation() -> u64 {
+    GENERATION.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+fn bump() {
+    GENERATION.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
 }
 
 struct Global {
@@ -204,9 +225,27 @@ pub fn arm(remote: &str) {
     if let Ok(mut g) = global().lock() {
         if !g.window.is_armed(remote, now) {
             tracing::info!(remote = %remote, "reach: trying to reach this peer for two minutes");
+            bump();
         }
         g.window.arm(remote, now);
     }
+}
+
+/// ⭐ ***Reconnect* on a connected row met over WebRTC** (operator 12-19:
+/// *"there's no reconnect button when they're connected"*): evict the pooled
+/// link `local → remote` first, so the kernel's status leaves `connected` and the
+/// keeper reaches again inside the window armed here — a press for a NEW link,
+/// not a no-op on the live one. Idempotent: nothing pooled evicts nothing.
+/// The caller still records the intent (`reach_keeper::want`).
+pub fn reach_fresh(peers: &crate::adapters::entity::peers::Peers, local: &str, remote: &str) {
+    let evict = peers.disconnect_peer(local, remote);
+    let who = remote.to_string();
+    crate::adapters::entity::dispatch_ext::run_local(async move {
+        if let Err(e) = evict.await {
+            tracing::warn!(remote = %who, error = %e, "Reconnect: the old link was not evicted");
+        }
+    });
+    arm(remote);
 }
 
 /// Whether the establisher may run a negotiation toward `remote` now.
@@ -220,6 +259,7 @@ pub fn forget(remote: &str) {
     if let Ok(mut g) = global().lock() {
         g.window.forget(remote);
     }
+    bump();
 }
 
 /// Once per frame: every [`OBSERVE_EVERY`] frames, look at the liveness of the
@@ -232,7 +272,9 @@ pub fn pump(peers: &crate::adapters::entity::peers::Peers) {
         if g.frames % OBSERVE_EVERY != 0 {
             return;
         }
-        g.window.prune(now);
+        if g.window.prune(now) > 0 {
+            bump();
+        }
         g.window.watched(now)
     };
     if watched.is_empty() {
@@ -254,6 +296,9 @@ pub fn pump(peers: &crate::adapters::entity::peers::Peers) {
             }
         }
     }
+    if !dropped.is_empty() {
+        bump();
+    }
     // The window alone dials nothing: the keeper's standing intent is what
     // dispatches into it, as for *Reconnect* (`Action::ReachPeer`). A link the
     // OTHER side opened has no intent on this one, so the drop registers it.
@@ -272,6 +317,7 @@ pub fn note_drop(peers: &crate::adapters::entity::peers::Peers, remote: &str) {
         Ok(mut g) => g.window.note_drop(remote, now),
         Err(_) => return,
     };
+    bump();
     if fresh {
         tracing::info!(remote = %remote, "reach: a working link dropped — listening for it for 30 minutes");
     }
@@ -288,6 +334,9 @@ pub fn resume(peers: &crate::adapters::entity::peers::Peers) -> usize {
         Ok(mut g) => g.window.resume(now),
         Err(_) => return 0,
     };
+    if !armed.is_empty() {
+        bump();
+    }
     for remote in &armed {
         keeper.want(peers.primary_peer_id(), remote);
     }

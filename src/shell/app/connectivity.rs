@@ -285,7 +285,7 @@ impl EntityApp {
                 f.mark();
             }
         };
-        attempt.set_dialing(&addr);
+        attempt.set_dialing(&addr, expect.as_deref());
         wake(&watchers);
 
         log.log(format!("Connecting to {}...", addr));
@@ -857,7 +857,14 @@ impl EntityApp {
             &p.node_addr,
             &default_label,
         ) {
-            crate::adapters::connectivity::connectors::AdoptPlan::Unchanged => {}
+            // Unchanged still asks what the node serves: a row written before
+            // B ran a reflector (every row before 12-19) has learned none, and
+            // this is the only road a page served by B takes (`B-411`).
+            crate::adapters::connectivity::connectors::AdoptPlan::Unchanged => {
+                if let Some(row) = &existing {
+                    crate::adapters::connectivity::connectors::learn_node_reflectors(&self.peer_manager, &sys, row);
+                }
+            }
             crate::adapters::connectivity::connectors::AdoptPlan::Write { label } => {
                 let row = crate::adapters::connectivity::connectors::Connector {
                     node_peer_id: p.node_peer_id.clone(),
@@ -878,11 +885,17 @@ impl EntityApp {
                     relay_credential: String::new(),
                 };
                 match crate::adapters::connectivity::connectors::add_connector(&self.peer_manager, &sys, &row) {
-                    Ok(outcome) => tracing::info!(
-                        node = %p.node_peer_id, addr = %p.node_addr,
-                        selected = outcome.selected, repointed = existing.is_some(),
-                        "adopted the rendezvous node this page was served by"
-                    ),
+                    Ok(outcome) => {
+                        tracing::info!(
+                            node = %p.node_peer_id, addr = %p.node_addr,
+                            selected = outcome.selected, repointed = existing.is_some(),
+                            "adopted the rendezvous node this page was served by"
+                        );
+                        // §4.5.1's automatic half: the node's own reflector, so
+                        // a browser on another machine has an address that does
+                        // not depend on a `.local` lookup (`B-411`).
+                        crate::adapters::connectivity::connectors::learn_node_reflectors(&self.peer_manager, &sys, &row);
+                    }
                     // Never fatal: the URL still provisions this session through
                     // the precedence. What is lost is the row — the ability to
                     // name the node and to manage it.
@@ -993,7 +1006,13 @@ impl EntityApp {
             addr,
             &default_label,
         ) {
-            crate::adapters::connectivity::connectors::AdoptPlan::Unchanged => return,
+            // Unchanged still asks what the node serves — see `adopt_url_rendezvous`.
+            crate::adapters::connectivity::connectors::AdoptPlan::Unchanged => {
+                if let Some(row) = &existing {
+                    crate::adapters::connectivity::connectors::learn_node_reflectors(&self.peer_manager, &sys, row);
+                }
+                return;
+            }
             crate::adapters::connectivity::connectors::AdoptPlan::Write { label } => label,
         };
         if let Some(prev) = &existing {
@@ -1006,11 +1025,12 @@ impl EntityApp {
             node_peer_id: info.peer_id.clone(),
             node_addr: addr.to_string(),
             label,
-            // No reflectors and no relay: a desktop serving its own LAN needs
-            // neither (`e2e-webrtc-lan` connects on host candidates alone), and
-            // inventing one here would enrol a third party the user never chose.
-            // If the node advertises reflectors, `learn_node_reflectors` fills
-            // `ice_advertised` on the first call — which is its job, not ours.
+            // Nothing typed: inventing a reflector here would enrol a third
+            // party the user never chose. B's OWN reflector is learned from its
+            // `advertise` below (`learn_node_reflectors` → `ice_advertised`).
+            // ⛔ This comment once said a desktop serving its LAN needs no
+            // reflector; real Wi-Fi formed a pair one negotiation in eight
+            // without one (`B-411`), and nothing here asked until 12-19.
             ice: String::new(),
             ice_advertised: String::new(),
             relay: String::new(),
@@ -1024,6 +1044,7 @@ impl EntityApp {
                     repointed = existing.is_some(),
                     "adopted this desktop's own rendezvous"
                 );
+                crate::adapters::connectivity::connectors::learn_node_reflectors(&self.peer_manager, &sys, &row);
                 // Only worth a line when it became the one in force; a row added
                 // beside a node the user already chose changes nothing they need
                 // to know about.

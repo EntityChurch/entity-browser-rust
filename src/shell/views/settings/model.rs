@@ -79,6 +79,12 @@ pub fn set_tile_preset(peers: &Peers, peer_id: &str, key: &str) {
     change_state(peers, peer_id, move |state| state.tile_preset = key.clone());
 }
 
+/// ⭐ **Set the notification bell's mode from outside a Settings window** — the drop-down's switch (toolset model §6b
+/// item 1: one setting, two faces). A SET, never a flip, so a record another face wrote meanwhile is not undone.
+pub fn set_notice_bell(peers: &Peers, peer_id: &str, mode: crate::base::notice_record::BellMode) {
+    change_state(peers, peer_id, move |state| state.notice_bell = mode);
+}
+
 /// Persisted settings state.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SettingsState {
@@ -108,6 +114,11 @@ pub struct SettingsState {
     /// ⭐ **The command palette** — Alt+K and its top-bar button. **On by default** (same ruling). Off: the key does
     /// nothing and the button is hidden. The User Guide's steps still run: they use the palette's runner, not its face.
     pub command_palette: bool,
+    /// ⭐ **The notification bell's mode** (operator 12-18 (d); toolset model §6b item 1): count · dot · mute.
+    /// **Count by default** — what the bell did before there was a choice. One field, two faces: Settings →
+    /// Notifications and the drop-down's own switch both write it ([`set_notice_bell`]). Mute hides the mark only;
+    /// every notification is still listed.
+    pub notice_bell: crate::base::notice_record::BellMode,
     /// Re-open the previous session's windows at boot
     /// ([`crate::shell::app::EntityApp::restore_windows`]).
     ///
@@ -193,6 +204,7 @@ impl Default for SettingsState {
             singleton_windows: false,
             top_banners: true,
             command_palette: true,
+            notice_bell: crate::base::notice_record::BellMode::default(),
             // ON — see the field's note on why this one defaults to the NEW
             // behaviour while every other bool here defaults to the old.
             restore_windows: true,
@@ -261,6 +273,11 @@ impl SettingsState {
                         state.command_palette = b;
                     }
                 }
+                Some("notice_bell") => {
+                    if let Some(s) = v.as_text() {
+                        state.notice_bell = crate::base::notice_record::BellMode::from_key(s);
+                    }
+                }
                 Some("restore_windows") => {
                     if let Some(b) = v.as_bool() {
                         state.restore_windows = b;
@@ -317,6 +334,7 @@ impl SettingsState {
             "restore_windows" => entity_ecf::bool_val(self.restore_windows),
             "top_banners" => entity_ecf::bool_val(self.top_banners),
             "command_palette" => entity_ecf::bool_val(self.command_palette),
+            "notice_bell" => entity_ecf::text(self.notice_bell.key()),
             "status_gauges" => entity_ecf::bool_val(self.status_gauges),
             "windowing_mode" => entity_ecf::text(&self.windowing_mode),
             "tile_preset" => entity_ecf::text(&self.tile_preset),
@@ -431,6 +449,12 @@ impl SettingsModel {
     pub fn toggle_top_banners(&self, peers: &Peers) {
         let on = !self.read_state(peers).top_banners;
         self.change(move |state| state.top_banners = on, peers);
+    }
+
+    /// Set [`SettingsState::notice_bell`] from its stored key (an unknown key is the default).
+    pub fn set_notice_bell(&self, peers: &Peers, value: &str) {
+        let mode = crate::base::notice_record::BellMode::from_key(value);
+        self.change(move |state| state.notice_bell = mode, peers);
     }
 
     /// Flip [`SettingsState::command_palette`].
@@ -872,6 +896,19 @@ impl SettingsModel {
             singleton_windows: state.singleton_windows,
             top_banners: state.top_banners,
             command_palette: state.command_palette,
+            notice_bell: state.notice_bell,
+            notice_kinds: crate::base::notice_record::KINDS
+                .iter()
+                .filter_map(|(kind, _)| {
+                    let (label_key, hint_key) = crate::shell::app::notices::kind_text(kind)?;
+                    Some(super::output::NoticeKindRow {
+                        kind,
+                        label_key,
+                        hint_key,
+                        chosen: crate::shell::app::notices::delivery(peers, &self.peer_id, kind),
+                    })
+                })
+                .collect(),
             restore_windows: state.restore_windows,
             status_gauges: state.status_gauges,
             unsaved_limit: {
@@ -1198,6 +1235,7 @@ mod tests {
         .unwrap();
         let read = SettingsState::from_entity(&older);
         assert!(read.top_banners && read.command_palette, "an older record has neither field: both stay on");
+        assert_eq!(read.notice_bell, crate::base::notice_record::BellMode::Count, "an older record counts, as the bell did");
     }
 
     #[test]
@@ -1219,6 +1257,8 @@ mod tests {
             // Both default ON: carried only if a round trip keeps an OFF.
             top_banners: false,
             command_palette: false,
+            // Not the default: carried only if a round trip keeps it.
+            notice_bell: crate::base::notice_record::BellMode::Dot,
             windowing_mode: crate::shell::windowing::windowing_mode::WindowingMode::Solo.key().into(),
             tile_preset: crate::shell::windowing::tiling::TilePreset::Grid.key().into(),
             new_window_at: crate::shell::windowing::window_order::NewWindowAt::Last.key().into(),
@@ -1265,6 +1305,8 @@ mod tests {
             // Both default ON: carried only if a round trip keeps an OFF.
             top_banners: false,
             command_palette: false,
+            // Not the default: carried only if a round trip keeps it.
+            notice_bell: crate::base::notice_record::BellMode::Dot,
             windowing_mode: crate::shell::windowing::windowing_mode::WindowingMode::Solo.key().into(),
             tile_preset: crate::shell::windowing::tiling::TilePreset::Grid.key().into(),
             new_window_at: crate::shell::windowing::window_order::NewWindowAt::Last.key().into(),

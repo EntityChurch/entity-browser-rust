@@ -2467,6 +2467,18 @@
             line-height: 14px;
             text-align: center;
         }
+        /* The bell's three modes (toolset model §6b item 1; `top_bar_prefs::set_bell`): a dot that does not count
+           up, or nothing. Mute hides the mark only — every notification is still listed. */
+        html[data-notice-bell="dot"] #notice-bell[data-count]::after {
+            content: "";
+            min-width: 8px;
+            width: 8px;
+            height: 8px;
+            padding: 0;
+            top: -1px;
+            right: -1px;
+        }
+        html[data-notice-bell="mute"] #notice-bell[data-count]::after { display: none; }
         #notice-centre {
             position: fixed;
             inset: auto;
@@ -2484,11 +2496,62 @@
             box-shadow: 0 8px 32px rgba(0, 0, 0, 0.5);
             font: 13px/1.45 system-ui, -apple-system, sans-serif;
         }
-        #notice-centre-title {
+        #notice-centre-head {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 8px;
             margin: 0 0 8px;
+        }
+        #notice-centre-title {
+            margin: 0;
             font-size: 13px;
             font-weight: 600;
         }
+        /* The switch over the bell's mode — the same setting Settings → Notifications shows. */
+        #notice-bell-modes { display: inline-flex; }
+        #notice-bell-modes button {
+            padding: 1px 8px;
+            cursor: pointer;
+            background: transparent;
+            color: var(--text-dim, #aaa);
+            border: 1px solid var(--border-bold, #555);
+            border-left-width: 0;
+            font: inherit;
+            font-size: 11px;
+        }
+        #notice-bell-modes button:first-child { border-left-width: 1px; border-radius: 4px 0 0 4px; }
+        #notice-bell-modes button:last-child { border-radius: 0 4px 4px 0; }
+        #notice-bell-modes button[aria-pressed="true"] {
+            background: var(--accent, #5a7ad8);
+            color: #fff;
+        }
+        /* Past the newest three events, the drop-down holds the rest out of sight (§6b item 2): still counted. */
+        .notice-entry[data-overflow] { display: none; }
+        .notice-entry .notice-count {
+            margin-left: 6px;
+            padding: 0 5px;
+            border-radius: 7px;
+            background: var(--border-bold, #555);
+            font-size: 10px;
+            font-weight: 400;
+        }
+        .notice-entry-when { color: var(--text-faint, #777); font-size: 11px; }
+        #notice-centre-all {
+            display: block;
+            width: 100%;
+            margin-top: 8px;
+            padding: 4px 0;
+            cursor: pointer;
+            background: transparent;
+            color: var(--accent-2, #c0c0e0);
+            border: none;
+            border-top: 1px solid var(--border, #333);
+            font: inherit;
+            font-size: 12px;
+        }
+        #notice-centre-all:empty { display: none; }
+        #notice-centre-all:hover { color: var(--text-bright, #fff); }
         #notice-centre-list { list-style: none; margin: 0; padding: 0; }
         .notice-entry {
             padding: 8px 0;
@@ -2748,8 +2811,12 @@
             <button id="notice-bell" type="button" popovertarget="notice-centre"></button>
             <div id="notice-centre" popover role="region" aria-labelledby="notice-centre-title"
                  ontoggle="if (event.newState === 'open') { this.querySelectorAll('details[open]').forEach(function (d) { d.open = false; }); this.querySelectorAll('[data-unseen]').forEach(function (e) { e.removeAttribute('data-unseen'); }); var b = document.getElementById('notice-bell'); if (b) b.removeAttribute('data-count'); }">
-                <h2 id="notice-centre-title"></h2>
+                <div id="notice-centre-head">
+                    <h2 id="notice-centre-title"></h2>
+                    <div id="notice-bell-modes" role="group"></div>
+                </div>
                 <ul id="notice-centre-list"></ul>
+                <button id="notice-centre-all" type="button" onclick="document.getElementById('notice-centre').hidePopover()"></button>
             </div>
             <!-- The User Guide (toolset model §5, ruled 12-17 (o)): beside the bell — "the entry point to the
                  discovery of the system". Its icon and name are set from WASM (`wire_guide_button`); empty until then. -->

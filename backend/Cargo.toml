@@ -75,6 +75,8 @@ entity-sdk-files-handler = { path = "../../entity-core-rust/bindings/sdk-convent
 entity-sdk-feed-handler = { path = "../../entity-core-rust/bindings/sdk-conventions/feed-handler" }
 # A repository's records, its directory commit and a file's bytes through the file (`B-374`).
 entity-sdk-repos = { path = "../../entity-core-rust/bindings/sdk-conventions/repos" }
+# `app/keep` (K-6, `B-408`): the manager grant names its declarations.
+entity-sdk-keep = { path = "../../entity-core-rust/bindings/sdk-conventions/keep" }
 # ⭐ The folder loop's package (`DESIGN-2026-11-27-j` S3): `spawn`, the seam
 # B's duty thread installs its spawner through, and since S4.2 the loop itself
 # (`KeptSync`, `ShareSync`) over `port::DirectPeer` (`folder_loop.rs`).
@@ -131,6 +133,10 @@ entity-sdk-workload = { path = "../../entity-core-rust/bindings/sdk-conventions/
 entity-sdk-builds-handler = { path = "../../entity-core-rust/bindings/sdk-conventions/builds-handler" }
 # A version and a bundle name, as `builds::hold_version` takes and answers them.
 entity-hash = { path = "../../entity-core-rust/core/hash" }
+# `domain_build.rs` (`B-407`): a version's file entries, to keep each one's blob; and the builder's record
+# naming the code host's as its `upstream`, a pinned reference (REPOS §4.3).
+entity-local-files = { path = "../../entity-core-rust/extensions/local-files" }
+entity-sdk-records = { path = "../../entity-core-rust/bindings/sdk-conventions/records" }
 # Reading B's grants doorbell back (`policy::changed_at`).
 ciborium = "0.2"
 

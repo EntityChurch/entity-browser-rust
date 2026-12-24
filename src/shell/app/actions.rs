@@ -164,6 +164,72 @@ impl EntityApp {
                         }
                     }
                 }
+                Action::NoticeOpen { kind, key } => {
+                    let sys = self.notices.system().to_string();
+                    let record = notices::read_one(&self.peer_manager, &sys, kind, key);
+                    notices::mark_seen(&self.peer_manager, &sys, vec![(kind.clone(), key.clone())]);
+                    tracing::info!(kind = %kind, key = %key, found = record.is_some(), "NoticeOpen");
+                    match record.map(|r| r.opens) {
+                        Some(notices::Opens::Chat { peer }) => {
+                            let id = self.show_or_spawn(crate::shell::views::chat::TYPE_NAME);
+                            if let Some(win) = id.and_then(|id| self.window_manager.get_mut(id)) {
+                                let bind = Action::ChatStartWith { window_id: win.id, peer_id: peer };
+                                win.view.handle_action(&bind, &self.peer_manager);
+                            }
+                        }
+                        Some(notices::Opens::Window(name)) => {
+                            let known = crate::shell::windowing::window_registry::standard_window_types()
+                                .into_iter()
+                                .find(|t| t.name == name)
+                                .map(|t| t.name);
+                            match known {
+                                Some(type_name) => {
+                                    self.show_or_spawn(type_name);
+                                }
+                                None => tracing::warn!(window = %name, "NoticeOpen: no window of that type"),
+                            }
+                        }
+                        // ⭐ A window aimed at an address (a folder shared with me): the same `aim` an aimed open
+                        // makes, on the window `show_or_spawn` finds or opens.
+                        Some(notices::Opens::WindowAt { window, at }) => {
+                            let known = crate::shell::windowing::window_registry::standard_window_types()
+                                .into_iter()
+                                .find(|t| t.name == window)
+                                .map(|t| t.name);
+                            match (known, crate::domain::open_target::parse(&at)) {
+                                (Some(type_name), Some(target)) => {
+                                    let id = self.show_or_spawn(type_name);
+                                    if let Some(win) = id.and_then(|id| self.window_manager.get_mut(id)) {
+                                        let outcome = win.view.aim(&target, &self.peer_manager);
+                                        tracing::info!(window = %window, at = %at, outcome = outcome.label(), "NoticeOpen: aimed");
+                                    }
+                                }
+                                _ => tracing::warn!(window = %window, at = %at, "NoticeOpen: no window of that type, or no address"),
+                            }
+                        }
+                        Some(notices::Opens::Nothing) | None => {}
+                    }
+                }
+                Action::NoticeDismiss { kind, key } => {
+                    notices::dismiss(&self.peer_manager, self.notices.system(), vec![(kind.clone(), key.clone())]);
+                }
+                Action::NoticeDelete { kind, key } => {
+                    notices::delete(&self.peer_manager, self.notices.system(), vec![(kind.clone(), key.clone())]);
+                }
+                Action::NoticesAllSeen => {
+                    self.notices.opened(&self.peer_manager);
+                    self.notices.draw(&self.peer_manager);
+                }
+                Action::NoticesDeleteDismissed => {
+                    notices::delete_dismissed(&self.peer_manager, self.notices.system());
+                }
+                Action::SetNoticeBell(key) => {
+                    let mode = crate::base::notice_record::BellMode::from_key(key);
+                    let sys = self.peer_manager.system_peer_id().to_string();
+                    crate::shell::views::settings::model::set_notice_bell(&self.peer_manager, &sys, mode);
+                    // Shown now; the 1 Hz settings read agrees once the write is kept.
+                    crate::shell::dom::top_bar_prefs::set_bell(mode);
+                }
                 Action::RevealInEntityTree { path } => {
                     let type_name = crate::shell::views::entity_tree::TYPE_NAME;
                     let pid = self.peer_manager.primary_peer_id().to_string();
@@ -409,9 +475,14 @@ impl EntityApp {
                 // Reconnect to a peer with no address — one reached by meeting
                 // and WebRTC. Opens its two-minute window (`reach_window`,
                 // B-272) and puts this side at the pair's mailbox for it.
-                Action::ReachPeer { local, remote } => {
-                    tracing::info!(remote = %remote, "Action::ReachPeer");
-                    crate::adapters::connectivity::reach_window::arm(remote);
+                Action::ReachPeer { local, remote, fresh } => {
+                    tracing::info!(remote = %remote, fresh, "Action::ReachPeer");
+                    if *fresh {
+                        // A connected row asked for a NEW link: evict, then reach.
+                        crate::adapters::connectivity::reach_window::reach_fresh(&self.peer_manager, local, remote);
+                    } else {
+                        crate::adapters::connectivity::reach_window::arm(remote);
+                    }
                     crate::adapters::connectivity::reach_keeper::global().want(local, remote);
                 }
                 Action::ForgetConnection { remote_pid } => {
@@ -754,6 +825,28 @@ impl EntityApp {
     /// Replaces the generic `Action::Execute("system/query", "find", ...)`
     /// path for `find` operations so we get structured matches in the log
     /// instead of opaque envelope text.
+    /// Show the open window of `type_name` (any peer's), or open one on the primary peer — the person asked for the
+    /// place, not for a peer's (the same rule as `OpenWindow`). The window's id, for an action aimed at it.
+    fn show_or_spawn(&mut self, type_name: &'static str) -> Option<crate::shell::windowing::window::WindowId> {
+        let pid = self.peer_manager.primary_peer_id().to_string();
+        let open = self.window_manager.find_open(type_name, &pid).or_else(|| {
+            self.window_manager.windows.iter().find(|w| w.open && w.view.type_name() == type_name).map(|w| w.id)
+        });
+        let id = match open {
+            Some(existing) => {
+                if let Some(dom) = self.dom.as_ref() {
+                    dom.show_window(existing, false);
+                }
+                Some(existing)
+            }
+            None => self.window_manager.spawn(type_name, &pid, &self.peer_manager),
+        };
+        if self.maximized_window.is_some_and(|m| Some(m) != id) {
+            self.maximized_window = None;
+        }
+        id
+    }
+
     fn handle_query(&self, pid: String, expression: entity_entity::Entity) {
         let log = self.writers.event_log.clone();
 

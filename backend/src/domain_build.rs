@@ -1,0 +1,352 @@
+//! ⭐ **A domain's peer builds a release, headless, and exits** (`B-407`; meta `-18-d` BR-18d-1, meta
+//! `DESIGN-PUBLISHING-REPOSITORIES-AND-THE-KINDS-AFTER-THEM` §7.4 steps 1–4).
+//!
+//! The **builder** (`theentitysystem.org`) builds the **code host's** (`entitychurch.org`) published
+//! version of a repository, as itself, so every output's `build-provenance` is signed by the domain
+//! and publishing it is a copy. Four steps, each a part that already exists:
+//!
+//! 1. **The domain's peer, from the domain's one data directory**: its key at
+//!    `{data}/publish/keypair` (what `publish` signs with) over its one store,
+//!    `{data}/publish/repos/{peer}/store.db` (what `publish --repo` keeps). ⛔ Not a second store, and
+//!    no listener: nothing here opens a port, so a static origin is the only thing that serves.
+//! 2. **Keep the code host's repository on it, as the code host's** ([`keep_published`]; `B-408`):
+//!    one pass of the repository keep kind (`entity_sdk_repos::kept`) over the code host's **static**
+//!    origin, every body checked against the hash that named it. The code host's records are held
+//!    at the code host's address, never re-signed and never a record of the domain's own (the
+//!    operator, 12-18 (g): *"I'm not forking it"*). ⭐ A version entry is `{root, parents}` with no
+//!    author in it, so the version built **is** the code host's version, by hash.
+//! 3. **`build` of the record at the code host's address, as the host's own act**
+//!    (`entity_sdk_builds_handler::build`, BUILD-FILE Am. 6 §15.2),
+//!    walked by the supervisor this module installs ([`crate::builds::install`]) — the same as B's,
+//!    images fetched by the host; the host holds the kept version as a bundle itself.
+//! 4. **Follow the record to its end** ([`follow`]), and answer it: `ended` or `failed`.
+//!
+//! ⚠ **A snapshot, stated.** A pass keeps the head version, not its history: its parents are not
+//! fetched (REPOS §4.2: a truncated history is honest, never presented as complete). A build needs
+//! no more: it names the version. The location rule for the store is
+//! `publisher_repos::default_root`'s in the app crate, restated here: one fact, two spellings, pinned
+//! together by `the_store_is_publishs`.
+
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::sync::Arc;
+use std::time::Duration;
+
+use entity_entity::Entity;
+use entity_hash::Hash;
+use entity_local_files::BundleEntry;
+use entity_sdk::{PeerContext, PeerContextBuilder};
+use entity_sdk_builds_handler::StepState;
+/// What [`run`] answers: the build's record as it ended.
+pub use entity_sdk_builds_handler::{Started, State};
+use entity_sdk_dispatch::dispatch_handle::DispatchHandle;
+use entity_sdk_port::fetch::BinSource;
+use entity_sdk_repos::bundle::Content;
+use entity_sdk_repos::records::{Repo, RepoId};
+
+/// How often the record is read while the build walks. A cold image build takes minutes.
+const FOLLOW_EVERY: Duration = Duration::from_secs(3);
+
+/// What to build: `repo` as `author` publishes it at `origin`, at `version` (its default branch's
+/// head when `None`).
+#[derive(Debug, Clone)]
+pub struct Ask {
+    /// The domain's data directory (`PUBLISH_KEYS_ROOT/<domain>/`, `publish`'s `ENTITY_DATA_DIR`).
+    pub data: PathBuf,
+    /// The code host's static origin, e.g. `https://entitychurch.org`.
+    pub origin: String,
+    /// The code host's peer id: whose signed tree the origin serves.
+    pub author: String,
+    pub repo: RepoId,
+    pub version: Option<Hash>,
+    /// Where each step's outputs are written as plain files when the build ends ([`save_outputs`]).
+    pub out: Option<PathBuf>,
+}
+
+/// The words `entity-browser-node build` takes.
+pub const USAGE: &str = "entity-browser-node build --origin=<code host's https origin> --author=<its peer id> \
+--repo=<repository id> [--version=<its hex, as the Builds window shows it>] [--data=<the domain's data directory>, else ENTITY_DATA_DIR] [--out=<a directory for the outputs as files>]";
+
+impl Ask {
+    /// `args` after the verb. Every flag is `--name=value`; an unknown one is refused, never ignored.
+    pub fn parse(args: &[String]) -> Result<Ask, String> {
+        let (mut data, mut origin, mut author, mut repo, mut version, mut out) = (None, None, None, None, None, None);
+        for a in args {
+            let (k, v) = a.split_once('=').ok_or_else(|| format!("`{a}`: every flag is --name=value"))?;
+            match k {
+                "--data" => data = Some(PathBuf::from(v)),
+                "--out" => out = Some(PathBuf::from(v)),
+                "--origin" => origin = Some(v.trim_end_matches('/').to_string()),
+                "--author" => author = Some(v.to_string()),
+                "--repo" => repo = Some(RepoId::new(v).map_err(|e| format!("--repo `{v}`: {e}"))?),
+                "--version" => version = Some(hash_from_hex(v).ok_or_else(|| format!("--version `{v}`: not a version's hex"))?),
+                _ => return Err(format!("`{k}` is not a flag of build")),
+            }
+        }
+        let data = data
+            .or_else(|| std::env::var_os("ENTITY_DATA_DIR").map(PathBuf::from))
+            .ok_or("no --data, and ENTITY_DATA_DIR is not set: which domain's directory?")?;
+        Ok(Ask {
+            data,
+            origin: origin.ok_or("--origin is required")?,
+            author: author.ok_or("--author is required")?,
+            repo: repo.ok_or("--repo is required")?,
+            version,
+            out,
+        })
+    }
+}
+
+/// A hash as [`Hash::to_hex`] writes it: the format byte and the digest.
+fn hash_from_hex(s: &str) -> Option<Hash> {
+    if !s.len().is_multiple_of(2) || !s.is_ascii() {
+        return None;
+    }
+    let bytes: Option<Vec<u8>> = (0..s.len()).step_by(2).map(|i| u8::from_str_radix(&s[i..i + 2], 16).ok()).collect();
+    Hash::from_bytes(&bytes?).ok()
+}
+
+/// The domain's store: `{data}/publish/repos/{peer}/`, the directory `publish --repo` keeps its
+/// repositories in (`src/adapters/storage/publisher_repos.rs`, `default_root`).
+fn store_dir(data: &Path, peer: &str) -> PathBuf {
+    data.join("publish").join("repos").join(peer)
+}
+
+/// ⭐ **Build `ask` as the domain's peer, and answer the record as it ended.** `Err` is a refusal
+/// before a build was started (no key, the version unreadable, no runner); a build that started
+/// and failed is `Ok` with `State::Failed`, its `why` saying where.
+pub async fn run(ask: &Ask, progress: &dyn Fn(&str)) -> Result<Started, String> {
+    // ⛔ Absolute first: the runner's scratch lives under it, and podman refuses a relative mount
+    // (`DOMAIN_DATA=.entity-publish-…` failed its probe so, 12-18 (g)).
+    let data = std::path::absolute(&ask.data).map_err(|e| format!("{}: {e}", ask.data.display()))?;
+    // ⛔ Load, never generate: a domain without its key is a refusal, not a new identity.
+    let key_at = data.join("publish").join("keypair");
+    let keypair = entity_crypto::Keypair::load_from_file(&key_at)
+        .map_err(|e| format!("the domain's key at {}: {e}", key_at.display()))?;
+    let me = keypair.peer_id().to_string();
+    let dir = store_dir(&data, &me);
+    std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let ctx: Arc<PeerContext> = Arc::new(
+        PeerContextBuilder::new()
+            .keypair(keypair)
+            .sqlite(dir.join("store.db"))
+            .build()
+            .map_err(|e| format!("the domain's store at {}: {e}", dir.display()))?,
+    );
+    ctx.start_engines();
+    progress(&format!("the domain's peer {me}, store {}", dir.display()));
+
+    let served = crate::builds::install(&ctx, None, dir.join("workload-runs"), dir.join("workload-images")).await?;
+
+    let (repo, version) = keep_published(&ctx, ask, progress).await?;
+
+    // Built here, from the copy held at the code host's address: `build` names the record's absolute
+    // path, files the build under its `{H}`, and holds the version as a bundle itself (`B-408`; Am. 6).
+    let dispatch = DispatchHandle::Direct(ctx.clone());
+    let key = entity_sdk_process::client::fresh_key("domain-build");
+    let started = entity_sdk_builds_handler::build(&dispatch, &me, &ask.author, &repo, &version, &key)
+        .await
+        .map_err(|e| format!("build {} at {}: {e}", repo.id.as_str(), version.to_hex()))?;
+    progress(&format!("build {} started: {} at {}", started.id, repo.id.as_str(), version.to_hex()));
+    let ended = follow(&dispatch, &me, started, progress).await?;
+    if let (Some(out), State::Ended) = (&ask.out, ended.state) {
+        for line in save_outputs(&dispatch, &me, &ended, out).await? {
+            progress(&line);
+        }
+    }
+    drop(served);
+    Ok(ended)
+}
+
+/// ⭐ **Every output of an ended build, as plain files under `out`** (meta BR-18d-3: the AppImage as
+/// one file). `{out}/{step}/{output}/{path}`, or `{out}/{step}/{output}` for an output that is one
+/// file, each beside a `.sha256` in `sha256sum`'s form; each step's log at `{out}/logs/{step}.log`. Read through the run the host kept, as the
+/// Builds window's Save reads it (`run_bytes`), so the file IS the output the `build-provenance`
+/// attests, byte for byte. Answers a line per file.
+async fn save_outputs(dispatch: &DispatchHandle, me: &str, ended: &Started, out: &Path) -> Result<Vec<String>, String> {
+    let mut said = Vec::new();
+    for step in &ended.steps {
+        let Some(run_at) = step.run.as_deref() else { continue };
+        let run = entity_sdk_workload::client::read_run(dispatch, me, run_at).await.map_err(|e| format!("{run_at}: {e}"))?;
+        // ⚠ The log apart from the outputs (meta BR-18d-5): it is the step's console and the driver's
+        // own lines, and a driver line can name a host path. Never in a publish until a leak gate read it.
+        if let Some(log) = &run.log {
+            let bytes = entity_sdk_builds_handler::run_bytes(dispatch, me, &run, log)
+                .await
+                .map_err(|e| format!("the log of step {}: {e:?}", step.step))?;
+            let at = out.join("logs").join(format!("{}.log", step.step));
+            write_file(&at, &bytes, false)?;
+            said.push(format!("saved {} ({} bytes): the step's log, NOT for publishing unread", at.display(), bytes.len()));
+        }
+        for (name, output) in &run.outputs {
+            let files = entity_sdk_workload::client::held_files(dispatch, me, output)
+                .await
+                .map_err(|e| format!("output {name}: {e}"))?
+                .ok_or_else(|| format!("output {name} ({}) is not held here", output.to_hex()))?;
+            for (rel, entry) in files {
+                let BundleEntry::File { content, executable } = entry else { continue };
+                let bytes = entity_sdk_builds_handler::run_bytes(dispatch, me, &run, &content)
+                    .await
+                    .map_err(|e| format!("output {name} {rel}: {e:?}"))?;
+                let mut at = out.join(&step.step).join(name);
+                if !rel.is_empty() {
+                    at = at.join(&rel);
+                }
+                write_file(&at, &bytes, executable)?;
+                let sum = Hash::sha256_over_bytes(&bytes);
+                let digest: String = sum.digest().iter().map(|b| format!("{b:02x}")).collect();
+                let file = at.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                let mut sum_at = at.clone().into_os_string();
+                sum_at.push(".sha256");
+                std::fs::write(&sum_at, format!("{digest}  {file}\n")).map_err(|e| format!("{}: {e}", at.display()))?;
+                said.push(format!("saved {} ({} bytes, sha256 {digest})", at.display(), bytes.len()));
+            }
+        }
+    }
+    Ok(said)
+}
+
+fn write_file(at: &Path, bytes: &[u8], executable: bool) -> Result<(), String> {
+    if let Some(dir) = at.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    }
+    std::fs::write(at, bytes).map_err(|e| format!("{}: {e}", at.display()))?;
+    #[cfg(unix)]
+    if executable {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(at, std::fs::Permissions::from_mode(0o755)).map_err(|e| format!("{}: {e}", at.display()))?;
+    }
+    #[cfg(not(unix))]
+    let _ = executable;
+    Ok(())
+}
+
+/// ⭐ **Keep the code host's repository on `ctx`, as the code host's** (`B-408`; keeping §8.5): one
+/// pass of the repository kind over the code host's **static** origin, every body checked against
+/// its hash, its records held at the code host's address (`entity_sdk_repos::kept`). Never a record
+/// of the domain's own: the operator, 12-18 (g), *"I'm not forking it … I'm just sharing what they
+/// have, signed by them."* A `VERSION` other than the head has its bodies kept too. Answers the code
+/// host's record and the version to build.
+async fn keep_published(ctx: &Arc<PeerContext>, ask: &Ask, progress: &dyn Fn(&str)) -> Result<(Repo, Hash), String> {
+    let http = entity_sdk_published::native::HttpBinSource::new()?;
+    let bin: Rc<dyn BinSource> = Rc::new(http);
+    let dispatch = DispatchHandle::Direct(ctx.clone());
+    let leg = entity_sdk_repos::kept::Leg::Published { origin: ask.origin.clone(), bin: bin.clone() };
+    let kept = entity_sdk_repos::kept::keep_current(&dispatch, &ask.author, &ask.repo, leg)
+        .await
+        .map_err(|e| format!("{} at {}: {e}", ask.repo.as_str(), ask.origin))?;
+    progress(&format!(
+        "kept {}/{} at {}, as theirs: head {} ({})",
+        ask.author,
+        ask.repo.as_str(),
+        ask.origin,
+        kept.version.to_hex(),
+        if kept.changed { format!("{} bodies", kept.bodies) } else { "already held".into() }
+    ));
+    let version = match ask.version {
+        Some(v) if v != kept.version => {
+            let n = keep_version(&dispatch, bin.as_ref(), &ask.origin, &v).await?;
+            progress(&format!("kept version {} from {}: {n} bodies", v.to_hex(), ask.origin));
+            v
+        }
+        _ => kept.version,
+    };
+    Ok((kept.repo, version))
+}
+
+/// Every body of `version` from `origin` (its entry, trie, entries and each file's blob closure),
+/// checked against its hash and kept: a version other than the head, which a pass does not hold.
+async fn keep_version(dispatch: &DispatchHandle, bin: &dyn BinSource, origin: &str, version: &Hash) -> Result<usize, String> {
+    let from = entity_sdk_repos::publish::Origin { bin, origin };
+    let recording = Recording { inner: &from, seen: Default::default() };
+    let files = entity_sdk_repos::bundle::version_files_in(&recording, version).await.map_err(|e| e.to_string())?;
+    let mut entities = recording.seen.into_inner();
+    for entry in files.entries.values() {
+        if let BundleEntry::File { content, .. } = entry {
+            let closure = entity_sdk_published::http::fetch_blob_closure(bin, origin, content)
+                .await
+                .map_err(|e| format!("blob {}: {e:?}", content.to_hex()))?;
+            entities.extend(closure);
+        }
+    }
+    let count = entities.len();
+    for e in entities {
+        dispatch.content_put_kept(e).await?;
+    }
+    Ok(count)
+}
+
+/// Every entity a reader loaded, in order: what [`entity_sdk_repos::bundle::version_files_in`] read
+/// is exactly the version's own entities.
+struct Recording<'a, C: Content> {
+    inner: &'a C,
+    seen: std::cell::RefCell<Vec<Entity>>,
+}
+
+impl<C: Content> Content for Recording<'_, C> {
+    async fn load(&self, hash: Hash) -> Result<Option<Entity>, String> {
+        let got = self.inner.load(hash).await?;
+        if let Some(e) = &got {
+            self.seen.borrow_mut().push(e.clone());
+        }
+        Ok(got)
+    }
+}
+
+/// Read the record until it ends, saying each step as it moves.
+async fn follow(dispatch: &DispatchHandle, me: &str, started: Started, progress: &dyn Fn(&str)) -> Result<Started, String> {
+    let at = started.path(me);
+    let mut said: Vec<(String, StepState)> = Vec::new();
+    let mut last = started;
+    loop {
+        for s in &last.steps {
+            if !said.iter().any(|(n, st)| n == &s.step && *st == s.state) {
+                said.retain(|(n, _)| n != &s.step);
+                said.push((s.step.clone(), s.state));
+                let run = s.run.as_deref().map(|r| format!(" — {r}")).unwrap_or_default();
+                progress(&format!("step {}: {:?}{run}", s.step, s.state));
+            }
+        }
+        if last.state != State::Walking {
+            return Ok(last);
+        }
+        tokio::time::sleep(FOLLOW_EVERY).await;
+        match entity_sdk_builds_handler::read_started(dispatch, me, &at).await {
+            Ok(Some(s)) => last = s,
+            Ok(None) => return Err(format!("the build's record at {at} is gone")),
+            Err(e) => progress(&format!("reading {at}: {e}; reading again")),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// One fact, two spellings: where `publish --repo` keeps the domain's repositories
+    /// (`publisher_repos::default_root(data).join(peer)`), which this module opens as the domain's
+    /// store. Red if either moves alone.
+    #[test]
+    fn the_store_is_publishs() {
+        let data = Path::new("/d");
+        assert_eq!(store_dir(data, "P"), PathBuf::from("/d/publish/repos/P"));
+    }
+
+    fn args(a: &[&str]) -> Vec<String> {
+        a.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn an_ask_names_all_three_and_a_flag_it_does_not_know_is_refused() {
+        let ok = Ask::parse(&args(&["--data=/d", "--origin=https://e.org/", "--author=P", "--repo=entity-browser-rust", "--out=/o"])).unwrap();
+        assert_eq!(ok.out.as_deref(), Some(Path::new("/o")));
+        assert_eq!((ok.origin.as_str(), ok.author.as_str(), ok.repo.as_str()), ("https://e.org", "P", "entity-browser-rust"));
+        assert!(ok.version.is_none());
+        assert!(Ask::parse(&args(&["--data=/d", "--origin=o", "--author=P"])).unwrap_err().contains("--repo"));
+        assert!(Ask::parse(&args(&["--data=/d", "--origin=o", "--author=P", "--repo=r", "--tag=v1"])).unwrap_err().contains("--tag"));
+        assert!(Ask::parse(&args(&["--data=/d", "--origin=o", "--author=P", "--repo=r", "--version=zz"])).is_err());
+        let v = Hash::compute("t", b"x");
+        let ok = Ask::parse(&args(&["--data=/d", "--origin=o", "--author=P", "--repo=r", &format!("--version={}", v.to_hex())]));
+        assert_eq!(ok.unwrap().version, Some(v));
+    }
+}

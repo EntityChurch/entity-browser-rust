@@ -409,6 +409,12 @@ pub enum ConnState {
     Connected,
     Connecting,
     Offline,
+    /// Not connected, nothing trying, nothing known about why — the honest word
+    /// where a row used to draw `—` (`REFERENCE-CONNECTIONS-UI` §4, §7.3).
+    NotYet,
+    /// The last try failed for a reason the row says beside it (§4's *Can't
+    /// connect — {reason}*).
+    CantConnect,
 }
 
 impl ConnState {
@@ -456,6 +462,8 @@ impl ConnState {
             ConnState::Connected => ("\u{25cf}", "chip.connected", "var(--status-ok,#4c4)"), // ●
             ConnState::Connecting => ("\u{25d0}", "chip.connecting", "var(--text-dim,#888)"), // ◐
             ConnState::Offline => ("\u{25cb}", "chip.offline", "var(--text-dim,#888)"),       // ○
+            ConnState::NotYet => ("\u{25cb}", "chip.not_connected", "var(--text-dim,#888)"),        // ○
+            ConnState::CantConnect => ("\u{26a0}", "chip.cant_connect", "var(--status-warn,#fc9)"), // ⚠
         }
     }
 }
@@ -1001,6 +1009,44 @@ pub fn tr(cells: Vec<Element>) -> Element {
         util::append(&row, &c);
     }
     row
+}
+
+/// ⭐ **S10 — what a row's button opens, opens AT that row.** A `<tr>` spanning
+/// the table's `columns`, which the caller appends **directly after** the row
+/// whose button opened it, and marks that row with [`mark_row_open`]. Returns
+/// the row and the box to fill (a title, then the form or the question, then
+/// one primary and a Cancel).
+///
+/// The operator, 12-19, on *Name…* opening a card at the top of Connections:
+/// *"you click a button that has an entry, it goes next to where you clicked —
+/// not some other side of the screen where you can't see it."* A form drawn
+/// anywhere else is AP104. Key the row with `data-key` so a redraw in place
+/// keeps it, and its drafts, under its row. Under the narrow token it stacks
+/// like every other row, and a spanning cell takes no column label
+/// ([`label_table_cells`]).
+pub fn row_panel(columns: usize, title: &str) -> (Element, Element) {
+    let tr = util::create_element_with_class("tr", "eb-row-panel");
+    let td = util::create_element("td");
+    td.set_attribute("colspan", &columns.to_string()).ok();
+    td.set_attribute("style", theme::TD_ROW_PANEL).ok();
+    let body = util::create_element("div");
+    body.set_attribute("style", theme::ROW_PANEL).ok();
+    body.set_attribute("role", "group").ok();
+    if !title.is_empty() {
+        body.set_attribute("aria-label", title).ok();
+        util::append(&body, &subheading(title));
+    }
+    util::append(&td, &body);
+    util::append(&tr, &td);
+    (tr, body)
+}
+
+/// The row a [`row_panel`] belongs to: drawn as the open one, and said so to a
+/// screen reader.
+pub fn mark_row_open(row: &Element) {
+    let class = row.get_attribute("class").unwrap_or_default();
+    row.set_attribute("class", format!("{class} eb-row-open").trim()).ok();
+    row.set_attribute("aria-expanded", "true").ok();
 }
 
 /// A `<td>` holding an id or an address — monospace, and the ONE cell that may

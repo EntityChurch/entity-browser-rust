@@ -27,7 +27,7 @@
 //!
 //! - ⭐ **A build is started with one `build` on `app/builds`, and B walks it** (`AUDIT-2026-12-17-h`
 //!   §3): B checks the caller's own grant at the door — these `apply` entries for each step's kind
-//!   and reach, and the repository reads — answers `202` with a record at `app/builds/started/`, and
+//!   and reach, and the repository reads — answers `202` with a record at `app/builds/{H}/started/`, and
 //!   applies the steps as its own act. The manager's entries for it are
 //!   `entity_sdk_builds_handler::build_grants`.
 //!
@@ -198,7 +198,7 @@ pub fn grant_entries(backend_pid: &str) -> Vec<GrantEntry> {
         entity_sdk_builds_handler::read_grant(backend_pid),
     ]
     .into_iter()
-    .chain(entity_sdk_builds_handler::build_grants(backend_pid))
+    .chain(entity_sdk_builds_handler::build_grants(backend_pid, None))
     .collect()
 }
 

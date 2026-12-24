@@ -124,6 +124,20 @@ pub fn render(container: &Element, output: &FilesOutput, ctx: &DomCtx, inbox: In
         util::append(&main, &warn);
     }
 
+    // ⭐ S10 (`B-414`): the open form goes where its button is. One naming a row (Rename, Delete,
+    // Open with, an app's access) under that row; one naming a person under that person; New folder
+    // and the upload question at the top of the list, under the toolbar they were pressed from. Below
+    // the list only when its row is not drawn (a search hid it).
+    let form = b.form.as_ref().map(|f| (form_place(f), render_form(f, b.open_with.as_ref(), &b.access, ctx)));
+    let form_input = form.as_ref().and_then(|(_, (_, input))| input.clone());
+    let (mut at_row, mut at_person) = (None, None);
+    match form {
+        Some((FormPlace::Top, (el, _))) => util::append(&main, &el),
+        Some((FormPlace::Row(key), (el, _))) => at_row = Some((key, el)),
+        Some((FormPlace::Person(pid), (el, _))) => at_person = Some((pid, el)),
+        None => {}
+    }
+
     if b.items.is_empty() {
         let searching = !b.search.is_empty() || b.find.is_some();
         let empty = components::empty(&crate::i18n::t(if searching { "files.no_results" } else { "files.empty" }, &[]));
@@ -131,24 +145,24 @@ pub fn render(container: &Element, output: &FilesOutput, ctx: &DomCtx, inbox: In
         empty.set_attribute("data-key", "files-empty").ok();
         util::append(&main, &empty);
     } else {
-        let list = render_list(output, ctx);
+        let list = render_list(output, ctx, &mut at_row);
         list.set_attribute("data-key", "files-list").ok();
         util::append(&main, &list);
-    }
-
-    let mut form_input = None;
-    if let Some(form) = &b.form {
-        let (el, input) = render_form(form, b.open_with.as_ref(), &b.access, ctx);
-        util::append(&main, &el);
-        form_input = input;
     }
 
     // ⭐⭐ The open folder's own facts — who follows it, who can see it — below
     // the list, as a file manager's *Get info* pane is: they are about the
     // folder, not one of the things in it.
-    if let Some(sharing) = &output.folder_sharing {
-        let card = render_folder_sharing(sharing, output.kept.as_ref(), ctx);
+    let sharing_card = output.folder_sharing.as_ref().map(|sharing| {
+        let card = render_folder_sharing(sharing, output.kept.as_ref(), &mut at_person, ctx);
         card.set_attribute("data-key", "files-folder-sharing").ok();
+        card
+    });
+    // A form whose row or person is not drawn: under the list, the one place left in sight.
+    for (_, el) in at_row.into_iter().chain(at_person) {
+        util::append(&main, &el);
+    }
+    if let Some(card) = sharing_card {
         util::append(&main, &card);
     }
     if let Some(keep_both) = &output.keep_both {
@@ -384,6 +398,27 @@ fn render_upload_progress(parent: &Element, p: &files::upload::Progress, ctx: &D
     ctx.on_window_event(&stop, "click", files::UPLOAD_EVENT, "stop");
     util::append(&row, &stop);
     util::append(parent, &row);
+}
+
+/// Where an open form is drawn (S10): under the row or the person it names, or at the top of the
+/// list for one that names neither.
+enum FormPlace {
+    Top,
+    /// The row whose `Entry::encode()` this is.
+    Row(String),
+    /// The person row of this peer, in the folder's sharing pane.
+    Person(String),
+}
+
+fn form_place(form: &crate::shell::views::files::output::Form) -> FormPlace {
+    use crate::shell::views::files::output::Form;
+    match form {
+        Form::NewFolder | Form::ConfirmUpload { .. } => FormPlace::Top,
+        Form::Rename { entry, .. } | Form::Delete { entry, .. } | Form::OpenWith { entry, .. } | Form::AppAccess { entry, .. } => {
+            FormPlace::Row(entry.encode())
+        }
+        Form::NamePeer { peer, .. } => FormPlace::Person(peer.clone()),
+    }
 }
 
 /// The foot's inline form: a name to make or rename with, or the delete
@@ -733,6 +768,7 @@ fn render_crumbs(output: &FilesOutput, ctx: &DomCtx) -> Element {
 fn render_folder_sharing(
     sharing: &crate::shell::views::files::output::FolderSharing,
     kept: Option<&crate::shell::views::files::output::KeptView>,
+    at_person: &mut Option<(String, Element)>,
     ctx: &DomCtx,
 ) -> Element {
     // `components::card` — the ONE way this repo draws "a group of related
@@ -784,6 +820,10 @@ fn render_folder_sharing(
         util::append(&box_el, &head);
         for person in &people {
             util::append(&box_el, &render_person(person, sharing, kept, manage, ctx));
+            // *Name…*'s question under the person it names (S10).
+            if let Some((_, el)) = at_person.take_if(|(pid, _)| *pid == person.peer) {
+                util::append(&box_el, &el);
+            }
         }
     }
     if let Some(kept) = kept {
@@ -1219,13 +1259,23 @@ fn render_compare(view: &files::output::CompareView, from_name: &str, sides: Opt
 
 /// The list: Name · Kind · Size · actions, folders first. Folder rows and file
 /// rows keep the hooks the gates read (`files-folder-row`, `files-row`).
-fn render_list(output: &FilesOutput, ctx: &DomCtx) -> Element {
+/// The listing, with `at_row`'s form (taken when its row is drawn) in a panel under that row.
+fn render_list(output: &FilesOutput, ctx: &DomCtx, at_row: &mut Option<(String, Element)>) -> Element {
     let (table, tbody) = components::file_list(
         &crate::i18n::t("files.col_name", &[]),
         &[(&crate::i18n::t("files.col_kind", &[]), false), (&crate::i18n::t("filetransfer.col_size", &[]), true)],
     );
     for item in &output.browse.items {
-        util::append(&tbody, &render_item(item, output, ctx));
+        let tr = render_item(item, output, ctx);
+        util::append(&tbody, &tr);
+        let here = item.entry.as_ref().map(|e| e.encode());
+        if let Some((key, el)) = at_row.take_if(|(key, _)| here.as_deref() == Some(key.as_str())) {
+            let (panel_row, panel) = components::row_panel(4, "");
+            panel_row.set_attribute("data-key", &format!("files-form-row|{key}")).ok();
+            components::mark_row_open(&tr);
+            util::append(&panel, &el);
+            util::append(&tbody, &panel_row);
+        }
     }
     table
 }

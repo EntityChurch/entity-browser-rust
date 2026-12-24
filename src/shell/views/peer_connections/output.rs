@@ -22,6 +22,12 @@ pub struct PeerConnectionsOutput {
     /// successful one that produced no visible row looked identical to "the
     /// button did nothing" (`crate::adapters::runtime::connect_attempt`).
     pub last_attempt: Option<(String, crate::adapters::runtime::connect_attempt::ConnectOutcome)>,
+    /// The row [`Self::last_attempt`] was pressed on as *Reconnect*: it is said
+    /// on that row (S10), and the Connect card keeps only a typed Connect's.
+    pub last_attempt_row: Option<String>,
+    /// When [`Self::last_attempt`] last moved (wall-clock ms), so the line stays
+    /// readable after the flash (operator 12-19).
+    pub last_attempt_at: u64,
     /// QR pairing payload — `{ws_addr}|{peer_id}` for a peer that can
     /// actually be reached here (the system's Tauri-managed backend
     /// listener). `None` when nothing
@@ -45,6 +51,10 @@ pub struct PeerConnectionsOutput {
     /// asking a node what it serves and showing nothing is the dead-button
     /// disease Phase 14.5 exists to catch.
     pub connector_notice: Option<ConnectorNotice>,
+    /// What became of the last **Add** — asking, added, or why not. Its own
+    /// slot because Add is in Setup and the node list is not: an Add's answer
+    /// under Add, a row's under the list (S10).
+    pub add_notice: Option<ConnectorNotice>,
     /// **Meet at a name** — the `lobby` / `tag` / `secret` rendezvous modes
     /// (`crate::adapters::connectivity::rendezvous`). The same operations the `meet` shell verb
     /// exposes; this window is their localized surface.
@@ -63,6 +73,12 @@ pub struct PeerConnectionsOutput {
     pub name_form: Option<NameForm>,
     /// After naming a peer in order to share with it: the next step, said once.
     pub share_next: Option<ShareNext>,
+    /// *Forget…* pressed on this peer's row: what Forget does and does not do,
+    /// asked under that row before anything is dropped (operator 12-19: *"I don't
+    /// even know if forget really works or what it does"*).
+    pub forget_ask: Option<ForgetAsk>,
+    /// *Edit* pressed on this node's row: its typed half, open under that row.
+    pub node_edit: Option<NodeEdit>,
     /// ⭐ **Every peer a managed native peer says it gave full access** — B's markers, read with its
     /// ledger, whoever the peer is to this window (named, saved, or neither). The one list *Take back*
     /// is pressed from (AUDIT-2026-12-17-a): a browser given full access stopped being a Request and,
@@ -75,8 +91,6 @@ pub struct PeerConnectionsOutput {
     /// Is Setup unfolded? Decided once per window, then only by the person
     /// (`PeerConnectionsModel`'s folds).
     pub setup_open: bool,
-    /// Setup's one line while folded: the meeting point in force.
-    pub setup_summary: Option<String>,
     /// **Connected to this desktop before**: unanswered connections the desktop
     /// is not connected to now (`device_authorizations::earlier`). Listed, never
     /// counted. Empty off the desktop.
@@ -129,6 +143,25 @@ pub struct NameForm {
     pub then_share: bool,
     /// The last press was refused because the name was empty.
     pub refused: bool,
+}
+
+/// *Forget…*, asked under the row (S10).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ForgetAsk {
+    pub peer: String,
+    /// How the row shows it.
+    pub display: String,
+    /// It has a name, which Forget keeps (a sibling record, `set_name`).
+    pub named: bool,
+    /// Connected now: Forget does not end a link that is open.
+    pub connected: bool,
+}
+
+/// *Edit* on a node row (S10): which node, and the last save's refusal.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NodeEdit {
+    pub node_peer_id: String,
+    pub refused: Option<String>,
 }
 
 /// A *Give full access* press (operator 12-15), by the peer it was for.
@@ -212,6 +245,61 @@ pub struct KnownPeer {
     /// The native peer serves a terminal now, by its own settings record: what the hint may promise
     /// (`AP83`: the button said *the terminal* on a peer that served none, 12-17).
     pub full_access_terminal: bool,
+    /// **Reach as the row shows it** — [`Self::status`] plus what this app is
+    /// doing about it and why the last try failed (`REFERENCE-CONNECTIONS-UI`
+    /// §4). See [`RowReach`].
+    pub reach: RowReach,
+    /// What the last try to reach it saw, and since when — on every row, a
+    /// connected one too (12-19: the line that outlasts a Reconnect) — the
+    /// details line ([`crate::adapters::connectivity::reachability::LastAttempt`]).
+    pub last_attempt: Option<crate::adapters::connectivity::reachability::LastAttempt>,
+}
+
+/// **What a row says about reaching a peer** — one of §4's states, never a dash.
+///
+/// The row showed `—` for every peer met over WebRTC that had not connected,
+/// whatever was happening: nothing tried, two minutes of trying after
+/// *Reconnect*, or every try failing for a reason chat already knew. The
+/// operator's hand run (12-18) read all three as *"status never updates, and
+/// Reconnect does nothing"* — `REFERENCE-CONNECTIONS-UI` §7.3: never show a
+/// not-connected state without its reason when the reason exists.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RowReach {
+    /// What the kernel (or a dial in flight) says: connected, connecting,
+    /// reconnecting, offline. The chip says it.
+    Live(crate::adapters::connectivity::peer_liveness::ConnDisplay),
+    /// Not up, and a two-minute window is open (`reach_window`): this app is
+    /// trying, and the other side has to be trying too.
+    Trying,
+    /// Not up, and the last try failed for a reason we can say — the same
+    /// verdict, in the same words, as the chat header (§1).
+    CantConnect(crate::adapters::connectivity::reachability::Reachability),
+    /// Not connected, nothing tried, nothing known.
+    NotYet,
+}
+
+impl RowReach {
+    /// Pure: the precedence is the whole subject. Connected wins; a dial or a
+    /// kernel `suspect` is already a *trying* the chip says; then our own
+    /// trying; then the reason; then Offline; then *not yet*.
+    pub fn of(
+        status: crate::adapters::connectivity::peer_liveness::ConnDisplay,
+        trying: bool,
+        verdict: crate::adapters::connectivity::reachability::Reachability,
+    ) -> Self {
+        use crate::adapters::connectivity::peer_liveness::ConnDisplay as D;
+        match status {
+            D::Connected | D::Dialing | D::Reconnecting => Self::Live(status),
+            _ if trying => Self::Trying,
+            _ if verdict.is_advisory() => Self::CantConnect(verdict),
+            D::Offline => Self::Live(D::Offline),
+            D::Unknown => Self::NotYet,
+        }
+    }
+
+    pub fn is_connected(self) -> bool {
+        self == Self::Live(crate::adapters::connectivity::peer_liveness::ConnDisplay::Connected)
+    }
 }
 
 /// One row of the connector registry.
@@ -228,6 +316,15 @@ pub struct ConnectorRow {
     pub selected: bool,
     /// Where this row came from, which decides what may be done to it.
     pub source: ConnectorSource,
+    /// ⭐ What the node serves (`connectors::NodeServes`, the derivation
+    /// `connector ls` prints too).
+    pub serves: crate::adapters::connectivity::connectors::NodeServes,
+    /// The typed half, as the Edit form starts: reflectors, relay and its
+    /// credentials. What the node advertised is never edited (`plan_write`).
+    pub ice_typed: String,
+    pub relay: String,
+    pub relay_username: String,
+    pub relay_credential: String,
 }
 
 /// Where a listed node came from.
@@ -253,6 +350,12 @@ pub enum ConnectorSource {
     /// stays, because asking a node what it serves is a question about the node
     /// and not about the row.
     Session,
+    /// Synthesized like [`Self::Session`], but this session armed it from a
+    /// row of the person's that has since been **deleted**: nothing disarms a
+    /// running establisher, so it is still in use until a reload. Labelled
+    /// *from the link you opened*, it read as a Delete that did nothing (`B-411`,
+    /// operator 12-19 (d)).
+    Deleted,
 }
 
 /// The Meet section: the form's preconditions plus whatever search is running.
@@ -409,5 +512,51 @@ mod time_left_tests {
             }
             ms = ms.saturating_sub(937); // a prime-ish step, so no boundary is skipped by luck
         }
+    }
+}
+
+#[cfg(test)]
+mod row_reach_tests {
+    use super::RowReach;
+    use crate::adapters::connectivity::peer_liveness::ConnDisplay as D;
+    use crate::adapters::connectivity::reachability::Reachability as R;
+
+    /// **The row is never a dash** (12-18): a peer nobody is trying and nothing
+    /// is known about says *not connected*, and the two facts that change that
+    /// each say so.
+    #[test]
+    fn a_silent_kernel_is_not_connected_trying_or_cant_connect_never_blank() {
+        assert_eq!(RowReach::of(D::Unknown, false, R::Unknown), RowReach::NotYet);
+        assert_eq!(RowReach::of(D::Unknown, true, R::Unknown), RowReach::Trying);
+        assert_eq!(RowReach::of(D::Unknown, false, R::NoReflector), RowReach::CantConnect(R::NoReflector));
+    }
+
+    /// Trying outranks the last failure: after *Reconnect* the row says what is
+    /// happening now, and the reason comes back only if this try fails too.
+    #[test]
+    fn a_reconnect_shows_trying_over_the_last_reason() {
+        assert_eq!(RowReach::of(D::Offline, true, R::NoDirectPath), RowReach::Trying);
+        assert_eq!(RowReach::of(D::Unknown, true, R::NoCounterpart), RowReach::Trying);
+    }
+
+    /// The kernel's word wins where it has one: connected is connected whatever
+    /// a stale verdict says, and a dial or `suspect` is already a trying.
+    #[test]
+    fn the_kernel_wins_where_it_speaks() {
+        for trying in [false, true] {
+            for v in [R::Unknown, R::NoReflector, R::NoCounterpart] {
+                assert_eq!(RowReach::of(D::Connected, trying, v), RowReach::Live(D::Connected));
+                assert_eq!(RowReach::of(D::Dialing, trying, v), RowReach::Live(D::Dialing));
+                assert_eq!(RowReach::of(D::Reconnecting, trying, v), RowReach::Live(D::Reconnecting));
+            }
+        }
+    }
+
+    /// §4: *Can't connect — {reason}* is `disconnected` with a reason; a bare
+    /// Offline is `disconnected` without one.
+    #[test]
+    fn offline_with_a_reason_is_cant_connect_and_without_one_is_offline() {
+        assert_eq!(RowReach::of(D::Offline, false, R::NoReflector), RowReach::CantConnect(R::NoReflector));
+        assert_eq!(RowReach::of(D::Offline, false, R::Unknown), RowReach::Live(D::Offline));
     }
 }

@@ -159,6 +159,7 @@ pub const FIELDS: &[FieldBinding] = &[
     FieldBinding { place: "window.user_guide", keys: "Enter", what: "keyboard.field.guide_search", source: "src/shell/dom/guide.rs", literals: &["Enter"] }, // i18n-ignore — key names
     FieldBinding { place: "window.chain_trace", keys: "Enter", what: "keyboard.field.trace", source: "src/shell/dom/chain_trace.rs", literals: &["Enter"] }, // i18n-ignore — key names
     FieldBinding { place: "window.files", keys: "Enter · Esc", what: "keyboard.field.form", source: "src/shell/dom/files.rs", literals: &["Enter", "Escape"] }, // i18n-ignore — key names
+    FieldBinding { place: "window.peer_connections", keys: "Enter · Esc", what: "keyboard.field.form", source: "src/shell/dom/peer_connections.rs", literals: &["Enter", "Escape"] }, // i18n-ignore — key names
     FieldBinding { place: "window.site_browser", keys: "Esc", what: "keyboard.field.close_image", source: "src/shell/dom/content_site.rs", literals: &["Escape"] }, // i18n-ignore — key names
     FieldBinding { place: "window.apps", keys: "Enter · Esc", what: "keyboard.field.file_picker", source: "src/shell/dom/app_fs.rs", literals: &["Escape", "Enter"] }, // i18n-ignore — key names
     FieldBinding { place: "window.apps", keys: "Esc", what: "keyboard.field.hand_chooser", source: "src/shell/dom/app_hand.rs", literals: &["Escape"] }, // i18n-ignore — key names

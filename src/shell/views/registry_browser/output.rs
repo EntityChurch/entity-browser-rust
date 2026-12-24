@@ -253,6 +253,12 @@ pub struct RegistryBrowserOutput {
     /// failure this repo keeps meeting — the one person who could correct it is
     /// told nothing at all.
     pub pin_error: Option<String>,
+    /// A registry found by its address (`B-412`), and the address asked.
+    /// `Done` only once its signed root checked out at the origin named, so a
+    /// *Pin* drawn for it is a pin that works. Session-only: an answer about
+    /// one address at one moment.
+    pub found: Phase<crate::domain::content_site::named_site::FoundRegistry>,
+    pub lookup_addr: String,
 }
 
 #[cfg(test)]

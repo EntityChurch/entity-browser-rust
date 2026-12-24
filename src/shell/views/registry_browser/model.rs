@@ -33,6 +33,7 @@ use super::output::{
     ResolvedName,
 };
 use crate::adapters::entity::peers::Peers;
+use crate::domain::content_site::named_site;
 
 /// The trie prefix a registry publishes its by-name index under — one
 /// definition, shared with the Apps window's registry walk.
@@ -50,6 +51,9 @@ pub struct RegistryBrowserModel {
     /// and a durable copy would be a record of a remote assertion with no
     /// trigger to re-check it (AP30/D24). Re-asked on every resolve.
     published: Rc<RefCell<Phase<Publications>>>,
+    /// The last *Look up* (`B-412`) and the address it asked.
+    found: Rc<RefCell<Phase<named_site::FoundRegistry>>>,
+    lookup_addr: Rc<RefCell<String>>,
 }
 
 impl Default for RegistryBrowserModel {
@@ -66,6 +70,8 @@ impl RegistryBrowserModel {
             changed: Rc::new(Cell::new(false)),
             pin_error: Rc::new(RefCell::new(None)),
             published: Rc::new(RefCell::new(Phase::Idle)),
+            found: Rc::new(RefCell::new(Phase::Idle)),
+            lookup_addr: Rc::new(RefCell::new(String::new())),
         }
     }
 
@@ -165,7 +171,44 @@ impl RegistryBrowserModel {
         // Every slot this function clears has the same reason; the only way to
         // keep that true is to add to it (`every_registry_scoped_slot_is_cleared`).
         *self.published.borrow_mut() = Phase::Idle;
+        // Not the old registry's, but answered by the pin: once taken, the
+        // pinned row says it, and a second *Pin* beside it would pin it again.
+        *self.found.borrow_mut() = Phase::Idle;
         self.mark();
+    }
+
+    /// Ask an address which registry it names, and check it (`B-412`). Pins
+    /// nothing: [`Self::pin_found`] is the person's say-so.
+    pub fn lookup(&self, address: &str) {
+        if address.trim().is_empty() {
+            return;
+        }
+        let shown = crate::shell::registry_lookup::shown_address(address);
+        *self.lookup_addr.borrow_mut() = shown.clone();
+        *self.found.borrow_mut() = Phase::Running;
+        self.mark();
+        let (slot, changed) = (self.found.clone(), self.changed.clone());
+        #[cfg(target_arch = "wasm32")]
+        crate::shell::windowing::act::act(named_site::registry_by_address(address.to_string()), move |r| {
+            *slot.borrow_mut() = match r {
+                Ok(found) => Phase::Done(found),
+                Err(why) => Phase::Failed(crate::shell::registry_lookup::refusal_text(&why, &shown)),
+            };
+            changed.set(true);
+        });
+        // The fetch is `window.fetch`: natively there is no road, and saying so
+        // beats a spinner that never ends.
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let _ = (shown, changed);
+            *slot.borrow_mut() = Phase::Failed(crate::i18n::t("registry.needs_browser", &[]));
+        }
+    }
+
+    /// Pin what the last lookup found — only a checked one exists to pin.
+    pub fn pin_found(&self) {
+        let Phase::Done(found) = self.found.borrow().clone() else { return };
+        let _ = self.pin(&found.pin.peer_id, &found.pin.origin);
     }
 
     pub fn render_output(&self, peers: &Peers) -> RegistryBrowserOutput {
@@ -184,6 +227,8 @@ impl RegistryBrowserModel {
             local_peer: Self::reader_peer(peers),
             published: self.published.borrow().clone(),
             pin_error: self.pin_error.borrow().clone(),
+            found: self.found.borrow().clone(),
+            lookup_addr: self.lookup_addr.borrow().clone(),
         }
     }
 
@@ -553,6 +598,7 @@ impl RegistryBrowserModel {
             Phase::Done(NameListing { names: vec!["a".into()], complete: true, nodes_walked: 1 });
         *self.resolved.borrow_mut() = Phase::Running;
         *self.published.borrow_mut() = Phase::Done(Vec::new());
+        *self.found.borrow_mut() = Phase::Running;
     }
 }
 
@@ -614,12 +660,14 @@ mod tests {
         assert_ne!(before.listing, Phase::Idle);
         assert_ne!(before.resolved, Phase::Idle);
         assert_ne!(before.published, Phase::Idle);
+        assert_ne!(before.found, Phase::Idle);
 
         m.clear_for_new_registry();
         let RegistryBrowserOutput {
             listing,
             resolved,
             published,
+            found,
             // Not registry-scoped — named so the destructure stays exhaustive
             // and a new field cannot slip past by being ignored.
             pinned: _,
@@ -627,7 +675,9 @@ mod tests {
             browser_only: _,
             local_peer: _,
             pin_error: _,
+            lookup_addr: _,
         } = m.render_output(&peers);
+        assert_eq!(found, Phase::Idle, "a found registry still offers Pin after a pin was taken");
         assert_eq!(listing, Phase::Idle, "the old registry's names survived the pin change");
         assert_eq!(resolved, Phase::Idle, "the old registry's resolve survived the pin change");
         assert_eq!(

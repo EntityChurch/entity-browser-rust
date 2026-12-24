@@ -80,6 +80,52 @@ fn repos_entries(backend_pid: &str) -> Vec<GrantEntry> {
     ]
 }
 
+/// ⭐ **The manager has B keep another peer's repository, and reads what B keeps** (`B-408`, K-6):
+/// - `app/keep` `keep`/`drop` on B's repository declarations, and `get` on every declaration, so the
+///   window says which repositories B keeps;
+/// - ⭐ **`system/tree` `put` where a keep's pass binds, at OTHER peers' addresses on B** (`/*` less
+///   `/{B}/*`): their records under `app/repos/`, their refs under `system/revision/`, their signatures.
+///   Keep §9.2 (arch `-18-m` A-18m-2): *a keep confers nothing its asker could not do once*, so `keep`
+///   checks the asker covers the pass's binds. *Have B hold another's content* is the person's to give,
+///   and this is where it is given;
+/// - ⛔ **nothing in B's own namespace**, so no `put` on B's origin registry, though B learns where a
+///   publisher is served from nothing else: the manager asks by a call (§7b,
+///   `the_manager_writes_nothing_in_b_s_own_namespace_and_asks_by_a_call`). How a keeper learns a
+///   source's origin is arch's (`-18-c` AR-18c-7);
+/// - `system/revision` `fetch`/`fetch-entities` on **every prefix B holds at another peer's address**
+///   (`/*` less `/{B}/*`): the history of a repository B keeps, which `build`'s door asks the caller
+///   to read. B's own prefixes stay [`repos_entries`]' alone.
+fn keep_entries(backend_pid: &str) -> Vec<GrantEntry> {
+    let entry = |handler: &str, resources: PathScope, ops: &[&str]| GrantEntry {
+        readable: true,
+        handlers: PathScope::new(vec![handler.to_string()]),
+        resources,
+        operations: IdScope::new(ops.iter().map(|o| o.to_string()).collect()),
+        peers: None,
+        constraints: None,
+        allowances: None,
+    };
+    let at = |p: String| PathScope::new(vec![p]);
+    let kept = entity_sdk_keep::record::kind_prefix(backend_pid, entity_sdk_repos::kept::KIND);
+    vec![
+        entry(entity_sdk_keep::PATTERN, at(format!("{kept}*")), &[entity_sdk_keep::OP_KEEP, entity_sdk_keep::OP_DROP]),
+        entry("system/tree", at(format!("{}*", entity_sdk_keep::record::keeps_prefix(backend_pid))), &["get"]),
+        entry(
+            "system/revision",
+            PathScope::with_exclude(vec!["/*".into()], vec![format!("/{backend_pid}/*")]),
+            &["fetch", "fetch-entities"],
+        ),
+        entry(
+            "system/tree",
+            PathScope::with_exclude(
+                vec!["/*/app/repos/*".into(), "/*/system/revision/*".into(), "/*/system/signature/*".into()],
+                vec![format!("/{backend_pid}/*")],
+            ),
+            &["put"],
+        ),
+    ]
+}
+
 /// ⭐ **What B serves beyond its own handlers, and so what the manager is granted for it**: the shell
 /// the terminal runs ([`crate::terminal`]), and builds ([`crate::builds`]). Travels together through
 /// the seed, full access and its reseed, so no grant is built with one and not the other.
@@ -300,6 +346,7 @@ pub(crate) fn manager_grants(backend_pid: &str, bridges: Bridges<'_>) -> Vec<Gra
     ];
 
     grants.extend(repos_entries(backend_pid));
+    grants.extend(keep_entries(backend_pid));
     if let Some(program) = bridges.terminal {
         grants.extend(crate::terminal::grant_entries(backend_pid, program));
     }
@@ -511,10 +558,29 @@ mod tests {
         let grants = decode_grants(&e);
         assert_eq!(
             grants.len(),
-            13,
+            17,
             "read, subscribe, author, B's settings, full access, delegable, ask-to-join, members read-back, \
-             join status, and the four repository reads"
+             join status, the four repository reads, and the four of keeping (`B-408`)"
         );
+    }
+
+    /// ⭐ `B-408`: the manager asks B to keep a repository by a call, reads which B keeps, and reads the
+    /// history of what B keeps at another peer's address, never B's own beyond `repos_entries`.
+    #[test]
+    fn the_manager_asks_b_to_keep_by_a_call_and_reads_only_what_b_keeps() {
+        let e = build_manager_grant_entity("BPID", "SPID", Bridges::default()).unwrap();
+        let grants = decode_grants(&e);
+        let of = |h: &str| grants.iter().filter(|g| g.handlers.include.contains(&h.to_string())).collect::<Vec<_>>();
+        let keep = of(entity_sdk_keep::PATTERN);
+        assert_eq!(keep.len(), 1);
+        assert_eq!(keep[0].resources.include, vec!["/BPID/keeps/repository/*".to_string()]);
+        assert_eq!(keep[0].operations.include, vec!["keep".to_string(), "drop".to_string()]);
+        let history: Vec<_> = of("system/revision")
+            .into_iter()
+            .filter(|g| g.resources.include == vec!["/*".to_string()])
+            .collect();
+        assert_eq!(history.len(), 1, "one read of the history B holds at other peers' addresses");
+        assert_eq!(history[0].resources.exclude, vec!["/BPID/*".to_string()], "never B's own");
     }
 
     /// `B-374`: the manager reads B's repositories under [`REPOS_ROOT`], and only there: the files,
@@ -578,7 +644,7 @@ mod tests {
             .find(|g| g.operations.include.contains(&entity_sdk_builds_handler::OP_BUILD.to_string()))
             .expect("build");
         assert_eq!(build.handlers.include, vec![entity_sdk_builds_handler::PATTERN.to_string()]);
-        assert_eq!(build.resources.include, vec![format!("/BPID/{}*", entity_sdk_builds_handler::STARTED)]);
+        assert_eq!(build.resources.include, vec![format!("/BPID/{}*", entity_sdk_builds_handler::BUILDS)]);
         assert!(build.allowances.is_none(), "the grant that admits `build` carries no allowances");
     }
 
@@ -645,18 +711,21 @@ mod tests {
         assert_eq!(give[0].resources.include, vec![format!("{}*", access::full_access_prefix("BPID"))]);
     }
 
-    /// §7b: the manager holds NO `system/tree` write anywhere in B's tree. It
+    /// §7b: the manager holds NO `system/tree` write in B's own namespace. It
     /// asks B to join a folder by calling `app/folder-sync:join`, scoped to B's
-    /// member records, and B's own body writes them.
+    /// member records, and B's own body writes them. Its one `put` is at other
+    /// peers' addresses, where a keep's pass binds (keep §9.2, `B-408`).
     #[test]
-    fn the_manager_writes_nothing_in_b_s_tree_and_asks_by_a_call() {
+    fn the_manager_writes_nothing_in_b_s_own_namespace_and_asks_by_a_call() {
         let e = build_manager_grant_entity("BPID", "SPID", Bridges::default()).unwrap();
         let grants = decode_grants(&e);
-        let tree_puts = grants
+        let tree_puts: Vec<_> = grants
             .iter()
             .filter(|g| g.handlers.include.contains(&"system/tree".to_string()) && g.operations.include.contains(&"put".to_string()))
-            .count();
-        assert_eq!(tree_puts, 0, "the manager holds a system/tree put on B");
+            .collect();
+        assert_eq!(tree_puts.len(), 1, "one put, a keep's");
+        assert!(tree_puts[0].resources.include.iter().all(|p| p.starts_with("/*/")), "only at other peers' addresses");
+        assert_eq!(tree_puts[0].resources.exclude, vec!["/BPID/*".to_string()], "never B's own");
         let joins: Vec<_> = grants
             .iter()
             .filter(|g| g.handlers.include.contains(&entity_sdk_files::join_handler::PATTERN.to_string()))

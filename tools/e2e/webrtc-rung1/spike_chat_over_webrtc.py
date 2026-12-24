@@ -146,8 +146,8 @@ for(const sec of r.querySelectorAll('section.window')){
   if(sec.getAttribute('data-window-type')==='Peer Connections'){
     for(const b of sec.querySelectorAll('button')){
       if(b.textContent.trim()==='Check'){b.click();return 'clicked';}}
-    // The rendezvous table is inside Setup, folded once a node is in force
-    // (REFERENCE-CONNECTIONS-UI §3): unfold it, and the caller presses again.
+    // The rendezvous table is outside Setup since 12-19 (c), drawn whenever
+    // there is a node; unfolding Setup stays as the fallback for an older build.
     const fold=sec.querySelector('[data-field="setup-toggle"]');
     if(fold){fold.click();return 'opened-setup';}
     return 'no-check-button';

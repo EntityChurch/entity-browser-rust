@@ -162,6 +162,13 @@ mod tests {
         std::fs::write(p, bytes).unwrap();
     }
 
+    /// One fact, two spellings: the domain's store, which `entity-browser-node build` opens as the
+    /// domain's peer (`backend/src/domain_build.rs`, `store_dir`, pinned by `the_store_is_publishs`).
+    #[test]
+    fn the_domain_store_is_where_a_build_opens_it() {
+        assert_eq!(default_root(Path::new("/d")).join("P"), PathBuf::from("/d/publish/repos/P"));
+    }
+
     #[test]
     fn a_flag_names_a_directory_and_optionally_its_id() {
         let tmp = tempfile::tempdir().unwrap();

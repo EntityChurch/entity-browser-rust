@@ -161,11 +161,15 @@ select optgroup {
 .fm-list .fm-num { text-align: end; white-space: nowrap; color: var(--text-muted, #aaa); width: 1%; padding-inline-end: 16px; }
 .fm-list .fm-kind { white-space: nowrap; color: var(--text-muted, #aaa); width: 1%; padding-inline-end: 16px; }
 .fm-list td:last-child { width: 1%; white-space: nowrap; }
+/* S10 (`B-414`): Rename, Delete, Open with and an app's access open under the row pressed. */
+.fm-list tr.eb-row-open > td { background: var(--surface-hover, #23233f); }
+.fm-list tr.eb-row-panel > td, .fm-list tr.eb-row-panel:hover > td { width: auto; white-space: normal; background: none; }
 /* Row actions appear on the row a person points at or tabs into, as in every
    desktop file manager; a touch screen has no hover, so there they stay. */
 @media (hover: hover) {
     .fm-list tbody tr .fm-actions { opacity: 0; }
     .fm-list tbody tr:hover .fm-actions,
+    .fm-list tbody tr.eb-row-open .fm-actions,
     .fm-list tbody tr:focus-within .fm-actions { opacity: 1; }
 }
 .fm-name { display: flex; align-items: center; gap: 8px; min-width: 0; }
@@ -237,6 +241,8 @@ select optgroup {
    `components::label_table_cells`). `!important` because the cells carry
    inline styles; nothing else here needs it. */
 .eb-table-wrap { container-type: inline-size; }
+/* S10 (`components::row_panel`): the row whose button opened the panel below it. */
+.eb-table tr.eb-row-open > td { background: var(--surface-hover, #24243e); }
 @container (max-width: NARROW_CONTENT) {
     .eb-table, .eb-table tbody, .eb-table tr, .eb-table td { display: block; }
     .eb-table thead { display: none; }
@@ -254,6 +260,8 @@ select optgroup {
         min-width: 0;
     }
     .eb-table tr.peer-group { border: none; padding: 8px 0 0; margin: 0; }
+    /* S10: the panel a row opened sits on that row's card, not as a card of its own. */
+    .eb-table tr.eb-row-panel { border: none; padding: 0; margin: -6px 0 8px; }
     .eb-table td[data-label]::before {
         content: attr(data-label);
         display: block;
@@ -292,11 +300,6 @@ select optgroup {
 .chat-reach-name {
     font-size: 11px;
     color: var(--text-dim, #888);
-}
-
-.chat-reach-unknown {
-    font-size: 11px;
-    color: var(--text-faint, #666);
 }
 
 

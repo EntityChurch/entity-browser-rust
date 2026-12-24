@@ -114,9 +114,32 @@ impl DialPlan {
 /// attempt's outcome is never the one the user is waiting on.
 #[derive(Clone, Default)]
 pub struct ConnectAttempt {
-    inner: Arc<Mutex<Option<(String, ConnectOutcome)>>>,
+    inner: Arc<Mutex<Option<Slot>>>,
     /// Which window pressed (`B-262`).
     pub owner: super::press_owner::PressOwner,
+}
+
+/// The one attempt kept, and what a row needs to say it where it was pressed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Slot {
+    addr: String,
+    outcome: ConnectOutcome,
+    /// The peer a **Reconnect** was pressed on (`Action::ConnectPeer`'s
+    /// `expect`); `None` for a typed Connect.
+    row: Option<String>,
+    /// Wall-clock ms when the outcome last changed.
+    at_ms: u64,
+}
+
+/// [`ConnectAttempt::view`]: the last attempt as a surface shows it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AttemptView {
+    pub addr: String,
+    pub outcome: ConnectOutcome,
+    /// Pressed as *Reconnect* on this peer's row — said on that row (S10), not
+    /// in the Connect card three groups away.
+    pub row: Option<String>,
+    pub at_ms: u64,
 }
 
 impl ConnectAttempt {
@@ -124,10 +147,13 @@ impl ConnectAttempt {
         Self::default()
     }
 
-    /// A dial to `addr` is in flight.
-    pub fn set_dialing(&self, addr: &str) {
+    /// A dial to `addr` is in flight — pressed on `row`'s *Reconnect*, or typed
+    /// when `None`.
+    pub fn set_dialing(&self, addr: &str, row: Option<&str>) {
         self.owner.start();
-        self.set(addr, ConnectOutcome::Dialing);
+        if let Ok(mut slot) = self.inner.lock() {
+            *slot = Some(Slot { addr: addr.to_string(), outcome: ConnectOutcome::Dialing, row: row.map(str::to_string), at_ms: now_ms() });
+        }
     }
 
     /// The dial to `addr` failed with `reason` — the message the connect future
@@ -147,9 +173,11 @@ impl ConnectAttempt {
         self.set(addr, outcome);
     }
 
+    /// Keeps the row the dial was pressed on when it is the same dial's outcome.
     fn set(&self, addr: &str, outcome: ConnectOutcome) {
         if let Ok(mut slot) = self.inner.lock() {
-            *slot = Some((addr.to_string(), outcome));
+            let row = slot.as_ref().filter(|s| s.addr == addr).and_then(|s| s.row.clone());
+            *slot = Some(Slot { addr: addr.to_string(), outcome, row, at_ms: now_ms() });
         }
     }
 
@@ -166,8 +194,18 @@ impl ConnectAttempt {
     /// attempted this session. Tolerant read: a poisoned lock reads as `None`
     /// rather than panicking in the render path.
     pub fn read(&self) -> Option<(String, ConnectOutcome)> {
-        self.inner.lock().ok().and_then(|slot| slot.clone())
+        self.view().map(|v| (v.addr, v.outcome))
     }
+
+    /// The last attempt with where it was pressed and when it last moved.
+    pub fn view(&self) -> Option<AttemptView> {
+        let slot = self.inner.lock().ok()?.clone()?;
+        Some(AttemptView { addr: slot.addr, outcome: slot.outcome, row: slot.row, at_ms: slot.at_ms })
+    }
+}
+
+fn now_ms() -> u64 {
+    crate::adapters::connectivity::transport_profiles::now_epoch_ms().unwrap_or(0)
 }
 
 #[cfg(test)]
@@ -244,11 +282,25 @@ mod tests {
         // fresh failing dial would be worse than no surface at all.
         let a = ConnectAttempt::new();
         a.set_connected("ws://a:4041", "peer-a");
-        a.set_dialing("ws://b:4041");
+        a.set_dialing("ws://b:4041", None);
         assert_eq!(
             a.read(),
             Some(("ws://b:4041".to_string(), ConnectOutcome::Dialing))
         );
+    }
+
+    /// S10: a Reconnect's outcome knows the row it was pressed on, through to
+    /// its result, so the row can say it.
+    #[test]
+    fn a_reconnect_outcome_keeps_the_row_it_was_pressed_on() {
+        let a = ConnectAttempt::new();
+        a.set_dialing("ws://desk:4041", Some("desk-peer"));
+        a.set_failed("ws://desk:4041", "refused");
+        let v = a.view().expect("an attempt");
+        assert_eq!(v.row.as_deref(), Some("desk-peer"));
+        assert_eq!(v.outcome, ConnectOutcome::Failed("refused".into()));
+        a.set_dialing("ws://other:4041", None);
+        assert_eq!(a.view().and_then(|v| v.row), None, "a typed Connect is nobody's row");
     }
 
     #[test]
@@ -257,7 +309,7 @@ mod tests {
         // writes made through the original.
         let a = ConnectAttempt::new();
         let b = a.clone();
-        a.set_dialing("ws://x:4041");
+        a.set_dialing("ws://x:4041", None);
         assert_eq!(b.read(), Some(("ws://x:4041".to_string(), ConnectOutcome::Dialing)));
         a.clear();
         assert_eq!(b.read(), None);

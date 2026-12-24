@@ -79,6 +79,23 @@ downloading the artifact.
 
 ### Fixed
 
+- **Connections: two devices on one network connect reliably through the
+  desktop.** Without an address-discovery (STUN) server, a browser could offer
+  only a `.local` name, and on some Wi-Fi networks the other device could
+  rarely resolve it, so devices that had found each other took many attempts to
+  connect. A desktop that serves *Rendezvous* now also answers STUN (UDP port
+  3478, or the next free port) and advertises it, and a browser using that
+  desktop as its rendezvous node picks it up without any setting.
+- **Connections:** after *Find peers here*, the window no longer keeps warning
+  that no rendezvous node is set up once the node is in use. Every peer on the
+  list now says where it stands: *Not connected*, *Connecting…*, or *Can't
+  connect* with the reason. While *Reconnect* is trying, the row says the other
+  device has to be trying too. Under a peer that is not connected, a line says
+  what the last attempt saw: whether they answered, how many of their addresses
+  arrived, and what this device offered.
+- **Chat:** the note shown when only same-network addresses were tried now says
+  what happened instead of only what to add. A new browser profile with no
+  rendezvous node is told to choose one, not to switch peers.
 - **Desktop (Linux AppImage): the window was blank on some systems**, Fedora 43
   among them. The AppImage carried its own Wayland client libraries, which did
   not match the system's graphics driver; it now uses the system's. *Open in

@@ -223,6 +223,62 @@ pub fn merge_reflectors(typed: &str, advertised: &str) -> String {
     out.join(" ")
 }
 
+/// ⭐ **What a node serves, as this peer knows it** — one derivation, read by the
+/// node row in Connections and by `connector ls` (`AP83`: a face that counts
+/// and a face that shows must agree).
+///
+/// Every row is a **rendezvous** (it is listed because it is one). On top of
+/// that: the reflectors the node **advertised** for itself (§4.5.1, learned on
+/// add, Check and every road since `B-411`), the reflectors the person **typed**,
+/// and a **relay** the person typed — a node cannot advertise one (§3b has no
+/// credential channel), so a relay here is always the person's own.
+///
+/// The operator, 12-19: *"it shows the WebSocket address. Doesn't say if it's a
+/// stun. Doesn't say if it's a relay."*
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct NodeServes {
+    pub reflectors_learned: Vec<String>,
+    pub reflectors_typed: Vec<String>,
+    pub relay: Vec<String>,
+}
+
+impl NodeServes {
+    pub fn of(c: &Connector) -> Self {
+        let split = |s: &str| -> Vec<String> {
+            s.split(|c: char| c == ',' || c.is_whitespace())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .collect()
+        };
+        let learned = split(&c.ice_advertised);
+        // A typed reflector that is byte-for-byte one the node advertised is the
+        // node's (§4.5.1 dedups over published bytes): listed once, as learned.
+        let typed = split(&c.ice).into_iter().filter(|u| !learned.contains(u)).collect();
+        Self { reflectors_learned: learned, reflectors_typed: typed, relay: split(&c.relay) }
+    }
+
+    /// No reflector from either source: this device offers only its own
+    /// addresses, which over a browser's `.local` names may not open a path even
+    /// on one Wi-Fi (`B-411`, 12-19).
+    pub fn no_reflector(&self) -> bool {
+        self.reflectors_learned.is_empty() && self.reflectors_typed.is_empty()
+    }
+
+    /// The developer face's one line (`connector ls`): `rendezvous · reflector
+    /// <uri> (node) · reflector <uri> (typed) · relay <uri>`, or `no reflector`.
+    pub fn summary(&self) -> String {
+        let mut parts = vec!["rendezvous".to_string()]; // i18n-ignore — dev-facing CLI
+        parts.extend(self.reflectors_learned.iter().map(|u| format!("reflector {u} (node)"))); // i18n-ignore — dev-facing CLI
+        parts.extend(self.reflectors_typed.iter().map(|u| format!("reflector {u} (typed)"))); // i18n-ignore — dev-facing CLI
+        if self.no_reflector() {
+            parts.push("no reflector".to_string()); // i18n-ignore — dev-facing CLI
+        }
+        parts.extend(self.relay.iter().map(|u| format!("relay {u}"))); // i18n-ignore — dev-facing CLI
+        parts.join(" · ")
+    }
+}
+
 /// Reject a node peer-id that could not be a single safe path segment.
 ///
 /// The registry keys entities by peer-id, so a value containing `/` would write
@@ -1696,6 +1752,11 @@ pub fn resolve_provisioning(url_query: &str) -> Option<WebRtcProvisioning> {
 /// entire subject. Before this existed the ordering was gated only through
 /// Selenium, which is how it stayed wrong for weeks while every gate was green.
 ///
+/// The source [`pick_provisioning`] names when the person's own selected row
+/// won — compared, not only printed: a session armed from a row that has since
+/// been deleted is still on that node, and says so (`B-411`).
+pub const SOURCE_SELECTION: &str = "the selected connector (durable registry)";
+
 /// `source` is the D13 half: with three ways to end up at a node, *which one
 /// won* is the only thing that makes a wrong node diagnosable.
 pub fn pick_provisioning(
@@ -1704,7 +1765,7 @@ pub fn pick_provisioning(
     knob: Option<WebRtcProvisioning>,
 ) -> Option<(WebRtcProvisioning, &'static str)> {
     if let Some(p) = selection {
-        return Some((p, "the selected connector (durable registry)"));
+        return Some((p, SOURCE_SELECTION));
     }
     if let Some(p) = url {
         return Some((p, "URL query"));
@@ -2247,6 +2308,27 @@ pub(crate) mod tests {
             }
             tokio::time::sleep(std::time::Duration::from_millis(5)).await;
         }
+    }
+
+    /// ⭐ 12-19 (`B-411`): what a node serves names whose each reflector is —
+    /// the one derivation the node row and `connector ls` both read (`AP83`).
+    #[test]
+    fn what_a_node_serves_names_whose_each_reflector_is() {
+        let c = Connector {
+            ice: "stun:mine:3478, stun:node:3478".into(),
+            ice_advertised: "stun:node:3478".into(),
+            relay: "turn:relay:3478".into(),
+            ..conn("2KNode", "ws://node:1")
+        };
+        let s = NodeServes::of(&c);
+        assert_eq!(s.reflectors_learned, vec!["stun:node:3478".to_string()]);
+        assert_eq!(s.reflectors_typed, vec!["stun:mine:3478".to_string()], "a typed copy of the node's own is listed once, as the node's");
+        assert_eq!(s.relay, vec!["turn:relay:3478".to_string()]);
+        assert!(!s.no_reflector());
+        assert!(s.summary().contains("reflector stun:node:3478 (node)"), "{}", s.summary());
+        let bare = NodeServes::of(&conn("2KNode", "ws://node:1"));
+        assert!(bare.no_reflector());
+        assert_eq!(bare.summary(), "rendezvous · no reflector");
     }
 
     #[test]

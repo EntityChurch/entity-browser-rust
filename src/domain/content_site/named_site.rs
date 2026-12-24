@@ -528,9 +528,184 @@ fn decode_names_listing(bytes: &[u8]) -> Result<Vec<String>, String> {
     Ok(names)
 }
 
+
+// ── Find a registry by its address (`B-412`) ──────────────────────────────
+//
+// *"I should be able to just put entitychurchregistry.org, get the settings, and
+// then say, okay, now pin"* (operator, 12-19). A composition, nothing minted:
+// the address's own `/entity-deployment.json` names the registry it uses
+// (`name_registry_pin`, already on the public surface), and that registry's
+// signed root is walked there with that key, as *Walk the signed root* does.
+//
+// ⛔ The address is a byte source trusted for nothing (`REFERENCE-SUBSTRATE-
+// COMPOSITIONS` §5.3c: AUTHORITY is the peer id): what the person pins is the
+// KEY it suggested, shown first. The walk proves only that the origin serves a
+// tree signed by that key — what makes the pin usable — so nothing is offered
+// for pinning until it passes. One op, two faces: the Registry Browser's *Look
+// up* and the shell's `name lookup` / `name pin <address>`.
+
+/// What [`registry_by_address`] found: the registry an address names, checked.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FoundRegistry {
+    /// The origin asked, said back so the person sees what answered.
+    pub asked: String,
+    /// The pin the person would take. `origin` is never empty here: the
+    /// document's *same-origin* is the address asked, not the asking page.
+    pub pin: crate::base::deployment::RegistryPin,
+    /// Names the bounded signed walk recovered, and whether it finished.
+    pub names: usize,
+    pub complete: bool,
+}
+
+/// Why a lookup offered nothing to pin — each asks the person for something
+/// different (retype, try later, ask whoever runs the address).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LookupRefusal {
+    /// Nothing typed, or not a web address.
+    NotAnAddress,
+    /// No answer at all: unreachable, refused by CORS, or too slow.
+    Unheard,
+    /// It answered, and serves no deployment document.
+    NoDocument,
+    /// It serves one we could not read, or the server failed.
+    Unreadable,
+    /// Its document names no registry.
+    NamesNoRegistry,
+    /// It names a peer id that carries no public key, so nothing verifies.
+    NotCanonical,
+    /// The named registry's signed root did not check out at the named origin.
+    RootFailed(String),
+}
+
+/// `entitychurchregistry.org`, `https://…/`, a pasted page URL → the origin to
+/// ask. **https unless a scheme is typed**; a path, query or fragment is
+/// dropped (the document lives at the origin's root).
+pub fn registry_origin_of(address: &str) -> Result<String, LookupRefusal> {
+    let a = address.trim();
+    let (scheme, rest) = match a.split_once("://") {
+        Some((s, r)) => (s.to_ascii_lowercase(), r),
+        None => ("https".to_string(), a),
+    };
+    if scheme != "https" && scheme != "http" {
+        return Err(LookupRefusal::NotAnAddress);
+    }
+    let host = rest.split(['/', '?', '#']).next().unwrap_or("").to_ascii_lowercase();
+    // No spaces, no userinfo; a dotless word only as `localhost`, so a peer id
+    // typed into the address field is refused rather than asked for as a host.
+    let bare = host.split(':').next().unwrap_or("");
+    if bare.is_empty()
+        || host.contains(char::is_whitespace)
+        || host.contains('@')
+        || !(bare.contains('.') || bare == "localhost")
+    {
+        return Err(LookupRefusal::NotAnAddress);
+    }
+    Ok(format!("{scheme}://{host}"))
+}
+
+/// The pin a deployment document names, *same-origin* made concrete as the
+/// origin asked.
+pub fn registry_named_by(
+    document: &str,
+    asked: &str,
+) -> Result<crate::base::deployment::RegistryPin, LookupRefusal> {
+    let doc: serde_json::Value = serde_json::from_str(document).map_err(|_| LookupRefusal::Unreadable)?;
+    let obj = doc.as_object().ok_or(LookupRefusal::Unreadable)?;
+    let p = crate::base::deployment::RegistryPin::from_deployment(obj).ok_or(LookupRefusal::NamesNoRegistry)?;
+    let origin = p.origin.trim_end_matches('/');
+    Ok(crate::base::deployment::RegistryPin {
+        origin: if origin.is_empty() { asked.to_string() } else { origin.to_string() },
+        peer_id: p.peer_id,
+    })
+}
+
+/// Ask `address` which registry it names, then check that registry's signed
+/// root there. **Pins nothing**: the caller pins on the person's say-so.
+#[cfg(target_arch = "wasm32")]
+pub async fn registry_by_address(address: String) -> Result<FoundRegistry, LookupRefusal> {
+    let asked = registry_origin_of(&address)?;
+    // Longer than boot's deadline: a person pressed a button and is watching.
+    let read = crate::adapters::browser::net::fetch_text_bounded(&format!("{asked}/entity-deployment.json"), 10_000)
+        .await
+        .ok_or(LookupRefusal::Unheard)?;
+    if !read.ok {
+        return Err(match read.status {
+            404 | 410 => LookupRefusal::NoDocument,
+            _ => LookupRefusal::Unreadable,
+        });
+    }
+    let pin = registry_named_by(&read.text, &asked)?;
+    let session =
+        super::session_cache::session_for(&pin.peer_id, &pin.origin).ok_or(LookupRefusal::NotCanonical)?;
+    let walked = session
+        .enumerate_bounded(
+            &super::http_poll::FetchBinSource,
+            crate::domain::apps::registry_walk::BY_NAME_PREFIX,
+            super::signed_fetch::DEFAULT_ENUMERATION_BUDGET,
+        )
+        .await
+        .map_err(|e| LookupRefusal::RootFailed(e.to_string()))?;
+    Ok(FoundRegistry { asked, pin, names: walked.keys.len(), complete: walked.complete })
+}
+
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_address_is_asked_at_its_origin_over_https_unless_a_scheme_is_typed() {
+        for (typed, want) in [
+            ("entitychurchregistry.org", "https://entitychurchregistry.org"),
+            ("  EntityChurchRegistry.org/ ", "https://entitychurchregistry.org"),
+            ("https://entitychurchregistry.org/some/page?x=1#y", "https://entitychurchregistry.org"),
+            ("http://localhost:8480", "http://localhost:8480"),
+            ("localhost:8480/", "https://localhost:8480"),
+            ("reg.example:9000", "https://reg.example:9000"),
+        ] {
+            assert_eq!(registry_origin_of(typed).as_deref(), Ok(want), "{typed}");
+        }
+    }
+
+    #[test]
+    fn what_is_not_a_web_address_is_refused_before_anything_is_fetched() {
+        for typed in [
+            "",
+            "   ",
+            "2KFNrGARQBkx3d9WQtkeuT3HbQ3oXSS7PBggWt1szT9hzb",
+            "ftp://reg.example",
+            "https://",
+            "user@reg.example",
+            "reg example.org",
+        ] {
+            assert_eq!(registry_origin_of(typed), Err(LookupRefusal::NotAnAddress), "{typed:?}");
+        }
+    }
+
+    /// The document `entitychurchregistry.org` serves (12-19), cut to the key.
+    #[test]
+    fn a_named_registry_is_fetched_where_the_document_says_and_same_origin_is_the_address() {
+        let doc = r#"{"name_registry_pin":{"origin":"https://entitychurchregistry.org/","peer_id":"2KReg"}}"#;
+        let pin = registry_named_by(doc, "https://other.example").unwrap();
+        assert_eq!((pin.peer_id.as_str(), pin.origin.as_str()), ("2KReg", "https://entitychurchregistry.org"));
+        assert_eq!(
+            registry_named_by(r#"{"name_registry_pin":{"peer_id":"2KReg"}}"#, "https://reg.example").unwrap().origin,
+            "https://reg.example",
+            "an empty origin is the ASKED address, never the page's own (which an empty pin origin means)"
+        );
+    }
+
+    #[test]
+    fn a_document_that_names_no_registry_or_is_not_one_offers_nothing() {
+        assert_eq!(registry_named_by(r#"{"surface":"window"}"#, "https://x.example"), Err(LookupRefusal::NamesNoRegistry));
+        assert_eq!(
+            registry_named_by(r#"{"name_registry_pin":{"origin":"https://x.example"}}"#, "https://x.example"),
+            Err(LookupRefusal::NamesNoRegistry),
+            "an origin alone is not a pin"
+        );
+        assert_eq!(registry_named_by("<!doctype html>", "https://x.example"), Err(LookupRefusal::Unreadable));
+        assert_eq!(registry_named_by("[1,2]", "https://x.example"), Err(LookupRefusal::Unreadable));
+    }
+
     use crate::base::site_format::{NavItem, SiteManifest, SitePage};
     use crate::domain::content_site::http_poll::{Freshness, PollError};
     use crate::domain::content_site::publish_writer::emit_owned_sites;

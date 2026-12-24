@@ -41,7 +41,7 @@ D12–D16 here are ours, earned on our own bugs.
   (D27's: an uncovered read is **not** automatically a defect). The per-diff review questions
   (**nine + 5b**; candidate 10 *NAME THE OPERATION this verb is*; candidate 11 — **WHICH
   COMPOSITION is this, and which coupling direction does it add?**), anti-pattern catalog
-  **AP1–AP103**. **Look `D<n>`/`AP<n>` up in the charter's §5 index** (entries:
+  **AP1–AP104**. **Look `D<n>`/`AP<n>` up in the charter's §5 index** (entries:
   `memory/anti-patterns/`). The four that bite at design time: **AP77** derive the population ·
   **AP82** take the FACT · **AP83** COUNTS and SHOWS must agree · **AP94** *end to end* from a GATE
   is about the module.

@@ -81,7 +81,7 @@ const THEME: &str = "
 .cm-s-entity .cm-string, .cm-s-entity .cm-string-2 { color: var(--status-ok, #9ece6a); }
 .cm-s-entity .cm-number, .cm-s-entity .cm-atom, .cm-s-entity .cm-builtin { color: var(--status-warn, #e0af68); }
 .cm-s-entity .cm-comment, .cm-s-entity .cm-meta { color: var(--text-faint, #5a5a6a); }
-.cm-s-entity .cm-attribute, .cm-s-entity .cm-property, .cm-s-entity .cm-qualifier { color: var(--accent-text, #bb9af7); }
+.cm-s-entity .cm-attribute, .cm-s-entity .cm-property, .cm-s-entity .cm-qualifier { color: var(--accent-2, #bb9af7); }
 .cm-s-entity .cm-operator, .cm-s-entity .cm-bracket { color: var(--text-muted, #a0a0b0); }
 .cm-s-entity .cm-header { color: var(--accent, #7aa2f7); font-weight: bold; }
 .cm-s-entity .cm-link { color: var(--accent, #7aa2f7); text-decoration: underline; }

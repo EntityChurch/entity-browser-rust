@@ -49,6 +49,8 @@ pub use entity_sdk_site::site_format;
 pub mod frame_counters;
 pub mod i18n;
 pub mod notices;
+// The notification centre's records (toolset model §6a–§6b, `B-392`): pure data, written by `shell::app::notices`.
+pub mod notice_record;
 pub mod peer_mode;
 // Which window a `DOM: HIGH REBUILD RATE` warning is about. Native, because
 // `src/shell/dom/` is wasm-only and a decision reachable solely through Selenium is

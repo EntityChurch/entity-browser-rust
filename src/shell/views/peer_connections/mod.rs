@@ -139,6 +139,14 @@ impl PeerConnectionsWindow {
         self.watch.mark_dirty();
     }
 
+    /// Publish the Add's outcome, beside the Add form, and repaint.
+    fn set_add_notice(&self, text: String, is_error: bool) {
+        if let Ok(mut slot) = self.model.add_notice_handle().lock() {
+            *slot = Some(crate::shell::views::peer_connections::output::ConnectorNotice { text, is_error });
+        }
+        self.watch.mark_dirty();
+    }
+
     /// **Add a rendezvous node from what the form collected.**
     ///
     /// The add is asynchronous now — the node's peer-id comes from dialing it
@@ -162,13 +170,10 @@ impl PeerConnectionsWindow {
             // A refusal (no address, a malformed reflector, a half-configured
             // relay, an unusable expectation) must be sayable — otherwise Add is
             // a dead button.
-            Err(e) => return self.set_connector_notice(Some((e, true))),
+            Err(e) => return self.set_add_notice(e, true),
         };
-        self.set_connector_notice(Some((
-            crate::i18n::t("peerconn.connector_asking", &[("addr", &addr)]),
-            false,
-        )));
-        let slot = self.model.connector_notice_handle();
+        self.set_add_notice(crate::i18n::t("peerconn.connector_asking", &[("addr", &addr)]), false);
+        let slot = self.model.add_notice_handle();
         let dirty = self.watch.flag();
         crate::shell::views::peer_connections::spawn_check(async move {
             let notice = match fut.await {
@@ -434,6 +439,7 @@ impl WindowView for PeerConnectionsWindow {
                     "connector_rm" => {
                         let sys = peers.system_peer_id().to_string();
                         crate::adapters::connectivity::connectors::remove_connector(peers, &sys, value);
+                        self.model.node_removed(value);
                         self.set_connector_notice(None);
                         false
                     }
@@ -469,13 +475,10 @@ impl WindowView for PeerConnectionsWindow {
                             // that actually reaches people: a fresh profile has
                             // no rendezvous node at boot, so it is on its main
                             // peer already and was told to move to it. See
-                            // `MeetReach`.
-                            Ok(()) => crate::shell::views::peer_connections::model::meet_reach_for(
-                                peers,
-                                &self.peer_id,
-                            )
-                                .message_key()
-                                .map(|k| (crate::i18n::t(k, &[]), true)),
+                            // `MeetReach`. ⭐ Derived at render while the meet
+                            // runs (`render_output`), never kept here: kept, it
+                            // outlived the arm that made it false (12-18).
+                            Ok(()) => None,
                             // A refusal (no connector selected, a mode with
                             // nothing to meet at) must be sayable, or Meet is a
                             // dead button. It lands in the meet card's own slot,
@@ -516,6 +519,30 @@ impl WindowView for PeerConnectionsWindow {
                     }
                     "name_cancel" => {
                         self.model.close_name();
+                        self.watch.mark_dirty();
+                        false
+                    }
+                    // S10: the panels a row opens under itself. Forget asks
+                    // first (what it does is said before it is done); Edit is
+                    // the same op as Add (`save_node_edit`).
+                    "forget_ask" => {
+                        self.model.ask_forget(value);
+                        self.watch.mark_dirty();
+                        false
+                    }
+                    "node_edit_open" => {
+                        self.model.open_node_edit(value);
+                        self.watch.mark_dirty();
+                        false
+                    }
+                    "node_edit_save" => {
+                        self.model.save_node_edit(peers, value);
+                        self.set_connector_notice(None);
+                        self.watch.mark_dirty();
+                        false
+                    }
+                    "panel_close" => {
+                        self.model.close_panel();
                         self.watch.mark_dirty();
                         false
                     }

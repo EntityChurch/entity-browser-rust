@@ -7,10 +7,14 @@
 //!   notification centre while it holds (model §6), so off loses nothing.
 //! - `data-command-palette="off"` hides `#palette-toggle`, and Alt+K reads [`palette_on`] and does nothing.
 //!
-//! Absent attributes mean ON, so the page before the first read behaves as the defaults say.
+//! - `data-notice-bell="count|dot|mute"` — the bell's mode (`SettingsState::notice_bell`, toolset model §6b item 1):
+//!   the bell's `data-count` drawn as a number, as a dot, or not at all; and the drop-down's switch shows which is on.
+//!
+//! Absent attributes mean ON (and the bell counts), so the page before the first read behaves as the defaults say.
 
 const BANNERS: &str = "data-top-bars"; // i18n-ignore — attribute name
 const PALETTE: &str = "data-command-palette"; // i18n-ignore — attribute name
+const BELL: &str = "data-notice-bell"; // i18n-ignore — attribute name
 
 fn root() -> Option<web_sys::Element> {
     web_sys::window()?.document()?.document_element()
@@ -24,6 +28,15 @@ pub fn apply(top_banners: bool, command_palette: bool) {
         if root.get_attribute(name).as_deref() != Some(want) {
             let _ = root.set_attribute(name, want);
         }
+    }
+}
+
+/// Mirror the bell's mode onto `<html>` (and onto the drop-down's switch); a write only when it changed.
+pub fn set_bell(mode: crate::base::notice_record::BellMode) {
+    let Some(root) = root() else { return };
+    if root.get_attribute(BELL).as_deref() != Some(mode.key()) {
+        let _ = root.set_attribute(BELL, mode.key());
+        crate::shell::dom::notice_bell::press(mode);
     }
 }
 

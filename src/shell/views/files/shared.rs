@@ -92,6 +92,9 @@ pub struct SharedState {
     pub owners: BTreeMap<String, Load<Vec<SharedFolder>>>,
     /// The folder opened from the list, and where in it the person is.
     pub open: Option<OpenShared>,
+    /// ⭐ A folder to open when its owner answers (`"{owner}|{folder_id}"`) — the window was aimed at it (a
+    /// notice's *Open*) before the list it lives in had loaded.
+    pub want: Option<String>,
 }
 
 /// One open shared folder: the level showing and the page of it.
@@ -124,6 +127,18 @@ impl SharedState {
     pub fn find(&self, value: &str) -> Option<SharedFolder> {
         let (owner, id) = value.split_once('|')?;
         self.folders().find(|f| f.owner == owner && f.folder_id == id).cloned()
+    }
+
+    /// What to do with [`Self::want`] now: `Some(value)` to open it (its owner answered with it), and the want is
+    /// spent once its owner has answered at all, or is not being asked, or the list is no longer showing.
+    pub fn take_want(&mut self) -> Option<String> {
+        let value = self.want.clone()?;
+        let owner = value.split_once('|').map_or("", |(o, _)| o);
+        if self.showing && matches!(self.owners.get(owner), Some(Load::Loading)) {
+            return None;
+        }
+        self.want = None;
+        (self.showing && self.find(&value).is_some()).then_some(value)
     }
 
     /// Record a level's answer — **only if that folder, level and page are still
@@ -254,5 +269,36 @@ mod tests {
         assert_eq!(level(&s), Some(Load::Loading), "a page the person has left");
         s.land_level("alice", "f2", "", 0, Load::Ready(PeerLevel::default()));
         assert!(matches!(level(&s), Some(Load::Ready(_))));
+    }
+
+    /// ⭐ An aimed open waits for its owner, opens the folder if the owner has it, and is spent either way — never
+    /// a second open later, and never one after the person has left *Shared with me*.
+    #[test]
+    fn a_wanted_folder_opens_when_its_owner_answers_and_the_want_is_spent_once() {
+        let mut s = SharedState { showing: true, want: Some("alice|f1".into()), ..SharedState::default() };
+        s.owners.insert("alice".into(), Load::Loading);
+        assert_eq!(s.take_want(), None, "still loading: wait");
+        assert!(s.want.is_some());
+        s.owners.insert("alice".into(), Load::Ready(vec![folder("alice", "f1", "Holiday")]));
+        assert_eq!(s.take_want().as_deref(), Some("alice|f1"));
+        assert_eq!(s.take_want(), None, "spent");
+
+        // The owner answered without it, or refused: spent, nothing opened.
+        s.want = Some("alice|gone".into());
+        assert_eq!(s.take_want(), None);
+        assert!(s.want.is_none());
+        s.owners.insert("bob".into(), Load::Failed { kind: "unreachable", why: String::new() });
+        s.want = Some("bob|f1".into());
+        assert_eq!(s.take_want(), None);
+        assert!(s.want.is_none());
+        // An owner not being asked at all, or the person left the list: spent.
+        s.want = Some("carol|f1".into());
+        assert_eq!(s.take_want(), None);
+        assert!(s.want.is_none());
+        s.owners.insert("alice".into(), Load::Loading);
+        s.want = Some("alice|f1".into());
+        s.showing = false;
+        assert_eq!(s.take_want(), None);
+        assert!(s.want.is_none());
     }
 }

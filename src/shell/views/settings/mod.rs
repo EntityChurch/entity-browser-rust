@@ -119,6 +119,13 @@ impl SettingsWindow {
                     crate::app_paths::site_index_path(crate::app_paths::APP_ID, &window.peer_id),
                 );
                 crate::domain::content_site::discovery::refresh_site_index(pm, &window.peer_id);
+                // Notifications → *What notifies you*: each kind's choice lives with the notices (the SDK's `raise`
+                // reads it there), so a change from here or another face re-renders.
+                pm.watch_prefix(
+                    &mut window.watch,
+                    &window.peer_id,
+                    crate::base::notice_record::delivery_prefix(&window.peer_id),
+                );
                 Box::new(window)
             },
         }
@@ -153,6 +160,17 @@ impl WindowView for SettingsWindow {
                 "toggle_singleton_windows" => self.model.toggle_singleton_windows(peers),
                 "toggle_top_banners" => self.model.toggle_top_banners(peers),
                 "toggle_command_palette" => self.model.toggle_command_palette(peers),
+                "set_notice_bell" => self.model.set_notice_bell(peers, value),
+                "set_notice_delivery" => {
+                    // `{kind}:{choice}` (the renderer's radio value). A choice this build does not know is refused.
+                    let parsed = value.split_once(':').and_then(|(kind, choice)| {
+                        Some((kind, crate::base::notice_record::Delivery::from_key(choice)?))
+                    });
+                    match parsed {
+                        Some((kind, choice)) => crate::shell::app::notices::set_delivery(peers, &self.peer_id, kind, choice),
+                        None => tracing::warn!(value = %value, "settings: not a notice delivery choice"),
+                    }
+                }
                 "toggle_restore_windows" => self.model.toggle_restore_windows(peers),
                 "set_windowing_mode" => self.model.set_windowing_mode(peers, value),
                 "set_tile_preset" => self.model.set_tile_preset(peers, value),

@@ -29,6 +29,9 @@ use crate::shell::windowing::window::{WindowId, WindowType, WindowView};
 use crate::adapters::entity::window_watch::WindowWatch;
 use model::ChatModel;
 
+/// The window type's identity key — what a notification that opens Chat names (`shell::app::notices`).
+pub const TYPE_NAME: &str = "Chat"; // i18n-ignore — identity key
+
 pub struct ChatWindow {
     window_id: WindowId,
     peer_id: String,
@@ -242,7 +245,7 @@ impl ChatWindow {
 
     pub fn window_type() -> WindowType {
         WindowType {
-            name: "Chat", // i18n-ignore — identity key; display via window.chat
+            name: TYPE_NAME,
             scope: crate::shell::windowing::window::WindowScope::Peer,
             create: |id, peer_id, pm| {
                 let mut window = ChatWindow::new(id, peer_id.to_string());

@@ -41,6 +41,18 @@ pub struct RegistryPin {
     pub origin: String,
 }
 
+impl RegistryPin {
+    /// A deployment document's `name_registry_pin`, the one reading of it: boot
+    /// seeds from it, and *Look up* reads another domain's (`B-412`). Dropped
+    /// whole when the peer-id is missing — an origin alone is not a pin.
+    pub fn from_deployment(doc: &serde_json::Map<String, serde_json::Value>) -> Option<Self> {
+        let p = doc.get("name_registry_pin")?.as_object()?;
+        let field = |k: &str| p.get(k).and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
+        let peer_id = field("peer_id");
+        (!peer_id.is_empty()).then(|| RegistryPin { peer_id, origin: field("origin") })
+    }
+}
+
 /// Resolve a possibly-legacy window-type key to its current canonical key. A
 /// renamed type keeps its old key working here so stale **persisted references**
 /// (a boot-surface `window_type` saved before the rename, a build-time

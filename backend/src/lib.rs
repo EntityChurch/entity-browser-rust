@@ -69,6 +69,8 @@ pub mod port_mapping;
 
 /// Mounting `system/signaling` so B *is* the rendezvous rather than calling one.
 pub mod signaling_node;
+/// §9.3 reflection — RFC 5389 STUN Binding, the node's second listener (`B-411`).
+pub mod stun_reflector;
 
 /// ⭐ B runs the roster on its duty thread (`DESIGN-2026-11-27-j` S4.2; `DESIGN-2026-12-08-j`).
 mod folder_loop;
@@ -80,8 +82,10 @@ pub mod host;
 pub mod host_settings;
 /// `host/process` for the manager's terminal pane, served only when the person asks (`B-375`).
 pub mod terminal;
-/// `host/workload` for builds on this host, served only when `config.toml` names a runner (arch `-15-q`).
+/// `host/workload` for builds on this host, always served on the runners a probe shows work (`B-406`).
 pub mod builds;
+/// A domain's peer builds the code host's published version, headless, and exits (`B-407`).
+pub mod domain_build;
 /// Directories this host versions as repositories on B at start (`B-374`, `ENTITY_BROWSER_REPOS`).
 mod repos_at_start;
 /// A program this host starts gets the host's environment, not the AppImage's.

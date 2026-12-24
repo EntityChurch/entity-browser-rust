@@ -17,7 +17,7 @@ use crate::adapters::desktop::peer_display::PeerDisplay;
 use crate::shell::windowing::window::WindowId;
 
 use super::output::{
-    BackendPeer, BoundPeerInfo, KnownPeer, NameForm, PeerConnectionsOutput, FullAccess, RequestRow, RowGroup, ShareNext,
+    BackendPeer, BoundPeerInfo, ForgetAsk, KnownPeer, NameForm, NodeEdit, PeerConnectionsOutput, FullAccess, RequestRow, RowGroup, ShareNext,
 };
 
 /// §2's label, first that exists: the name the person gave → the label the
@@ -173,6 +173,8 @@ pub struct PeerConnectionsModel {
     /// across a reload — the same reasoning that keeps `dial_markers` out of
     /// the tree.
     connector_notice: Arc<Mutex<Option<crate::shell::views::peer_connections::output::ConnectorNotice>>>,
+    /// Outcome of the last Add, in memory for the same reason.
+    add_notice: Arc<Mutex<Option<crate::shell::views::peer_connections::output::ConnectorNotice>>>,
     /// The meet in progress (`crate::adapters::connectivity::rendezvous`). In memory for the same
     /// reason as the notice above — a search is an action in progress, gone on
     /// reload, and a tree-backed one would come back as a search nobody started.
@@ -188,9 +190,44 @@ pub struct PeerConnectionsModel {
     share_next: Arc<Mutex<Option<String>>>,
     /// The last *Give full access* press. In memory: what B grants is B's record, not this.
     full_access: Arc<Mutex<Option<FullAccess>>>,
+    /// The other panel a row's button opened under that row (S10): *Forget…*'s
+    /// question, or a node's *Edit*. One at a time with the name form —
+    /// opening any closes the rest ([`Self::close_panels`]).
+    panel: Arc<Mutex<Option<Panel>>>,
     /// What is folded. One slot for every fold, so a new one is a field here
     /// and not a seventh `Arc<Mutex<…>>` on the model (11-30 (h) §5).
     folds: Arc<Mutex<Folds>>,
+}
+
+/// A panel open under a row (S10). In memory: a question in progress.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Panel {
+    Forget(String),
+    NodeEdit { node: String, refused: Option<String> },
+}
+
+/// The Forget question for `peer`, from its row: `None` once the row is gone
+/// (forgotten from another window), so no question outlives its subject.
+fn known_peers_ask(rows: &[KnownPeer], peer: String) -> Option<ForgetAsk> {
+    let kp = rows.iter().find(|k| k.remote_pid == peer)?;
+    Some(ForgetAsk { display: kp.display.clone(), named: kp.name.is_some(), connected: kp.reach.is_connected(), peer })
+}
+
+/// A node's Edit, unpacked: the window's multi-field convention, node first.
+fn node_edit_from(value: &str) -> crate::adapters::connectivity::connectors::Connector {
+    let mut parts = value.splitn(7, '\u{1f}');
+    let mut next = || parts.next().unwrap_or("").to_string();
+    crate::adapters::connectivity::connectors::Connector {
+        node_peer_id: next(),
+        node_addr: next(),
+        label: next(),
+        ice: next(),
+        // Never the caller's: `plan_write` keeps what the node advertised.
+        ice_advertised: String::new(),
+        relay: next(),
+        relay_username: next(),
+        relay_credential: next(),
+    }
 }
 
 /// The window's folds as shown. What the person pressed is durable
@@ -296,12 +333,14 @@ impl PeerConnectionsModel {
             peer_id,
             inner: Arc::new(Mutex::new(PeerConnectionsState::default())),
             connector_notice: Arc::new(Mutex::new(None)),
+            add_notice: Arc::new(Mutex::new(None)),
             meet: Arc::new(Mutex::new(None)),
             meet_notice: Arc::new(Mutex::new(None)),
             find: Arc::new(Mutex::new(None)),
             name_form: Arc::new(Mutex::new(None)),
             share_next: Arc::new(Mutex::new(None)),
             full_access: Arc::new(Mutex::new(None)),
+            panel: Arc::new(Mutex::new(None)),
             folds: Arc::new(Mutex::new(Folds::default())),
             hydrated: Arc::new(AtomicBool::new(false)),
         }
@@ -473,6 +512,8 @@ impl PeerConnectionsModel {
                 full_access_host: None,
                 full_access_held: false,
                 full_access_terminal: false,
+                reach: crate::shell::views::peer_connections::output::RowReach::NotYet,
+                last_attempt: None,
             })
             .collect();
 
@@ -535,6 +576,8 @@ impl PeerConnectionsModel {
                 full_access_host: None,
                 full_access_held: false,
                 full_access_terminal: false,
+                reach: crate::shell::views::peer_connections::output::RowReach::NotYet,
+                last_attempt: None,
             });
         }
         // A registry row for the desktop's own peer is the same peer: native,
@@ -543,6 +586,19 @@ impl PeerConnectionsModel {
             if backend_peers.iter().any(|bp| bp.peer_id == kp.remote_pid) {
                 kp.by_address_only = true;
             }
+        }
+        // ⭐ What each row says about reaching it (§4) — `status`, plus whether
+        // this app is trying and why the last try failed. Every input is one
+        // owner's: the kernel read-model, `reach_window`, `reachability`.
+        for kp in known_peers.iter_mut() {
+            kp.reach = crate::shell::views::peer_connections::output::RowReach::of(
+                kp.status,
+                crate::adapters::connectivity::reach_window::is_armed(&kp.remote_pid),
+                crate::adapters::connectivity::reachability::verdict_for(&kp.remote_pid),
+            );
+            // On every row, connected too: what the last try did, and since when,
+            // is the line that stays after a Reconnect's flash (operator 12-19).
+            kp.last_attempt = crate::adapters::connectivity::reachability::last_attempt_for(&kp.remote_pid);
         }
 
         // ⭐ **The Requests, and who sees nothing** (`REFERENCE-CONNECTIONS-UI`
@@ -668,10 +724,16 @@ impl PeerConnectionsModel {
         // nothing.
         let in_force = crate::adapters::connectivity::connectors::node_in_force(peers, &sys_pid);
         let node_in_force = in_force.as_ref().map(|c| c.node_peer_id.clone());
+        #[cfg(target_arch = "wasm32")]
+        let armed_from_list = crate::adapters::connectivity::connectors::applied_source()
+            == Some(crate::adapters::connectivity::connectors::SOURCE_SELECTION);
+        #[cfg(not(target_arch = "wasm32"))]
+        let armed_from_list = false;
         let connectors = connector_rows(
             crate::adapters::connectivity::connectors::read_connectors(peers, &sys_pid),
             selected.as_deref(),
             in_force.as_ref(),
+            armed_from_list,
         );
 
         // The Meet section. `remembered` is resolved against the rows above, so
@@ -680,6 +742,24 @@ impl PeerConnectionsModel {
         let meet = {
             let selected_node = node_in_force.clone();
             let status = self.meet.lock().ok().and_then(|s| s.as_ref().map(|s| s.status()));
+            // ⛔ **The reach warning is DERIVED here, every render, never kept.**
+            // It used to be written into `meet_notice` once, when the meet
+            // started — and *Find peers here* starts its meet the frame the
+            // registry names the node, while this session's establisher arms
+            // only once the boot mirror has caught up a frame or more later. So
+            // the one sentence the press left behind was *"no rendezvous node is
+            // set up … then reload"*, true for that frame and kept for the rest
+            // of the session over a node that was already live (operator's hand
+            // run, 12-18). A fact with a live owner (`peer_has_webrtc`) is read
+            // from it; `meet_notice` now holds only a refusal, which has none.
+            let reach_warning = status.as_ref().and_then(|_| {
+                meet_reach_for(peers, &self.peer_id).message_key().map(|k| {
+                    crate::shell::views::peer_connections::output::ConnectorNotice {
+                        text: crate::i18n::t(k, &[]),
+                        is_error: true,
+                    }
+                })
+            });
             crate::shell::views::peer_connections::output::MeetPanel {
                 has_connector: selected_node.is_some(),
                 node_short: selected_node
@@ -712,7 +792,7 @@ impl PeerConnectionsModel {
                             .collect(),
                     }
                 }),
-                notice: self.meet_notice.lock().ok().and_then(|n| n.clone()),
+                notice: self.meet_notice.lock().ok().and_then(|n| n.clone()).or(reach_warning),
             }
         };
 
@@ -728,16 +808,21 @@ impl PeerConnectionsModel {
             let (FullAccess::Giving(p) | FullAccess::Given(p) | FullAccess::Taking(p) | FullAccess::Taken(p) | FullAccess::Failed(p, _)) = f;
             crate::shell::views::display_name(peers, p)
         });
+        // ⛔ Read before the literal: a guard taken inside it lives to the end of
+        // the whole expression, and a second `panel.lock()` there waits forever.
+        let panel = self.panel.lock().unwrap().clone();
         PeerConnectionsOutput {
             window_id: self.window_id,
             bound_peer,
-            known_peers,
             address_input_initial: self.inner.lock().unwrap().address.clone(),
             last_attempt: attempt.read(),
+            last_attempt_row: attempt.view().and_then(|v| v.row),
+            last_attempt_at: attempt.view().map_or(0, |v| v.at_ms),
             qr_payload,
             connectors,
             connector_reload_pending,
             connector_notice: self.connector_notice.lock().unwrap().clone(),
+            add_notice: self.add_notice.lock().unwrap().clone(),
             find: find_shown(
                 self.find.lock().unwrap().clone(),
                 meet.status.as_ref(),
@@ -756,7 +841,6 @@ impl PeerConnectionsModel {
             setup_open,
             earlier,
             earlier_open,
-            setup_summary: in_force.as_ref().map(|c| c.node_addr.clone()),
             share_next: self.share_next.lock().unwrap().clone().map(|peer| ShareNext {
                 name: crate::shell::views::display_name(peers, &peer),
                 peer,
@@ -764,6 +848,68 @@ impl PeerConnectionsModel {
             full_access_name,
             full_access_holders,
             full_access,
+            forget_ask: match &panel {
+                Some(Panel::Forget(peer)) => known_peers_ask(&known_peers, peer.clone()),
+                _ => None,
+            },
+            node_edit: match panel {
+                Some(Panel::NodeEdit { node, refused }) => Some(NodeEdit { node_peer_id: node, refused }),
+                _ => None,
+            },
+            known_peers,
+        }
+    }
+
+    /// Close whatever a row opened: one panel at a time, under one row.
+    fn close_panels(&self) {
+        *self.name_form.lock().unwrap() = None;
+        *self.share_next.lock().unwrap() = None;
+        *self.panel.lock().unwrap() = None;
+    }
+
+    /// *Forget…* on a row: ask under it, saying what Forget does, before
+    /// anything is dropped.
+    pub fn ask_forget(&self, peer: &str) {
+        self.close_panels();
+        *self.panel.lock().unwrap() = Some(Panel::Forget(peer.to_string()));
+    }
+
+    /// *Edit* on a node row.
+    pub fn open_node_edit(&self, node: &str) {
+        self.close_panels();
+        *self.panel.lock().unwrap() = Some(Panel::NodeEdit { node: node.to_string(), refused: None });
+    }
+
+    /// A node was deleted: its Edit, if open, has nothing left to save over.
+    pub fn node_removed(&self, node: &str) {
+        let mut panel = self.panel.lock().unwrap();
+        if matches!(&*panel, Some(Panel::NodeEdit { node: n, .. }) if n == node) {
+            *panel = None;
+        }
+    }
+
+    /// Close the Forget question or the node's Edit.
+    pub fn close_panel(&self) {
+        *self.panel.lock().unwrap() = None;
+    }
+
+    /// ⭐ **Save a node's Edit** — the same op as Add and as `connector add
+    /// <peer-id> <addr> …` (`connectors::add_connector`, an upsert by the
+    /// node's id that keeps what the node advertised). `value` is
+    /// `"{node}\x1f{addr}\x1f{label}\x1f{ice}\x1f{relay}\x1f{user}\x1f{cred}"`.
+    /// Refused ⇒ the panel stays open and says why; saved ⇒ it closes and the
+    /// node is asked again what it serves, since its address may have moved.
+    pub fn save_node_edit(&self, peers: &Peers, value: &str) {
+        let c = node_edit_from(value);
+        let sys = peers.system_peer_id().to_string();
+        match crate::adapters::connectivity::connectors::add_connector(peers, &sys, &c) {
+            Ok(_) => {
+                crate::adapters::connectivity::connectors::learn_node_reflectors(peers, &sys, &c);
+                self.close_panel();
+            }
+            Err(why) => {
+                *self.panel.lock().unwrap() = Some(Panel::NodeEdit { node: c.node_peer_id, refused: Some(why) });
+            }
         }
     }
 
@@ -802,7 +948,7 @@ impl PeerConnectionsModel {
 
     /// Open the *name it* question on `peer`.
     pub fn ask_name(&self, peer: &str, then_share: bool) {
-        *self.share_next.lock().unwrap() = None;
+        self.close_panels();
         *self.name_form.lock().unwrap() = Some(NameAsk { peer: peer.to_string(), then_share, refused: false });
     }
 
@@ -811,7 +957,7 @@ impl PeerConnectionsModel {
     /// name is the person's confirmation of who they are sharing with.
     pub fn share(&self, peers: &Peers, peer: &str) {
         if crate::adapters::connectivity::connections::read_name(peers, peer).is_some() {
-            *self.name_form.lock().unwrap() = None;
+            self.close_panels();
             *self.share_next.lock().unwrap() = Some(peer.to_string());
         } else {
             self.ask_name(peer, true);
@@ -903,13 +1049,9 @@ impl PeerConnectionsModel {
             },
             FindStep::StartMeet => match self.start_meet(peers, crate::adapters::connectivity::rendezvous::Mode::Lobby) {
                 Ok(()) => {
-                    // The same reachability warning a Meet press gives, in the
-                    // same slot — a lobby meet from this button is a meet.
-                    self.set_meet_notice(
-                        meet_reach_for(peers, &self.peer_id)
-                            .message_key()
-                            .map(|k| (crate::i18n::t(k, &[]), true)),
-                    );
+                    // A started meet clears the last refusal; its reach warning
+                    // is derived at render (see `render_output`), never kept.
+                    self.set_meet_notice(None);
                     FindPeers::Meeting { addr, node }
                 }
                 Err(reason) => FindPeers::Failed { addr, reason },
@@ -1012,6 +1154,13 @@ impl PeerConnectionsModel {
         self.connector_notice.clone()
     }
 
+    /// Shared handle to the Add outcome, which lands off-frame like `Check`'s.
+    pub fn add_notice_handle(
+        &self,
+    ) -> Arc<Mutex<Option<crate::shell::views::peer_connections::output::ConnectorNotice>>> {
+        self.add_notice.clone()
+    }
+
     #[cfg(test)]
     pub fn state_snapshot(&self) -> PeerConnectionsState {
         self.inner.lock().unwrap().clone()
@@ -1038,6 +1187,7 @@ pub(crate) fn connector_rows(
     registry: Vec<crate::adapters::connectivity::connectors::Connector>,
     selected: Option<&str>,
     in_force: Option<&crate::adapters::connectivity::connectors::Connector>,
+    armed_from_list: bool,
 ) -> Vec<super::output::ConnectorRow> {
     use super::output::{ConnectorRow, ConnectorSource};
     let mut rows: Vec<ConnectorRow> = registry
@@ -1045,10 +1195,15 @@ pub(crate) fn connector_rows(
         .map(|c| ConnectorRow {
             short_pid: crate::shell::views::short_pid(&c.node_peer_id),
             selected: Some(c.node_peer_id.as_str()) == selected,
+            serves: crate::adapters::connectivity::connectors::NodeServes::of(&c),
             node_peer_id: c.node_peer_id,
             node_addr: c.node_addr,
             label: c.label,
             source: ConnectorSource::Registry,
+            ice_typed: c.ice,
+            relay: c.relay,
+            relay_username: c.relay_username,
+            relay_credential: c.relay_credential,
         })
         .collect();
     // **The node in force is listed even when it is not a row.** A session
@@ -1073,7 +1228,13 @@ pub(crate) fn connector_rows(
             node_peer_id: c.node_peer_id.clone(),
             node_addr: c.node_addr.clone(),
             label: c.label.clone(),
-            source: ConnectorSource::Session,
+            // Not a row, yet armed from the person's list: the row was deleted.
+            source: if armed_from_list { ConnectorSource::Deleted } else { ConnectorSource::Session },
+            serves: crate::adapters::connectivity::connectors::NodeServes::of(c),
+            ice_typed: c.ice.clone(),
+            relay: c.relay.clone(),
+            relay_username: c.relay_username.clone(),
+            relay_credential: c.relay_credential.clone(),
         },
     );
     rows
@@ -1107,7 +1268,7 @@ mod connector_row_tests {
     #[test]
     fn the_node_this_session_uses_is_listed_even_with_an_empty_registry() {
         let live = node("2KFromTheLink", "ws://192.168.1.10:4041");
-        let rows = connector_rows(Vec::new(), None, Some(&live));
+        let rows = connector_rows(Vec::new(), None, Some(&live), false);
         assert_eq!(rows.len(), 1, "{rows:?}");
         assert_eq!(rows[0].node_peer_id, "2KFromTheLink");
         assert_eq!(rows[0].source, ConnectorSource::Session);
@@ -1123,6 +1284,7 @@ mod connector_row_tests {
             vec![node("2KAlice", "ws://b:2"), node("2KBob", "ws://c:3")],
             Some("2KBob"),
             Some(&live),
+            false,
         );
         assert_eq!(
             rows.iter().map(|r| r.node_peer_id.as_str()).collect::<Vec<_>>(),
@@ -1140,7 +1302,7 @@ mod connector_row_tests {
     #[test]
     fn a_node_that_is_both_stored_and_in_force_is_listed_once() {
         let live = node("2KAlice", "ws://b:2");
-        let rows = connector_rows(vec![node("2KAlice", "ws://b:2")], Some("2KAlice"), Some(&live));
+        let rows = connector_rows(vec![node("2KAlice", "ws://b:2")], Some("2KAlice"), Some(&live), false);
         assert_eq!(rows.len(), 1, "{rows:?}");
         assert_eq!(rows[0].source, ConnectorSource::Registry, "removable, as it should be");
         assert!(rows[0].selected);
@@ -1150,7 +1312,30 @@ mod connector_row_tests {
     /// still be reachable, or the card can never say "add one".
     #[test]
     fn nothing_in_force_and_nothing_stored_is_an_empty_list() {
-        assert!(connector_rows(Vec::new(), None, None).is_empty());
+        assert!(connector_rows(Vec::new(), None, None, false).is_empty());
+    }
+
+    /// `B-411`, operator 12-19 (d): Delete removed the row, the running session
+    /// stayed armed at the node, and the row came back saying *from the link you
+    /// opened* with no Delete on it — a Delete that looked like it did nothing.
+    #[test]
+    fn a_deleted_node_still_in_use_says_it_was_deleted_not_that_a_link_named_it() {
+        let live = node("2KDeleted", "ws://a:1");
+        let rows = connector_rows(Vec::new(), None, Some(&live), true);
+        assert_eq!(rows[0].source, ConnectorSource::Deleted);
+        let rows = connector_rows(Vec::new(), None, Some(&live), false);
+        assert_eq!(rows[0].source, ConnectorSource::Session);
+    }
+
+    #[test]
+    fn deleting_a_node_closes_its_edit_and_only_its_edit() {
+        let model = super::PeerConnectionsModel::new(7, "2KMe".to_string());
+        model.open_node_edit("2KOther");
+        model.node_removed("2KGone");
+        assert!(matches!(&*model.panel.lock().unwrap(), Some(super::Panel::NodeEdit { .. })), "another node's Edit closed");
+        model.open_node_edit("2KGone");
+        model.node_removed("2KGone");
+        assert!(model.panel.lock().unwrap().is_none(), "the deleted node's Edit stayed open");
     }
 }
 
@@ -2026,5 +2211,79 @@ mod connections_list_tests {
         assert_eq!(crate::shell::views::display_name(&peers, "2KDesk"), "Home desktop");
         assert_eq!(row_label(Some("Home desktop"), Some("system-backend"), "2KDesk"), "Home desktop");
     }
-}
 
+    /// ⭐ S10 (operator 12-19): *Forget…* asks first, saying what it keeps, and a
+    /// row opens one panel at a time — opening another closes the last.
+    #[tokio::test]
+    async fn forget_asks_first_and_a_row_opens_one_panel_at_a_time() {
+        let peers = Peers::new_direct();
+        let model = PeerConnectionsModel::new(1, peers.default_peer_id().to_string());
+        let (dials, attempt) = (crate::adapters::connectivity::dial_markers::DialMarkers::new(), crate::adapters::runtime::connect_attempt::ConnectAttempt::new());
+        let pid = "2KAnaPeerId";
+        let w = crate::adapters::connectivity::connections::ConnectionsWriter::new(&peers);
+        w.add(pid);
+        w.set_name(pid, "Ana");
+        tokio::task::yield_now().await;
+
+        model.ask_forget(pid);
+        let ask = model.render_output(&peers, &dials, &attempt, false).forget_ask.expect("Forget… must ask before it drops anything");
+        assert_eq!(ask.display, "Ana");
+        assert!(ask.named, "the name Forget keeps is not said");
+        assert!(!ask.connected);
+
+        model.ask_name(pid, false);
+        assert!(model.render_output(&peers, &dials, &attempt, false).forget_ask.is_none(), "two panels open at once");
+        model.ask_forget(pid);
+        assert!(model.name_form.lock().unwrap().is_none(), "two panels open at once");
+
+        // A question about a row that is gone is not asked.
+        model.ask_forget("2KNobody");
+        assert!(model.render_output(&peers, &dials, &attempt, false).forget_ask.is_none());
+    }
+
+    /// ⭐ A node's Edit is the same op as Add (`add_connector`): a refusal keeps
+    /// the panel open with its reason; a save closes it and lands the typed half.
+    #[tokio::test]
+    async fn a_node_edit_is_refused_in_place_or_saved_over_the_same_row() {
+        use crate::adapters::connectivity::connectors::{add_connector, read_connectors, Connector};
+        let peers = Peers::new_direct();
+        let sys = peers.system_peer_id().to_string();
+        let model = PeerConnectionsModel::new(1, sys.clone());
+        let (dials, attempt) = (crate::adapters::connectivity::dial_markers::DialMarkers::new(), crate::adapters::runtime::connect_attempt::ConnectAttempt::new());
+        let row = Connector {
+            node_peer_id: "2KNode".into(),
+            node_addr: "ws://node:1".into(),
+            label: String::new(),
+            ice: String::new(),
+            ice_advertised: String::new(),
+            relay: String::new(),
+            relay_username: String::new(),
+            relay_credential: String::new(),
+        };
+        add_connector(&peers, &sys, &row).unwrap();
+        for _ in 0..200 {
+            if !read_connectors(&peers, &sys).is_empty() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+
+        model.open_node_edit("2KNode");
+        let pack = |addr: &str, label: &str, ice: &str| ["2KNode", addr, label, ice, "", "", ""].join("\u{1f}");
+        model.save_node_edit(&peers, &pack("ws://node:1", "home", "not-a-stun-uri"));
+        let edit = model.render_output(&peers, &dials, &attempt, false).node_edit.expect("a refused edit closed its panel");
+        assert!(edit.refused.is_some(), "the refusal is not said where it was typed");
+
+        model.save_node_edit(&peers, &pack("ws://node:2", "home", "stun:mine:3478"));
+        assert!(model.render_output(&peers, &dials, &attempt, false).node_edit.is_none(), "a saved edit stayed open");
+        for _ in 0..200 {
+            if read_connectors(&peers, &sys).iter().any(|c| c.label == "home") {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        let saved = read_connectors(&peers, &sys);
+        assert_eq!(saved.len(), 1, "an edit made a second row instead of saving over the first");
+        assert_eq!((saved[0].node_addr.as_str(), saved[0].label.as_str(), saved[0].ice.as_str()), ("ws://node:2", "home", "stun:mine:3478"));
+    }
+}

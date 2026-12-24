@@ -225,6 +225,31 @@ I1–I5, `docs/plans/odins-maze/TOUCH-TARGETS.md`, `docs/EMBEDDING.md` §4), rea
 their development branch. Their apps each run in their own frame, so a viewport `@media` IS
 the window there; ours share one page, which is why ours is a container query.
 
+### S10 — What a row's button opens, opens AT that row (added 2026-12-19, `B-411`)
+The operator, 12-19, on *Name…* opening a card at the top of Connections: *"you click a button
+that has an entry, it goes next to where you clicked — not some other side of the screen where
+you can't see it. Am I scrolling up? Am I scrolling down? Don't even know what happened."*
+Proximity (§1) applied to time: the thing a press produces appears where the eye already is.
+- **A form, a question or a result opened from a row is drawn directly under that row**, as a
+  spanning table row: `components::row_panel` (the box, accent-edged), appended right after the
+  pressed row, which `components::mark_row_open` highlights. Never a card at the top or foot of
+  the window, never in another group's card. One panel open at a time; opening another closes it.
+- **Its first field takes focus in place** (`util::refocus_when_attached`, no scroll — `B-237`);
+  **Enter** submits, **Escape** cancels, the same keys everywhere.
+- **What a press did is said on that row too, with its time** — *14:02 · Connected to Ana* —
+  so a result that arrives in a second stays readable after it (12-19: *"the reconnect goes so
+  fast, I can't see a thing"*).
+- **Destructive acts ask in that panel first, saying what they drop and what they keep**
+  (*Forget…*), with the destructive button styled destructive (S3).
+- A press with **no row** (a toolbar's *New folder*) opens its form at the top of the list it
+  adds to — the place the new row will appear.
+- **Built for Connections** (peer rows: Name…, Share…'s next step, Forget…, Reconnect's result;
+  node rows: Edit), **Files** (12-19 (c): Rename, Delete, Open with, an app's access under the row;
+  Name… under the person; New folder and the upload question at the top of the list) and **Builds**
+  (a file's Show, its saving line and its save error under the file's row). **Enforced by**
+  `make e2e-webrtc-find-peers` (*a node row's Edit opens directly under that row*); Files and
+  Builds by no gate yet. The sweep of the rest is `B-414`. The failure is `AP104`.
+
 ---
 
 ## §3 Primitives to add (so following the rules is the easy path)

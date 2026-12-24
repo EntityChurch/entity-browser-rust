@@ -69,6 +69,8 @@ pub const COMPARE_EVENT: &str = "repos_compare";
 pub const REFRESH_EVENT: &str = "repos_refresh";
 /// Build the version shown on the repository's peer, from its build file (`B-381`). No value.
 pub const BUILD_EVENT: &str = "repos_build";
+/// ⭐ Have this device's B keep the repository shown, as its publisher's (`B-408`).
+pub const KEEP_EVENT: &str = "repos_keep";
 
 /// A file larger than this is not drawn in the viewer: named, with its size.
 pub const VIEW_LIMIT: usize = 2 * 1024 * 1024;
@@ -156,8 +158,42 @@ pub struct Opened {
     /// file opened as its line diff.
     pub compare: Option<Compare>,
     /// ⭐ **A build of the version shown, asked from here** (`B-381`): one `build` on the repository's
-    /// peer, which walks it (`entity_sdk_builds_handler::build`).
+    /// peer, which walks it (`entity_sdk_builds_handler::build`); or, when this device's B keeps it,
+    /// on B (`B-408`).
     pub build: Option<Building>,
+    /// ⭐ **Whether this device's B keeps it** (`B-408`, K-6): another publisher's repository, kept on B
+    /// as theirs, which B then builds. `None`: nothing to ask (this device's own, or no B).
+    pub kept: Option<Keeping>,
+}
+
+/// Another publisher's repository and this device's B (`B-408`): read from B's own declaration.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Keeping {
+    /// Being read from `keeper`.
+    Reading { keeper: String },
+    NotKept { keeper: String },
+    /// *Keep* pressed: the call is in flight.
+    Asking { keeper: String },
+    /// `keeper` keeps it: B makes the copy and keeps it current, and builds it there.
+    Kept { keeper: String },
+    Failed { keeper: String, why: String },
+}
+
+impl Keeping {
+    pub fn keeper(&self) -> &str {
+        match self {
+            Keeping::Reading { keeper }
+            | Keeping::NotKept { keeper }
+            | Keeping::Asking { keeper }
+            | Keeping::Kept { keeper }
+            | Keeping::Failed { keeper, .. } => keeper,
+        }
+    }
+
+    /// The host a build of it goes to: the keeper, once it keeps it.
+    pub fn builds_on(&self) -> Option<&str> {
+        matches!(self, Keeping::Kept { .. }).then(|| self.keeper())
+    }
 }
 
 /// A build asked from this window, as far as it has got.
@@ -413,8 +449,10 @@ impl ReposWindow {
             file: None,
             compare: None,
             build: None,
+            kept: None,
         });
         self.watch.mark_dirty();
+        let keeper = self.keeper(peers);
         let Some(r) = self.road(peers) else { return };
         let (records, asked) = (r.records.clone(), id.clone());
         act(async move { entity_sdk_repos::read::repo(&records, &asked).await }, move |read| {
@@ -425,6 +463,9 @@ impl ReposWindow {
             };
             r.set(&id, |o| o.repo = Load::Ready(repo.clone()));
             r.log(&id);
+            if let Some(keeper) = keeper {
+                r.read_kept(&id, &repo, keeper);
+            }
             r.head(&id, repo);
         });
     }
@@ -476,6 +517,49 @@ impl ReposWindow {
         }
     }
 
+    /// ⭐ **The B that would keep the repository shown** (`B-408`): the first native peer this device
+    /// manages, when the publisher shown is neither this device nor one of its own peers. `None`:
+    /// nothing to keep it on, or nothing to keep.
+    fn keeper(&self, peers: &Peers) -> Option<String> {
+        let whose = self.state.borrow().whose.clone();
+        let all = publishers(peers, &self.peer_id);
+        let own = all.iter().any(|(p, w)| *p == whose && matches!(w, Whose::ThisDevice | Whose::NativePeer));
+        if own {
+            return None;
+        }
+        all.into_iter().find(|(p, w)| *w == Whose::NativePeer && *p != whose).map(|(p, _)| p)
+    }
+
+    /// ⭐ **Keep the repository shown on this device's B, as its publisher's** (`B-408`):
+    /// `entity_sdk_repos::kept::ask_to_keep`; B's duty then makes the copy when it can reach the
+    /// publisher, and keeps it current. A keep grants nothing (§7.2).
+    fn keep(&mut self, peers: &Peers) {
+        let Some((id, repo)) = self.opened_repo() else { return };
+        let Some(keeper) = self.state.borrow().opened.as_ref().and_then(|o| o.kept.as_ref()).map(|k| k.keeper().to_string())
+        else {
+            return;
+        };
+        let Some(r) = self.road(peers) else { return };
+        set_opened(&self.state, &id, |o| o.kept = Some(Keeping::Asking { keeper: keeper.clone() }));
+        self.watch.mark_dirty();
+        let (d, whose) = (r.d.clone(), r.whose.clone());
+        let on = keeper.clone();
+        act(
+            // ⛔ By the call alone: the manager writes nothing in B's own namespace (§7b), so B is not told
+            // where a publication is; it copies when it reaches the publisher, or knows its origin
+            // (AR-18c-7). The keep names the repository's `{H}` (keep §9.1).
+            async move { entity_sdk_repos::kept::ask_to_keep(&d, &on, &whose, &repo, None).await },
+            move |done| {
+                r.set(&id, |o| {
+                    o.kept = Some(match done {
+                        Ok(()) => Keeping::Kept { keeper },
+                        Err(why) => Keeping::Failed { keeper, why: why.to_string() },
+                    })
+                });
+            },
+        );
+    }
+
     /// ⭐ **Build the version shown on the repository's peer** (`B-381`): one `build`
     /// (`entity_sdk_builds_handler::build`), which the host checks against this device's own grant,
     /// answers at once and walks itself (browser-rust `AUDIT-2026-12-17-h` §3). Each press is its own
@@ -485,18 +569,24 @@ impl ReposWindow {
         let Some((id, repo)) = self.opened_repo() else { return };
         let Some(version) = self.state.borrow().opened.as_ref().and_then(|o| o.version) else { return };
         let Some(r) = self.road(peers) else { return };
-        if r.published() {
+        // ⭐ Kept on this device's B: built there, from its copy (`B-408`). Else on the publisher's own
+        // peer, which a publication has none of.
+        let kept_on = self.state.borrow().opened.as_ref().and_then(|o| o.kept.as_ref()).and_then(|k| k.builds_on().map(str::to_string));
+        if r.published() && kept_on.is_none() {
             return;
         }
         set_opened(&self.state, &id, |o| o.build = Some(Building::Starting));
         self.watch.mark_dirty();
-        let (d, author) = (r.d.clone(), r.whose.clone());
+        let host = kept_on.clone().unwrap_or_else(|| r.whose.clone());
+        // Whose address the host holds it at: the publisher's, kept there or its own (Am. 6 §15.2).
+        let whose = r.whose.clone();
+        let d = r.d.clone();
         // An open Builds window on this host watches for the new runs and follows them.
-        crate::shell::views::builds::pressed(&author);
+        crate::shell::views::builds::pressed(&host);
         let key = entity_sdk_process::client::fresh_key("window");
-        let repository = repo.id.as_str().to_string();
+        let on = host.clone();
         act(
-            async move { entity_sdk_builds_handler::build(&d, &author, &repository, &version, &key).await },
+            async move { entity_sdk_builds_handler::build(&d, &on, &whose, &repo, &version, &key).await },
             move |done| {
                 let building = match done {
                     Ok(s) => Building::OnHost(Box::new(s)),
@@ -504,7 +594,7 @@ impl ReposWindow {
                     Err(e) if serves_no_builds(&e) => Building::Refused,
                     Err(e) => Building::Failed(e.to_string()),
                 };
-                let walking = walking_at(&building, &r.whose);
+                let walking = walking_at(&building, &host);
                 // Only while the same version is still shown.
                 r.set(&id, |o| {
                     if o.version == Some(version) {
@@ -513,8 +603,8 @@ impl ReposWindow {
                 });
                 if let Some(at) = walking {
                     // An open Builds window follows the same record (`B-406`).
-                    crate::shell::views::builds::started(&r.whose, &at);
-                    follow_build(r, id, version, at);
+                    crate::shell::views::builds::started(&host, &at);
+                    follow_build(r, host, id, version, at);
                 }
             },
         );
@@ -665,30 +755,30 @@ fn serves_no_builds(e: &entity_sdk_dispatch::op_error::OpError) -> bool {
 /// ⭐ **Follow a build its host walks**: read its record again every [`BUILD_EVERY_MS`] while the same
 /// version shows the same build and the record says `walking`. A read that fails keeps what was shown
 /// and stops; Refresh or Build again asks anew.
-fn follow_build(r: Road, id: RepoId, version: Hash, at: String) {
+fn follow_build(r: Road, host: String, id: RepoId, version: Hash, at: String) {
     act(entity_sdk_dispatch::dispatch_handle::delay_ms(BUILD_EVERY_MS), move |()| {
         let shown = {
             let s = r.state.borrow();
             s.whose == r.whose
                 && s.opened.as_ref().is_some_and(|o| {
-                    o.version == Some(version) && o.build.as_ref().and_then(|b| walking_at(b, &r.whose)).as_deref() == Some(at.as_str())
+                    o.version == Some(version) && o.build.as_ref().and_then(|b| walking_at(b, &host)).as_deref() == Some(at.as_str())
                 })
         };
         if !shown {
             return;
         }
-        let (d, host, asked) = (r.d.clone(), r.whose.clone(), at.clone());
-        act(async move { entity_sdk_builds_handler::read_started(&d, &host, &asked).await }, move |read| {
+        let (d, on, asked) = (r.d.clone(), host.clone(), at.clone());
+        act(async move { entity_sdk_builds_handler::read_started(&d, &on, &asked).await }, move |read| {
             let Ok(Some(record)) = read else { return };
             let building = Building::OnHost(Box::new(record));
-            let again = walking_at(&building, &r.whose).is_some();
+            let again = walking_at(&building, &host).is_some();
             r.set(&id, |o| {
                 if o.version == Some(version) {
                     o.build = Some(building);
                 }
             });
             if again {
-                follow_build(r, id, version, at);
+                follow_build(r, host, id, version, at);
             }
         });
     });
@@ -808,6 +898,23 @@ impl Road {
             set_opened(&self.state, id, f);
         }
         self.dirty.mark();
+    }
+
+    /// ⭐ Whether `keeper` keeps this publisher's `repo`: its declaration, naming the repository's `{H}`,
+    /// read on it (`B-408`; keep §9.1).
+    fn read_kept(&self, id: &RepoId, repo: &Repo, keeper: String) {
+        self.set(id, |o| o.kept = Some(Keeping::Reading { keeper: keeper.clone() }));
+        let at = entity_sdk_repos::kept::declaration_path(&keeper, &self.whose, repo);
+        let (d, r, id, on) = (self.d.clone(), self.clone(), id.clone(), keeper.clone());
+        act(async move { entity_sdk_dispatch::remote_read::read_entity_at(&d, &on, &at).await }, move |read| {
+            r.set(&id, |o| {
+                o.kept = Some(match read {
+                    Ok(Some(_)) => Keeping::Kept { keeper },
+                    Ok(None) => Keeping::NotKept { keeper },
+                    Err(e) => Keeping::Failed { keeper, why: e.to_string() },
+                })
+            });
+        });
     }
 
     fn log(&self, id: &RepoId) {
@@ -1140,6 +1247,7 @@ impl WindowView for ReposWindow {
             FILE_EVENT => self.show_file(peers, value.clone()),
             COMPARE_EVENT => self.compare(peers, hash_of(value)),
             BUILD_EVENT => self.build(peers),
+            KEEP_EVENT => self.keep(peers),
             REFRESH_EVENT => {
                 let opened = self.state.borrow().opened.as_ref().map(|o| o.id.clone());
                 self.load_catalog(peers);
@@ -1274,6 +1382,7 @@ mod tests {
             file: None,
             compare: None,
             build: None,
+            kept: None,
         };
         assert!(!o.may_build(), "nothing read yet");
         let top = |names: &[(&str, bool)]| {

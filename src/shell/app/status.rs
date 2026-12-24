@@ -146,6 +146,7 @@ impl Status {
             let sys = peers.system_peer_id();
             let s = crate::shell::views::settings::model::read_state_for(peers, sys);
             crate::shell::dom::top_bar_prefs::apply(s.top_banners, s.command_palette);
+            crate::shell::dom::top_bar_prefs::set_bell(s.notice_bell);
         }
 
         // With no hold the sampler answers an empty history, `segments` omits

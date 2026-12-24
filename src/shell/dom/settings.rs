@@ -25,6 +25,7 @@ pub fn render(container: &Element, output: &SettingsOutput, ctx: &DomCtx) {
     util::append(&wrapper, &h2);
 
     render_appearance(&wrapper, output, ctx);
+    render_notifications(&wrapper, output, ctx);
     render_windows(&wrapper, output, ctx);
     render_site_surface(&wrapper, output, ctx);
     render_rendering(&wrapper, output, ctx);
@@ -132,6 +133,68 @@ fn render_appearance(parent: &Element, output: &SettingsOutput, ctx: &DomCtx) {
     }
 
     util::append(parent, &card);
+}
+
+/// "Notifications" — the bell's three modes (toolset model §6b item 1), as radio rows each carrying what it does.
+/// The drop-down under the bell has the same three as a switch, over the same field.
+fn render_notifications(parent: &Element, output: &SettingsOutput, ctx: &DomCtx) {
+    let card = components::card(&crate::i18n::t("settings.notifications", &[]));
+    let label = util::create_element("span");
+    label.set_attribute("style", theme::LABEL).ok();
+    util::set_text(&label, &crate::i18n::t("settings.notice_bell", &[]));
+    util::append(&card, &label);
+    let group = format!("notice-bell-{}", output.window_id);
+    for mode in crate::base::notice_record::BellMode::ALL {
+        let (row, radio) = components::radio(
+            ctx,
+            &group,
+            mode.key(),
+            mode == output.notice_bell,
+            "set_notice_bell",
+            &format!(" {}", crate::i18n::t(mode.label_key(), &[])),
+        );
+        radio.set_attribute("data-kind", mode.key()).ok();
+        util::append(&card, &row);
+        util::append(&card, &components::choice_hint(&crate::i18n::t(&format!("{}.hint", mode.label_key()), &[])));
+    }
+    render_notice_kinds(&card, output, ctx);
+    util::append(parent, &card);
+}
+
+/// ⭐ **What notifies you** (toolset model §6 item 5) — one row per kind: its name, what it is, and *Count it* ·
+/// *List only* · *Off*. Each radio's value is `{kind}:{choice}`; the window turns it into the SDK's `set_delivery`.
+fn render_notice_kinds(card: &Element, output: &SettingsOutput, ctx: &DomCtx) {
+    let label = util::create_element("span");
+    label.set_attribute("style", theme::LABEL).ok();
+    util::set_text(&label, &crate::i18n::t("settings.notice_kinds", &[]));
+    util::append(card, &label);
+    util::append(card, &components::choice_hint(&crate::i18n::t("settings.notice_kinds.hint", &[])));
+    for row in &output.notice_kinds {
+        let kind_row = util::create_element("div");
+        kind_row.set_attribute("data-notice-kind", row.kind).ok();
+        let name = util::create_element("strong");
+        util::set_text(&name, &crate::i18n::t(row.label_key, &[]));
+        util::append(&kind_row, &name);
+        util::append(&kind_row, &components::choice_hint(&crate::i18n::t(row.hint_key, &[])));
+        let choices = util::create_element("div");
+        choices.set_attribute("style", theme::ROW_INLINE).ok();
+        let group = format!("notice-kind-{}-{}", row.kind, output.window_id);
+        for d in crate::base::notice_record::Delivery::ALL {
+            let value = format!("{}:{}", row.kind, d.key());
+            let (choice, radio) = components::radio(
+                ctx,
+                &group,
+                &value,
+                d == row.chosen,
+                "set_notice_delivery",
+                &format!(" {}", crate::i18n::t(crate::shell::app::notices::delivery_label_key(d), &[])),
+            );
+            radio.set_attribute("data-delivery", d.key()).ok();
+            util::append(&choices, &choice);
+        }
+        util::append(&kind_row, &choices);
+        util::append(card, &kind_row);
+    }
 }
 
 /// "Windows" — window-manager behavior toggles.

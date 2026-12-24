@@ -34,6 +34,7 @@ use crate::shell::views::{
     site_editor::SiteEditorWindow,
     storage::StorageWindow,
     system_overview::SystemOverviewWindow,
+    notifications::NotificationsWindow,
     theme_editor::ThemeEditorWindow,
     wire_recorder::WireRecorderWindow,
 };
@@ -78,6 +79,7 @@ pub fn standard_window_types() -> Vec<WindowType> {
         SystemOverviewWindow::window_type(),
         crate::shell::views::system_monitor::SystemMonitorWindow::window_type(),
         AccessLogWindow::window_type(),
+        NotificationsWindow::window_type(),
         ThemeEditorWindow::window_type(),
         crate::shell::views::terminal::TerminalWindow::window_type(),
         crate::shell::views::repos::ReposWindow::window_type(),
@@ -181,6 +183,7 @@ pub fn window_groups() -> Vec<(WindowCategory, Vec<&'static str>)> {
                 // since 12-13 (k) the only home of the system peers' identities.
                 "Peers",
                 "Keybinds",
+                "Notifications",
                 "Theme Editor",
             ],
         ),
@@ -252,7 +255,8 @@ mod tests {
         // 31 → 32: Repositories — any peer's repositories, read live (`B-374`).
         // 32 → 33: Builds — what a host built and ran, every run with its settings (`B-381`).
         // 33 → 34: User Guide — topics, the glossary and search (`B-391`, toolset model §5).
-        assert_eq!(meta.len(), 34, "the standard roster is 34 windows");
+        // 34 → 35: Notifications (`make new-window`).
+        assert_eq!(meta.len(), 35, "the standard roster is 35 windows");
         // **System-scoped, and it was already so while it sat in the Apps &
         // Content menu.** A registry pin is deployment infrastructure read from
         // the durable `SessionConfig`, not a property of whichever peer a window

@@ -53,9 +53,12 @@ pub mod terminal;
 pub mod xterm;
 pub mod codemirror;
 pub mod command_palette;
+// The drop-down under the bell: its records, its switch, its way to the Notifications window (toolset model §6b).
+pub mod notice_bell;
 pub mod builds;
 pub mod repos;
 pub mod theme;
+pub mod notifications;
 pub mod theme_editor;
 pub mod top_bar_prefs;
 pub mod util;
@@ -402,6 +405,8 @@ pub struct DomRenderer {
     last_body_copy_generation: u64,
     /// [`crate::adapters::connectivity::connectors::mirror_generation`] at the last frame.
     last_mirror_generation: u64,
+    /// [`crate::adapters::connectivity::reach_window::generation`] at the last frame.
+    last_reach_window_generation: u64,
 }
 
 impl DomRenderer {
@@ -526,6 +531,8 @@ impl DomRenderer {
         command_palette::wire_top_bar_button(&command_palette, &keyboard_closures);
         // The notification centre's bell, first of the top bar's right-hand group (model §6).
         command_palette::wire_bell();
+        // …its records, the bell's three modes and *All notifications* (model §6b).
+        notice_bell::wire(pending_actions.clone(), repaint.clone(), &keyboard_closures);
         // The User Guide's button, beside the bell (model §5, ruled 12-17 (o)).
         command_palette::wire_guide_button(pending_actions.clone(), repaint.clone(), &keyboard_closures);
         if let Some(html) = util::document().document_element() {
@@ -625,6 +632,7 @@ impl DomRenderer {
             last_reachability_generation: crate::adapters::connectivity::reachability::generation(),
             last_body_copy_generation: entity_sdk::body_copy::generation(),
             last_mirror_generation: crate::adapters::connectivity::connectors::mirror_generation(),
+            last_reach_window_generation: crate::adapters::connectivity::reach_window::generation(),
         })
     }
 
@@ -2688,6 +2696,13 @@ impl DomRenderer {
         let mirror_gen = crate::adapters::connectivity::connectors::mirror_generation();
         let force_all = force_all || mirror_gen != self.last_mirror_generation;
         self.last_mirror_generation = mirror_gen;
+
+        // And for a reach window opening or closing: *Reconnect* opens one and
+        // the clock closes it, neither through the tree, and the row that says
+        // *trying* is drawn from it (12-18: Reconnect pressed, nothing moved).
+        let reach_window_gen = crate::adapters::connectivity::reach_window::generation();
+        let force_all = force_all || reach_window_gen != self.last_reach_window_generation;
+        self.last_reach_window_generation = reach_window_gen;
 
         // Determine which windows are currently open.
         let open_ids: HashSet<WindowId> = window_manager

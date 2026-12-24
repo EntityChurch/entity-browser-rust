@@ -42,6 +42,12 @@ pub struct ChatOutput {
     /// a WebSocket, and a standing warning next to a working conversation is
     /// the kind users learn to ignore.
     pub no_establisher: bool,
+    /// **Which** sentence [`Self::no_establisher`] says — the meet panel's
+    /// `MeetReach` reason, so a fresh profile on its main peer is told to choose
+    /// a rendezvous node, not *"switch this window to your main peer"* (the
+    /// misdirection `MeetReach` removed from the meet panel and chat kept,
+    /// 12-18). A catalog key; meaningful only when `no_establisher`.
+    pub no_establisher_key: &'static str,
     /// *Why* nothing here is reachable, when our own ICE agent's gathered
     /// candidates can say (`crate::adapters::connectivity::reachability`). `None` renders nothing.
     ///

@@ -50,7 +50,8 @@ src/domain/content_site/foreign_cache.rs 1504
 src/domain/content_site/http_poll.rs 632
 src/domain/content_site/ingest.rs 882
 src/domain/content_site/mod.rs 75
-src/domain/content_site/named_site.rs 2176
+#   raised 2026-12-19: B-412 registry by address: the op sits beside the naming chain it walks (signed_fetch, session_cache are domain); moves with named_site to an entity-sdk crate
+src/domain/content_site/named_site.rs 2351
 src/domain/content_site/origins.rs 1877
 src/domain/content_site/paths.rs 703
 src/domain/content_site/prefs.rs 253

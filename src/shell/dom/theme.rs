@@ -242,6 +242,14 @@ pub const PANEL_TITLE: &str = "font-size:18px;font-weight:600;margin:0 0 16px 2p
 /// expanded list inside a table). Pair with `colspan`.
 pub const TD_NESTED: &str = "padding:8px 16px;border-bottom:1px solid var(--border,#333)";
 
+/// The box a row's button opens under that row (S10, `components::row_panel`):
+/// a card whose leading edge is the accent, so it reads as the pressed row's.
+pub const ROW_PANEL: &str = "margin:4px 0 8px;padding:12px;border-radius:6px;\
+    border:1px solid var(--border,#333);border-inline-start:3px solid var(--accent,#90d0ff);\
+    background:var(--surface-sunken,#0a0a1a)";
+/// The cell holding a [`ROW_PANEL`]; it spans the table.
+pub const TD_ROW_PANEL: &str = "padding:0 8px;border-bottom:1px solid var(--border,#333)";
+
 /// Bounded scrolling list region (tree browsers, long listings). Pair with a
 /// `data-scroll-key` attribute so scroll position survives rebuilds.
 pub const SCROLL_LIST: &str = "margin:4px 0;max-height:260px;overflow:auto";

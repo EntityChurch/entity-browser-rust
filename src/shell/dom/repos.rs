@@ -20,7 +20,7 @@ use crate::shell::dom::codemirror::CodeView;
 use crate::shell::dom::components::{self, ButtonKind};
 use crate::shell::dom::{theme, util, DomCtx};
 use crate::shell::views::repos::{
-    Building, Load, Opened, Shown, State, Whose, BUILD_EVENT, COMPARE_EVENT, FILE_EVENT, FOLDER_EVENT, OPEN_EVENT,
+    Building, Keeping, Load, Opened, Shown, State, Whose, BUILD_EVENT, KEEP_EVENT, COMPARE_EVENT, FILE_EVENT, FOLDER_EVENT, OPEN_EVENT,
     REFRESH_EVENT, VERSION_EVENT, WHOSE_EVENT,
 };
 
@@ -118,15 +118,27 @@ pub fn render(
                 Some(Building::OnHost(s)) => s.state == entity_sdk_builds_handler::State::Walking,
                 _ => false,
             };
-            if state.origin.is_none() && o.may_build() && !busy {
+            // ⭐ Kept on this device's B: built there, from its copy, a publication's too (`B-408`).
+            let kept_on = o.kept.as_ref().and_then(Keeping::builds_on);
+            if (state.origin.is_none() || kept_on.is_some()) && o.may_build() && !busy {
                 let b = components::button(ctx, &t("repos.build", &[]), ButtonKind::Primary, BUILD_EVENT);
                 util::set_attr(&b, "data-field", "repos-build");
                 util::append(&bar, &b);
             }
+            if let Some(Keeping::NotKept { keeper } | Keeping::Failed { keeper, .. }) = &o.kept {
+                let b = components::button(ctx, &t("repos.keep", &[("host", &name(keeper))]), ButtonKind::Secondary, KEEP_EVENT);
+                util::set_attr(&b, "data-field", "repos-keep");
+                util::append(&bar, &b);
+            }
             util::append(&bar, &components::button(ctx, &t("btn.refresh", &[]), ButtonKind::Secondary, REFRESH_EVENT));
             util::append(&body, &bar);
+            if let Some(k) = &o.kept {
+                if let Some(line) = keeping(k, &name(&state.whose), name) {
+                    util::append(&body, &line);
+                }
+            }
             if let Some(b) = &o.build {
-                util::append(&body, &building(ctx, b, &name(&state.whose)));
+                util::append(&body, &building(ctx, b, &name(kept_on.unwrap_or(&state.whose))));
             }
             opened(&body, ctx, o, viewer);
         }
@@ -153,6 +165,19 @@ fn whose_pick(ctx: &DomCtx, state: &State, whose: &[(String, Whose)], name: &dyn
     util::set_attr(&pick, "aria-label", &t("repos.whose", &[]));
     util::set_attr(&pick, "data-field", "repos-whose");
     pick
+}
+
+/// ⭐ Where another publisher's repository is kept (`B-408`): said once it is, or while it is asked.
+fn keeping(k: &Keeping, publisher: &str, name: &dyn Fn(&str) -> String) -> Option<Element> {
+    let host = name(k.keeper());
+    let line = match k {
+        Keeping::Reading { .. } | Keeping::NotKept { .. } => return None,
+        Keeping::Asking { .. } => components::loading(&t("repos.keeping", &[("host", &host)])),
+        Keeping::Kept { .. } => components::success(&t("repos.kept_on", &[("host", &host), ("peer", publisher)])),
+        Keeping::Failed { why, .. } => components::error(&t("repos.keep_failed", &[("host", &host), ("why", why)])),
+    };
+    util::set_attr(&line, "data-field", "repos-kept");
+    Some(line)
 }
 
 /// What a build asked from here has come to (S5: an action confirms in place), with the way to watch

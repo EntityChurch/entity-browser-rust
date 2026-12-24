@@ -28,6 +28,8 @@ pub mod guide;
 pub mod monitor;
 pub mod windowing;
 pub mod session_config;
+// Find a name registry by its address (`B-412`): one op, the Registry Browser and `name` are its faces.
+pub mod registry_lookup;
 pub mod user_themes;
 pub mod status_bar;
 // The native CLI (plan §3b Q4): verb dispatch, usage, and `build_slots`.

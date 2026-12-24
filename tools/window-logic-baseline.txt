@@ -32,6 +32,7 @@ src/shell/app/mod.rs handle 1
 src/shell/app/mod.rs spawn 6
 src/shell/app/mod.rs spawn-via 1
 src/shell/app/mod.rs spawner-def 2
+src/shell/app/notices.rs dispatch 1
 src/shell/app/palette.rs dispatch 1
 src/shell/app/peer_hosting.rs handle 3
 src/shell/app/peer_hosting.rs spawn 8

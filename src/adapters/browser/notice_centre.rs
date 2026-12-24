@@ -22,6 +22,9 @@
 //! `index.html`), and a button is an inline handler — no Rust closure to own (D12 / AP1). Idempotent per
 //! id: a second call replaces the first in place.
 
+#[cfg(target_arch = "wasm32")]
+use wasm_bindgen::JsCast;
+
 /// The list inside the centre, in `index.html`.
 pub const LIST_ID: &str = "notice-centre-list";
 /// The top bar's bell, in `index.html`.
@@ -164,8 +167,44 @@ pub fn show_event(id: &str, body: &str, action: Option<(&str, &str)>) {
     }
     let _ = entry.append_child(&row);
     // After the pin and the blocking facts, so the newest event is the first thing under them.
-    let _ = list.insert_before(&entry, after_the_head(&list).as_ref());
+    insert_event(&list, &entry, js_sys::Date::now() as u64);
+    cap_events();
     recount();
+}
+
+/// ⭐ Put the event `entry` among the events, **newest first** by `at_ms` (`data-at`): the page's own events and the
+/// records the app draws (`shell::dom::notice_bell`) are one list in the drop-down (toolset model §6b item 2).
+#[cfg(target_arch = "wasm32")]
+pub fn insert_event(list: &web_sys::Element, entry: &web_sys::Element, at_ms: u64) {
+    let _ = entry.set_attribute("data-at", &at_ms.to_string());
+    let older = list.query_selector_all(":scope > [data-class=\"event\"]").ok().and_then(|all| {
+        (0..all.length()).filter_map(|i| all.item(i)).find(|n| {
+            n.dyn_ref::<web_sys::Element>()
+                .and_then(|e| e.get_attribute("data-at"))
+                .and_then(|a| a.parse::<u64>().ok())
+                .is_some_and(|a| a < at_ms)
+        })
+    });
+    let before = older.or_else(|| after_the_head(list));
+    let _ = list.insert_before(entry, before.as_ref());
+}
+
+/// ⭐ **The drop-down shows the newest three events** (toolset model §6b item 2, *"the most recent three"*): the
+/// rest are marked `data-overflow` and kept out of sight — still in the list, so the bell still counts them, and all
+/// of them are in the Notifications window.
+#[cfg(target_arch = "wasm32")]
+pub fn cap_events() {
+    let Some(list) = web_sys::window().and_then(|w| w.document()).and_then(|d| d.get_element_by_id(LIST_ID)) else {
+        return;
+    };
+    let Ok(all) = list.query_selector_all(":scope > [data-class=\"event\"]") else { return };
+    for i in 0..all.length() {
+        let Some(e) = all.item(i).and_then(|n| n.dyn_into::<web_sys::Element>().ok()) else { continue };
+        let over = i as usize >= crate::base::notice_record::DROP_DOWN_EVENTS;
+        if over != e.has_attribute("data-overflow") {
+            let _ = if over { e.set_attribute("data-overflow", "") } else { e.remove_attribute("data-overflow") };
+        }
+    }
 }
 
 /// The bell's count: the unseen events. `data-count` on `#notice-bell` (drawn by CSS), absent at zero.

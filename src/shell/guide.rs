@@ -109,7 +109,7 @@ pub const TOPICS: &[Topic] = &[
             Task { title: "guide.task.notices", steps: &[say("guide.step.notices")] },
             Task { title: "guide.task.keys", steps: &[run_naming("guide.step.keys", &[("keybinds", "window.keybinds")], "open Keybinds")] },
         ],
-        windows: &["User Guide", "Keybinds"], // i18n-ignore — window identity keys
+        windows: &["User Guide", "Notifications", "Keybinds"], // i18n-ignore — window identity keys
     },
     Topic {
         id: "apps",

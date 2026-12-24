@@ -247,18 +247,17 @@ fn render_reachability(parent: &Element, output: &ChatOutput, ctx: &DomCtx) {
         util::set_text(&name, &who.label);
         util::append(&cell, &name);
 
-        // `Unknown` has no chip by design — paired, but no current signal. A
-        // quiet dash is the honest paint; "Connecting" would be a guess and
-        // "Offline" would be a claim the kernel never made.
+        // `Unknown` — paired, but no current signal. *Not connected* is the
+        // honest word: "Connecting" would be a guess and "Offline" a claim the
+        // kernel never made. It was a dash, and a dash read as *broken* (12-18).
         match crate::shell::dom::components::ConnState::from_display(who.status) {
             Some(state) => {
                 util::append(&cell, &crate::shell::dom::components::conn_chip(state));
             }
-            None => {
-                let dash = util::create_element_with_class("span", "chat-reach-unknown");
-                util::set_text(&dash, "\u{2014}"); // — i18n-ignore — punctuation, not prose
-                util::append(&cell, &dash);
-            }
+            None => util::append(
+                &cell,
+                &crate::shell::dom::components::conn_chip(crate::shell::dom::components::ConnState::NotYet),
+            ),
         }
         // Not connected: nothing tries in the background any more
         // (`reach_window`, B-272) — this is how the person asks. Two minutes.
@@ -269,7 +268,7 @@ fn render_reachability(parent: &Element, output: &ChatOutput, ctx: &DomCtx) {
                     ctx,
                     &crate::i18n::t("peers.reconnect", &[]),
                     crate::shell::dom::components::ButtonKind::Secondary,
-                    Action::ReachPeer { local: output.local_peer.clone(), remote: who.peer_id.clone() },
+                    Action::ReachPeer { local: output.local_peer.clone(), remote: who.peer_id.clone(), fresh: false },
                 ),
             );
         }
@@ -283,7 +282,7 @@ fn render_reachability(parent: &Element, output: &ChatOutput, ctx: &DomCtx) {
     if output.no_establisher {
         util::append(
             &row,
-            &crate::shell::dom::components::notice(&crate::i18n::t("chat.no_establisher", &[])),
+            &crate::shell::dom::components::notice(&crate::i18n::t(output.no_establisher_key, &[])),
         );
     }
 
@@ -308,14 +307,7 @@ fn render_reachability(parent: &Element, output: &ChatOutput, ctx: &DomCtx) {
 /// kernel already published, and a surface that invented a sentence for them
 /// would be crying wolf during ordinary establishment.
 fn reachability_message_key(v: crate::adapters::connectivity::reachability::Reachability) -> Option<&'static str> {
-    use crate::adapters::connectivity::reachability::Reachability as R;
-    match v {
-        R::Unknown | R::Connected => None,
-        R::NoCounterpart => Some("chat.reach_no_counterpart"),
-        R::NoReflector => Some("chat.reach_no_reflector"),
-        R::ReflectorUnreachable => Some("chat.reach_reflector_unreachable"),
-        R::NoDirectPath => Some("chat.reach_no_direct_path"),
-    }
+    v.message_key()
 }
 
 fn render_messages(parent: &Element, output: &ChatOutput) {

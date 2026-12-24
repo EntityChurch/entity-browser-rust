@@ -151,7 +151,7 @@ PODMAN_RUN_CAPS   := --memory=$(CAP_MEM) --memory-swap=$(CAP_SWAP) \
 # (the compositor socket); it keeps it, and loses its `:z` for the reason above.
 PODMAN_LABEL_OPT := --security-opt label=disable
 
-.PHONY: image build help fmt fmt-check check clean test-tauri test-tauri-one lint-tauri test-core-pin clippy-core-pin
+.PHONY: image build help fmt fmt-check check clean test-tauri test-tauri-one lint-tauri test-core-pin clippy-core-pin domain-build
 
 # ============================================================================
 # ADR-0019 native opt-in — `NATIVE=1` binds a release recipe to the HOST
@@ -476,6 +476,8 @@ help:
 	@echo "                         REPOS=\"<dir> …\": B versions each as a repository at start"
 	@echo "    appimage             portable self-contained AppImage (single bundle)"
 	@echo "    node                 B with no window: the native peer as one binary, app embedded (B-398)"
+	@echo "    domain-build DOMAIN_DATA=<dir> CODE_ORIGIN=<https://…> CODE_PEER=<id> REPO=<id> [VERSION=<hex>]"
+	@echo "                         a domain's peer builds the code host's PUBLISHED version, headless, and exits (B-407)"
 	@echo "  dist (ADR-0023 Mode 1 — the shippable artifacts):"
 	@echo "    dist        installers for THIS host → artifacts/  (linux: deb+rpm+AppImage)"
 	@echo "    dist-web    the browser SPA tarball → artifacts/    (host-independent)"
@@ -3117,6 +3119,20 @@ node: wasm-release
 	$(call RUN,touch node/build.rs && cargo build --release -p entity-browser-node)
 	@mkdir -p artifacts && cp -f target/release/entity-browser-node artifacts/entity-browser-node_$(DIST_VERSION)_linux_x64
 	@echo "  staged  artifacts/entity-browser-node_$(DIST_VERSION)_linux_x64  ($$(du -h artifacts/entity-browser-node_$(DIST_VERSION)_linux_x64 | cut -f1))"
+
+# ⭐ **A domain's peer builds the code host's published version, headless, and exits** (`B-407`; meta
+# `-18-d` BR-18d-1). `DOMAIN_DATA` is the domain's data directory (`PUBLISH_KEYS_ROOT/<domain>/`, the
+# `ENTITY_DATA_DIR` its `publish` runs with): its key `publish/keypair` is LOADED, never made, and its one
+# store is `publish/repos/{peer}/`. Nothing listens. Exit 0 the build ended · 1 failed or refused · 2 bad
+# words. `OUT_FILES=<dir>`: each output as a plain file there, with its `.sha256` (BR-18d-3).
+# ⚠ Runs the binary ON THE HOST, as `host-run` does, because the build's steps are the host's
+# rootless podman (`memory/containers-and-the-host`); built in the image like every binary here.
+#   make domain-build DOMAIN_DATA=~/.config/entity-publish/theentitysystem.org \
+#        CODE_ORIGIN=https://entitychurch.org CODE_PEER=<its peer id> REPO=entity-browser-rust
+domain-build: image
+	@test -n "$(DOMAIN_DATA)" -a -n "$(CODE_ORIGIN)" -a -n "$(CODE_PEER)" -a -n "$(REPO)" || { echo "domain-build: DOMAIN_DATA, CODE_ORIGIN, CODE_PEER and REPO are required (make help)" >&2; exit 2; }
+	$(call RUN,cargo build -p entity-browser-node)
+	$(CARGO_TARGET)/debug/entity-browser-node build --data=$(DOMAIN_DATA) --origin=$(CODE_ORIGIN) --author=$(CODE_PEER) --repo=$(REPO) $(if $(VERSION),--version=$(VERSION),) $(if $(OUT_FILES),--out=$(OUT_FILES),)
 
 # Build a portable **AppImage** — a single self-contained file bundling the
 # binary + webkit2gtk + every runtime lib (Tauri's bundler). This is the

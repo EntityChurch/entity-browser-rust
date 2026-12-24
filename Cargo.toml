@@ -229,6 +229,8 @@ entity-sdk-duties = { path = "../entity-core-rust/bindings/sdk-conventions/dutie
 entity-sdk-feed = { path = "../entity-core-rust/bindings/sdk-conventions/feed" }
 # A kept conversation: the kind and its pass (`B-341` 2c).
 entity-sdk-chat = { path = "../entity-core-rust/bindings/sdk-conventions/chat" }
+# A person's notifications as records, and the ops every face uses on them (toolset model §6b, `B-392`).
+entity-sdk-notices = { path = "../entity-core-rust/bindings/sdk-conventions/notices" }
 # The content-site records and the compute-program convention's host half (`B-345` slice 3),
 # re-exported at their old paths (`base::site_format`, `content_site::{location,name_dispatch}`,
 # `apps::program_host::{bundle,controls,descriptor,input,sexpr,shapes}`).
@@ -236,6 +238,8 @@ entity-sdk-site = { path = "../entity-core-rust/bindings/sdk-conventions/site" }
 entity-sdk-program = { path = "../entity-core-rust/bindings/sdk-conventions/program" }
 # The Repositories window (`B-374`): the repository ops the `repo` verb calls (APP-CONVENTION-REPOS).
 entity-sdk-repos = { path = "../entity-core-rust/bindings/sdk-conventions/repos" }
+# `app/keep` (K-6, `B-408`): Keep in the Repositories window.
+entity-sdk-keep = { path = "../entity-core-rust/bindings/sdk-conventions/keep" }
 # The Builds window (`B-381`): the `host/workload` client and `review`, the same the `workload` verb calls.
 entity-sdk-workload = { path = "../entity-core-rust/bindings/sdk-conventions/workload" }
 # The Builds window's log, Show and Save: a build's bytes read through its run, the same `run_bytes`

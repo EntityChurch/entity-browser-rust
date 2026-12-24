@@ -1262,6 +1262,7 @@ dependencies = [
  "entity-entity",
  "entity-handler",
  "entity-hash",
+ "entity-local-files",
  "entity-peer",
  "entity-sdk",
  "entity-sdk-builds-handler",
@@ -1271,9 +1272,11 @@ dependencies = [
  "entity-sdk-feed-handler",
  "entity-sdk-files",
  "entity-sdk-files-handler",
+ "entity-sdk-keep",
  "entity-sdk-port",
  "entity-sdk-process",
  "entity-sdk-published",
+ "entity-sdk-records",
  "entity-sdk-repos",
  "entity-sdk-workload",
  "entity-signaling",
@@ -2035,10 +2038,13 @@ version = "0.11.0"
 dependencies = [
  "entity-sdk",
  "entity-sdk-chat",
+ "entity-sdk-dispatch",
  "entity-sdk-exchange",
  "entity-sdk-feed",
  "entity-sdk-files",
+ "entity-sdk-keep",
  "entity-sdk-port",
+ "entity-sdk-repos",
  "tokio",
  "tracing",
 ]
@@ -2156,6 +2162,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "entity-sdk-keep"
+version = "0.11.0"
+dependencies = [
+ "ciborium",
+ "entity-capability",
+ "entity-crypto",
+ "entity-ecf",
+ "entity-entity",
+ "entity-handler",
+ "entity-hash",
+ "entity-sdk",
+ "entity-sdk-dispatch",
+ "entity-sdk-port",
+ "entity-sdk-records",
+ "entity-types",
+ "web-time",
+]
+
+[[package]]
 name = "entity-sdk-port"
 version = "0.11.0"
 dependencies = [
@@ -2240,11 +2265,13 @@ dependencies = [
  "entity-revision",
  "entity-sdk",
  "entity-sdk-content-handler",
+ "entity-sdk-convention",
  "entity-sdk-dispatch",
  "entity-sdk-exchange",
  "entity-sdk-feed",
  "entity-sdk-file-bundle",
  "entity-sdk-files",
+ "entity-sdk-keep",
  "entity-sdk-port",
  "entity-sdk-published",
  "entity-sdk-records",

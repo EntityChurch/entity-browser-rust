@@ -56,8 +56,14 @@ pub fn render(container: &Element, output: &PeerConnectionsOutput, ctx: &DomCtx)
     // `REFERENCE-CONNECTIONS-UI` §3: one list of peers, in groups, then the ways
     // to reach someone new, then the setup folded away. The question and the
     // next step go first, because each was asked from a row below.
-    render_name_form(&wrapper, output, ctx);
-    render_share_next(&wrapper, output, ctx);
+    // ⭐ S10: these open UNDER the row pressed (`open_panels`). Up here only
+    // when that peer has no row drawn — a fallback, never the road.
+    if output.name_form.as_ref().is_some_and(|f| !has_row(output, &f.peer)) {
+        render_name_form(&wrapper, output, ctx);
+    }
+    if output.share_next.as_ref().is_some_and(|n| !has_row(output, &n.peer)) {
+        render_share_next(&wrapper, output, ctx);
+    }
     render_requests(&wrapper, output, ctx);
     render_full_access(&wrapper, output, ctx);
     render_this_device(&wrapper, output, ctx);
@@ -69,6 +75,13 @@ pub fn render(container: &Element, output: &PeerConnectionsOutput, ctx: &DomCtx)
     // rendezvous node is plumbing you configure once; meeting somebody is the
     // thing you came here to do.
     render_meet(&wrapper, output, ctx);
+    // ⭐ **The nodes are listed outside Setup** (operator 12-19: *"we kind of
+    // hide the rendezvous nodes inside setup"*): which node is in use, what it
+    // serves, and Use / Check / Edit on its row are read and pressed long after
+    // the setting up is done. Setup keeps only the adding.
+    if !output.connectors.is_empty() {
+        render_connectors(&wrapper, output, ctx);
+    }
     render_setup(&wrapper, output, ctx);
 
     util::append(container, &wrapper);
@@ -82,7 +95,14 @@ fn render_name_form(parent: &Element, output: &PeerConnectionsOutput, ctx: &DomC
     let Some(form) = &output.name_form else { return };
     let card = components::card(&crate::i18n::t("peerconn.name_title", &[]));
     card.set_attribute("data-key", "pc-peerconn.name_title").ok();
+    name_form_body(&card, form, output, ctx);
+    util::append(parent, &card);
+}
+
+/// The name question's fields and buttons, in a card or in a row's panel.
+fn name_form_body(card: &Element, form: &crate::shell::views::peer_connections::output::NameForm, output: &PeerConnectionsOutput, ctx: &DomCtx) {
     card.set_attribute("data-field", "name-form").ok();
+    let card = card.clone();
     let key = if form.then_share { "peerconn.name_before_share" } else { "peerconn.name_ask" };
     util::append(&card, &components::hint_line(&crate::i18n::t(key, &[("id", &form.short)])));
     if form.refused {
@@ -92,6 +112,8 @@ fn render_name_form(parent: &Element, output: &PeerConnectionsOutput, ctx: &DomC
     let input = components::text_input(ctx, &field_id, &form.current, &crate::i18n::t("peerconn.name_placeholder", &[]));
     input.set_attribute("data-field", "name-input").ok();
     util::append(&card, &components::field(&crate::i18n::t("label.name", &[]), "", &input));
+    // Opened by a press, so the field takes focus — in place, never scrolling (`B-237`).
+    util::refocus_when_attached(&input);
 
     let save_label = if form.then_share { "peerconn.name_and_share" } else { "peerconn.name_save" };
     let save = components::button_el(&crate::i18n::t(save_label, &[]), components::ButtonKind::Primary);
@@ -105,12 +127,29 @@ fn render_name_form(parent: &Element, output: &PeerConnectionsOutput, ctx: &DomC
             rp();
         });
     }
+    // Enter saves, Escape cancels — the same keys as Files' own row forms.
+    {
+        let (actions, rp, drafts) = (ctx.actions.clone(), ctx.repaint.clone(), ctx.drafts.clone());
+        let (wid, peer, initial) = (output.window_id, form.peer.clone(), form.current.clone());
+        ctx.listen(&input, "keydown", move |ev| {
+            use wasm_bindgen::JsCast;
+            let (event, value) = match ev.dyn_ref::<web_sys::KeyboardEvent>().map(|k| k.key()).as_deref() {
+                Some("Enter") => {
+                    let name = drafts.borrow().get(&field_id).cloned().unwrap_or_else(|| initial.clone());
+                    ("name_save", format!("{peer}\u{1f}{name}"))
+                }
+                Some("Escape") => ("name_cancel", String::new()),
+                _ => return,
+            };
+            actions.push(Action::WindowEvent { window_id: wid, event: event.to_string(), value });
+            rp();
+        });
+    }
     let row = util::create_element("div");
     row.set_attribute("style", theme::BTN_ROW).ok();
     util::append(&row, &save);
     util::append(&row, &components::button(ctx, &crate::i18n::t("btn.cancel", &[]), components::ButtonKind::Secondary, "name_cancel"));
     util::append(&card, &row);
-    util::append(parent, &card);
 }
 
 /// The step after naming a peer to share with: the share is made on a folder,
@@ -119,6 +158,12 @@ fn render_share_next(parent: &Element, output: &PeerConnectionsOutput, ctx: &Dom
     let Some(next) = &output.share_next else { return };
     let card = components::card(&crate::i18n::t("peerconn.share_title", &[("name", &next.name)]));
     card.set_attribute("data-key", "pc-peerconn.share_title").ok();
+    share_next_body(&card, next, ctx);
+    util::append(parent, &card);
+}
+
+/// The share's next step, in a card or in a row's panel.
+fn share_next_body(card: &Element, next: &crate::shell::views::peer_connections::output::ShareNext, ctx: &DomCtx) {
     card.set_attribute("data-field", "share-next").ok();
     util::append(&card, &components::hint_line(&crate::i18n::t("peerconn.share_next", &[("name", &next.name)])));
     let row = util::create_element("div");
@@ -133,8 +178,77 @@ fn render_share_next(parent: &Element, output: &PeerConnectionsOutput, ctx: &Dom
         ),
     );
     util::append(&row, &components::button(ctx, &crate::i18n::t("btn.done", &[]), components::ButtonKind::Secondary, "share_next_close"));
-    util::append(&card, &row);
-    util::append(parent, &card);
+    util::append(card, &row);
+}
+
+/// Is `pid` drawn as a row — a known peer, a Request, or an unfolded earlier
+/// connection? Where a row's panel goes when it is not (`render`).
+fn has_row(output: &PeerConnectionsOutput, pid: &str) -> bool {
+    let request = |r: &RequestRow| r.remote_pid.as_deref() == Some(pid);
+    output.known_peers.iter().any(|k| k.remote_pid == pid)
+        || output.requests.iter().any(request)
+        || (output.earlier_open && output.earlier.iter().any(request))
+}
+
+/// ⭐ **S10: what `pid`'s row opened, under that row.** Appends after `tr`
+/// (already in `body`) the name question, the share's next step or *Forget…*'s
+/// question, whichever is open on this peer, and marks the row open.
+/// `columns` is the table's.
+fn open_panels(body: &Element, tr: &Element, pid: &str, columns: usize, output: &PeerConnectionsOutput, ctx: &DomCtx) {
+    let panel = if let Some(form) = output.name_form.as_ref().filter(|f| f.peer == pid) {
+        let (row, panel) = components::row_panel(columns, &crate::i18n::t("peerconn.name_title", &[]));
+        name_form_body(&panel, form, output, ctx);
+        Some(row)
+    } else if let Some(next) = output.share_next.as_ref().filter(|n| n.peer == pid) {
+        let (row, panel) = components::row_panel(columns, &crate::i18n::t("peerconn.share_title", &[("name", &next.name)]));
+        share_next_body(&panel, next, ctx);
+        Some(row)
+    } else if let Some(ask) = output.forget_ask.as_ref().filter(|a| a.peer == pid) {
+        let (row, panel) = components::row_panel(columns, &crate::i18n::t("peerconn.forget_title", &[("name", &ask.display)]));
+        forget_body(&panel, ask, ctx);
+        Some(row)
+    } else {
+        None
+    };
+    if let Some(row) = panel {
+        components::mark_row_open(tr);
+        row.set_attribute("data-key", &format!("panel-{pid}")).ok();
+        util::append(body, &row);
+    }
+}
+
+/// ⭐ ***Forget…*, asked before it is done** (operator 12-19: *"I don't even
+/// know if forget really works or what it does"*). What it does, then what it
+/// leaves — each line read off `Action::ForgetConnection`'s handler and the
+/// records it does not touch: the name is a sibling record, a share is a grant
+/// on a folder, and a live link is the kernel's.
+fn forget_body(panel: &Element, ask: &crate::shell::views::peer_connections::output::ForgetAsk, ctx: &DomCtx) {
+    panel.set_attribute("data-field", "forget-ask").ok();
+    util::append(panel, &components::hint_line(&crate::i18n::t("peerconn.forget_does", &[])));
+    if ask.named {
+        util::append(panel, &components::hint_line(&crate::i18n::t("peerconn.forget_keeps_name", &[])));
+    }
+    util::append(panel, &components::hint_line(&crate::i18n::t("peerconn.forget_keeps_shares", &[])));
+    if ask.connected {
+        util::append(panel, &components::notice(&crate::i18n::t("peerconn.forget_connected", &[])));
+    }
+    let row = util::create_element("div");
+    row.set_attribute("style", theme::BTN_ROW).ok();
+    let go = components::button_el(&crate::i18n::t("peerconn.forget_confirm", &[]), components::ButtonKind::Destructive);
+    go.set_attribute("data-field", "forget-confirm").ok();
+    {
+        let (actions, rp, wid, pid) = (ctx.actions.clone(), ctx.repaint.clone(), ctx.window_id, ask.peer.clone());
+        ctx.listen(&go, "click", move |_| {
+            actions.push(Action::ForgetConnection { remote_pid: pid.clone() });
+            actions.push(Action::WindowEvent { window_id: wid, event: "panel_close".to_string(), value: String::new() });
+            rp();
+        });
+    }
+    util::append(&row, &go);
+    let cancel = components::button(ctx, &crate::i18n::t("btn.cancel", &[]), components::ButtonKind::Secondary, "panel_close");
+    cancel.set_attribute("data-field", "forget-cancel").ok();
+    util::append(&row, &cancel);
+    util::append(panel, &row);
 }
 
 /// ⭐ **Requests** (`REFERENCE-CONNECTIONS-UI` §5): someone new connected to this
@@ -210,7 +324,7 @@ fn render_requests(parent: &Element, output: &PeerConnectionsOutput, ctx: &DomCt
     }
     if !output.requests.is_empty() {
         util::append(&card, &components::hint_line(&crate::i18n::t("peerconn.requests_hint", &[])));
-        request_table(&card, &output.requests, "peerconn.sees_nothing", "request", ctx);
+        request_table(&card, &output.requests, "peerconn.sees_nothing", "request", output, ctx);
     }
     util::append(parent, &card);
 }
@@ -236,13 +350,13 @@ fn render_earlier(parent: &Element, output: &PeerConnectionsOutput, ctx: &DomCtx
     wrap.set_attribute("data-field", "earlier").ok();
     wrap.set_attribute("data-key", "pc-earlier").ok();
     util::append(&wrap, &components::hint_line(&crate::i18n::t("peerconn.earlier_hint", &[])));
-    request_table(&wrap, &output.earlier, "peerconn.not_connected", "earlier", ctx);
+    request_table(&wrap, &output.earlier, "peerconn.not_connected", "earlier", output, ctx);
     util::append(parent, &wrap);
 }
 
 /// The rows of a list of unanswered connections — Requests, or the earlier ones —
 /// with **Share…** (once the desktop has said who it is) and **Ignore**.
-fn request_table(parent: &Element, rows: &[RequestRow], status_key: &str, field: &str, ctx: &DomCtx) {
+fn request_table(parent: &Element, rows: &[RequestRow], status_key: &str, field: &str, output: &PeerConnectionsOutput, ctx: &DomCtx) {
     let (tbl, body) = components::table(&[&crate::i18n::t("label.peer", &[]), &crate::i18n::t("label.status", &[]), ""]);
     for r in rows {
         let who = util::create_element("div");
@@ -283,6 +397,9 @@ fn request_table(parent: &Element, rows: &[RequestRow], status_key: &str, field:
         // buttons to the next one (`B-270`).
         tr.set_attribute("data-key", &format!("{field}-{}", r.key)).ok();
         util::append(&body, &tr);
+        if let Some(pid) = &r.remote_pid {
+            open_panels(&body, &tr, pid, 3, output, ctx);
+        }
     }
     util::append(parent, &tbl);
 }
@@ -330,21 +447,20 @@ fn render_group(parent: &Element, output: &PeerConnectionsOutput, ctx: &DomCtx, 
     util::append(parent, &card);
 }
 
-/// **Setup — how other devices reach this one** (§3, §7.7): the rendezvous
-/// nodes and the pairing code. Open until a route works, then one line; the
-/// open state is the model's, so a repaint never folds it under a form.
+/// **Setup — how other devices reach this one** (§3, §7.7): adding a
+/// rendezvous node, and the pairing code. Open until a route works; the open
+/// state is the model's, so a repaint never folds it under a form. The node
+/// LIST is not in here (it is drawn above, whenever there is one), so folded
+/// Setup needs no summary line: the node in use is the row marked *in use*.
 fn render_setup(parent: &Element, output: &PeerConnectionsOutput, ctx: &DomCtx) {
     let header = components::collapsible_header(ctx, &crate::i18n::t("peerconn.setup", &[]), output.setup_open, "setup_toggle");
     header.set_attribute("data-field", "setup-toggle").ok();
     header.set_attribute("data-key", "pc-setup-toggle").ok();
     util::append(parent, &header);
     if !output.setup_open {
-        if let Some(addr) = &output.setup_summary {
-            util::append(parent, &components::hint_line(&crate::i18n::t("peerconn.setup_summary", &[("addr", addr)])));
-        }
         return;
     }
-    render_connectors(parent, output, ctx);
+    render_add_node(parent, output, ctx);
     render_pairing_qr(parent, output, ctx);
 }
 
@@ -364,6 +480,10 @@ fn render_connect_outcome(card: &Element, output: &PeerConnectionsOutput, ctx: &
     };
     // Pressed in another Peer Connections window: it reports there (`B-262`).
     if !ctx.connect_attempt.owner.shown_in(ctx.window_id) {
+        return;
+    }
+    // Pressed as a row's Reconnect: that row says it (`render_row_dial`, S10).
+    if output.last_attempt_row.is_some() {
         return;
     }
     let line = match outcome {
@@ -403,6 +523,80 @@ fn someone_else(output: &PeerConnectionsOutput, addr: &str, expected: &str, answ
     ))
 }
 
+/// A row's Reach (`REFERENCE-CONNECTIONS-UI` §4): the chip, and under it what
+/// a person needs next — that the other side must be trying too, or why the
+/// last try failed — and, while not connected, what that try saw.
+fn render_row_reach(wrap: &Element, kp: &KnownPeer) {
+    use crate::shell::views::peer_connections::output::RowReach;
+    match kp.reach {
+        RowReach::Live(d) => {
+            let state = ConnState::from_display(d).unwrap_or(ConnState::NotYet);
+            util::append(wrap, &components::conn_chip(state));
+        }
+        RowReach::Trying => {
+            util::append(wrap, &components::conn_chip(ConnState::Connecting));
+            // ⭐ The rule nothing on screen had ever said: a meet needs BOTH
+            // sides at the mailbox in the same two minutes (`reach_window`).
+            util::append(wrap, &components::hint_line(&crate::i18n::t("peerconn.trying", &[])));
+        }
+        RowReach::CantConnect(v) => {
+            util::append(wrap, &components::conn_chip(ConnState::CantConnect));
+            if let Some(key) = v.message_key() {
+                util::append(wrap, &components::hint_line(&crate::i18n::t(key, &[])));
+            }
+        }
+        RowReach::NotYet => util::append(wrap, &components::conn_chip(ConnState::NotYet)),
+    }
+    if let Some(a) = &kp.last_attempt {
+        let ours = a.ours_label();
+        let theirs = a.theirs_received.map_or_else(|| "?".to_string(), |n| n.to_string()); // i18n-ignore — a count
+        let line = match a.answered {
+            _ if a.established => crate::i18n::t("peerconn.last_try_connected", &[("ours", &ours)]),
+            Some(true) => crate::i18n::t("peerconn.last_try_answered", &[("theirs", &theirs), ("ours", &ours)]),
+            Some(false) => crate::i18n::t("peerconn.last_try_unanswered", &[("ours", &ours)]),
+            None => crate::i18n::t("peerconn.last_try_unknown", &[("ours", &ours)]),
+        };
+        // ⭐ With the time it first ended this way, so the line outlasts the
+        // flash of a Reconnect and says how long it has been so (12-19).
+        let el = components::hint_line(&at_time(a.since_ms, &line));
+        el.set_attribute("data-field", "row-last-try").ok();
+        util::append(wrap, &el);
+    }
+}
+
+/// `line`, after the local time `ms` (*14:02 · …*) — or alone with no time.
+fn at_time(ms: u64, line: &str) -> String {
+    if ms == 0 {
+        return line.to_string();
+    }
+    format!("{} · {line}", util::local_when(ms)) // i18n-ignore — a time and a separator
+}
+
+/// ⭐ A *Reconnect* pressed on THIS row by address: what it is doing or did,
+/// on the row (S10) and with its time, never only in the Connect card three
+/// groups up. A different peer answering is said in the Peer cell
+/// ([`someone_else`]).
+fn render_row_dial(wrap: &Element, kp: &KnownPeer, output: &PeerConnectionsOutput, ctx: &DomCtx) {
+    use crate::adapters::runtime::connect_attempt::ConnectOutcome;
+    if output.last_attempt_row.as_deref() != Some(kp.remote_pid.as_str()) || !ctx.connect_attempt.owner.shown_in(ctx.window_id) {
+        return;
+    }
+    let Some((addr, outcome)) = &output.last_attempt else { return };
+    let when = output.last_attempt_at;
+    let el = match outcome {
+        ConnectOutcome::Dialing => components::loading(&at_time(when, &crate::i18n::t("peerconn.connect_dialing", &[("addr", addr)]))),
+        ConnectOutcome::Failed(reason) => {
+            components::error(&at_time(when, &crate::i18n::t("peerconn.connect_failed", &[("addr", addr), ("reason", reason)])))
+        }
+        ConnectOutcome::Connected(_) => {
+            components::success(&at_time(when, &crate::i18n::t("peerconn.connect_ok", &[("peer", &kp.display)])))
+        }
+        ConnectOutcome::SomeoneElse { .. } => return,
+    };
+    el.set_attribute("data-field", "row-dial").ok();
+    util::append(wrap, &el);
+}
+
 /// Where the last *Find peers here* press has got to, beside the button.
 fn render_find_outcome(card: &Element, output: &PeerConnectionsOutput) {
     use crate::shell::views::peer_connections::model::FindPeers;
@@ -435,6 +629,18 @@ fn render_find_outcome(card: &Element, output: &PeerConnectionsOutput) {
     };
     line.set_attribute("data-field", "find-status").ok();
     util::append(card, &line);
+    // ⭐ And what that node serves, once it is a row (operator 12-19: Find peers
+    // here should *"attempt to see what's available there"* — the asking is
+    // automatic since `B-411`; this is the showing).
+    let addr = match find {
+        FindPeers::Switching { addr, .. } | FindPeers::Meeting { addr, .. } | FindPeers::Ended { addr } | FindPeers::Ready { addr } => addr,
+        FindPeers::Adding { .. } | FindPeers::Failed { .. } => return,
+    };
+    if let Some(node) = output.connectors.iter().find(|c| &c.node_addr == addr) {
+        let serves = node_serves_cell(&node.serves);
+        serves.set_attribute("data-field", "find-serves").ok();
+        util::append(card, &serves);
+    }
 }
 
 /// The rows of one group, as a table (S7): Peer · Status · Address · acts.
@@ -454,10 +660,9 @@ fn rows_table(card: &Element, rows: &[&KnownPeer], output: &PeerConnectionsOutpu
         // "connecting".
         let status_cell = {
             let wrap = util::create_element("div");
-            match ConnState::from_display(kp.status) {
-                Some(state) => util::append(&wrap, &components::conn_chip(state)),
-                None => util::set_text(&wrap, "—"),
-            }
+            wrap.set_attribute("data-field", "row-reach").ok();
+            render_row_reach(&wrap, kp);
+            render_row_dial(&wrap, kp, output, ctx);
             // §5's words for a peer connected to this desktop with nothing
             // shared with it — the same words the Requests use.
             if kp.sees_nothing {
@@ -501,13 +706,17 @@ fn rows_table(card: &Element, rows: &[&KnownPeer], output: &PeerConnectionsOutpu
             components::td(&wrap)
         };
 
-        // Actions: Reconnect (when there's an address and it isn't already
-        // live) + Forget (drop a dead/stale row so the list can be cleaned up).
-        // A live connection gets neither — don't invite dropping the working link.
+        // Actions: Reconnect on EVERY row with a way to reach it, connected
+        // too — a fresh link is what a person asks for when a live one looks
+        // wrong, and hiding it there left no way to (operator 12-19: *"there's
+        // no reconnect button when they're connected"*). By address it evicts
+        // this peer's pooled link and dials (`DialPlan`); met over WebRTC it
+        // evicts (`fresh`) and opens two minutes of trying.
         let action_cell = {
             let wrap = util::create_element("div");
             wrap.set_attribute("style", "display:flex;gap:6px").ok();
-            if !kp.addr.is_empty() && kp.status != crate::adapters::connectivity::peer_liveness::ConnDisplay::Connected {
+            let connected = kp.reach.is_connected();
+            if !kp.addr.is_empty() {
                 let btn = components::button_action(
                     ctx,
                     &crate::i18n::t("peers.reconnect", &[]),
@@ -521,25 +730,24 @@ fn rows_table(card: &Element, rows: &[&KnownPeer], output: &PeerConnectionsOutpu
                 // This window pressed: the dial reports here (`B-262`).
                 let (owner, wid) = (ctx.connect_attempt.owner.clone(), ctx.window_id);
                 ctx.listen(&btn, "click", move |_| owner.claim(wid));
+                btn.set_attribute("data-field", "row-reconnect").ok();
                 util::append(&wrap, &btn);
-            } else if kp.addr.is_empty()
-                && kp.status != crate::adapters::connectivity::peer_liveness::ConnDisplay::Connected
-            {
+            } else {
                 // No address to dial — a peer met and reached over WebRTC.
                 // Nothing tries it in the background any more (`reach_window`,
                 // B-272), so this is how a person asks: two minutes of trying.
-                util::append(
-                    &wrap,
-                    &components::button_action(
-                        ctx,
-                        &crate::i18n::t("peers.reconnect", &[]),
-                        components::ButtonKind::Secondary,
-                        Action::ReachPeer {
-                            local: output.bound_peer.peer_id.clone(),
-                            remote: kp.remote_pid.clone(),
-                        },
-                    ),
+                let btn = components::button_action(
+                    ctx,
+                    &crate::i18n::t("peers.reconnect", &[]),
+                    components::ButtonKind::Secondary,
+                    Action::ReachPeer {
+                        local: output.bound_peer.peer_id.clone(),
+                        remote: kp.remote_pid.clone(),
+                        fresh: connected,
+                    },
                 );
+                btn.set_attribute("data-field", "row-reconnect").ok();
+                util::append(&wrap, &btn);
             }
             // Forget on every REMEMBERED row — a remembered link can read a
             // stale "Connected" (no liveness probe for arbitrary peers), so the
@@ -586,13 +794,17 @@ fn rows_table(card: &Element, rows: &[&KnownPeer], output: &PeerConnectionsOutpu
                     util::append(&wrap, &full);
                 }
             }
+            // *Forget…* asks under the row first, saying what it drops and what
+            // it keeps (`forget_body`); the drop is that question's button.
             if kp.forgettable {
-                let btn = components::button_action(
+                let btn = components::button_value(
                     ctx,
-                    &crate::i18n::t("peers.forget", &[]),
+                    &crate::i18n::t("peerconn.forget_open", &[]),
                     components::ButtonKind::Secondary,
-                    Action::ForgetConnection { remote_pid: kp.remote_pid.clone() },
+                    "forget_ask",
+                    &kp.remote_pid,
                 );
+                btn.set_attribute("data-field", "row-forget").ok();
                 util::append(&wrap, &btn);
             }
             components::td(&wrap)
@@ -604,6 +816,7 @@ fn rows_table(card: &Element, rows: &[&KnownPeer], output: &PeerConnectionsOutpu
         // for a row known by its address alone.
         tr.set_attribute("data-key", &format!("peer-{}|{}", kp.remote_pid, kp.addr)).ok();
         util::append(&body, &tr);
+        open_panels(&body, &tr, &kp.remote_pid, 4, output, ctx);
     }
     util::append(card, &tbl);
 }
@@ -1166,30 +1379,20 @@ fn render_meet(parent: &Element, output: &PeerConnectionsOutput, ctx: &DomCtx) {
 fn render_connectors(parent: &Element, output: &PeerConnectionsOutput, ctx: &DomCtx) {
     let card = components::card(&crate::i18n::t("peerconn.connectors", &[]));
     card.set_attribute("data-key", "pc-peerconn.connectors").ok();
-
-    // What a connector *is*, said where the user picks one: it introduces peers
-    // and then gets out of the way. That property is what makes running a
-    // community node safe to offer, so it belongs next to the choice rather
-    // than in a doc nobody opens.
-    let hint = util::create_element("p");
-    // `theme::HINT`, not an inline style string — tokens are the rule and
-    // ui-lint ratchets the inline count DOWN, never up.
-    hint.set_attribute("style", theme::HINT).ok();
-    util::set_text(&hint, &crate::i18n::t("peerconn.connectors_hint", &[]));
-    util::append(&card, &hint);
-
-    if output.connectors.is_empty() {
-        util::append(&card, &components::empty(&crate::i18n::t("peerconn.connector_none", &[])));
-    } else {
+    // Drawn only when there is a row (`render`): an empty list is Setup's
+    // business, where the adding is.
+    {
         let (table, tbody) = components::table(&[
             &crate::i18n::t("label.peer_id", &[]),
             &crate::i18n::t("label.address", &[]),
             &crate::i18n::t("label.label", &[]),
+            &crate::i18n::t("peerconn.node_serves", &[]),
             "",
         ]);
         for c in &output.connectors {
             use crate::shell::views::peer_connections::output::ConnectorSource;
-            let from_link = c.source == ConnectorSource::Session;
+            // Not a stored row: from a link, or a deleted row this session still uses.
+            let from_link = c.source != ConnectorSource::Registry;
 
             // `●` marks the selection — the same glyph `connector ls` prints,
             // so the two surfaces read identically. The text label rides
@@ -1207,7 +1410,9 @@ fn render_connectors(parent: &Element, output: &PeerConnectionsOutput, ctx: &Dom
             // A session row's "label" is where it came from, because it has no
             // label — nobody named it, and leaving the cell blank next to a row
             // marked *in use* invites the question this answers.
-            let label_cell = if from_link {
+            let label_cell = if c.source == ConnectorSource::Deleted {
+                components::td_text(&crate::i18n::t("peerconn.connector_deleted_in_use", &[]))
+            } else if from_link {
                 components::td_text(&crate::i18n::t("peerconn.connector_from_link", &[]))
             } else {
                 components::td_text(&c.label)
@@ -1238,7 +1443,14 @@ fn render_connectors(parent: &Element, output: &PeerConnectionsOutput, ctx: &Dom
             ctx.on_window_event(&check_btn, "click", "connector_check", &c.node_peer_id);
             util::append(&actions, &check_btn);
 
+            // ⭐ Edit, under the row (S10): the typed half — address, label,
+            // reflectors, relay. Omitted on a session row like Delete: there is
+            // no stored row to save over.
             if !from_link {
+                let edit_btn = components::button_el(&crate::i18n::t("btn.edit", &[]), components::ButtonKind::Secondary);
+                edit_btn.set_attribute("data-field", "node-edit").ok();
+                ctx.on_window_event(&edit_btn, "click", "node_edit_open", &c.node_peer_id);
+                util::append(&actions, &edit_btn);
                 let rm_btn = components::button_el(
                     &crate::i18n::t("btn.delete", &[]),
                     components::ButtonKind::Destructive,
@@ -1247,9 +1459,23 @@ fn render_connectors(parent: &Element, output: &PeerConnectionsOutput, ctx: &Dom
                 util::append(&actions, &rm_btn);
             }
 
-            let tr = components::tr(vec![id_cell, components::td_text(&c.node_addr), label_cell, components::td(&actions)]);
+            let tr = components::tr(vec![
+                id_cell,
+                components::td_text(&c.node_addr),
+                label_cell,
+                components::td(&node_serves_cell(&c.serves)),
+                components::td(&actions),
+            ]);
             tr.set_attribute("data-key", &format!("node-{}|{}", c.node_peer_id, c.node_addr)).ok();
             util::append(&tbody, &tr);
+            if let Some(edit) = output.node_edit.as_ref().filter(|e| e.node_peer_id == c.node_peer_id && !from_link) {
+                let title = crate::i18n::t("peerconn.node_edit_title", &[("node", if c.label.is_empty() { &c.short_pid } else { &c.label })]);
+                let (row, panel) = components::row_panel(5, &title);
+                node_edit_body(&panel, c, edit, output, ctx);
+                components::mark_row_open(&tr);
+                row.set_attribute("data-key", &format!("node-panel-{}", c.node_peer_id)).ok();
+                util::append(&tbody, &row);
+            }
         }
         util::append(&card, &table);
     }
@@ -1298,8 +1524,139 @@ fn render_connectors(parent: &Element, output: &PeerConnectionsOutput, ctx: &Dom
         util::append(&card, &el);
     }
 
-    render_add_node_form(&card, output, ctx);
     util::append(parent, &card);
+}
+
+/// **Add a rendezvous node** — Setup's card: what a node is, said where one is
+/// picked; the form; and what became of the last Add, under its button.
+fn render_add_node(parent: &Element, output: &PeerConnectionsOutput, ctx: &DomCtx) {
+    let card = components::card(&crate::i18n::t("peerconn.connector_add", &[]));
+    card.set_attribute("data-key", "pc-peerconn.connector-add").ok();
+    // What a connector *is*, said where the user picks one: it introduces peers
+    // and then gets out of the way. That property is what makes running a
+    // community node safe to offer, so it belongs next to the choice rather
+    // than in a doc nobody opens.
+    util::append(&card, &components::hint_line(&crate::i18n::t("peerconn.connectors_hint", &[])));
+    if output.connectors.is_empty() {
+        util::append(&card, &components::empty(&crate::i18n::t("peerconn.connector_none", &[])));
+    }
+    render_add_node_form(&card, output, ctx);
+    // An Add's outcome under Add (S10): the list it lands in may not be drawn
+    // yet, and Setup is the other side of the screen from it.
+    if let Some(notice) = &output.add_notice {
+        let el = if notice.is_error { components::error(&notice.text) } else { components::success(&notice.text) };
+        util::append(&card, &el);
+    }
+    util::append(parent, &card);
+}
+
+/// ⭐ **What a node serves**, one line each (`connectors::NodeServes`, the same
+/// derivation `connector ls` prints): a rendezvous always; each reflector with
+/// whose it is — the node's own (learned) or one you typed; a relay you typed,
+/// or that there is none. Said because the operator could not tell (12-19).
+fn node_serves_cell(serves: &crate::adapters::connectivity::connectors::NodeServes) -> Element {
+    let wrap = util::create_element("div");
+    wrap.set_attribute("data-field", "node-serves").ok();
+    let line = |text: String| util::append(&wrap, &components::hint_line(&text));
+    line(crate::i18n::t("peerconn.serves_rendezvous", &[]));
+    for u in &serves.reflectors_learned {
+        line(crate::i18n::t("peerconn.serves_reflector_node", &[("uri", u)]));
+    }
+    for u in &serves.reflectors_typed {
+        line(crate::i18n::t("peerconn.serves_reflector_typed", &[("uri", u)]));
+    }
+    if serves.no_reflector() {
+        line(crate::i18n::t("peerconn.serves_no_reflector", &[]));
+    }
+    for u in &serves.relay {
+        line(crate::i18n::t("peerconn.serves_relay", &[("uri", u)]));
+    }
+    if serves.relay.is_empty() {
+        line(crate::i18n::t("peerconn.serves_no_relay", &[]));
+    }
+    wrap
+}
+
+/// A node's **Edit**, under its row (S10): the typed half, starting from what
+/// is stored, saved through the same op as Add (`save_node_edit`). What the node
+/// advertised is shown, not edited — it is the node's, refreshed on every ask.
+fn node_edit_body(
+    panel: &Element,
+    c: &crate::shell::views::peer_connections::output::ConnectorRow,
+    edit: &crate::shell::views::peer_connections::output::NodeEdit,
+    output: &PeerConnectionsOutput,
+    ctx: &DomCtx,
+) {
+    panel.set_attribute("data-field", "node-edit-form").ok();
+    if let Some(why) = &edit.refused {
+        util::append(panel, &components::error(why));
+    }
+    // Draft ids per node, so a half-typed edit of one node never fills another's.
+    let id = |k: &str| format!("node_edit_{k}:{}", c.node_peer_id); // i18n-ignore — a draft key
+    let fields: [(String, &str, String, &str); 6] = [
+        (id("addr"), "label.address", c.node_addr.clone(), "peerconn.node_addr_help"),
+        (id("label"), "label.label", c.label.clone(), ""),
+        (id("ice"), "peerconn.node_edit_ice", c.ice_typed.clone(), "peerconn.node_edit_ice_help"),
+        (id("relay"), "label.relay", c.relay.clone(), "peerconn.relay_help"),
+        (id("relay_user"), "label.relay_username", c.relay_username.clone(), ""),
+        (id("relay_cred"), "label.relay_credential", c.relay_credential.clone(), "peerconn.relay_secret_help"),
+    ];
+    for (i, (field, label, initial, help)) in fields.iter().enumerate() {
+        // ⭐ **The node's own reflectors, where the reflector box is** — shown,
+        // not typed into (operator 12-19: *"it shows that there's a reflector
+        // STUN, it doesn't populate the text box on edit"*). Not put IN the box:
+        // they are the node's, asked for again on every road, so deleting one
+        // there would save nothing and keep using it.
+        if field.ends_with(&format!("ice:{}", c.node_peer_id)) && !c.serves.reflectors_learned.is_empty() {
+            let own = components::copy_code(ctx, &c.serves.reflectors_learned.join(" "), None);
+            own.set_attribute("data-field", "node-edit-learned").ok();
+            util::append(
+                panel,
+                &components::field(&crate::i18n::t("peerconn.node_edit_learned", &[]), &crate::i18n::t("peerconn.node_edit_learned_help", &[]), &own),
+            );
+        }
+        let input = components::text_input(ctx, field, initial, "");
+        if i == 0 {
+            util::refocus_when_attached(&input);
+        }
+        if field.contains("relay_cred") {
+            input.set_attribute("type", "password").ok();
+        }
+        let help = if help.is_empty() { String::new() } else { crate::i18n::t(help, &[]) };
+        util::append(panel, &components::field(&crate::i18n::t(label, &[]), &help, &input));
+    }
+    let save = components::button_el(&crate::i18n::t("btn.save", &[]), components::ButtonKind::Primary);
+    save.set_attribute("data-field", "node-edit-save").ok();
+    {
+        let (actions, rp, drafts, wid, node) = (ctx.actions.clone(), ctx.repaint.clone(), ctx.drafts.clone(), output.window_id, c.node_peer_id.clone());
+        let fields: Vec<(String, String)> = fields.iter().map(|(f, _, initial, _)| (f.clone(), initial.clone())).collect();
+        ctx.listen(&save, "click", move |_| {
+            // Read, not taken: a refused save keeps what was typed beside its
+            // reason; a saved one leaves drafts equal to what was stored.
+            let mut parts = vec![node.clone()];
+            parts.extend(fields.iter().map(|(f, initial)| drafts.borrow().get(f).cloned().unwrap_or_else(|| initial.clone())));
+            actions.push(Action::WindowEvent { window_id: wid, event: "node_edit_save".to_string(), value: parts.join("\u{1f}") });
+            rp();
+        });
+    }
+    let cancel = components::button_el(&crate::i18n::t("btn.cancel", &[]), components::ButtonKind::Secondary);
+    {
+        // Cancel drops the half-typed edit, so the next Edit starts from the row.
+        let (actions, rp, drafts, wid) = (ctx.actions.clone(), ctx.repaint.clone(), ctx.drafts.clone(), output.window_id);
+        let fields: Vec<String> = fields.iter().map(|(f, ..)| f.clone()).collect();
+        ctx.listen(&cancel, "click", move |_| {
+            for f in &fields {
+                drafts.borrow_mut().remove(f);
+            }
+            actions.push(Action::WindowEvent { window_id: wid, event: "panel_close".to_string(), value: String::new() });
+            rp();
+        });
+    }
+    let row = util::create_element("div");
+    row.set_attribute("style", theme::BTN_ROW).ok();
+    util::append(&row, &save);
+    util::append(&row, &cancel);
+    util::append(panel, &row);
 }
 
 /// The add-a-node form: **two visible fields, and everything else folded away.**

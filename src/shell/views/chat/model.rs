@@ -274,6 +274,16 @@ impl ChatModel {
             .iter()
             .any(|r| r.status == crate::adapters::connectivity::peer_liveness::ConnDisplay::Connected);
         let no_establisher = bound && nothing_reachable && !peers.peer_has_webrtc(me);
+        // The meet panel's reason, one table for both (`REFERENCE-CONNECTIONS-UI` §1).
+        let no_establisher_key = if no_establisher {
+            use crate::shell::views::peer_connections::model::{meet_reach_for, MeetReach};
+            match meet_reach_for(peers, me) {
+                MeetReach::NotThisPeer | MeetReach::Reachable => "chat.no_establisher",
+                other => other.message_key().unwrap_or("chat.no_establisher"),
+            }
+        } else {
+            "chat.no_establisher"
+        };
 
         // Why, when our own ICE agent can say. Same relevance rule as the line
         // above — bound, and nothing currently reachable — because a diagnosis
@@ -306,6 +316,7 @@ impl ChatModel {
             startable,
             reachability,
             no_establisher,
+            no_establisher_key,
             reachability_advice,
             taken_back,
         }

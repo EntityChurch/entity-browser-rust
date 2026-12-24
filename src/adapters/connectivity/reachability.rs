@@ -220,6 +220,20 @@ impl Reachability {
         )
     }
 
+    /// The catalog key for an advisory verdict, `None` for the verdicts that
+    /// must stay silent (`Unknown`, `Connected`). **One table for every
+    /// surface** — the chat header and the Connections row say the same
+    /// sentence about the same fact (`REFERENCE-CONNECTIONS-UI` §1).
+    pub fn message_key(self) -> Option<&'static str> {
+        match self {
+            Self::Unknown | Self::Connected => None,
+            Self::NoCounterpart => Some("chat.reach_no_counterpart"),
+            Self::NoReflector => Some("chat.reach_no_reflector"),
+            Self::ReflectorUnreachable => Some("chat.reach_reflector_unreachable"),
+            Self::NoDirectPath => Some("chat.reach_no_direct_path"),
+        }
+    }
+
     /// A stable, non-user-facing token — for logs and for a gate that wants to
     /// assert the classification without depending on translated prose.
     pub fn as_token(self) -> &'static str {
@@ -453,6 +467,31 @@ mod store {
         })
     }
 
+    thread_local! {
+        /// What the last negotiation with each peer saw — [`LastAttempt`].
+        static ATTEMPTS: RefCell<HashMap<String, LastAttempt>> = RefCell::new(HashMap::new());
+    }
+
+    /// Keep `a` as `peer_id`'s last attempt. Signals only when what a row would
+    /// show changed: a failing peer is re-tried back to back inside a window,
+    /// and the same facts every few seconds must not rebuild every window.
+    ///
+    /// ⭐ So the same facts keep the time they were FIRST seen ([`LastAttempt::since_ms`]):
+    /// a row says *since 14:02*, which stays true across a run of identical tries.
+    pub(super) fn set_attempt(peer_id: &str, a: LastAttempt) {
+        ATTEMPTS.with(|m| {
+            let mut m = m.borrow_mut();
+            if !m.get(peer_id).is_some_and(|was| was.same_facts(&a)) {
+                m.insert(peer_id.to_string(), a);
+                GENERATION.fetch_add(1, Ordering::Relaxed);
+            }
+        });
+    }
+
+    pub(super) fn attempt(peer_id: &str) -> Option<LastAttempt> {
+        ATTEMPTS.with(|m| m.borrow().get(peer_id).cloned())
+    }
+
     pub(super) fn get(peer_id: &str) -> Reachability {
         VERDICTS.with(|m| m.borrow().get(peer_id).copied().unwrap_or(Reachability::Unknown))
     }
@@ -582,6 +621,115 @@ pub fn record_negotiation(
     }
 }
 
+/// **What the last negotiation with one peer saw** — the facts under the
+/// verdict, for the Connections row's details and for the log.
+///
+/// Earned by the operator's hand run (12-18): two machines found each other,
+/// the rows sat at *not connected*, Reconnect did nothing visible, and the only
+/// sentence anywhere was chat's *"no reflector is set up"* — which says what to
+/// add, not what happened. From a report like that nobody could tell *they never
+/// answered* (a signaling or version question) from *they answered and no path
+/// opened* (a network question), so the next hand run could not be read either.
+/// These are the facts that tell the two apart, shown where the row is.
+///
+/// A diagnostic about OUR negotiation, in memory beside the verdict and under
+/// the same rule (see [`store`]): never liveness, never an input to whether a
+/// peer is connected.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LastAttempt {
+    pub established: bool,
+    /// Did the far side take part in the exchange — `None` when it could not be
+    /// known (see [`Observation::sdp_exchange_complete`]).
+    pub answered: Option<bool>,
+    /// How many of their addresses (ICE candidates) reached our agent.
+    pub theirs_received: Option<usize>,
+    /// The kinds of address our agent offered.
+    pub ours: GatheredTypes,
+    /// Every local address we offered was an mDNS `.local` name — what a
+    /// browser sends by default, and resolvable only where multicast reaches.
+    pub ours_hidden: bool,
+    /// Wall-clock ms when a try first ended **this way** — kept across a run of
+    /// tries with the same facts (`store::set_attempt`), so the row's *since
+    /// {time}* stays true without rebuilding every window per retry. The
+    /// operator, 12-19: *"the reconnect goes so fast, I can't see a thing"* —
+    /// a line with a time stays readable.
+    pub since_ms: u64,
+}
+
+impl LastAttempt {
+    /// Fold one negotiation's report. Pure.
+    pub fn from_report(
+        local_candidates: &[String],
+        established: bool,
+        answered: Option<bool>,
+        theirs_received: Option<usize>,
+    ) -> Self {
+        let ours = GatheredTypes::from_sdp_lines(local_candidates.iter().map(|s| s.as_str()));
+        let hosts: Vec<&String> = local_candidates
+            .iter()
+            .filter(|l| CandidateKind::from_sdp_line(l) == Some(CandidateKind::Host))
+            .collect();
+        let ours_hidden = !hosts.is_empty() && hosts.iter().all(|l| l.contains(".local"));
+        let since_ms = super::transport_profiles::now_epoch_ms().unwrap_or(0);
+        Self { established, answered, theirs_received, ours, ours_hidden, since_ms }
+    }
+
+    /// The same try, whenever it happened: every fact but [`Self::since_ms`].
+    pub fn same_facts(&self, other: &Self) -> bool {
+        Self { since_ms: other.since_ms, ..self.clone() } == *other
+    }
+
+    /// Our address kinds as the ICE words (`host`, `srflx`, `prflx`, `relay`),
+    /// with `host` marked when it was `.local` names only. **Technical by
+    /// design**: this is the details line a person reads out when asking for
+    /// help, and these are the words the help will use.
+    pub fn ours_label(&self) -> String {
+        if self.ours.is_empty() {
+            return "none".to_string(); // i18n-ignore — ICE token
+        }
+        self.ours
+            .kinds()
+            .iter()
+            .map(|k| match k {
+                CandidateKind::Host if self.ours_hidden => "host (.local)",
+                CandidateKind::Host => "host",
+                CandidateKind::ServerReflexive => "srflx",
+                CandidateKind::PeerReflexive => "prflx",
+                CandidateKind::Relay => "relay",
+            })
+            .collect::<Vec<_>>()
+            .join(", ")
+    }
+}
+
+/// Record what one finished negotiation saw, beside its verdict, and log it at
+/// `info` — one line per attempt, so a hand run's log says which case it was
+/// without a debug build.
+pub fn record_attempt(
+    peer_id: &str,
+    local_candidates: &[String],
+    established: bool,
+    sdp_exchange_complete: Option<bool>,
+    remote_candidates_fed: Option<usize>,
+) {
+    let a = LastAttempt::from_report(local_candidates, established, sdp_exchange_complete, remote_candidates_fed);
+    tracing::info!(
+        peer = %peer_id,
+        established,
+        answered = ?a.answered,
+        theirs_received = ?a.theirs_received,
+        ours = %a.ours_label(),
+        verdict = verdict_for(peer_id).as_token(),
+        "reach: negotiation finished"
+    );
+    store::set_attempt(peer_id, a);
+}
+
+/// What the last negotiation with `peer_id` saw, if one has finished this session.
+pub fn last_attempt_for(peer_id: &str) -> Option<LastAttempt> {
+    store::attempt(peer_id)
+}
+
 /// Should a conversation show a diagnosis, and which?
 ///
 /// Pure, and separate from the window that calls it, because the *relevance*
@@ -641,12 +789,33 @@ impl entity_wasm_worker_proxy::IceObserver for EstablisherObserver {
             report.established,
             report.sdp_exchange_complete,
         );
+        record_attempt(
+            report.peer_id,
+            report.local_candidates,
+            report.established,
+            report.sdp_exchange_complete,
+            report.remote_candidates_fed,
+        );
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// ⭐ 12-19 (`B-411`): a run of tries ending the same way keeps the time it
+    /// FIRST ended so — the row's *since 14:02* stays true, and a retry loop does
+    /// not rebuild every window to restamp it. A different result is a new time.
+    #[test]
+    fn the_same_try_again_keeps_the_time_it_first_ended_that_way() {
+        let peer = "P-since-12-19";
+        let first = LastAttempt { since_ms: 1_000, ..LastAttempt::from_report(&[LAN_HOST.into()], false, Some(false), Some(0)) };
+        store::set_attempt(peer, first.clone());
+        store::set_attempt(peer, LastAttempt { since_ms: 9_000, ..first.clone() });
+        assert_eq!(last_attempt_for(peer).map(|a| a.since_ms), Some(1_000), "the same facts restamped the time");
+        store::set_attempt(peer, LastAttempt { since_ms: 12_000, established: true, ..first });
+        assert_eq!(last_attempt_for(peer).map(|a| a.since_ms), Some(12_000), "a new result kept the old time");
+    }
 
     /// Real lines. The first is copied from `make e2e-webrtc-lan`'s own output
     /// (mDNS-obfuscated host, which is what a real browser sends and what every
@@ -660,6 +829,48 @@ mod tests {
     const RELAY: &str =
         "candidate:3 1 udp 41885439 198.51.100.7 60000 typ relay raddr 203.0.113.9 rport 51234";
     const PRFLX: &str = "candidate:4 1 udp 1853824767 203.0.113.9 51999 typ prflx";
+
+    /// **The details line tells *they never answered* from *they answered and
+    /// no path opened*, and says when our addresses were `.local` names only** —
+    /// the three facts the 12-18 hand run could not be read without.
+    #[test]
+    fn a_last_attempt_says_who_answered_and_what_we_offered() {
+        let a = LastAttempt::from_report(&[LAN_HOST.into()], false, Some(true), Some(2));
+        assert_eq!(a.answered, Some(true));
+        assert_eq!(a.theirs_received, Some(2));
+        assert!(a.ours_hidden, "every host candidate was a .local name");
+        assert_eq!(a.ours_label(), "host (.local)");
+
+        let raw = LastAttempt::from_report(&[RAW_HOST.into(), SRFLX.into()], false, Some(false), Some(0));
+        assert!(!raw.ours_hidden, "a raw IP host candidate is not hidden");
+        assert_eq!(raw.ours_label(), "host, srflx");
+
+        // One raw host among .local ones: not "hidden" — a raw address was offered.
+        let mixed = LastAttempt::from_report(&[LAN_HOST.into(), RAW_HOST.into()], false, None, None);
+        assert!(!mixed.ours_hidden);
+
+        // A srflx line carries `raddr` — a .local in it must not count, and
+        // with no host line nothing is "hidden".
+        let none = LastAttempt::from_report(&[], false, None, None);
+        assert!(!none.ours_hidden);
+        assert_eq!(none.ours_label(), "none");
+    }
+
+    /// The chat header and the Connections row say one sentence per verdict, and
+    /// a verdict that must stay silent has none.
+    #[test]
+    fn every_advisory_verdict_has_a_sentence_and_no_other_does() {
+        for v in [
+            Reachability::Unknown,
+            Reachability::Connected,
+            Reachability::NoCounterpart,
+            Reachability::NoReflector,
+            Reachability::ReflectorUnreachable,
+            Reachability::NoDirectPath,
+        ] {
+            assert_eq!(v.message_key().is_some(), v.is_advisory(), "{v:?}");
+        }
+    }
 
     #[test]
     fn the_typ_token_is_read_by_name_not_by_position() {

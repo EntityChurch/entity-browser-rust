@@ -23,6 +23,7 @@ use crate::shell::windowing::window::WindowId;
 const NAME_FIELD: &str = "registry_name";
 const PIN_PID_FIELD: &str = "registry_pin_pid";
 const PIN_ORIGIN_FIELD: &str = "registry_pin_origin";
+const LOOKUP_FIELD: &str = "registry_lookup_addr";
 
 pub fn render(
     container: &Element,
@@ -113,7 +114,14 @@ fn render_pin(root: &Element, output: &RegistryBrowserOutput, ctx: &DomCtx) {
 /// the origin, which is the one thing this chain never does. Both refusals come
 /// back from the model as text, so the reason is on screen rather than being a
 /// button that does nothing.
-fn render_pin_form(card: &Element, output: &RegistryBrowserOutput, ctx: &DomCtx) {
+fn render_pin_form(outer: &Element, output: &RegistryBrowserOutput, ctx: &DomCtx) {
+    render_lookup(outer, output, ctx);
+
+    // The peer id is the optional road now (`B-412`): for a registry whose
+    // address names none, or a key had from somewhere else.
+    let (fold, body) = c::disclosure(&crate::i18n::t("registry.lookup_by_peer_id", &[]));
+    let _ = fold.set_attribute("data-field", "registry-pin-by-peer-id");
+    let card = &body;
     let pid = c::text_input(ctx, PIN_PID_FIELD, "", &crate::i18n::t("registry.pin_pid_ph", &[]));
     util::append(card, &c::field(&crate::i18n::t("label.peer_id", &[]), "", &pid));
 
@@ -163,6 +171,13 @@ fn render_pin_form(card: &Element, output: &RegistryBrowserOutput, ctx: &DomCtx)
         });
     }
     util::append(card, &go);
+    // Under the Pin it answers (S10). A peer-id refusal is the only one: a
+    // looked-up registry was checked before its Pin was drawn.
+    if let Some(err) = &output.pin_error {
+        util::append(card, &c::pre_notice(err));
+    }
+    util::append(outer, &fold);
+    let card = outer;
 
     // Only offered when there is something of *yours* to drop. A deployment's
     // seed is not the user's to unpin from here — that is the deployment's
@@ -178,10 +193,92 @@ fn render_pin_form(card: &Element, output: &RegistryBrowserOutput, ctx: &DomCtx)
             ),
         );
     }
+}
 
-    if let Some(err) = &output.pin_error {
-        util::append(card, &c::pre_notice(err));
+/// *Registry address* and *Look up*, and the answer under them (`B-412`).
+///
+/// ⛔ **What is offered for pinning is the KEY, shown as its fingerprint**: the
+/// address only suggested it. *Pin* is drawn for a `Done` alone, which the
+/// lookup reaches only after the registry's signed root checked out there.
+fn render_lookup(card: &Element, output: &RegistryBrowserOutput, ctx: &DomCtx) {
+    let addr = c::text_input(ctx, LOOKUP_FIELD, "", &crate::i18n::t("registry.lookup_ph", &[]));
+    util::append(card, &c::field(&crate::i18n::t("registry.lookup_label", &[]), "", &addr));
+    let go = c::button_el(&crate::i18n::t("registry.lookup_btn", &[]), c::ButtonKind::Primary);
+    let _ = go.set_attribute("data-field", "registry-lookup");
+    {
+        let actions = ctx.actions.clone();
+        let rp = ctx.repaint.clone();
+        let wid = ctx.window_id;
+        let card_ref = card.clone();
+        ctx.listen(&go, "click", move |_| {
+            let card_ref = crate::shell::dom::morph::live(&card_ref);
+            let value = card_ref
+                .query_selector(&format!("[data-field='{LOOKUP_FIELD}']"))
+                .ok()
+                .flatten()
+                .and_then(|el| wasm_bindgen::JsCast::dyn_into::<web_sys::HtmlInputElement>(el).ok())
+                .map(|i| i.value())
+                .unwrap_or_default();
+            if value.trim().is_empty() {
+                return;
+            }
+            actions.push(crate::shell::action::Action::WindowEvent {
+                window_id: wid,
+                event: "registry_lookup".into(),
+                value,
+            });
+            rp();
+        });
     }
+    util::append(card, &go);
+
+    let addr = output.lookup_addr.as_str();
+    let answer = util::create_element("div");
+    let _ = answer.set_attribute("data-field", "registry-lookup-answer");
+    let _ = answer.set_attribute("data-phase", output.found.word());
+    match &output.found {
+        Phase::Idle => {}
+        Phase::Running => util::append(
+            &answer,
+            &c::pre_notice(&crate::i18n::t("registry.lookup_running", &[("addr", addr)])),
+        ),
+        Phase::Failed(why) => util::append(&answer, &c::pre_notice(why)),
+        Phase::Done(found) => {
+            util::append(
+                &answer,
+                &c::pre_notice(&crate::i18n::t("registry.lookup_found", &[("addr", addr)])),
+            );
+            let (t, tbody) = c::table(&[
+                &crate::i18n::t("registry.lookup_key", &[]),
+                &crate::i18n::t("label.peer_id", &[]),
+                &crate::i18n::t("registry.origin", &[]),
+            ]);
+            let pid = c::td_text(&crate::shell::views::short_pid(&found.pin.peer_id));
+            let _ = pid.set_attribute("title", &found.pin.peer_id);
+            util::append(
+                &tbody,
+                &c::tr(vec![
+                    c::td_text(&crate::domain::apps::sources::display_fingerprint(&found.pin.peer_id)),
+                    pid,
+                    c::td_text(&found.pin.origin),
+                ]),
+            );
+            util::append(&answer, &t);
+            let n = found.names.to_string();
+            let names_key =
+                if found.complete { "registry.lookup_names" } else { "registry.lookup_names_partial" };
+            util::append(&answer, &c::pre_notice(&crate::i18n::t(names_key, &[("n", &n)])));
+            let pin = c::button(
+                ctx,
+                &crate::i18n::t("registry.pin_btn", &[]),
+                c::ButtonKind::Primary,
+                "registry_pin_found",
+            );
+            let _ = pin.set_attribute("data-field", "registry-pin-found");
+            util::append(&answer, &pin);
+        }
+    }
+    util::append(card, &answer);
 }
 
 fn render_names(root: &Element, output: &RegistryBrowserOutput, ctx: &DomCtx) {

@@ -36,6 +36,21 @@ pub enum Action {
     /// with `path` selected — "where is this in the tree?" from any window
     /// that lists entities under another name (the File Manager's files).
     RevealInEntityTree { path: String },
+    /// ⭐ **The notification centre** (toolset model §6b) — the person's acts on one record, by its address
+    /// (`base::notice_record`), from the drop-down or the Notifications window. App-level: the record is the
+    /// system peer's, and the drop-down is no window.
+    /// Go to the place it is about (§6 item 6), and mark it seen.
+    NoticeOpen { kind: String, key: String },
+    /// Acknowledge it: kept in the history, out of the drop-down.
+    NoticeDismiss { kind: String, key: String },
+    /// Delete it from the history.
+    NoticeDelete { kind: String, key: String },
+    /// Every record is seen: the drop-down was opened, or *Mark all as read*.
+    NoticesAllSeen,
+    /// *Delete dismissed*, in the Notifications window.
+    NoticesDeleteDismissed,
+    /// The bell's mode, by its key (`BellMode::key`), from the drop-down's switch (Settings writes it itself).
+    SetNoticeBell(String),
     /// Bring a window into view: restore any OTHER maximized window and scroll
     /// this one's section into view. Changes no tree state.
     ShowWindow(WindowId),
@@ -96,7 +111,10 @@ pub enum Action {
     /// Try to reach a peer that has no address (met, then WebRTC) for two
     /// minutes — *Reconnect* on a row or a chat with no address to dial
     /// (`reach_window`, B-272). `local` is the peer that does the reaching.
-    ReachPeer { local: String, remote: String },
+    /// `fresh`: the row is connected and the person asked for a new link —
+    /// the pooled one is evicted first, so the reach is a real one
+    /// (operator 12-19: *"there's no reconnect button when they're connected"*).
+    ReachPeer { local: String, remote: String, fresh: bool },
     /// Forget a remembered connection — drop its known-devices row so a stale /
     /// dead backend stops cluttering the list. `remote_pid` is the entry to
     /// remove from the connections registry (+ its health mirror).

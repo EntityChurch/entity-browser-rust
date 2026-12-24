@@ -33,6 +33,12 @@ pub struct SettingsOutput {
     pub top_banners: bool,
     /// Whether the command palette's key and button are offered (`SettingsState::command_palette`).
     pub command_palette: bool,
+    /// The notification bell's mode (`SettingsState::notice_bell`).
+    pub notice_bell: crate::base::notice_record::BellMode,
+    /// ⭐ **Each kind of notification and how it reaches the person** (toolset model §6 item 5) — one row per kind
+    /// the SDK knows (`records::KINDS`), its choice read from the tree (not `SettingsState`: the SDK's `raise`
+    /// applies it, on every host).
+    pub notice_kinds: Vec<NoticeKindRow>,
     /// Whether boot re-opens the previous session's windows. Read only on the
     /// boot path, so its control carries a hint saying the change applies next
     /// time — a toggle with no visible effect otherwise reads as one that did
@@ -176,4 +182,16 @@ pub struct TargetOption {
     /// Display label (today same as `value`).
     pub label: String,
     pub selected: bool,
+}
+
+/// One kind of notification, as Settings → Notifications offers it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NoticeKindRow {
+    /// The kind's id (`records::KINDS`) — the radio group's value prefix.
+    pub kind: &'static str,
+    /// i18n keys: its name, and what it is.
+    pub label_key: &'static str,
+    pub hint_key: &'static str,
+    /// The person's choice, or the kind's default.
+    pub chosen: crate::base::notice_record::Delivery,
 }

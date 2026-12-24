@@ -416,6 +416,8 @@ pub const EN: &[(&str, Message)] = &[
     ("chip.connected", Message::Simple("Connected")),
     ("chip.connecting", Message::Simple("Connecting…")),
     ("chip.offline", Message::Simple("Offline")),
+    ("chip.not_connected", Message::Simple("Not connected")),
+    ("chip.cant_connect", Message::Simple("Can't connect")),
     ("chip.authorized", Message::Simple("Authorized")),
     ("chip.not_authorized", Message::Simple("Not authorized")),
     ("chip.not_verified", Message::Simple("Not verified")),
@@ -1906,6 +1908,50 @@ pub const EN: &[(&str, Message)] = &[
     ("notice.backend_silent_label", Message::Simple("Desktop not answering")),
     ("notice.device_waiting_label", Message::Simple("Connections to review")),
     ("notice.centre", Message::Simple("Notifications")),
+    // -- The bell's modes, its drop-down and the Notifications window (toolset model §6b, `B-392`) --
+    ("window_about.notifications", Message::Simple("Everything you were notified about: open, dismiss or delete it")),
+    ("settings.notifications", Message::Simple("Notifications")),
+    ("settings.notice_bell", Message::Simple("Notification bell")),
+    ("notice.bell.count", Message::Simple("Number")),
+    ("notice.bell.count.hint", Message::Simple("The bell shows how many notifications are new.")),
+    ("notice.bell.dot", Message::Simple("Dot")),
+    ("notice.bell.dot.hint", Message::Simple("The bell shows a dot when something is new, without counting up as more arrive.")),
+    ("notice.bell.mute", Message::Simple("Mute")),
+    ("notice.bell.mute.hint", Message::Simple("The bell shows nothing. Every notification is still listed.")),
+    ("notice.all", Message::Simple("All notifications")),
+    ("notice.open", Message::Simple("Open")),
+    ("notice.mark_all_read", Message::Simple("Mark all as read")),
+    ("notice.delete_dismissed", Message::Simple("Delete dismissed")),
+    ("notice.empty", Message::Simple("No notifications yet. When someone sends you a chat message, it is listed here.")),
+    ("notice.state.new", Message::Simple("New")),
+    ("notice.state.read", Message::Simple("Seen")),
+    ("notice.state.dismissed", Message::Simple("Dismissed")),
+    ("notice.col.when", Message::Simple("When")),
+    ("notice.col.what", Message::Simple("Notification")),
+    ("notice.col.state", Message::Simple("State")),
+    ("notice.chat.title", Message::Simple("Message from {who}")),
+    // -- Per-kind delivery and the connections producer (toolset model §6c, `B-392`) --
+    ("settings.notice_kinds", Message::Simple("What notifies you")),
+    ("settings.notice_kinds.hint", Message::Simple("For each kind of notification: count it on the bell, list it without marking the bell, or turn it off.")),
+    ("notice.delivery.count", Message::Simple("Count it")),
+    ("notice.delivery.list", Message::Simple("List only")),
+    ("notice.delivery.off", Message::Simple("Off")),
+    ("notice.kind.chat", Message::Simple("Chat messages")),
+    ("notice.kind.chat.hint", Message::Simple("A message someone sends you.")),
+    ("notice.kind.peer_connected", Message::Simple("A peer connected")),
+    ("notice.kind.peer_connected.hint", Message::Simple("A peer you were not connected to is now connected.")),
+    ("notice.kind.peer_disconnected", Message::Simple("A peer disconnected")),
+    ("notice.kind.peer_disconnected.hint", Message::Simple("A connected peer dropped. Off at first: turn it on if you want to know.")),
+    ("notice.peer_connected.title", Message::Simple("{who} connected")),
+    ("notice.peer_connected.body", Message::Simple("A connection to this peer is open.")),
+    ("notice.peer_disconnected.title", Message::Simple("{who} disconnected")),
+    ("notice.peer_disconnected.body", Message::Simple("The connection to this peer dropped.")),
+    ("notice.kind.shared_with_me", Message::Simple("Folders shared with you")),
+    ("notice.kind.shared_with_me.hint", Message::Simple("Someone shared a folder with you. Opening it goes to File Manager → Shared with me.")),
+    ("notice.shared_with_me.title", Message::Simple("{who} shared “{folder}” with you")),
+    ("notice.shared_with_me.body_edit", Message::Simple("You can view and edit it.")),
+    ("notice.shared_with_me.body_view", Message::Simple("You can view it.")),
+    ("notice.settings", Message::Simple("Notification settings")),
     // -- The User Guide (`shell::guide`, toolset model §5, `B-391`) --
     ("window.user_guide", Message::Simple("User Guide")),
     ("window_about.user_guide", Message::Simple("Where to start: topics, the words we use, and search")),
@@ -2115,8 +2161,10 @@ pub const EN: &[(&str, Message)] = &[
     (
         "chat.reach_no_reflector",
         Message::Simple(
-            "No reflector is set up, so this app can only reach devices on your local \
-             network. Add one on the rendezvous node you meet through.",
+            "No direct connection opened. This rendezvous node offers no reflector, so \
+             only addresses on your local network were tried, and they didn't connect. \
+             On one network, something may be keeping devices apart (guest Wi-Fi, a \
+             firewall). Across networks, add a reflector to the rendezvous node.",
         ),
     ),
     (
@@ -2199,6 +2247,10 @@ pub const EN: &[(&str, Message)] = &[
     ("repos.build_failed", Message::Simple("{host} did not build this version: {why}")),
     ("repos.open_builds", Message::Simple("Open Builds")),
     ("repos.build_refused", Message::Simple("{host} does not build for this device: it has not given this device builds, or it has no container runner that works (a desktop builds with rootless podman).")),
+    ("repos.keep", Message::Simple("Keep on {host}")),
+    ("repos.keeping", Message::Simple("Asking {host} to keep it…")),
+    ("repos.kept_on", Message::Simple("{host} keeps {peer}'s repository, as theirs: it copies it when it can reach them, keeps it current, and builds it there.")),
+    ("repos.keep_failed", Message::Simple("{host} did not keep it: {why}")),
     // Builds (`B-381`): what a host built and ran, judged by nothing (PACKAGE A5-1).
     ("window.builds", Message::Simple("Builds")),
     ("builds.host", Message::Simple("Whose builds")),
@@ -2277,6 +2329,7 @@ pub const EN: &[(&str, Message)] = &[
     ("builds.following", Message::Simple("Following this build: each step opens here as it starts. Open another run to stop following.")),
     ("window.system_monitor", Message::Simple("System Monitor")),
     ("window.access_log", Message::Simple("Access Log")),
+    ("window.notifications", Message::Simple("Notifications")),
     ("window.theme_editor", Message::Simple("Theme Editor")),
     // One line per window type (`B-389` item 4, toolset model §8 Stage 0): what it is FOR,
     // for a person and an agent alike. Every registered type has one (`window_registry` test).
@@ -2682,6 +2735,35 @@ pub const EN: &[(&str, Message)] = &[
         Message::Simple("Where it is published (leave empty for this site)"),
     ),
     ("registry.pin_btn", Message::Simple("Pin this registry")),
+    // -- find a registry by its address (`B-412`) --
+    //
+    // Each refusal asks the person to do something different (retype, try later,
+    // ask whoever runs the address), so they must stay different sentences.
+    ("registry.lookup_label", Message::Simple("Registry address")),
+    ("registry.lookup_ph", Message::Simple("e.g. entitychurchregistry.org")),
+    ("registry.lookup_btn", Message::Simple("Look up")),
+    ("registry.lookup_running", Message::Simple("Asking {addr}\u{2026}")),
+    ("registry.lookup_found", Message::Simple(
+        "{addr} names this registry. Its names are signed by the key below, and that is \
+         what you pin: check the fingerprint if you have it from somewhere else.")),
+    ("registry.lookup_key", Message::Simple("Key fingerprint")),
+    ("registry.lookup_names", Message::Simple("{n} name(s), read from its signed root")),
+    ("registry.lookup_names_partial", Message::Simple(
+        "{n} name(s) read from its signed root so far; it holds more")),
+    ("registry.lookup_by_peer_id", Message::Simple("Pin by peer id instead")),
+    ("registry.lookup_not_address", Message::Simple(
+        "That is not a web address. Type a domain, like entitychurchregistry.org.")),
+    ("registry.lookup_unheard", Message::Simple(
+        "{addr} did not answer. Check the address, or try again later.")),
+    ("registry.lookup_no_document", Message::Simple(
+        "{addr} answered, but it does not say which registry it uses. Pin by peer id if you have it.")),
+    ("registry.lookup_unreadable", Message::Simple(
+        "{addr} answered, but what it said about itself could not be read. Try again later.")),
+    ("registry.lookup_names_none", Message::Simple(
+        "{addr} does not name a registry. Pin by peer id if you have it.")),
+    ("registry.lookup_root_failed", Message::Simple(
+        "{addr} names a registry, but its signed names did not check out there, so it is not \
+         offered for pinning: {why}")),
     ("registry.unpin_btn", Message::Simple("Unpin")),
     (
         "registry.pin_needs_peer_id",
@@ -3488,7 +3570,37 @@ pub const EN: &[(&str, Message)] = &[
     ("peerconn.find_ended", Message::Simple("The search has ended.")),
     ("peerconn.find_ready", Message::Simple("{addr} is your meeting point, and it's kept across reloads. Press Find peers here again only to look for someone new.")),
     ("peerconn.meet_found_col", Message::Simple("Found")),
-    ("peerconn.meet_found_hint", Message::Simple("Finding someone doesn't connect you. Save them to your list, then start a Chat with them to connect.")),
+    ("peerconn.meet_found_hint", Message::Simple("Everyone found here is tried for two minutes, and only while they are looking too. Save to my list keeps them; Reconnect on their row tries again.")),
+    // A row while `reach_window` is open (12-18): the rule a person must know,
+    // that the other side has to be trying in the same two minutes.
+    ("peerconn.trying", Message::Simple("Trying for two minutes. They have to be trying too: on their device, press Reconnect on this device's row.")),
+    // What the last try saw, under a row that is not connected (12-18). {ours}
+    // is ICE's own words (host, srflx, relay) — the line a person reads out when
+    // asking for help.
+    ("peerconn.last_try_answered", Message::Simple("Last try: they answered, {theirs} of their addresses arrived, this device offered {ours}.")),
+    ("peerconn.last_try_unanswered", Message::Simple("Last try: they didn't answer at the rendezvous node; this device offered {ours}.")),
+    ("peerconn.last_try_unknown", Message::Simple("Last try: stopped before reaching them; this device offered {ours}.")),
+    // 12-19 (b): the Connections screen — S10 row panels, Forget said, what a node serves.
+    ("peerconn.last_try_connected", Message::Simple("Last try: connected; this device offered {ours}.")),
+    ("peerconn.forget_open", Message::Simple("Forget…")),
+    ("peerconn.forget_title", Message::Simple("Forget {name}?")),
+    ("peerconn.forget_does", Message::Simple("This device stops reconnecting to them, stops waiting for them at the rendezvous node, and drops the address it kept for them. Their row leaves this list.")),
+    ("peerconn.forget_keeps_name", Message::Simple("The name you gave them stays: if they connect again, they show up under it.")),
+    ("peerconn.forget_keeps_shares", Message::Simple("Anything you shared with them stays shared. To take it back, open the folder in Files.")),
+    ("peerconn.forget_connected", Message::Simple("They are connected now. Forget doesn't end that connection, and their row stays until it closes.")),
+    ("peerconn.forget_confirm", Message::Simple("Forget them")),
+    ("peerconn.node_serves", Message::Simple("Serves")),
+    ("peerconn.serves_rendezvous", Message::Simple("Rendezvous: helps peers find each other")),
+    ("peerconn.serves_reflector_node", Message::Simple("Reflector (STUN) {uri}, the node's own")),
+    ("peerconn.serves_reflector_typed", Message::Simple("Reflector (STUN) {uri}, added by you")),
+    ("peerconn.serves_no_reflector", Message::Simple("No reflector: devices offer only local names, which may not connect even on one Wi-Fi")),
+    ("peerconn.serves_relay", Message::Simple("Relay (TURN) {uri}, added by you")),
+    ("peerconn.serves_no_relay", Message::Simple("No relay")),
+    ("peerconn.node_edit_title", Message::Simple("Edit {node}")),
+    ("peerconn.node_edit_ice", Message::Simple("Reflectors you add (STUN)")),
+    ("peerconn.node_edit_ice_help", Message::Simple("Used beside the node's own. Separate several with spaces.")),
+    ("peerconn.node_edit_learned", Message::Simple("The node's own reflectors (STUN)")),
+    ("peerconn.node_edit_learned_help", Message::Simple("The node says it serves these, and is asked again each time this connects to it, so they are not edited here.")),
     ("peerconn.by_address_only", Message::Simple("Reached at its address only: the desktop app doesn't use WebRTC.")),
     ("peerconn.full_access", Message::Simple("Give full access")),
     ("peerconn.full_access_hint", Message::Simple("Everything this window can do on the native peer: its terminal, its builds when it runs them, repositories, files, its settings, and letting others in. It takes effect at once, and Take back ends it at once. For your own devices.")),
@@ -3531,7 +3643,6 @@ pub const EN: &[(&str, Message)] = &[
     ("peerconn.share_next", Message::Simple("{name} is in your list. In Files, open a folder and press Share to share it with {name}. They see only what you share.")),
     ("peerconn.open_files", Message::Simple("Open Files")),
     ("peerconn.setup", Message::Simple("Setup — how other devices reach this one")),
-    ("peerconn.setup_summary", Message::Simple("Meeting point: {addr}")),
     ("btn.done", Message::Simple("Done")),
     // Find peers here — connect, use the same address as the rendezvous node,
     // and start a lobby meet, in one press. The hint says the lobby is public
@@ -3597,6 +3708,12 @@ pub const EN: &[(&str, Message)] = &[
     (
         "peerconn.connector_from_link",
         Message::Simple("from the link you opened"),
+    ),
+    // `B-411`: Delete removes the row, and a running session stays on the node
+    // it armed until a reload. Said, so the Delete does not look like it failed.
+    (
+        "peerconn.connector_deleted_in_use",
+        Message::Simple("Deleted from your list. Still in use until you reload."),
     ),
     // Adding is a round trip now: the node's peer-id is whatever answers at the
     // address. A press that goes quiet for the length of a dial reads as a dead
@@ -3735,8 +3852,7 @@ pub const EN: &[(&str, Message)] = &[
         "peerconn.meet_no_node",
         Message::Simple(
             "Heads up: peers you meet will find you but won't reach you — no \
-             rendezvous node is set up. Add one under Rendezvous nodes, then reload \
-             this page to become reachable.",
+             rendezvous node is chosen. Type its address and press Find peers here.",
         ),
     ),
     ("peerconn.meet_mode", Message::Simple("Meet by")),

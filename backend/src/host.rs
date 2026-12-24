@@ -83,6 +83,11 @@ struct BackendPeerRuntime {
     /// (no SQLite path) the grant would be gone with it.
     manager_peer_id: String,
     listener_handle: tokio::task::JoinHandle<()>,
+    /// ⭐ **This node's §9.3 reflector** (`B-411`), bound in the rendezvous
+    /// decision and advertised by it (§11.1: a node that serves reflection
+    /// says so). `None` when this peer is not a node. Held, never read:
+    /// dropping it stops it, so a stop cannot leave it answering.
+    _stun: Option<crate::stun_reflector::Reflector>,
     /// The live port-mapping lease, when the user asked for one. `None` means
     /// nobody is asking the router — which is a different state from "asked and
     /// got nothing", and the lease itself carries that second one.
@@ -109,6 +114,9 @@ struct BackendPeerRuntime {
     _join_handler: entity_sdk::register_handler::RegisteredHandler,
     /// `app/host-settings`: a caller with a grant changes one of B's settings (`host_settings`).
     _settings_handler: entity_sdk::register_handler::RegisteredHandler,
+    /// `app/keep`, the one keep declaration (K-6, `B-408`): the call that has B keep another peer's
+    /// repository here, as theirs. Held as `app/files` is, for the same reason.
+    _keep_handler: entity_sdk::register_handler::RegisteredHandler,
     /// `host/process`, when the person turned the terminal on and this host has a shell
     /// (`crate::terminal`, `B-375`). Its processes are ended by [`BackendPeer::stop`].
     terminal: Option<crate::terminal::Served>,
@@ -674,8 +682,32 @@ async fn start_backend_peer(
     // What `default` gives beyond the doorbell; written after the build by `policy`, never seeded at it
     // (a seed only ever ADDS, so turning the rendezvous off left its grant standing).
     let mut default_grants = Vec::new();
+    let mut stun = None;
     if serve_signaling {
-        let mount = signaling_node::mount(&ws_addr, &peer_id);
+        // The reflector is part of being a node (§9.1's second listener), so it
+        // is bound here or not at all, and advertised by the same `mount`. A
+        // bind that fails costs the reflector, never the rendezvous: the node
+        // still serves `offer`/`collect`, and advertises nothing it does not run.
+        let mut reflection = Vec::new();
+        match crate::stun_reflector::Reflector::start(host).await {
+            Ok(r) => match crate::stun_reflector::host_of_ws(&ws_addr) {
+                Some(at) => {
+                    let uri = r.endpoint_at(at);
+                    log::info!(
+                        "Backend peer {} SERVES §9.3 reflection on {} — advertised as {uri}",
+                        &peer_id[..12.min(peer_id.len())],
+                        r.bound()
+                    );
+                    reflection.push(uri);
+                    stun = Some(r);
+                }
+                None => log::warn!("STUN reflector: no host in {ws_addr}; not serving reflection"),
+            },
+            Err(e) => log::warn!(
+                "STUN reflector could not bind ({e}); the rendezvous runs without one and advertises none"
+            ),
+        }
+        let mount = signaling_node::mount(&ws_addr, &peer_id, &reflection);
         log::info!(
             "Backend peer {} SERVES §6.5 rendezvous at {} — any peer reaching \
              this listener may offer/collect (system/signaling only; the file \
@@ -727,6 +759,16 @@ async fn start_backend_peer(
     let join_handler = entity_sdk_files::join_handler::install_on(&ctx)
         .await
         .map_err(|e| format!("Failed to install app/folder-sync on the backend peer: {e}"))?;
+    // `app/keep`, for the same reason and in the same place (`B-408`): the call that has B keep
+    // another peer's repository, which B's duty then keeps current and B may build.
+    // ⭐ Its marks (keep §9.4) beside B's store, outside the tree, so what B keeps survives a restart;
+    // a B with no store on disk keeps them in memory, and keeps nothing after one until kept again.
+    let marks = sqlite_path.as_deref().map(|db| {
+        Arc::new(entity_sdk_keep::FileMarks { path: db.with_extension("keep-marks") }) as Arc<dyn entity_sdk_keep::MarkStore>
+    });
+    let keep_handler = entity_sdk_duties::install_keep(&ctx, marks)
+        .await
+        .map_err(|e| format!("Failed to install app/keep on the backend peer: {e}"))?;
     // `app/host-settings`, for the same reason and in the same place (`B-376`).
     let settings_handler = crate::host_settings::install_on(&ctx, state.host.clone())
         .await
@@ -935,6 +977,7 @@ async fn start_backend_peer(
             signaling_node: serve_signaling,
             manager_peer_id,
             listener_handle,
+            _stun: stun,
             port_map,
             duty,
             _files_handler: files_handler,
@@ -942,6 +985,7 @@ async fn start_backend_peer(
             _repos_handler: repos_handler,
             _join_handler: join_handler,
             _settings_handler: settings_handler,
+            _keep_handler: keep_handler,
             terminal,
             builds,
             _data_folder_lock: data_folder_lock,
