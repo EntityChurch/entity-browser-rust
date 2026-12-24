@@ -416,6 +416,11 @@ mod tests {
     /// params) answers `200`; the same token now reads `403`; a fresh renew reads
     /// `200` again. So in the browser a `403` after the kill is the marker, and
     /// the renew afterwards is the control that it is not a lost connection.
+    ///
+    /// ⭐ **A renew after a revoke is served** (core `-F`, arch `-07-a`: signed
+    /// renew and `-E` E1 withdrawn; renew is bare and a mint revokes nothing).
+    /// Under E1 this row pinned the opposite — refused `403 capability_revoked`
+    /// for good on the session (`B-292`) — and went red the day E1 left.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_revoked_token_is_refused_and_a_renewed_one_is_not() {
         let registry = MemoryTransportRegistry::new();

@@ -3609,6 +3609,11 @@ impl Peers {
     /// here on. `B-104`'s answer: a share authored after the handshake reaches
     /// a peer that is already connected, with no re-dial and no address.
     /// Resolves to the renewed token's hash, hex.
+    ///
+    /// A token a withdrawal revoked is renewed like any other since core `-F`
+    /// (renew is bare and a mint revokes nothing). Under `-E` E1 it was refused
+    /// for good on the session, and this answered with a fresh handshake;
+    /// `B-292` has that history.
     pub fn renew_peer(&self, peer_id: &str, remote: &str) -> ConnectPeerFuture<'static> {
         let sdk = match self.sdk_for(peer_id) {
             Ok(s) => s,
@@ -5228,6 +5233,134 @@ pub(crate) mod memory_transport_tests {
             cross_peer_probe(&peers_a, &pid_a, &pid_b).await,
             "after the heal, the cross-peer fetch a bound conversation depends on \
              must work again"
+        );
+
+        srv_b.abort();
+    }
+
+    /// **THE RECONNECT PROOF, WITH NOBODY ACTING** — the claim the one above
+    /// does not make. That test provokes drop detection with a dispatch
+    /// (`cross_peer_probe`, *"without this we would be waiting ~60s on
+    /// keepalive"*), so it proves *the extension re-dials once something
+    /// noticed*. This one removes the dispatch: nothing in the app touches A
+    /// after the `maintain-peer`, B stops silently, and the only thing that
+    /// may notice is the kernel's own §5.4 keepalive loop at **the shipped
+    /// defaults** (30 s / 10 s / 3 — `PeerManager` has no keepalive knob, so
+    /// this is what every product peer runs).
+    ///
+    /// Asserts: A demotes B on its own; the retry loop dials on its own; B
+    /// returns and A is `connected` and answering again, on its own. Prints
+    /// each status transition with its reason and elapsed time — that is the
+    /// measurement (which path fired, and how long a person waits).
+    ///
+    /// `#[ignore]`: it waits out the real detection bound (§5.4.1: up to
+    /// 150 s to `suspect` + 10 s grace). Run it by name:
+    /// `make test-one T='--ignored nobody_acting'`.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    #[ignore = "waits out the default keepalive detection bound (~3 min)"]
+    async fn a_maintained_peer_reconnects_after_a_silent_drop_with_nobody_acting() {
+        use crate::adapters::connectivity::peer_liveness::{
+            liveness_of, read_peer_liveness_all, LiveStatus,
+        };
+
+        let registry = MemoryTransportRegistry::new();
+
+        let peers_a =
+            Peers::new_direct_with_connector(std::sync::Arc::new(MemoryConnector::new(registry.clone())));
+        let pid_a = peers_a.primary_peer_id().to_string();
+        let shared_a = peers_a.direct_peer_shared(&pid_a).expect("A shared");
+        assert_eq!(peers_a.start_engines(&pid_a), EnginesStart::Started);
+        let _srv_a = serve_peer(&pid_a, shared_a.clone(), registry.clone());
+
+        let peers_b =
+            Peers::new_direct_with_connector(std::sync::Arc::new(MemoryConnector::new(registry.clone())));
+        let pid_b = peers_b.primary_peer_id().to_string();
+        let shared_b = peers_b.direct_peer_shared(&pid_b).expect("B shared");
+        assert_eq!(peers_b.start_engines(&pid_b), EnginesStart::Started);
+        let mut srv_b = serve_peer(&pid_b, shared_b.clone(), registry.clone());
+        tokio::task::yield_now().await;
+
+        let addr_b = format!("memory://{pid_b}");
+        let res = peers_a
+            .execute(
+                &pid_a,
+                format!("/{pid_a}/system/network"),
+                "maintain-peer".to_string(),
+                fast_maintain_request(&pid_b, &addr_b),
+                entity_handler::ExecuteOptions::default(),
+            )
+            .await
+            .expect("maintain-peer dispatch");
+        assert_eq!(res.status, 200, "maintain-peer must establish");
+        assert!(
+            eventually(Duration::from_secs(3), || liveness_of(&peers_a, &pid_b)
+                == LiveStatus::Connected)
+                .await,
+            "premise: B connected after maintain-peer"
+        );
+
+        // B stops. From here on NOTHING dispatches from A.
+        let endpoints_before = registry.len();
+        srv_b.abort();
+        assert!(
+            eventually(Duration::from_secs(2), || registry.len() < endpoints_before).await,
+            "premise: B's endpoint left the registry"
+        );
+        let t0 = std::time::Instant::now();
+
+        // Watch A's own view of B, logging every transition, until the kernel
+        // demotes it to `disconnected` (the write the §4.1 continuation keys on).
+        let row = |p: &Peers| {
+            read_peer_liveness_all(p)
+                .into_iter()
+                .find(|r| r.remote_pid == pid_b)
+                .map(|r| (r.status, r.reason))
+        };
+        let mut last = row(&peers_a);
+        eprintln!("[nobody-acting] t=0s  B stopped; A sees {last:?}");
+        let budget = Duration::from_secs(200);
+        let mut demoted_at = None;
+        while t0.elapsed() < budget {
+            let now = row(&peers_a);
+            if now != last {
+                eprintln!("[nobody-acting] t={:.1}s  A sees {now:?}", t0.elapsed().as_secs_f64());
+                last = now.clone();
+            }
+            if matches!(now, Some((LiveStatus::Disconnected, _))) {
+                demoted_at = Some(t0.elapsed());
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(250)).await;
+        }
+        let demoted_at = demoted_at.unwrap_or_else(|| {
+            panic!(
+                "with nobody dispatching, A never wrote `disconnected` for B within \
+                 {budget:?} (last seen {last:?}) — nothing would start the reconnect"
+            )
+        });
+
+        let dials_before = registry.dial_count();
+        tokio::time::sleep(Duration::from_millis(800)).await;
+        let dials_after = registry.dial_count();
+        eprintln!("[nobody-acting] dials during 800 ms after demotion: {dials_before} → {dials_after}");
+        assert!(dials_after > dials_before, "the retry loop must run on its own");
+
+        srv_b = serve_peer(&pid_b, shared_b.clone(), registry.clone());
+        let t1 = std::time::Instant::now();
+        assert!(
+            eventually(Duration::from_secs(30), || liveness_of(&peers_a, &pid_b)
+                == LiveStatus::Connected)
+                .await,
+            "B is back; A must reconnect with nobody acting"
+        );
+        eprintln!(
+            "[nobody-acting] demoted at {:.1}s after the drop; reconnected {:.1}s after B returned",
+            demoted_at.as_secs_f64(),
+            t1.elapsed().as_secs_f64()
+        );
+        assert!(
+            cross_peer_probe(&peers_a, &pid_a, &pid_b).await,
+            "after the heal, A must actually be answered by B"
         );
 
         srv_b.abort();

@@ -1552,5 +1552,7 @@
   "doctor.check3.what.set": "список «{name}»",
   "doctor.check3.what.app": "застосунок «{name}»",
   "doctor.check3.what.app_files": "файли застосунку «{name}»",
-  "doctor.check3.what.app_catalog": "список застосунків видавця"
+  "doctor.check3.what.app_catalog": "список застосунків видавця",
+  "backendsilent.since": "Фонова служба робочого столу не відповідає з {time}.",
+  "backendsilent.retry": "Повторити"
 }

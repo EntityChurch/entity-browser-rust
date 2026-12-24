@@ -183,6 +183,8 @@ backend_auth.profile_trusted 25df62f3ad69123a translated
 backend_auth.scope_file_transfer 373664dd8dc9dd87 translated
 backend_auth.scope_file_transfer_rw 4f321de63da3495a translated
 backend_auth.scope_trusted b0fa952c801f956d translated
+backendsilent.retry ea0460c3c4edf480 translated
+backendsilent.since dd83c4053dab8cc2 translated
 boot_surface.chrome 6aaec1105d24a62a translated
 boot_surface.site a218bfb9fa9dfbab translated
 boot_surface.site_named cebae47147cc224c translated

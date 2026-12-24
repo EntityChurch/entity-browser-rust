@@ -1552,5 +1552,7 @@
   "doctor.check3.what.set": "список «{name}»",
   "doctor.check3.what.app": "приложение «{name}»",
   "doctor.check3.what.app_files": "файлы приложения «{name}»",
-  "doctor.check3.what.app_catalog": "список приложений издателя"
+  "doctor.check3.what.app_catalog": "список приложений издателя",
+  "backendsilent.since": "Фоновая служба рабочего стола не отвечает с {time}.",
+  "backendsilent.retry": "Повторить"
 }

@@ -1542,5 +1542,7 @@
   "doctor.check3.what.set": "“{name}” की सूची",
   "doctor.check3.what.app": "ऐप “{name}”",
   "doctor.check3.what.app_files": "ऐप “{name}” की फ़ाइलें",
-  "doctor.check3.what.app_catalog": "प्रकाशक की ऐप सूची"
+  "doctor.check3.what.app_catalog": "प्रकाशक की ऐप सूची",
+  "backendsilent.since": "डेस्कटॉप की बैकग्राउंड सेवा ने {time} से जवाब नहीं दिया है।",
+  "backendsilent.retry": "फिर से कोशिश करें"
 }

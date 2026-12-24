@@ -1542,5 +1542,7 @@
   "doctor.check3.what.set": "a lista “{name}”",
   "doctor.check3.what.app": "o app “{name}”",
   "doctor.check3.what.app_files": "os arquivos do app “{name}”",
-  "doctor.check3.what.app_catalog": "a lista de apps do editor"
+  "doctor.check3.what.app_catalog": "a lista de apps do editor",
+  "backendsilent.since": "O serviço em segundo plano do desktop não responde desde as {time}.",
+  "backendsilent.retry": "Tentar novamente"
 }

@@ -1542,5 +1542,7 @@
   "doctor.check3.what.set": "فهرست «{name}»",
   "doctor.check3.what.app": "برنامهٔ «{name}»",
   "doctor.check3.what.app_files": "فایل‌های برنامهٔ «{name}»",
-  "doctor.check3.what.app_catalog": "فهرست برنامه‌های ناشر"
+  "doctor.check3.what.app_catalog": "فهرست برنامه‌های ناشر",
+  "backendsilent.since": "سرویس پس‌زمینهٔ دسکتاپ از {time} پاسخ نداده است.",
+  "backendsilent.retry": "تلاش دوباره"
 }

@@ -1552,5 +1552,7 @@
   "doctor.check3.what.set": "lista „{name}”",
   "doctor.check3.what.app": "aplicația „{name}”",
   "doctor.check3.what.app_files": "fișierele aplicației „{name}”",
-  "doctor.check3.what.app_catalog": "lista de aplicații a editorului"
+  "doctor.check3.what.app_catalog": "lista de aplicații a editorului",
+  "backendsilent.since": "Serviciul de fundal al desktopului nu a mai răspuns de la {time}.",
+  "backendsilent.retry": "Reîncearcă"
 }

@@ -189,6 +189,10 @@ pub struct EntityApp {
     /// somebody happened to open a window the cold boot does not open. Holds its
     /// own watch on the backend-auth prefix (`D27`).
     device_auth: crate::adapters::desktop::device_authorizations::PendingDevices,
+    /// `B-223`: has B stopped answering? Asked app-wide, shown as a live
+    /// banner with a Retry. Holds its own watch on the system peer's liveness
+    /// prefix (`D27`).
+    backend_silence: crate::adapters::desktop::backend_silence::BackendSilence,
     /// `B-153`: is saving working? Asked app-wide, shown as a live banner.
     save_watch: crate::adapters::storage::storage_durability::SaveWatch,
     /// Connector-registry sync: app-lifetime watch on the connectors prefix +
@@ -1506,6 +1510,7 @@ impl EntityApp {
         // Subscribe the backend-auth prefix at boot, so the pending count is
         // readable before any window asks for it (`B-107` step 3, `D27`).
         let device_auth = crate::adapters::desktop::device_authorizations::PendingDevices::new(&peer_manager);
+        let backend_silence = crate::adapters::desktop::backend_silence::BackendSilence::new(&peer_manager);
         let connectors = crate::adapters::connectivity::connectors::ConnectorRegistry::new(&peer_manager);
         // Capture what this session booted with, BEFORE any frame can run —
         // `ConnectorRegistry::sync` rewrites the mirror from the tree on its
@@ -1706,6 +1711,7 @@ impl EntityApp {
             duties,
             _files_handler: files_handler,
             device_auth,
+            backend_silence,
             save_watch: Default::default(),
             connectors,
             // The slot and seed are filled by `new_wasm` right after this returns
@@ -1871,6 +1877,21 @@ impl EntityApp {
                     repaint();
                 });
                 self.device_auth.show_banner(&self.peer_manager, on_review);
+                // `B-223` — and when B stops answering, since when, with a
+                // Retry. Off the desktop there is no B and nothing is drawn.
+                let backend = self.connectivity.system_backend_identity();
+                let dial = backend
+                    .as_deref()
+                    .map(|b| self.attempts.dial_markers.hint(b))
+                    .unwrap_or_default();
+                let on_retry = self.system_backend_retry();
+                self.backend_silence.show_banner(
+                    &self.peer_manager,
+                    backend.as_deref(),
+                    dial,
+                    crate::shell::dom::util::local_when,
+                    on_retry,
+                );
             }
             // `B-153` P0.5 — a full disk, or saving failing for long, is said at
             // the top of the layout whatever window is open, and is gone again

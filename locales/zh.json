@@ -1532,5 +1532,7 @@
   "doctor.check3.what.set": "“{name}”列表",
   "doctor.check3.what.app": "应用“{name}”",
   "doctor.check3.what.app_files": "应用“{name}”的文件",
-  "doctor.check3.what.app_catalog": "发布者的应用列表"
+  "doctor.check3.what.app_catalog": "发布者的应用列表",
+  "backendsilent.since": "桌面的后台服务自 {time} 起未响应。",
+  "backendsilent.retry": "重试"
 }

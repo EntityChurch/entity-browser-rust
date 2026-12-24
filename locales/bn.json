@@ -1542,5 +1542,7 @@
   "doctor.check3.what.set": "“{name}”-এর তালিকা",
   "doctor.check3.what.app": "অ্যাপ “{name}”",
   "doctor.check3.what.app_files": "অ্যাপ “{name}”-এর ফাইল",
-  "doctor.check3.what.app_catalog": "প্রকাশকের অ্যাপের তালিকা"
+  "doctor.check3.what.app_catalog": "প্রকাশকের অ্যাপের তালিকা",
+  "backendsilent.since": "ডেস্কটপের ব্যাকগ্রাউন্ড সার্ভিস {time} থেকে সাড়া দেয়নি।",
+  "backendsilent.retry": "আবার চেষ্টা করুন"
 }

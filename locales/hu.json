@@ -1542,5 +1542,7 @@
   "doctor.check3.what.set": "a(z) „{name}” lista",
   "doctor.check3.what.app": "a(z) „{name}” alkalmazás",
   "doctor.check3.what.app_files": "a(z) „{name}” alkalmazás fájljai",
-  "doctor.check3.what.app_catalog": "a kiadó alkalmazáslistája"
+  "doctor.check3.what.app_catalog": "a kiadó alkalmazáslistája",
+  "backendsilent.since": "Az asztali háttérszolgáltatás {time} óta nem válaszol.",
+  "backendsilent.retry": "Újra"
 }

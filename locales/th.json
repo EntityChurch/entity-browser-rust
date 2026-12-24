@@ -1532,5 +1532,7 @@
   "doctor.check3.what.set": "รายการ “{name}”",
   "doctor.check3.what.app": "แอป “{name}”",
   "doctor.check3.what.app_files": "ไฟล์ของแอป “{name}”",
-  "doctor.check3.what.app_catalog": "รายการแอปของผู้เผยแพร่"
+  "doctor.check3.what.app_catalog": "รายการแอปของผู้เผยแพร่",
+  "backendsilent.since": "บริการเบื้องหลังของเดสก์ท็อปไม่ตอบสนองตั้งแต่ {time}",
+  "backendsilent.retry": "ลองอีกครั้ง"
 }

@@ -663,6 +663,10 @@ pub const EN: &[(&str, Message)] = &[
     ("files.read_failed", Message::Simple("this browser couldn\u{2019}t read it ({why}).")),
     ("deviceauth.connected", Message::Simple("New connections to this desktop see nothing until you share with them.")),
     ("deviceauth.review", Message::Simple("Review")),
+    // `B-223`: B, the desktop's own peer, stopped answering the window. `{time}`
+    // is a clock time in the reader's locale ("14:02", or "Dec 7, 14:02").
+    ("backendsilent.since", Message::Simple("The desktop's background service hasn't answered since {time}.")),
+    ("backendsilent.retry", Message::Simple("Retry")),
     (
         "feed.public_on",
         Message::Simple("Your feed is public: anyone who can reach this device can read your posts."),

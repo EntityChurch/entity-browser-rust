@@ -1552,5 +1552,7 @@
   "doctor.check3.what.set": "הרשימה “{name}”",
   "doctor.check3.what.app": "האפליקציה “{name}”",
   "doctor.check3.what.app_files": "הקבצים של האפליקציה “{name}”",
-  "doctor.check3.what.app_catalog": "רשימת האפליקציות של המפרסם"
+  "doctor.check3.what.app_catalog": "רשימת האפליקציות של המפרסם",
+  "backendsilent.since": "שירות הרקע של שולחן העבודה לא הגיב מאז {time}.",
+  "backendsilent.retry": "נסה שוב"
 }

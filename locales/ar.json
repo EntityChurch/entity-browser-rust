@@ -1582,5 +1582,7 @@
   "doctor.check3.what.set": "قائمة «{name}»",
   "doctor.check3.what.app": "التطبيق «{name}»",
   "doctor.check3.what.app_files": "ملفات التطبيق «{name}»",
-  "doctor.check3.what.app_catalog": "قائمة تطبيقات الناشر"
+  "doctor.check3.what.app_catalog": "قائمة تطبيقات الناشر",
+  "backendsilent.since": "لم تستجب خدمة سطح المكتب الخلفية منذ {time}.",
+  "backendsilent.retry": "إعادة المحاولة"
 }

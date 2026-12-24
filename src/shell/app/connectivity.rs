@@ -90,6 +90,11 @@ impl Connectivity {
         }
     }
 
+    /// B's peer id once the boot IPC has ensured it — `None` off the desktop.
+    pub(super) fn system_backend_identity(&self) -> Option<String> {
+        self.system_backend_connect.borrow().identity.clone()
+    }
+
     /// The Direct arm's §6.5 slot and the seed that can refill it, from
     /// `new_wasm`. Both stay `None` on the Worker arm and the ephemeral fallback.
     pub(super) fn install_slot(
@@ -749,6 +754,40 @@ impl EntityApp {
                 markers.clear(&peer_id);
             }
         });
+    }
+
+    /// **The silence banner's Retry** (`B-223`). Asks the desktop to ensure B
+    /// again — the call boot makes, idempotent on its side — and re-arms the
+    /// first-establish drain with a fresh burst, so the next frames run
+    /// `maintain-peer` against whatever B answers. If the drain is still armed
+    /// (B never answered), it only skips the slow-retry wait.
+    pub(super) fn system_backend_retry(&self) -> std::rc::Rc<dyn Fn()> {
+        let connect = self.connectivity.system_backend_connect.clone();
+        let manager_pid = self.peer_manager.system_peer_id().to_string();
+        std::rc::Rc::new(move || {
+            {
+                let mut c = connect.borrow_mut();
+                if c.target.is_some() {
+                    c.attempts = 0;
+                    c.cooldown = 0;
+                    return;
+                }
+            }
+            let (connect, manager_pid) = (connect.clone(), manager_pid.clone());
+            wasm_bindgen_futures::spawn_local(async move {
+                match crate::adapters::desktop::tauri_ipc::ensure_system_backend(&manager_pid).await {
+                    Ok(info) => {
+                        tracing::info!(peer_id = %info.peer_id, "retry: system backend ensured — re-establishing");
+                        let mut c = connect.borrow_mut();
+                        c.identity = Some(info.peer_id.clone());
+                        c.attempts = 0;
+                        c.cooldown = 0;
+                        c.target = Some(info);
+                    }
+                    Err(e) => tracing::warn!(error = %e, "retry: the system backend did not answer"),
+                }
+            });
+        })
     }
 
     /// **The node that served this page becomes a row the user can see.**

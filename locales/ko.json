@@ -1532,5 +1532,7 @@
   "doctor.check3.what.set": "“{name}” 목록",
   "doctor.check3.what.app": "앱 “{name}”",
   "doctor.check3.what.app_files": "앱 “{name}”의 파일",
-  "doctor.check3.what.app_catalog": "게시자의 앱 목록"
+  "doctor.check3.what.app_catalog": "게시자의 앱 목록",
+  "backendsilent.since": "데스크톱의 백그라운드 서비스가 {time}부터 응답하지 않습니다.",
+  "backendsilent.retry": "다시 시도"
 }

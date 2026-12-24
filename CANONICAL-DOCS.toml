@@ -428,6 +428,13 @@ internal = true
 path     = "docs/architecture/specs/MODEL-NATIVE-HOST-RUNTIME.md"
 internal = true
 
+# How data reaches us (B-319, 2026-12-07 (f)): the exchange modes, what each asks of
+# the connection, and every feature placed. Internal for the same reason as its
+# siblings above: it cites B- rows, commits and arch proposal stems on every row.
+[[living]]
+path     = "docs/architecture/specs/MODEL-DATA-EXCHANGE-AND-REACH.md"
+internal = true
+
 # The DERIVED substrate census the reference cites — written by
 # tools/derive-substrate-ops.py and checked by it in `make lint`, never edited by hand.
 # Internal: it is a measurement of another repo's source at a pinned internal ref.

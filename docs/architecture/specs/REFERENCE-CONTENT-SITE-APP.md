@@ -592,6 +592,9 @@ are set alongside it:
 
 ## 13. Known deferred / open items
 
+> **2026-12-07 (c):** static-export images and the share control's `self` are fixed in the code; the silent
+> clamp is `B-315`, cross-domain links `B-4`. The work list is `docs/plans/BACKLOG.md`.
+
 | Item | Why deferred | Pointer |
 |---|---|---|
 | **Cross-DOMAIN links** (`entity://{name}/…`, name→peer) | needs the registry/discovery layer (still being built); explicit peer-id form works | classifier emits `CrossPeer` today |

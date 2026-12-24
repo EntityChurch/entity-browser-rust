@@ -1532,5 +1532,7 @@
   "doctor.check3.what.set": "daftar “{name}”",
   "doctor.check3.what.app": "aplikasi “{name}”",
   "doctor.check3.what.app_files": "berkas aplikasi “{name}”",
-  "doctor.check3.what.app_catalog": "daftar aplikasi penerbit"
+  "doctor.check3.what.app_catalog": "daftar aplikasi penerbit",
+  "backendsilent.since": "Layanan latar belakang desktop belum menjawab sejak {time}.",
+  "backendsilent.retry": "Coba lagi"
 }

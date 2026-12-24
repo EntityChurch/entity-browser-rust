@@ -1552,5 +1552,7 @@
   "doctor.check3.what.set": "lista „{name}”",
   "doctor.check3.what.app": "aplikacja „{name}”",
   "doctor.check3.what.app_files": "pliki aplikacji „{name}”",
-  "doctor.check3.what.app_catalog": "lista aplikacji wydawcy"
+  "doctor.check3.what.app_catalog": "lista aplikacji wydawcy",
+  "backendsilent.since": "Usługa w tle pulpitu nie odpowiada od {time}.",
+  "backendsilent.retry": "Ponów"
 }

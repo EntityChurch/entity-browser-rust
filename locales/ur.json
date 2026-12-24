@@ -1542,5 +1542,7 @@
   "doctor.check3.what.set": "“{name}” کی فہرست",
   "doctor.check3.what.app": "ایپ “{name}”",
   "doctor.check3.what.app_files": "ایپ “{name}” کی فائلیں",
-  "doctor.check3.what.app_catalog": "ناشر کی ایپس کی فہرست"
+  "doctor.check3.what.app_catalog": "ناشر کی ایپس کی فہرست",
+  "backendsilent.since": "ڈیسک ٹاپ کی پس منظر سروس نے {time} سے جواب نہیں دیا۔",
+  "backendsilent.retry": "دوبارہ کوشش کریں"
 }

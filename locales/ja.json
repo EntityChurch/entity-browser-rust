@@ -1532,5 +1532,7 @@
   "doctor.check3.what.set": "「{name}」の一覧",
   "doctor.check3.what.app": "アプリ「{name}」",
   "doctor.check3.what.app_files": "アプリ「{name}」のファイル",
-  "doctor.check3.what.app_catalog": "発行元のアプリ一覧"
+  "doctor.check3.what.app_catalog": "発行元のアプリ一覧",
+  "backendsilent.since": "デスクトップのバックグラウンドサービスが {time} から応答していません。",
+  "backendsilent.retry": "再試行"
 }

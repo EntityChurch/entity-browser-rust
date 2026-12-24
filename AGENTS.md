@@ -53,14 +53,14 @@ D12–D16 here are ours, earned on our own bugs.
   `specs/MODEL-NATIVE-HOST-RUNTIME.md` (**the OS, for B** — no stop signal, no instance guard, a
   runtime it does not own; **rows tagged `[src]`/`[host]`/`[?]`, and a `[?]` is not a fact**).
 - **Reactive data-flow model** (ground truth — read before a surface that WRITES and then shows,
-  answers or decides): `docs/architecture/specs/MODEL-REACTIVE-DATA-FLOW.md`. Kept before seen ·
-  what converges and what cannot · the four facts · the scope as the unit of change.
+  answers or decides): `docs/architecture/specs/MODEL-REACTIVE-DATA-FLOW.md`.
+- ⭐ **Data exchange and reach** (read before a feature fetches, keeps, syncs or stays connected to
+  another peer's data): `specs/MODEL-DATA-EXCHANGE-AND-REACH.md`. **Name the mode first.**
 - **Stakeholder / ownership model** (ground truth — read before any rule about *who owns a piece
   of state*, what may be refreshed from a remote source, or what a cutover, a rollback or a
   deployment may decide on a visitor's behalf):
   `docs/architecture/specs/MODEL-STAKEHOLDERS-AND-OWNERSHIP.md`. Three **positional** roles
-  (vendor / deployer / end user — one party often holds all three, which is how they collapse in
-  analysis); **two** partitions, only one of which exists; and the deployer↔end-user line is
+  (vendor / deployer / end user — one party often holds all three); **two** partitions, only one of which exists; and the deployer↔end-user line is
   **configured per deployment**, so an ownership table is the default when a deployment says
   nothing, never the model. Four design threads each drew this line differently first.
 - ⭐⭐ **The composition model** (ground truth — read before designing ANY mechanism, answering *do
@@ -79,7 +79,7 @@ D12–D16 here are ours, earned on our own bugs.
   connectivity change produces a spec finding, so it does not end up as folklore in a handoff.
   Spec sections are cited, not restated; arch wins on all of them.
 
-Session start: read the charter → the model. Task start: open the matching doctrine. Every
+Session start: `../meta-tools/inbox` (§Routing) → the charter → the model. Task start: open the matching doctrine. Every
 feature/audit ends by feeding its lessons back into the disciplines — the ratchet (*a feature
 must make us stronger, not weaker*).
 
@@ -353,16 +353,16 @@ parts) and §7 (S1–S11, the tier's acceptance test) too, not only §0.**
 
 ## Routing packets and the per-counterpart trackers
 
-**One tracker per seat we exchange work with, at `docs/status/TRACKER-<their-repo>.md`.** Seven
-exist: arch, `entity-core-{rust,go,py}`, `entity-workbench-go`, `<devops-tree>`,
-`entity-core-papers`, `entity-apps`. **They are the delivery** — arch reconciles against the
-tracker, not a directory listing, so an open unanswered ask needs no re-send. Per
-`SEAT-CLEANUP-INSTRUCTIONS-2026-09-09` (arch's tree).
+**One tracker per seat we exchange work with, `docs/status/TRACKER-<their-repo>.md`** (`ls` them;
+never a count). **They are the delivery**: a seat reconciles against the tracker, so an open
+unanswered ask needs no re-send.
 
-⭐ **`AGENTS-STANDARD.md`'s `## Routing packets` section carries the whole convention** — outbox
-path and naming, the addressee block, full-stem citation, the four tracker sections, stable ids,
-*filed ≠ routed ≠ answered*, *archived is not delivered*, deliberately-not-sent, and the watermark
-protocol. **Read it there; it is tier-0 and already loaded.** What stays below is only what is OURS:
+⭐⭐ **Every session, first thing and again before you close: `../meta-tools/inbox`** — packets
+addressed to us that no tracker of ours names **by full stem**. Record each:
+`inbox ack <packet> read|acting|filed`, `answered --by <stem>`, `declined --note …`.
+`../meta-tools/outbox` lists ours the recipient has not recorded. ⛔ A short id (`-12-07-a`) is
+invisible to it: 12-07 (c) found 109 unrecorded, ~40 never read. Convention: `METHODOLOGY.md` §13.
+What stays below is only what is OURS:
 
 - **An implementation defect in a spec that is already clear is not arch's** — it goes on the
   implementing seat's tracker.
@@ -392,8 +392,7 @@ dep resolved against another seat's uncommitted edit:**
 
 Default branch **`master`**; DCO sign-off required — see AGENTS-STANDARD.
 
-**Push `dev` when you commit — do not ask.** Standing authorization, and it is operational, not
-cosmetic: work is read from this tree at a named commit, so an unpushed commit is one nobody else
+**Push `dev` when you commit — do not ask.** Standing authorization: work is read from this tree at a named commit, so an unpushed commit is one nobody else
 can fetch. Commit, then `git push origin dev`, in the same breath. The AGENTS-STANDARD floor still
 binds — never force-push, never touch the Codeberg mirror, and a *tag* is still a deliberate
 release act, never automatic.

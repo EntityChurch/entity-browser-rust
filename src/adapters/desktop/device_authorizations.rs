@@ -265,68 +265,29 @@ impl PendingDevices {
 }
 
 /// The banner itself — present while somebody is waiting, **gone when nobody
-/// is**.
-///
-/// ⛔ Not `storage_durability::inject_banner_with_id`: that one is idempotent in
-/// the add direction only and carries a *dismiss*. Neither fits a live fact — a
-/// dismissed banner would hide a device that is still waiting, and a banner that
-/// could not be removed would go on claiming somebody is there after they were
-/// authorized.
+/// is** ([`top_banner`](crate::adapters::desktop::top_banner), which says why
+/// it has no dismiss). Its button OPENS the window the decision lives in.
 #[cfg(target_arch = "wasm32")]
 fn render_banner(
     pending: usize,
     on_review: std::rc::Rc<dyn Fn()>,
 ) -> Option<wasm_bindgen::closure::Closure<dyn FnMut()>> {
-    let Some(doc) = web_sys::window().and_then(|w| w.document()) else { return None };
-    if let Some(existing) = doc.get_element_by_id(BANNER_ID) {
-        existing.remove();
-    }
+    use crate::adapters::desktop::top_banner;
     if pending == 0 {
+        top_banner::remove(BANNER_ID);
         return None;
     }
-    let Ok(banner) = doc.create_element("div") else { return None };
-    banner.set_id(BANNER_ID);
-    let _ = banner.set_attribute("data-field", "device-auth-banner");
-    let _ = banner.set_attribute("data-pending", &pending.to_string());
-    let _ = banner.set_attribute(
-        "style",
-        "display:flex;align-items:center;gap:12px;padding:8px 14px;\
-         background:var(--surface-warn, #3a2a00);color:var(--text, #eee);\
-         border-bottom:1px solid var(--border-warn, #a80);\
-         font:13px/1.4 system-ui,-apple-system,sans-serif;",
-    );
-    if let Ok(text) = doc.create_element("span") {
-        text.set_text_content(Some(&crate::i18n::t(
-            "deviceauth.connected",
-            &[],
-        )));
-        let _ = text.set_attribute("style", "flex:1;");
-        let _ = banner.append_child(&text);
-    }
-    // ⚠ **No dismiss, and a way to ACT instead.** A dismissed banner would hide
-    // a device that is still waiting; what is owed is the window the decision
-    // lives in, so the button OPENS it.
-    let mut held = None;
-    if let Ok(btn) = doc.create_element("button") {
-        btn.set_text_content(Some(&crate::i18n::t("deviceauth.review", &[])));
-        let _ = btn.set_attribute("data-field", "device-auth-review");
-        let _ = btn.set_attribute(
-            "style",
-            "padding:3px 10px;cursor:pointer;background:transparent;color:inherit;\
-             border:1px solid currentColor;border-radius:4px;font-size:12px;",
-        );
-        let closure = wasm_bindgen::closure::Closure::<dyn FnMut()>::new(move || on_review());
-        use wasm_bindgen::JsCast;
-        let _ = btn.add_event_listener_with_callback("click", closure.as_ref().unchecked_ref());
-        held = Some(closure);
-        let _ = banner.append_child(&btn);
-    }
-    if let Some(layout) = doc.get_element_by_id("app-layout") {
-        let _ = layout.insert_before(&banner, layout.first_child().as_ref());
-    } else if let Some(body) = doc.body() {
-        let _ = body.insert_before(&banner, body.first_child().as_ref());
-    }
-    held
+    top_banner::show(
+        &top_banner::TopBanner {
+            id: BANNER_ID,
+            field: "device-auth-banner",
+            data: &[("data-pending", pending.to_string())],
+            text: &crate::i18n::t("deviceauth.connected", &[]),
+            button_label: &crate::i18n::t("deviceauth.review", &[]),
+            button_field: "device-auth-review",
+        },
+        on_review,
+    )
 }
 
 #[cfg(test)]

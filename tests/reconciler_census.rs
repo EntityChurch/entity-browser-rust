@@ -56,6 +56,7 @@ const RECONCILERS: &[(&str, &str, &[&str], &str)] = &[
     ),
     ("UserThemes", "src/shell/user_themes.rs", &["themes_prefix"], "reconciles the runtime theme registry"),
     ("PendingDevices", "src/adapters/desktop/device_authorizations.rs", &["backend_auth_prefix"], "asks whether a device is waiting (B-107)"),
+    ("BackendSilence", "src/adapters/desktop/backend_silence.rs", &["peer_status_prefix"], "asks whether B has stopped answering (B-223)"),
 ];
 
 fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {

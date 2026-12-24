@@ -1542,5 +1542,7 @@
   "doctor.check3.what.set": "luettelo ”{name}”",
   "doctor.check3.what.app": "sovellus ”{name}”",
   "doctor.check3.what.app_files": "sovelluksen ”{name}” tiedostot",
-  "doctor.check3.what.app_catalog": "julkaisijan sovellusluettelo"
+  "doctor.check3.what.app_catalog": "julkaisijan sovellusluettelo",
+  "backendsilent.since": "Työpöydän taustapalvelu ei ole vastannut {time} jälkeen.",
+  "backendsilent.retry": "Yritä uudelleen"
 }

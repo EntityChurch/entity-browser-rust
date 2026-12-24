@@ -1532,5 +1532,7 @@
   "doctor.check3.what.set": "danh sách “{name}”",
   "doctor.check3.what.app": "ứng dụng “{name}”",
   "doctor.check3.what.app_files": "các tệp của ứng dụng “{name}”",
-  "doctor.check3.what.app_catalog": "danh sách ứng dụng của nhà phát hành"
+  "doctor.check3.what.app_catalog": "danh sách ứng dụng của nhà phát hành",
+  "backendsilent.since": "Dịch vụ nền của máy tính chưa phản hồi kể từ {time}.",
+  "backendsilent.retry": "Thử lại"
 }

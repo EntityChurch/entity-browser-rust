@@ -146,6 +146,10 @@ pub fn watch_all_vantages(peers: &Peers, watch: &mut crate::adapters::entity::wi
     }
 }
 
+/// The `reason` [`demote_if_from_before`] writes: a reload artifact, not a
+/// failure the kernel observed.
+pub const REASON_FROM_BEFORE_RELOAD: &str = "from-before-reload"; // i18n-ignore — kernel-style reason token
+
 /// **A `connected` written before this page started is not a connection.**
 ///
 /// `system/peer/status` is durable, and the kernel writes it only on a
@@ -168,14 +172,14 @@ pub fn demote_if_from_before(mut row: PeerLiveness, in_page: bool, page_started_
         && row.connected_at.is_some_and(|at| (at as f64) < page_started_ms)
     {
         row.status = LiveStatus::Suspect;
-        row.reason = Some("from-before-reload".to_string()); // i18n-ignore — kernel-style reason token
+        row.reason = Some(REASON_FROM_BEFORE_RELOAD.to_string());
     }
     row
 }
 
 /// When this page started, in ms since the epoch — `performance.timeOrigin`.
 /// Native has no page, so nothing is from before it.
-fn page_started_ms() -> f64 {
+pub fn page_started_ms() -> f64 {
     #[cfg(target_arch = "wasm32")]
     {
         web_sys::window()

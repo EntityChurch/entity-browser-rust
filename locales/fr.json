@@ -1542,5 +1542,7 @@
   "doctor.check3.what.set": "la liste « {name} »",
   "doctor.check3.what.app": "l’application « {name} »",
   "doctor.check3.what.app_files": "les fichiers de l’application « {name} »",
-  "doctor.check3.what.app_catalog": "la liste d’applications de l’éditeur"
+  "doctor.check3.what.app_catalog": "la liste d’applications de l’éditeur",
+  "backendsilent.since": "Le service d'arrière-plan du bureau ne répond plus depuis {time}.",
+  "backendsilent.retry": "Réessayer"
 }

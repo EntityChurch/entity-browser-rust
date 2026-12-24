@@ -94,6 +94,12 @@ WITHDRAW = "" if WITHDRAW == "0" else WITHDRAW
 # twice). Chromium stops them: falsified at (383f9cc2, ef620b9) by unarming the
 # clock (`start.rs`), and exactly this one check went red.
 SYNC_HIDDEN = os.environ.get("SYNC_HIDDEN", "").strip() not in ("", "0")
+# ⭐ B-292: under SHARE_WITHDRAW=1, A shares a SECOND folder with B before Stop sharing
+# (W1b), and W4 must still find it. Core `-E` E1 refuses a renew naming a revoked
+# token, and the withdrawal revokes exactly the token B holds — so "A answers, the
+# folder is gone" alone cannot tell a fresh grant from a session refused for good:
+# both draw *nothing shared*. The share that was NOT withdrawn is the discriminator.
+KEEP = os.environ.get("SHARED_KEEP_LABEL", "Work").strip()
 # ⭐ SOAK_ROUNDS=N (arch `-28-h` A-28h-5, the accumulation smoke test): after B
 # keeps A's folder (9), N rounds of SOAK_FILES new files AND one rewritten file
 # on EACH side, at once. Each round records how long both took to hold every
@@ -101,6 +107,17 @@ SYNC_HIDDEN = os.environ.get("SYNC_HIDDEN", "").strip() not in ("", "0")
 # peak, the store, and the subscription registry. The shape over the rounds is
 # the result: a count that climbs and does not come back is the finding.
 SOAK_ROUNDS = int(os.environ.get("SOAK_ROUNDS", "0") or 0)
+# ⭐ AWAY_CUT=pause|away (B-205, AUDIT-2026-12-07-d §6): after B keeps A's folder
+# (9), B goes away — `podman pause` (the link drops, the page keeps its windows)
+# or about:blank and back (a reload) — A adds a file while B is gone, B returns,
+# and **nobody presses Sync now or writes again**. Records whether the file
+# arrives and how long it takes. A census cell, not a gate: it ends in one
+# `CENSUS surface=folder …` line. AWAY_S (150) · CONVERGE_BUDGET_S (300).
+AWAY_CUT = os.environ.get("AWAY_CUT", "").strip().lower()
+if AWAY_CUT not in ("", "pause", "away"):
+    sys.exit(f"AWAY_CUT={AWAY_CUT!r}: expected pause or away")
+AWAY_S = int(os.environ.get("AWAY_S", "150") or 150)
+CONVERGE_BUDGET_S = int(os.environ.get("CONVERGE_BUDGET_S", "300") or 300)
 SOAK_FILES = int(os.environ.get("SOAK_FILES", "5") or 5)
 LATE = "after.bin"
 # Several files just under the 16 MiB ceiling, picked at once: one alone syncs in
@@ -834,6 +851,8 @@ def sync_phases(checks, sa, sb, pa, pb, folder_id):
         hand_run.run(checks, sa, sb, pa, pb, kept_id)
     if SYNC_HIDDEN:
         return sync_hidden_phase(checks, sa, sb)
+    if AWAY_CUT:
+        return away_phase(checks, sa, sb, kept_id)
     if SOAK_ROUNDS:
         soak_phase(checks, sa, sb, pa, pb)
         return report(checks, sa, sb)
@@ -1136,6 +1155,61 @@ def sync_hidden_phase(checks, sa, sb):
     return report(checks, sa, sb)
 
 
+def away_phase(checks, sa, sb, kept_id):
+    """B-205's census cell for a kept folder. See AWAY_CUT."""
+    import subprocess
+    ctr_b = os.environ.get("CTR_B", "")
+    print(f"\n── 10a. B goes away ({AWAY_CUT}, {AWAY_S}s); A adds {NOTE}; nobody presses Sync now ─")
+    mark_departure(f"census folder {AWAY_CUT}")
+    KEEPALIVE[:] = [(A_BASE, sa)]
+    if AWAY_CUT == "pause":
+        if subprocess.run(["podman", "pause", ctr_b]).returncode != 0:
+            print("\nCENSUS surface=folder cut=pause result=PRECONDITION-FAILED")
+            return 1
+    else:
+        meet.rq(B_BASE, "POST", f"/session/{sb}/url", {"url": "about:blank"})
+    time.sleep(5)
+    add_file(A_BASE, sa, NOTE, 1000, "A")
+    poll(lambda: exists(A_BASE, sa, row_sel(NOTE)), 60)
+    t_end = time.time() + max(0, AWAY_S - 5)
+    while time.time() < t_end:
+        time.sleep(min(30, max(0, t_end - time.time())))
+        ex(A_BASE, sa, "return 1;")
+    needed = None
+    if AWAY_CUT == "pause":
+        subprocess.run(["podman", "unpause", ctr_b])
+        print("  B unpaused; its Files window never closed")
+    else:
+        meet.goto(B_BASE, sb)
+        if not meet.wait_boot(B_BASE, sb, "B (back)"):
+            print("\nCENSUS surface=folder cut=away result=PRECONDITION-FAILED")
+            return 1
+        # Opening the folder is navigation, not a sync: the log says whether a
+        # background pull came first.
+        needed = "B reopened Files and the folder (a view, not a sync)"
+        open_folder(B_BASE, sb, "B", kept_id)
+    KEEPALIVE[:] = [(A_BASE, sa)]
+    t0 = time.time()
+    got = poll(lambda: exists(B_BASE, sb, row_sel(NOTE)), CONVERGE_BUDGET_S)
+    secs = round(time.time() - t0, 1) if got else None
+    blines = meet.log_lines(B_BASE, sb)
+    pulls = [l for l in blines if "folder-sync: pulled" in l]
+    statuses = [l.split("status", 1)[-1][:24] for l in blines if "peer-status write" in l]
+    gated = sum("no one asked to reach this peer" in l for l in blines)
+    print(f"  {NOTE} on B with no Sync now: {bool(got)} after {secs}s;  B's pulls logged: {len(pulls)}")
+    print(f"  [H4 B] peer-status writes: {statuses or 'none'}")
+    # The cause, not a theory (A1): what B's pulls answered, and whether the
+    # B-272 gate (`reach_window::GatedEstablisher`) declined the dial.
+    print(f"  B's dials declined by the reach-window gate: {gated}")
+    for l in pulls[-2:]:
+        m = l.find("outcome")
+        print(f"    {l[m:m + 200] if m >= 0 else l[:200]}")
+    checks[f"{NOTE}, written while B was away, arrives with nobody pressing Sync now"] = bool(got)
+    print(f"\nCENSUS surface=folder cut={AWAY_CUT} converged={bool(got)} secs={secs} "
+          f"needed_action={needed!r} pulls_logged={len(pulls)}")
+    return report(checks, sa, sb)
+
+
 def withdraw_phases(checks, sa, sb, pa, pb, folder_id):
     want = f'[data-field="files-shared-folder"][data-shared-folder="{pa}|{folder_id}"]'
     refused_sel = '[data-field="files-shared-refused"]'
@@ -1161,9 +1235,52 @@ def withdraw_phases(checks, sa, sb, pa, pb, folder_id):
     if not listed:
         return report(checks, sa, sb)
 
+    # ── W1b. A shares a second folder with B; B finds it ─────────────────
+    keep_id = None
+    want_keep = None
+    if WITHDRAW == "1" and KEEP:
+        print(f"\n── W1b. A: a second folder {KEEP!r}, shared with B — the one NOT withdrawn ─")
+        click(A_BASE, sa, '[data-chip="my-files"]')
+        poll(lambda: ex(A_BASE, sa, NEW_FOLDER, [KEEP]) == "clicked", 20)
+        keep_id = poll(lambda: ex(A_BASE, sa, FOLDER_PATH, [KEEP]), 30)
+        print(f"  folder id: {keep_id}")
+        if keep_id:
+            click(A_BASE, sa, f'[data-field="files-folder"][data-folder-path="{keep_id}"]')
+            poll(lambda: exists(A_BASE, sa, '[data-field="files-folder-sharing"]'), 20)
+            poll(lambda: ex(A_BASE, sa, PICK_TARGET, [pb]) == "picked", 30)
+            time.sleep(2)  # the Share button carries the pick AS RENDERED (phase 4)
+            click(A_BASE, sa, '[data-field="files-share-folder"]')
+            poll(lambda: exists(A_BASE, sa, with_b), 30)
+            want_keep = f'[data-field="files-shared-folder"][data-shared-folder="{pa}|{keep_id}"]'
+            click(B_BASE, sb, '[data-field="files-shared-back"]')
+
+            def both():
+                if exists(B_BASE, sb, want_keep) and exists(B_BASE, sb, want):
+                    return True
+                if not exists(B_BASE, sb, '[data-field="files-shared-asking"]'):
+                    click(B_BASE, sb, '[data-field="files-shared-refresh"]')
+                return False
+            keep_listed = poll(both, 120, every=3)
+        else:
+            keep_listed = False
+        print(f"  B lists both folders: {bool(keep_listed)}")
+        checks[f"B lists the second folder {KEEP!r} too (the discriminator's control)"] = bool(keep_listed)
+        if not keep_listed:
+            return report(checks, sa, sb)
+        # W3 saves from inside the first folder on B: open it again.
+        click(B_BASE, sb, want)
+        poll(lambda: exists(B_BASE, sb, late_row), 30)
+        # W2 presses Stop sharing on the folder A has OPEN: put it back on the first.
+        click(A_BASE, sa, '[data-chip="my-files"]')
+        poll(lambda: click(A_BASE, sa, f'[data-field="files-folder"][data-folder-path="{folder_id}"]') == "clicked", 30)
+        poll(lambda: exists(A_BASE, sa, with_b), 30)
+
     # ── W2. A stops sharing with B ───────────────────────────────────
     print(f"\n── W2. A: Stop sharing with B{' — then reload at once' if WITHDRAW == 'reload' else ''} ─")
     control = WITHDRAW == "reload-control"
+    # No deliberate cut here: the press revokes B's token and B renews on the open
+    # connection (core `-F`), so §11.5's one-establishment bound covers the whole
+    # run. Under `-E` E1 the renew was refused and B met A a second time (B-292).
     pressed = "not pressed (control)" if control else click(A_BASE, sa, with_b + ' [data-field="files-stop-sharing"]')
     print(f"  pressed: {pressed}")
     if WITHDRAW == "reload":
@@ -1272,6 +1389,8 @@ def withdraw_phases(checks, sa, sb, pa, pb, folder_id):
     def answered_without_it():
         if exists(B_BASE, sb, '[data-field="files-shared-asking"]'):
             return None
+        if want_keep and exists(B_BASE, sb, want_keep) and not exists(B_BASE, sb, want):
+            return f"lists {KEEP!r} only"
         if exists(B_BASE, sb, want):
             click(B_BASE, sb, '[data-field="files-shared-refresh"]')
             return None
@@ -1291,6 +1410,9 @@ def withdraw_phases(checks, sa, sb, pa, pb, folder_id):
             for l in [l for l in meet.log_lines(base, sid) if any(k in l for k in keep)][-15:]:
                 print(f"    {side}: {l[:260]}")
     checks["after a renew, A answers B and the folder is not listed"] = bool(nothing) and not exists(B_BASE, sb, want)
+    if want_keep:
+        checks[f"after the withdrawal, B still finds {KEEP!r} — the share that was NOT withdrawn (B-292)"] = (
+            exists(B_BASE, sb, want_keep) and not exists(B_BASE, sb, want))
     return report(checks, sa, sb)
 
 

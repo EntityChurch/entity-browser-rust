@@ -1542,5 +1542,7 @@
   "doctor.check3.what.set": "“{name}” listesi",
   "doctor.check3.what.app": "“{name}” uygulaması",
   "doctor.check3.what.app_files": "“{name}” uygulamasının dosyaları",
-  "doctor.check3.what.app_catalog": "yayıncının uygulama listesi"
+  "doctor.check3.what.app_catalog": "yayıncının uygulama listesi",
+  "backendsilent.since": "Masaüstünün arka plan hizmeti {time} saatinden beri yanıt vermiyor.",
+  "backendsilent.retry": "Yeniden dene"
 }

@@ -1542,5 +1542,7 @@
   "doctor.check3.what.set": "die Liste „{name}“",
   "doctor.check3.what.app": "die App „{name}“",
   "doctor.check3.what.app_files": "die Dateien der App „{name}“",
-  "doctor.check3.what.app_catalog": "die App-Liste des Herausgebers"
+  "doctor.check3.what.app_catalog": "die App-Liste des Herausgebers",
+  "backendsilent.since": "Der Hintergrunddienst des Desktops antwortet seit {time} nicht.",
+  "backendsilent.retry": "Erneut versuchen"
 }

@@ -1542,5 +1542,7 @@
   "doctor.check3.what.set": "η λίστα «{name}»",
   "doctor.check3.what.app": "η εφαρμογή «{name}»",
   "doctor.check3.what.app_files": "τα αρχεία της εφαρμογής «{name}»",
-  "doctor.check3.what.app_catalog": "η λίστα εφαρμογών του εκδότη"
+  "doctor.check3.what.app_catalog": "η λίστα εφαρμογών του εκδότη",
+  "backendsilent.since": "Η υπηρεσία παρασκηνίου της επιφάνειας εργασίας δεν έχει απαντήσει από τις {time}.",
+  "backendsilent.retry": "Επανάληψη"
 }

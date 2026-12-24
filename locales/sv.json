@@ -1542,5 +1542,7 @@
   "doctor.check3.what.set": "listan ”{name}”",
   "doctor.check3.what.app": "appen ”{name}”",
   "doctor.check3.what.app_files": "filerna för appen ”{name}”",
-  "doctor.check3.what.app_catalog": "utgivarens applista"
+  "doctor.check3.what.app_catalog": "utgivarens applista",
+  "backendsilent.since": "Skrivbordets bakgrundstjänst har inte svarat sedan {time}.",
+  "backendsilent.retry": "Försök igen"
 }
